@@ -24,6 +24,11 @@ export const ELEMENT_IDS = Object.freeze({
   WEEKS: 'afa7458b-d34f-43d9-8cc5-e8794753551c',
 
   // Aggregated Stats
+  // URL Inspector — Cited Domains ("Stats per Domain"). `table` envelope. Honors: date +
+  // `CBF_model` + `CBF_tags` (category) filters, and a top-level `project_id` (region/market).
+  // Brand scoping is via the request's sub-workspace, not a filter (`CBF_ws_brand` is a no-op).
+  CITED_DOMAINS: '98b91d00-9531-4120-b3b5-17cc27489fce',
+
   MENTIONS: 'e1a6811b-d0c9-4d6f-8a29-290a32db863f',
   VISIBILITY: '2724878e-e0e9-4217-ad21-d6bcb7887a09',
   CITATIONS_KPI: '588054fe-b987-40f6-9360-b5673738bdfa',
@@ -50,6 +55,13 @@ export const ELEMENT_IDS = Object.freeze({
   TOPIC_MV_PROMPTS: '0564b061-0985-4d1e-a3d9-0fc6f37b7ed9',
   // Shared UUID: powers rows 21 (Citations+Source Count), 23 (AI Answers), 30 (Executions).
   CITATIONS_SOURCES: '141adc88-830c-4801-a67d-f8a86d0a21f7',
+
+  // Prompts (filtered list + count). Returns a `table` of prompts — one row per
+  // prompt with `{ prompt, prompt_topic, primary_intent, volume }` — filtered by
+  // topic tag, AI model, and Semrush project(s). Backs the Prompts (count)
+  // endpoint that feeds the prompt healthcheck metrics (intent %, and — via a
+  // filtered count ratio — branded %).
+  PROMPTS: '406ba6e0-0de2-475e-80d9-42fab8616032',
 
   // Topic Prompts
   PROMPTS_BY_TOPIC: '78864493-90a7-449a-89ab-1ba3d09a712e',
