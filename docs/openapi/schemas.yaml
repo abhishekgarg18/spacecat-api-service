@@ -11503,9 +11503,15 @@ ReferralTrafficHasData:
         type: string
         enum: [adobe_analytics, cja, ga4, cdn, optel]
       example: ['adobe_analytics', 'cdn']
+    activeSource:
+      type: [string, 'null']
+      enum: [adobe_analytics, cja, ga4, cdn, optel, null]
+      description: The highest-priority available source (`availableSources[0]`) or null when none.
+      example: adobe_analytics
   required:
     - hasData
     - availableSources
+    - activeSource
 
 ReferralTrafficFilterDimensions:
   type: object
@@ -12281,4 +12287,3 @@ StateGrantedCapability:
     `GET /product/capabilities`).
   example: llmo/can_view
   pattern: '^[a-z][a-z0-9_-]*\/[a-z][a-z0-9_-]*$'
-
