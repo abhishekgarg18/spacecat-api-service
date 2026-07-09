@@ -5117,8 +5117,8 @@ llmo-referral-traffic-filter-dimensions:
     summary: Distinct referral traffic filter values
     description: |
       Returns the distinct filter values (platforms, regions, devices, page
-      intents) and available sources for the selected site and date range.
-      Queries `rpc_referral_traffic_filter_dimensions`.
+      intents, categories) and available sources for the selected site and date
+      range. Queries `rpc_referral_traffic_filter_dimensions`.
     operationId: getReferralTrafficFilterDimensions
     parameters:
       - name: source
@@ -5165,6 +5165,7 @@ llmo-referral-traffic-kpis:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
     responses:
       '200':
         description: Aggregated KPI metrics
@@ -5204,6 +5205,7 @@ llmo-referral-traffic-trend:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
     responses:
       '200':
         description: Referral traffic KPI time series
@@ -5242,6 +5244,7 @@ llmo-referral-traffic-by-platform:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
     responses:
       '200':
         description: Traffic by platform
@@ -5277,6 +5280,7 @@ llmo-referral-traffic-by-region:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
     responses:
       '200':
         description: Traffic by region
@@ -5312,6 +5316,7 @@ llmo-referral-traffic-by-page-intent:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
     responses:
       '200':
         description: Traffic by page intent
@@ -5361,6 +5366,7 @@ llmo-referral-traffic-by-url:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
       - name: pageSize
         in: query
         description: 'Number of rows per page (default 50, max 500). Aliases: page_size, limit'
@@ -5436,6 +5442,7 @@ llmo-referral-traffic-by-url-trend:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
       - name: urlPath
         in: query
         required: true
@@ -5479,6 +5486,7 @@ llmo-referral-traffic-by-device:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
     responses:
       '200':
         description: Traffic by device
@@ -5530,6 +5538,7 @@ llmo-referral-traffic-business-impact:
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
+      - { name: categoryName, in: query, description: 'Snake alias: category_name', schema: { type: string } }
     responses:
       '200':
         description: Business impact metrics
