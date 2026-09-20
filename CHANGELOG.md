@@ -1,3 +1,10 @@
+# [1.826.0](https://github.com/adobe/spacecat-api-service/compare/v1.825.0...v1.826.0) (2026-09-20)
+
+
+### Features
+
+* **sites:** add excludeBranded option to keyword-cpc endpoint ([#3312](https://github.com/adobe/spacecat-api-service/issues/3312)) ([af4ec25](https://github.com/adobe/spacecat-api-service/commit/af4ec25c6435c1497b45b7de9112bb470a21f7b1)), closes [#3293](https://github.com/adobe/spacecat-api-service/issues/3293) [#3144](https://github.com/adobe/spacecat-api-service/issues/3144) [#3144](https://github.com/adobe/spacecat-api-service/issues/3144)
+
 # [1.825.0](https://github.com/adobe/spacecat-api-service/compare/v1.824.4...v1.825.0) (2026-09-18)
 
 
