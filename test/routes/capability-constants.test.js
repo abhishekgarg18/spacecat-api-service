@@ -26,6 +26,7 @@ const ALL_CAP_CONSTANTS = Object.entries(Capabilities)
   .map(([, value]) => value);
 
 const READ_ALL_CONSTANTS = ALL_CAP_CONSTANTS.filter((cap) => cap.endsWith(':readAll'));
+const CONTROLLER_ONLY_CAPABILITIES = new Set(['promptGeneration:write']);
 
 /**
  * Drift assertions for the readAll capability surface.
@@ -71,6 +72,9 @@ describe('capability-constants drift coverage', () => {
     // an exported constant that no route requires is dead and should be removed or wired up.
     const usedCaps = new Set(Object.values(routeRequiredCapabilities));
     ALL_CAP_CONSTANTS.forEach((cap) => {
+      if (CONTROLLER_ONLY_CAPABILITIES.has(cap)) {
+        return;
+      }
       expect(usedCaps.has(cap)).to.equal(
         true,
         `Constant "${cap}" is exported but no route in required-capabilities.js requires it. Either map a route to it or remove the constant.`,
@@ -92,6 +96,7 @@ describe('capability-constants drift coverage', () => {
       join(projectRoot, 'src/controllers/llmo/prompt-suggestion-schedules.js'),
       join(projectRoot, 'src/controllers/entitlements.js'),
       join(projectRoot, 'src/controllers/site-enrollments.js'),
+      join(projectRoot, 'src/controllers/brands.js'),
     ];
     const controllerSource = controllerFiles
       .map((file) => readFileSync(file, 'utf8'))

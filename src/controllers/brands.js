@@ -44,6 +44,7 @@ import {
   listPrompts,
   getPromptById,
   upsertPrompts,
+  applyPromptGeneration,
   updatePromptById,
   deletePromptById,
   bulkDeletePrompts,
@@ -51,10 +52,10 @@ import {
   getPromptStats,
   resolveBrandUuid,
   findPromptsBlockingRegionRemoval,
-  reconcilePromptGeneration,
   deriveV2PromptOrigin,
   isServicePrincipal,
 } from '../support/prompts-storage.js';
+import { CAP_PROMPT_GENERATION_WRITE } from '../routes/capability-constants.js';
 import { assertPermittedSource } from '../support/prompt-sources.js';
 import {
   listBrands,
@@ -637,7 +638,7 @@ function BrandsController(ctx, log, env) {
         limit,
         page,
         postgrestClient,
-        excludeExpired: isPromptGenerationReconciliationEnabled(context.env || env),
+        excludeExpired: true,
       });
 
       return createResponse(result, 200);
@@ -707,6 +708,7 @@ function BrandsController(ctx, log, env) {
     const isGenerationEnvelope = !Array.isArray(payload);
     const prompts = isGenerationEnvelope ? payload?.prompts : payload;
     const generationId = isGenerationEnvelope ? payload?.generationId : undefined;
+    const generationStartedAt = isGenerationEnvelope ? payload?.generationStartedAt : undefined;
     const generationSource = isGenerationEnvelope ? payload?.source : undefined;
     const reconcile = isGenerationEnvelope && payload?.reconcile === true;
 
@@ -741,8 +743,31 @@ function BrandsController(ctx, log, env) {
       if (isGenerationEnvelope && !isValidUUID(generationId)) {
         return badRequest('Generation ID must be a valid UUID');
       }
+      if (isGenerationEnvelope
+        && (!hasText(generationStartedAt) || Number.isNaN(Date.parse(generationStartedAt)))) {
+        return badRequest('Generation start time must be a valid timestamp');
+      }
       if (isGenerationEnvelope && !reconcile) {
         return badRequest('Generation-aware writes must request reconciliation');
+      }
+      if (isGenerationEnvelope) {
+        const hasServiceAdminAccess = accessControlUtil.hasAdminAccess()
+          || authInfo?.isS2SAdmin?.() === true;
+        if (!hasServiceAdminAccess) {
+          const capability = await accessControlUtil
+            .hasS2SCapability(CAP_PROMPT_GENERATION_WRITE);
+          log.info(`[s2s] promptGeneration:write ${capability.allowed ? 'granted' : 'denied'} clientId=${capability.clientId || 'n/a'} consumerId=${capability.consumerId || 'n/a'} reason=${capability.reason}`);
+          if (!capability.allowed) {
+            return forbidden('Prompt generation capability required');
+          }
+        }
+      }
+      if (isGenerationEnvelope
+        && !isPromptGenerationReconciliationEnabled(context.env || env)) {
+        return createResponse(
+          { message: 'Prompt generation writes are temporarily disabled' },
+          503,
+        );
       }
 
       const organization = await getOrganizationOrNotFound(spaceCatId);
@@ -787,7 +812,9 @@ function BrandsController(ctx, log, env) {
       const derivedPrompts = prompts.map(({ source: _, ...p }) => {
         const derived = {
           ...p,
-          origin: deriveV2PromptOrigin(p?.origin, isUserPrincipal),
+          origin: isGenerationEnvelope
+            ? 'ai'
+            : deriveV2PromptOrigin(p?.origin, isUserPrincipal),
         };
         if (isGenerationEnvelope) {
           derived.source = generationSource;
@@ -795,32 +822,28 @@ function BrandsController(ctx, log, env) {
         return derived;
       });
 
-      const upsertResult = await upsertPrompts({
-        organizationId: spaceCatId,
-        brandUuid,
-        prompts: derivedPrompts,
-        postgrestClient,
-        updatedBy,
-        generationId: servicePrincipal ? generationId : undefined,
-        classifyIntent: classifyIntent ?? undefined,
-      });
-
-      let reconciliation;
-      if (reconcile && isPromptGenerationReconciliationEnabled(context.env || env)) {
-        reconciliation = await reconcilePromptGeneration({
+      if (isGenerationEnvelope) {
+        const result = await applyPromptGeneration({
           organizationId: spaceCatId,
           brandUuid,
           source: generationSource,
           generationId,
+          generationStartedAt,
+          prompts: derivedPrompts,
           postgrestClient,
           updatedBy,
           maxExpireFraction: promptGenerationMaxExpireFraction(context.env || env, log),
+          classifyIntent: classifyIntent ?? undefined,
         });
+        const { reconciliation } = result;
 
-        const metricDimensions = {
-          Source: generationSource,
-          Outcome: reconciliation.refused ? 'refused' : 'completed',
-        };
+        let outcome = 'completed';
+        if (reconciliation.staleGeneration) {
+          outcome = 'stale';
+        } else if (reconciliation.refused) {
+          outcome = 'refused';
+        }
+        const metricDimensions = { Source: generationSource, Outcome: outcome };
         emitMetric(
           {
             name: 'ExpiredPromptCount',
@@ -833,6 +856,29 @@ function BrandsController(ctx, log, env) {
           },
         );
 
+        if (reconciliation.staleGeneration) {
+          emitMetric(
+            {
+              name: 'StalePromptGenerationRejected',
+              value: 1,
+              dimensions: { Source: generationSource },
+            },
+            {
+              environment: resolveEnvironment(context.env || env),
+              namespace: 'Mysticat/Prompts',
+            },
+          );
+          log.warn('Stale prompt generation rejected', {
+            org: spaceCatId,
+            brand: brandUuid,
+            source: generationSource,
+            run_id: generationId,
+            generation_started_at: generationStartedAt,
+            applied_generation_id: reconciliation.appliedGenerationId,
+            applied_generation_started_at: reconciliation.appliedGenerationStartedAt,
+          });
+          return createResponse(result, 409);
+        }
         if (reconciliation.refused) {
           emitMetric(
             {
@@ -854,21 +900,29 @@ function BrandsController(ctx, log, env) {
             active_after: reconciliation.activeAfter,
             expire_fraction: reconciliation.expireFraction,
           });
-          return createResponse({ ...upsertResult, reconciliation }, 409);
+          return createResponse(result, 409);
         }
         log.info('Prompt generation reconciliation completed', {
           org: spaceCatId,
           brand: brandUuid,
           source: generationSource,
           run_id: generationId,
+          generation_started_at: generationStartedAt,
           expired_count: reconciliation.expiredCount,
           active_after: reconciliation.activeAfter,
         });
-      } else if (reconcile) {
-        reconciliation = { skipped: true, reason: 'disabled' };
+        return createResponse(result, 201);
       }
 
-      return createResponse({ ...upsertResult, ...(reconciliation && { reconciliation }) }, 201);
+      const upsertResult = await upsertPrompts({
+        organizationId: spaceCatId,
+        brandUuid,
+        prompts: derivedPrompts,
+        postgrestClient,
+        updatedBy,
+        classifyIntent: classifyIntent ?? undefined,
+      });
+      return createResponse(upsertResult, 201);
     } catch (error) {
       if (error?.status === 409) {
         log.warn(`Prompt unique-constraint conflict for brand ${brandId} (org ${spaceCatId}): ${error.message}`);
@@ -2310,7 +2364,7 @@ function BrandsController(ctx, log, env) {
           newRegions: updates.region || [],
           postgrestClient,
           log,
-          excludeExpired: isPromptGenerationReconciliationEnabled(context.env || env),
+          excludeExpired: true,
         });
         const blockedRegions = Object.keys(blocking).sort();
         if (blockedRegions.length > 0) {

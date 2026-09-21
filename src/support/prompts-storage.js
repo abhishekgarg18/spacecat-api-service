@@ -578,38 +578,170 @@ function mapRowToPrompt(row) {
 }
 
 /**
- * Expires stale AI prompts after a generation has been written successfully.
+ * Converts a required PostgREST numeric field without accepting missing,
+ * boolean, or empty values as zero.
+ *
+ * @param {object} row
+ * @param {string} field
+ * @returns {number}
+ */
+function requiredRpcNumber(row, field) {
+  const value = row?.[field];
+  if (value === null || value === undefined || typeof value === 'boolean' || value === '') {
+    throw new Error(`Prompt generation RPC returned invalid ${field}`);
+  }
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    throw new Error(`Prompt generation RPC returned invalid ${field}`);
+  }
+  return number;
+}
+
+/**
+ * Prepares generation rows for the atomic database writer. The database owns
+ * identity matching and lifecycle transitions; this boundary owns lookup UUID
+ * resolution, payload deduplication, and best-effort intent classification.
+ */
+async function preparePromptGenerationRows({
+  organizationId,
+  prompts,
+  postgrestClient,
+  updatedBy,
+  generationId,
+  classifyIntent,
+  classifyIntentBatchTimeoutMs,
+}) {
+  for (const prompt of prompts) {
+    assertPermittedSource(prompt.source);
+    if (prompt.status !== undefined && !V2_PROMPT_WRITABLE_STATUSES.has(prompt.status)) {
+      const error = new Error('Prompt status must be active or pending');
+      error.status = 400;
+      throw error;
+    }
+  }
+
+  const { categoryMap, topicMap } = await buildLookupMaps(organizationId, postgrestClient);
+  await ensureLookupEntries(
+    organizationId,
+    prompts,
+    categoryMap,
+    topicMap,
+    postgrestClient,
+    updatedBy,
+  );
+
+  const rows = prompts.map((prompt) => {
+    const text = prompt.prompt || prompt.text;
+    const promptId = hasText(prompt.id)
+      ? prompt.id
+      : (prompt.prompt_id || crypto.randomUUID().toString());
+    return {
+      prompt_id: promptId,
+      name: prompt.name || (text ? text.slice(0, 255) : null) || promptId,
+      text,
+      regions: prompt.regions || [],
+      category_id: hasText(prompt.category)
+        ? categoryMap.get(prompt.category.toLowerCase().trim()) || null
+        : null,
+      topic_id: hasText(prompt.topic)
+        ? topicMap.get(prompt.topic.toLowerCase().trim()) || null
+        : null,
+      status: prompt.status || 'active',
+      origin: 'ai',
+      source: prompt.source,
+      generation_id: generationId,
+      intent: normalizeIntent(prompt.intent),
+      updated_by: updatedBy,
+    };
+  });
+
+  const duplicatePromptIds = rows
+    .map((row) => row.prompt_id)
+    .filter((promptId, index, values) => values.indexOf(promptId) !== index);
+  if (duplicatePromptIds.length > 0) {
+    const error = new Error('Generation prompts must have unique prompt IDs');
+    error.status = 400;
+    throw error;
+  }
+
+  const sortedRows = [...rows].sort((a, b) => {
+    const topicComparison = String(a.topic_id ?? '').localeCompare(String(b.topic_id ?? ''));
+    return topicComparison !== 0
+      ? topicComparison
+      : String(a.prompt_id).localeCompare(String(b.prompt_id));
+  });
+  const winnerByKey = new Map();
+  for (const row of sortedRows) {
+    // Defined later with the legacy upsert path because both paths intentionally
+    // share the database's natural prompt identity.
+    // eslint-disable-next-line no-use-before-define
+    const key = buildPromptKey(row);
+    if (!winnerByKey.has(key)) {
+      winnerByKey.set(key, row);
+    }
+  }
+  const preparedRows = [...winnerByKey.values()];
+
+  if (typeof classifyIntent === 'function') {
+    const rowsNeedingIntent = preparedRows
+      .filter((row) => row.intent === null && hasText(row.text));
+    if (rowsNeedingIntent.length > 0) {
+      const intentByText = await classifyIntents(
+        classifyIntent,
+        rowsNeedingIntent.map((row) => row.text),
+        { timeoutMs: classifyIntentBatchTimeoutMs },
+      );
+      preparedRows.forEach((row) => {
+        const classified = intentByText.get(row.text);
+        if (row.intent === null && classified != null) {
+          // eslint-disable-next-line no-param-reassign
+          row.intent = classified;
+        }
+      });
+    }
+  }
+
+  return {
+    rows: preparedRows,
+    skipped: prompts.length - preparedRows.length,
+  };
+}
+
+/**
+ * Atomically applies and reconciles one complete generated-prompt set.
  *
  * @param {object} params
  * @param {string} params.organizationId - SpaceCat organization UUID
  * @param {string} params.brandUuid - brands.id UUID
  * @param {string} params.source - Registered prompt source
  * @param {string} params.generationId - Current generation UUID
+ * @param {string} params.generationStartedAt - Durable ordered job timestamp
+ * @param {object[]} params.prompts - Complete current generation
  * @param {object} params.postgrestClient - PostgREST client
  * @param {string} params.updatedBy - Service identity performing reconciliation
  * @param {number} [params.maxExpireFraction=0.9] - Maximum stale/live fraction
- * @returns {Promise<{
- *   refused:boolean,
- *   candidateCount:number,
- *   expiredCount:number,
- *   activeAfter:number,
- *   expireFraction:number
- * }>}
+ * @param {((text: string) => Promise<string|null>)} [params.classifyIntent] -
+ *   Optional best-effort intent classifier for prompts without an explicit intent
+ * @param {number} [params.classifyIntentBatchTimeoutMs=8000] - Classifier batch timeout
  */
-export async function reconcilePromptGeneration({
+export async function applyPromptGeneration({
   organizationId,
   brandUuid,
   source,
   generationId,
+  generationStartedAt,
+  prompts,
   postgrestClient,
   updatedBy = 'system',
   maxExpireFraction = 0.9,
+  classifyIntent,
+  classifyIntentBatchTimeoutMs = 8000,
 }) {
-  if (!postgrestClient?.rpc) {
-    throw new Error('PostgREST client is required for prompt reconciliation');
+  if (!postgrestClient?.from || !postgrestClient?.rpc) {
+    throw new Error('PostgREST client is required for prompt generation');
   }
   if (!hasText(source)) {
-    const error = new Error('Prompt source required for reconciliation');
+    const error = new Error('Prompt source required for generation');
     error.status = 400;
     throw error;
   }
@@ -619,35 +751,100 @@ export async function reconcilePromptGeneration({
     error.status = 400;
     throw error;
   }
+  if (!hasText(generationStartedAt) || Number.isNaN(Date.parse(generationStartedAt))) {
+    const error = new Error('Generation start time must be a valid timestamp');
+    error.status = 400;
+    throw error;
+  }
+  if (!Array.isArray(prompts) || prompts.length === 0) {
+    const error = new Error('Prompts array required for generation');
+    error.status = 400;
+    throw error;
+  }
   if (!Number.isFinite(maxExpireFraction)
     || maxExpireFraction <= 0
     || maxExpireFraction > 1) {
     throw new Error('Maximum expire fraction must be greater than 0 and at most 1');
   }
 
-  const { data, error } = await postgrestClient.rpc('wrpc_reconcile_prompt_generation', {
+  const prepared = await preparePromptGenerationRows({
+    organizationId,
+    prompts,
+    postgrestClient,
+    updatedBy,
+    generationId,
+    classifyIntent,
+    classifyIntentBatchTimeoutMs,
+  });
+
+  const { data, error } = await postgrestClient.rpc('wrpc_apply_prompt_generation', {
     p_organization_id: organizationId,
     p_brand_id: brandUuid,
     p_source_canonical: foldSourceValue(source),
     p_generation_id: generationId,
+    p_generation_started_at: generationStartedAt,
+    p_prompts: prepared.rows,
     p_max_expire_fraction: maxExpireFraction,
     p_updated_by: updatedBy,
   });
   if (error) {
-    throw new Error(`Failed to reconcile prompt generation: ${error.message}`);
+    throw new Error(`Failed to apply prompt generation: ${error.message}`);
   }
 
   const result = Array.isArray(data) ? data[0] : data;
   if (!result) {
-    throw new Error('Prompt reconciliation returned no result');
+    throw new Error('Prompt generation RPC returned no result');
+  }
+  if (typeof result.stale_generation !== 'boolean' || typeof result.refused !== 'boolean') {
+    throw new Error('Prompt generation RPC returned invalid outcome flags');
+  }
+
+  const {
+    stale_generation: staleGeneration,
+    refused,
+  } = result;
+  const created = requiredRpcNumber(result, 'created_count');
+  const updated = requiredRpcNumber(result, 'updated_count');
+  const skipped = requiredRpcNumber(result, 'skipped_count') + prepared.skipped;
+  const appliedGenerationId = result.applied_generation_id;
+  const appliedGenerationStartedAt = result.applied_generation_started_at;
+  const appliedMetadataMissing = appliedGenerationId == null
+    && appliedGenerationStartedAt == null;
+  const appliedMetadataInvalid = !isValidUUID(appliedGenerationId)
+    || !hasText(appliedGenerationStartedAt)
+    || Number.isNaN(Date.parse(appliedGenerationStartedAt));
+  if ((appliedMetadataMissing && (!refused || staleGeneration))
+    || (!appliedMetadataMissing && appliedMetadataInvalid)) {
+    throw new Error('Prompt generation RPC returned invalid applied generation metadata');
   }
 
   return {
-    refused: result.refused === true,
-    candidateCount: Number(result.candidate_count) || 0,
-    expiredCount: Number(result.expired_count) || 0,
-    activeAfter: Number(result.active_after) || 0,
-    expireFraction: Number(result.expire_fraction) || 0,
+    created,
+    updated,
+    skipped,
+    prompts: staleGeneration || refused
+      ? []
+      : prepared.rows.map((row) => ({
+        id: row.prompt_id,
+        prompt: row.text,
+        regions: row.regions,
+        status: row.status,
+        origin: row.origin,
+        source: canonicalizeSource(row.source) ?? row.source,
+        generationId: row.generation_id,
+        intent: row.intent,
+        updatedBy: row.updated_by,
+      })),
+    reconciliation: {
+      staleGeneration,
+      refused,
+      candidateCount: requiredRpcNumber(result, 'candidate_count'),
+      expiredCount: requiredRpcNumber(result, 'expired_count'),
+      activeAfter: requiredRpcNumber(result, 'active_after'),
+      expireFraction: requiredRpcNumber(result, 'expire_fraction'),
+      appliedGenerationId,
+      appliedGenerationStartedAt,
+    },
   };
 }
 
@@ -793,7 +990,7 @@ export async function listPrompts({
     if (hasText(status)) {
       baseQuery = baseQuery.eq('status', status);
     } else if (excludeExpired) {
-      baseQuery = baseQuery.not('status', 'in', '("deleted","expired")');
+      baseQuery = baseQuery.neq('status', 'deleted').neq('status', 'expired');
     } else {
       baseQuery = baseQuery.neq('status', 'deleted');
     }
@@ -1467,7 +1664,7 @@ export async function findPromptsBlockingRegionRemoval({
     .eq('organization_id', organizationId)
     .eq('brand_id', brandUuid);
   query = excludeExpired
-    ? query.not('status', 'in', '("deleted","expired")')
+    ? query.neq('status', 'deleted').neq('status', 'expired')
     : query.neq('status', 'deleted');
   const { data, error } = await query.limit(READ_CAP);
 

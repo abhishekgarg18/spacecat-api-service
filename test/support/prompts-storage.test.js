@@ -30,7 +30,7 @@ import {
   isMissingIntentColumnError,
   isMissingGenerationIdColumnError,
   findPromptsBlockingRegionRemoval,
-  reconcilePromptGeneration,
+  applyPromptGeneration,
   getIntentsByPromptIds,
   deriveV2PromptOrigin,
   isServicePrincipal,
@@ -376,7 +376,7 @@ describe('prompts-storage', () => {
     });
 
     it('excludes deleted and expired prompts by default when reconciliation is enabled', async () => {
-      const not = sinon.spy();
+      const neq = sinon.spy();
       const client = {
         from: (table) => {
           const chain = makeChain(
@@ -384,8 +384,8 @@ describe('prompts-storage', () => {
               ? { data: { id: BRAND_UUID }, error: null }
               : { data: [], error: null, count: 0 },
           );
-          chain.not = (...args) => {
-            not(...args);
+          chain.neq = (...args) => {
+            neq(...args);
             return chain;
           };
           return chain;
@@ -399,7 +399,8 @@ describe('prompts-storage', () => {
         excludeExpired: true,
       });
 
-      expect(not).to.have.been.calledWith('status', 'in', '("deleted","expired")');
+      expect(neq).to.have.been.calledWith('status', 'deleted');
+      expect(neq).to.have.been.calledWith('status', 'expired');
     });
 
     it('filters by topicId only (no categoryId)', async () => {
@@ -5001,108 +5002,215 @@ describe('prompts-storage', () => {
       expect(warn.calledOnce).to.equal(true);
     });
 
-    describe('reconcilePromptGeneration', () => {
+    describe('applyPromptGeneration', () => {
       const GENERATION_ID = '22222222-2222-4222-b222-222222222222';
+      const GENERATION_STARTED_AT = '2026-09-18T08:30:00Z';
+      const APPLIED_GENERATION_ID = '33333333-3333-4333-b333-333333333333';
 
-      it('calls the atomic writer RPC and maps its result', async () => {
-        const rpc = sinon.stub().resolves({
+      const makeClient = (rpcResult) => ({
+        from: sinon.stub().callsFake(() => ({
+          select: sinon.stub().returns({
+            eq: sinon.stub().resolves({ data: [], error: null }),
+          }),
+        })),
+        rpc: sinon.stub().resolves(rpcResult),
+      });
+
+      it('prepares rows, calls the atomic writer RPC, and maps its result', async () => {
+        const client = makeClient({
           data: [{
+            stale_generation: false,
             refused: false,
+            created_count: '1',
+            updated_count: '0',
+            skipped_count: '0',
             candidate_count: '2',
             expired_count: '2',
             active_after: '8',
             expire_fraction: '0.2',
+            applied_generation_id: APPLIED_GENERATION_ID,
+            applied_generation_started_at: GENERATION_STARTED_AT,
           }],
           error: null,
         });
 
-        const result = await reconcilePromptGeneration({
+        const result = await applyPromptGeneration({
           organizationId: ORG_ID,
           brandUuid: BRAND_UUID,
           source: 'citation_attempt',
           generationId: GENERATION_ID,
-          postgrestClient: { rpc },
+          generationStartedAt: GENERATION_STARTED_AT,
+          prompts: [{
+            id: PROMPT_ID,
+            prompt: 'Generated prompt',
+            regions: ['US'],
+            source: 'citation_attempt',
+          }],
+          postgrestClient: client,
           updatedBy: 'drs@service',
         });
 
-        expect(result).to.deep.equal({
+        expect(result).to.include({
+          created: 1,
+          updated: 0,
+          skipped: 0,
+        });
+        expect(result.reconciliation).to.deep.equal({
+          staleGeneration: false,
           refused: false,
           candidateCount: 2,
           expiredCount: 2,
           activeAfter: 8,
           expireFraction: 0.2,
+          appliedGenerationId: APPLIED_GENERATION_ID,
+          appliedGenerationStartedAt: GENERATION_STARTED_AT,
         });
-        expect(rpc).to.have.been.calledOnceWith('wrpc_reconcile_prompt_generation', {
+        expect(result.prompts).to.have.length(1);
+        expect(client.rpc).to.have.been.calledOnceWith('wrpc_apply_prompt_generation', {
           p_organization_id: ORG_ID,
           p_brand_id: BRAND_UUID,
           p_source_canonical: 'citation-attempt',
           p_generation_id: GENERATION_ID,
+          p_generation_started_at: GENERATION_STARTED_AT,
+          p_prompts: [{
+            prompt_id: PROMPT_ID,
+            name: 'Generated prompt',
+            text: 'Generated prompt',
+            regions: ['US'],
+            category_id: null,
+            topic_id: null,
+            status: 'active',
+            origin: 'ai',
+            source: 'citation_attempt',
+            generation_id: GENERATION_ID,
+            intent: null,
+            updated_by: 'drs@service',
+          }],
           p_max_expire_fraction: 0.9,
           p_updated_by: 'drs@service',
         });
       });
 
-      it('returns a fraction-guard refusal from the atomic RPC', async () => {
-        const rpc = sinon.stub().resolves({
+      it('returns no prompts for a fraction-guard refusal from the atomic RPC', async () => {
+        const client = makeClient({
           data: [{
+            stale_generation: false,
             refused: true,
+            created_count: 0,
+            updated_count: 0,
+            skipped_count: 0,
             candidate_count: 10,
             expired_count: 0,
             active_after: 10,
             expire_fraction: 1,
+            applied_generation_id: null,
+            applied_generation_started_at: null,
           }],
           error: null,
         });
 
-        const result = await reconcilePromptGeneration({
+        const result = await applyPromptGeneration({
           organizationId: ORG_ID,
           brandUuid: BRAND_UUID,
           source: 'gsc',
           generationId: GENERATION_ID,
-          postgrestClient: { rpc },
+          generationStartedAt: GENERATION_STARTED_AT,
+          prompts: [{
+            id: PROMPT_ID,
+            prompt: 'Generated prompt',
+            regions: ['US'],
+            source: 'gsc',
+          }],
+          postgrestClient: client,
           maxExpireFraction: 0.9,
         });
 
-        expect(result.refused).to.equal(true);
-        expect(result.expiredCount).to.equal(0);
+        expect(result.prompts).to.deep.equal([]);
+        expect(result.reconciliation.refused).to.equal(true);
+        expect(result.reconciliation.expiredCount).to.equal(0);
+        expect(result.reconciliation.appliedGenerationId).to.equal(null);
+        expect(result.reconciliation.appliedGenerationStartedAt).to.equal(null);
       });
 
-      it('rejects an empty source and invalid generation id before querying', async () => {
-        const rpc = sinon.spy();
-        await expect(reconcilePromptGeneration({
+      it('rejects invalid generation metadata before querying', async () => {
+        const client = makeClient({ data: [], error: null });
+        await expect(applyPromptGeneration({
           organizationId: ORG_ID,
           brandUuid: BRAND_UUID,
           source: '',
           generationId: GENERATION_ID,
-          postgrestClient: { rpc },
+          generationStartedAt: GENERATION_STARTED_AT,
+          prompts: [{ prompt: 'P', source: 'gsc' }],
+          postgrestClient: client,
         })).to.be.rejectedWith('Prompt source required');
-        await expect(reconcilePromptGeneration({
+        await expect(applyPromptGeneration({
           organizationId: ORG_ID,
           brandUuid: BRAND_UUID,
           source: 'gsc',
           generationId: 'not-a-uuid',
-          postgrestClient: { rpc },
+          generationStartedAt: GENERATION_STARTED_AT,
+          prompts: [{ prompt: 'P', source: 'gsc' }],
+          postgrestClient: client,
         })).to.be.rejectedWith('Generation ID must be a valid UUID');
-        expect(rpc).not.to.have.been.called;
+        await expect(applyPromptGeneration({
+          organizationId: ORG_ID,
+          brandUuid: BRAND_UUID,
+          source: 'gsc',
+          generationId: GENERATION_ID,
+          generationStartedAt: 'not-a-timestamp',
+          prompts: [{ prompt: 'P', source: 'gsc' }],
+          postgrestClient: client,
+        })).to.be.rejectedWith('Generation start time must be a valid timestamp');
+        expect(client.rpc).not.to.have.been.called;
       });
 
       it('fails explicitly when the RPC errors or returns no result', async () => {
-        await expect(reconcilePromptGeneration({
+        const args = {
           organizationId: ORG_ID,
           brandUuid: BRAND_UUID,
           source: 'gsc',
           generationId: GENERATION_ID,
-          postgrestClient: {
-            rpc: sinon.stub().resolves({ data: null, error: { message: 'database boom' } }),
-          },
-        })).to.be.rejectedWith('Failed to reconcile prompt generation: database boom');
-        await expect(reconcilePromptGeneration({
+          generationStartedAt: GENERATION_STARTED_AT,
+          prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
+        };
+        await expect(applyPromptGeneration({
+          ...args,
+          postgrestClient: makeClient({
+            data: null,
+            error: { message: 'database boom' },
+          }),
+        })).to.be.rejectedWith('Failed to apply prompt generation: database boom');
+        await expect(applyPromptGeneration({
+          ...args,
+          postgrestClient: makeClient({ data: [], error: null }),
+        })).to.be.rejectedWith('Prompt generation RPC returned no result');
+      });
+
+      it('fails closed on a malformed RPC response', async () => {
+        await expect(applyPromptGeneration({
           organizationId: ORG_ID,
           brandUuid: BRAND_UUID,
           source: 'gsc',
           generationId: GENERATION_ID,
-          postgrestClient: { rpc: sinon.stub().resolves({ data: [], error: null }) },
-        })).to.be.rejectedWith('Prompt reconciliation returned no result');
+          generationStartedAt: GENERATION_STARTED_AT,
+          prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
+          postgrestClient: makeClient({
+            data: [{
+              stale_generation: false,
+              refused: false,
+              created_count: true,
+              updated_count: 0,
+              skipped_count: 0,
+              candidate_count: 0,
+              expired_count: 0,
+              active_after: 1,
+              expire_fraction: 0,
+              applied_generation_id: APPLIED_GENERATION_ID,
+              applied_generation_started_at: GENERATION_STARTED_AT,
+            }],
+            error: null,
+          }),
+        })).to.be.rejectedWith('invalid created_count');
       });
     });
   });
