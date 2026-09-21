@@ -60,6 +60,45 @@ export const DIMENSION = Object.freeze({
  * {@link canonicalizeSource} refuses a derived value longer than it.
  */
 export const MAX_TAG_NAME_LEN = 100;
+/** Defensive request bound before normalization can reduce an authored name. */
+export const MAX_RAW_TAG_NAME_LEN = 1000;
+
+const ALLOWED_TAG_PUNCTUATION = new Set(['.', '&', '-', '$', '+', "'", '#', ',', '?']);
+const LETTER = /\p{L}/u;
+const MARK = /\p{M}/u;
+const ASCII_DIGIT = /[0-9]/;
+
+/**
+ * Canonical customer-authored Semrush tag name.
+ *
+ * NFC preserves customer-visible Unicode spelling while composing canonically
+ * equivalent letter/mark sequences. Semrush-supported letters, combining
+ * marks, ASCII digits, and punctuation are retained. Every whitespace or
+ * unsupported code point becomes one ASCII-space boundary; boundaries are
+ * collapsed and trimmed.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function normalizeTagName(value) {
+  const characters = [];
+  let acceptsCombiningMark = false;
+  for (const character of value.normalize('NFC')) {
+    if (LETTER.test(character) || ASCII_DIGIT.test(character)) {
+      characters.push(character);
+      acceptsCombiningMark = true;
+    } else if (MARK.test(character) && acceptsCombiningMark) {
+      characters.push(character);
+    } else if (ALLOWED_TAG_PUNCTUATION.has(character)) {
+      characters.push(character);
+      acceptsCombiningMark = false;
+    } else {
+      characters.push(' ');
+      acceptsCombiningMark = false;
+    }
+  }
+  return characters.join('').replace(/ +/g, ' ').trim();
+}
 /** The dimensions, in the order their roots are provisioned on a project. */
 export const DIMENSION_PROVISION_ORDER = Object.freeze([
   DIMENSION.CATEGORY,
@@ -627,7 +666,7 @@ export function canonicalizeSource(value) {
   const canonical = foldSourceValue(value);
   if (canonical === ''
     || canonical.includes(':')
-    || canonical.length > MAX_TAG_NAME_LEN
+    || [...canonical].length > MAX_TAG_NAME_LEN
     || isDimensionRootName(canonical)) {
     return null;
   }
