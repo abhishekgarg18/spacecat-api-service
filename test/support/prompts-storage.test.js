@@ -4886,7 +4886,10 @@ describe('prompts-storage', () => {
         from: () => ({
           select() { return this; },
           eq() { return this; },
-          neq() { return this; },
+          neq(...args) {
+            opts.neq?.(...args);
+            return this;
+          },
           limit() {
             return Promise.resolve(
               opts.error ? { data: null, error: opts.error } : { data: promptRows, error: null },
@@ -4919,6 +4922,22 @@ describe('prompts-storage', () => {
         ]),
       });
       expect(result).to.deep.equal({});
+    });
+
+    it('excludes deleted and expired prompts when requested', async () => {
+      const neq = sinon.spy();
+
+      await findPromptsBlockingRegionRemoval({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        oldRegions: ['US', 'DE'],
+        newRegions: ['US'],
+        postgrestClient: makeReadClient([], { neq }),
+        excludeExpired: true,
+      });
+
+      expect(neq).to.have.been.calledWith('status', 'deleted');
+      expect(neq).to.have.been.calledWith('status', 'expired');
     });
 
     it('counts prompts still using a removed region (incl. multi-market prompts)', async () => {
