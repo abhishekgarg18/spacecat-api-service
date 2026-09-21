@@ -1832,7 +1832,7 @@ v2-serenity-url-inspector-filter-dimensions:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2029,7 +2029,7 @@ v2-serenity-brand-presence-sentiment-overview:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2264,7 +2264,7 @@ v2-serenity-brand-presence-subreddits:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2386,7 +2386,7 @@ v2-serenity-brand-presence-reddit-threads:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2509,7 +2509,7 @@ v2-serenity-brand-presence-youtube-videos:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2860,7 +2860,7 @@ v2-serenity-brand-presence-stats:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -3001,7 +3001,10 @@ v2-serenity-url-inspector-stats:
           to the same Semrush model collapse to one. Defaults to `search-gpt`
           when omitted or unrecognized. The special value `all` — alone or
           anywhere in the list — omits the model filter and returns the
-          cross-model union (LLMO-7549).
+          cross-model union (LLMO-7549). NOTE: `totalCitations` sum correctly
+          across a subset/all (distinct events), but `totalPromptsCited` is
+          additive-not-distinct across models (a prompt citing a URL under two
+          selected models is counted twice) — same caveat as `/owned-urls`.
         schema:
           type: string
           x-canonical-values:
@@ -3986,7 +3989,7 @@ v2-serenity-market-tracking-trends:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4123,7 +4126,7 @@ v2-serenity-kpi-headlines:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4269,7 +4272,7 @@ v2-serenity-source-visibility-headline:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4409,7 +4412,7 @@ v2-serenity-competitor-summary:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
