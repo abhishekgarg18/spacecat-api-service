@@ -1,3 +1,10 @@
+## [1.826.1](https://github.com/adobe/spacecat-api-service/compare/v1.826.0...v1.826.1) (2026-09-21)
+
+
+### Bug Fixes
+
+* normalize Serenity tag names ([#3319](https://github.com/adobe/spacecat-api-service/issues/3319)) ([cd8006a](https://github.com/adobe/spacecat-api-service/commit/cd8006a48348af87f2228373022b4383cd74eee0))
+
 # [1.826.0](https://github.com/adobe/spacecat-api-service/compare/v1.825.0...v1.826.0) (2026-09-20)
 
 
