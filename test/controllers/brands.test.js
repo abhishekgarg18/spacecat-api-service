@@ -1097,6 +1097,25 @@ describe('Brands Controller', () => {
     });
 
     [
+      null,
+      {},
+      'not-a-prompt-array',
+    ].forEach((data) => {
+      it(`rejects malformed prompt body ${JSON.stringify(data)} with a format-specific error`, async () => {
+        const response = await brandsController.createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data,
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message)
+          .to.equal('Expected a prompt array or generation envelope');
+      });
+    });
+
+    [
       {
         label: 'source is missing',
         data: {
@@ -1276,7 +1295,7 @@ describe('Brands Controller', () => {
     });
 
     it('returns 409 with reconciliation counts when the atomic fraction guard refuses', async () => {
-      const logSpy = sinon.stub(console, 'log');
+      const logSpy = sandbox.stub(console, 'log');
       const client = makeGenerationClient(generationOutcome({
         refused: true,
         candidate_count: 10,
@@ -1317,6 +1336,15 @@ describe('Brands Controller', () => {
         });
         expect(loggerStub.warn).to.have.been.calledWith(
           'Prompt generation reconciliation refused by fraction guard',
+          {
+            org: ORGANIZATION_ID,
+            brand: BRAND_UUID,
+            source: 'gsc',
+            run_id: GENERATION_ID,
+            candidate_count: 10,
+            active_after: 10,
+            expire_fraction: 1,
+          },
         );
         const emfLine = logSpy.getCalls()
           .map((call) => call.args[0])
@@ -1327,6 +1355,42 @@ describe('Brands Controller', () => {
       } finally {
         logSpy.restore();
       }
+    });
+
+    it('sanitizes prompt generation storage failures returned to clients', async () => {
+      const client = makeGenerationClient(generationOutcome());
+      client.rpc.resolves({
+        data: null,
+        error: {
+          message: 'relation internal_prompt_generation_ledger does not exist',
+          details: 'schema internals',
+        },
+      });
+      mockDataAccess.services.postgrestClient = client;
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' },
+        attributes: { authInfo: serviceAuthInfo(true) },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'gsc',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({
+        message: 'Prompt generation request failed',
+      });
+      expect(loggerStub.error).to.have.been.calledWith(
+        'Prompt generation storage operation failed',
+        sinon.match.instanceOf(Error),
+      );
     });
 
     it('returns 409 without prompt rows when an older generation is rejected', async () => {

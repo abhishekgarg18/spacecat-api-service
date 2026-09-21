@@ -165,6 +165,11 @@ export function isMissingGenerationIdColumnError(error) {
   return isMissingPromptColumnError(error, 'generation_id');
 }
 
+function isPreMigrationExpiredStatusError(error) {
+  return error?.code === '22P02'
+    && error?.message === 'invalid input value for enum reference_status: "expired"';
+}
+
 /**
  * Removes the `intent` key from a row/patch (used when the column is known-absent).
  */
@@ -961,7 +966,7 @@ export async function listPrompts({
   // Best-effort against environments where `prompts.intent` is absent (see
   // intentColumnSupported): try with intent, and on a missing-column error
   // remember it for this client and re-run the select without intent.
-  const run = (includeIntent, includeGenerationId) => {
+  const run = (includeIntent, includeGenerationId, excludeExpiredStatus) => {
     let baseQuery = postgrestClient
       .from('prompts')
       .select(buildSelect(includeIntent, includeGenerationId), { count: 'exact' })
@@ -989,7 +994,7 @@ export async function listPrompts({
     }
     if (hasText(status)) {
       baseQuery = baseQuery.eq('status', status);
-    } else if (excludeExpired) {
+    } else if (excludeExpiredStatus) {
       baseQuery = baseQuery.neq('status', 'deleted').neq('status', 'expired');
     } else {
       baseQuery = baseQuery.neq('status', 'deleted');
@@ -1031,13 +1036,23 @@ export async function listPrompts({
     return baseQuery.range(offset, offset + limitNum - 1);
   };
 
-  const { data: rows, error, count } = await withMissingGenerationIdFallback(
+  let queryResult = await withMissingGenerationIdFallback(
     postgrestClient,
     (includeGenerationId) => withMissingIntentFallback(
       postgrestClient,
-      (includeIntent) => run(includeIntent, includeGenerationId),
+      (includeIntent) => run(includeIntent, includeGenerationId, excludeExpired),
     ),
   );
+  if (excludeExpired && isPreMigrationExpiredStatusError(queryResult.error)) {
+    queryResult = await withMissingGenerationIdFallback(
+      postgrestClient,
+      (includeGenerationId) => withMissingIntentFallback(
+        postgrestClient,
+        (includeIntent) => run(includeIntent, includeGenerationId, false),
+      ),
+    );
+  }
+  const { data: rows, error, count } = queryResult;
 
   if (error) {
     throw new Error(`Failed to list prompts: ${error.message}`);
@@ -1151,7 +1166,6 @@ function buildPromptKey({ text, regions, source }) {
  * categoryId, topicId, ... }
  * @param {object} params.postgrestClient - PostgREST client
  * @param {string} params.updatedBy - User performing the update
- * @param {string} [params.generationId] - Current generation UUID for AI prompt runs
  * @param {((text: string) => Promise<string|null>)} [params.classifyIntent] -
  *   Optional best-effort intent classifier; applied only to prompts that change
  *   text without an explicit intent. Non-fatal: a null result leaves intent unset.
@@ -1165,7 +1179,6 @@ export async function upsertPrompts({
   prompts,
   postgrestClient,
   updatedBy = 'system',
-  generationId,
   classifyIntent,
   classifyIntentBatchTimeoutMs = 8000,
 }) {
@@ -1193,10 +1206,9 @@ export async function upsertPrompts({
 
   const [{ data: existing }, lookups] = await Promise.all([
     withMissingIntentFallback(postgrestClient, (includeIntent) => {
-      const generationColumn = generationId ? ',generation_id' : '';
       const cols = includeIntent
-        ? `id,prompt_id,text,regions,status,source,origin${generationColumn},intent`
-        : `id,prompt_id,text,regions,status,source,origin${generationColumn}`;
+        ? 'id,prompt_id,text,regions,status,source,origin,intent'
+        : 'id,prompt_id,text,regions,status,source,origin';
       const baseQuery = () => postgrestClient
         .from('prompts')
         .select(cols)
@@ -1285,7 +1297,6 @@ export async function upsertPrompts({
       status: p.status || 'active',
       origin: p.origin || 'human',
       source,
-      ...(generationId ? { generation_id: generationId } : {}),
       intent: normalizeIntent(p.intent),
       updated_by: updatedBy,
     };
@@ -1318,18 +1329,6 @@ export async function upsertPrompts({
         };
         toUpdate.push(reactivated);
         processed.push({ ...reactivated, prompt_id: promptId });
-      } else if (match.status === 'pending' && generationId) {
-        const touched = {
-          id: match.id,
-          generation_id: generationId,
-          updated_by: updatedBy,
-        };
-        toUpdate.push(touched);
-        processed.push({
-          ...match,
-          generation_id: generationId,
-          updated_by: updatedBy,
-        });
       }
       // eslint-disable-next-line no-continue
       continue;

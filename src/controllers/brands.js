@@ -705,7 +705,10 @@ function BrandsController(ctx, log, env) {
   const createPromptsByBrand = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
     const payload = context.data;
-    const isGenerationEnvelope = !Array.isArray(payload);
+    const isGenerationEnvelope = payload !== null
+      && typeof payload === 'object'
+      && !Array.isArray(payload)
+      && 'reconcile' in payload;
     const prompts = isGenerationEnvelope ? payload?.prompts : payload;
     const generationId = isGenerationEnvelope ? payload?.generationId : undefined;
     const generationStartedAt = isGenerationEnvelope ? payload?.generationStartedAt : undefined;
@@ -721,6 +724,9 @@ function BrandsController(ctx, log, env) {
       }
       if (!hasText(brandId)) {
         return badRequest('Brand ID required');
+      }
+      if (!Array.isArray(payload) && !isGenerationEnvelope) {
+        return badRequest('Expected a prompt array or generation envelope');
       }
       if (!Array.isArray(prompts) || prompts.length === 0) {
         return badRequest('Prompts array required (min 1, max 3000)');
@@ -823,18 +829,25 @@ function BrandsController(ctx, log, env) {
       });
 
       if (isGenerationEnvelope) {
-        const result = await applyPromptGeneration({
-          organizationId: spaceCatId,
-          brandUuid,
-          source: generationSource,
-          generationId,
-          generationStartedAt,
-          prompts: derivedPrompts,
-          postgrestClient,
-          updatedBy,
-          maxExpireFraction: promptGenerationMaxExpireFraction(context.env || env, log),
-          classifyIntent: classifyIntent ?? undefined,
-        });
+        let result;
+        try {
+          result = await applyPromptGeneration({
+            organizationId: spaceCatId,
+            brandUuid,
+            source: generationSource,
+            generationId,
+            generationStartedAt,
+            prompts: derivedPrompts,
+            postgrestClient,
+            updatedBy,
+            maxExpireFraction: promptGenerationMaxExpireFraction(context.env || env, log),
+            classifyIntent: classifyIntent ?? undefined,
+          });
+        } catch (error) {
+          log.error('Prompt generation storage operation failed', error);
+          const safeError = new ErrorWithStatusCode('Prompt generation request failed', 500);
+          return createErrorResponse(safeError, reqCtxOf(context));
+        }
         const { reconciliation } = result;
 
         let outcome = 'completed';
