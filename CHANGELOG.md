@@ -1,3 +1,10 @@
+# [1.829.0](https://github.com/adobe/spacecat-api-service/compare/v1.828.0...v1.829.0) (2026-09-22)
+
+
+### Features
+
+* cancel an ongoing exp ([#3160](https://github.com/adobe/spacecat-api-service/issues/3160)) ([265ce2a](https://github.com/adobe/spacecat-api-service/commit/265ce2ad757441e510a0c9ddf418451cc132f225))
+
 # [1.828.0](https://github.com/adobe/spacecat-api-service/compare/v1.827.1...v1.828.0) (2026-09-22)
 
 
