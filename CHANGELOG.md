@@ -1,3 +1,10 @@
+## [1.829.1](https://github.com/adobe/spacecat-api-service/compare/v1.829.0...v1.829.1) (2026-09-22)
+
+
+### Bug Fixes
+
+* **serenity:** [CSO hotfix] raise Semrush client timeout 15s→28s to survive large-project publish ([#3328](https://github.com/adobe/spacecat-api-service/issues/3328)) ([4e30e2b](https://github.com/adobe/spacecat-api-service/commit/4e30e2b490be6d0e580e009a6ab7a0ef27f8cb50)), closes [Hi#level](https://github.com/Hi/issues/level) [#809](https://github.com/adobe/spacecat-api-service/issues/809) [#809](https://github.com/adobe/spacecat-api-service/issues/809)
+
 # [1.829.0](https://github.com/adobe/spacecat-api-service/compare/v1.828.0...v1.829.0) (2026-09-22)
 
 
