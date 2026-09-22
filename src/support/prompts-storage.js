@@ -32,6 +32,20 @@ export { INTENT_VALUES, normalizeIntent };
 export const V2_PROMPT_ORIGINS = Object.freeze(['ai', 'human']);
 const DEFAULT_ORIGIN = 'human';
 const V2_PROMPT_WRITABLE_STATUSES = new Set(['active', 'pending']);
+const GENERATION_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Generation timestamps participate in durable ordering, so accept only an
+ * unambiguous ISO 8601 timestamp with an explicit timezone.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isValidGenerationTimestamp(value) {
+  return typeof value === 'string'
+    && GENERATION_TIMESTAMP_PATTERN.test(value)
+    && !Number.isNaN(Date.parse(value));
+}
 
 /**
  * Derives the `origin` to store for a v2-prompts write, as a function of the
@@ -728,6 +742,7 @@ async function preparePromptGenerationRows({
  * @param {((text: string) => Promise<string|null>)} [params.classifyIntent] -
  *   Optional best-effort intent classifier for prompts without an explicit intent
  * @param {number} [params.classifyIntentBatchTimeoutMs=8000] - Classifier batch timeout
+ * @param {object} [params.log] - Logger for server-side storage diagnostics
  */
 export async function applyPromptGeneration({
   organizationId,
@@ -741,6 +756,7 @@ export async function applyPromptGeneration({
   maxExpireFraction = 0.9,
   classifyIntent,
   classifyIntentBatchTimeoutMs = 8000,
+  log,
 }) {
   if (!postgrestClient?.from || !postgrestClient?.rpc) {
     throw new Error('PostgREST client is required for prompt generation');
@@ -756,7 +772,7 @@ export async function applyPromptGeneration({
     error.status = 400;
     throw error;
   }
-  if (!hasText(generationStartedAt) || Number.isNaN(Date.parse(generationStartedAt))) {
+  if (!isValidGenerationTimestamp(generationStartedAt)) {
     const error = new Error('Generation start time must be a valid timestamp');
     error.status = 400;
     throw error;
@@ -793,7 +809,8 @@ export async function applyPromptGeneration({
     p_updated_by: updatedBy,
   });
   if (error) {
-    throw new Error(`Failed to apply prompt generation: ${error.message}`);
+    log?.error?.('Prompt generation RPC failed', error);
+    throw new Error('Failed to apply prompt generation');
   }
 
   const result = Array.isArray(data) ? data[0] : data;
@@ -816,8 +833,7 @@ export async function applyPromptGeneration({
   const appliedMetadataMissing = appliedGenerationId == null
     && appliedGenerationStartedAt == null;
   const appliedMetadataInvalid = !isValidUUID(appliedGenerationId)
-    || !hasText(appliedGenerationStartedAt)
-    || Number.isNaN(Date.parse(appliedGenerationStartedAt));
+    || !isValidGenerationTimestamp(appliedGenerationStartedAt);
   if ((appliedMetadataMissing && (!refused || staleGeneration))
     || (!appliedMetadataMissing && appliedMetadataInvalid)) {
     throw new Error('Prompt generation RPC returned invalid applied generation metadata');

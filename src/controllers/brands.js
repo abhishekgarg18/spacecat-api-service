@@ -54,6 +54,7 @@ import {
   findPromptsBlockingRegionRemoval,
   deriveV2PromptOrigin,
   isServicePrincipal,
+  isValidGenerationTimestamp,
 } from '../support/prompts-storage.js';
 import { CAP_PROMPT_GENERATION_WRITE } from '../routes/capability-constants.js';
 import { assertPermittedSource } from '../support/prompt-sources.js';
@@ -749,8 +750,7 @@ function BrandsController(ctx, log, env) {
       if (isGenerationEnvelope && !isValidUUID(generationId)) {
         return badRequest('Generation ID must be a valid UUID');
       }
-      if (isGenerationEnvelope
-        && (!hasText(generationStartedAt) || Number.isNaN(Date.parse(generationStartedAt)))) {
+      if (isGenerationEnvelope && !isValidGenerationTimestamp(generationStartedAt)) {
         return badRequest('Generation start time must be a valid timestamp');
       }
       if (isGenerationEnvelope && !reconcile) {
@@ -762,7 +762,14 @@ function BrandsController(ctx, log, env) {
         if (!hasServiceAdminAccess) {
           const capability = await accessControlUtil
             .hasS2SCapability(CAP_PROMPT_GENERATION_WRITE);
-          log.info(`[s2s] promptGeneration:write ${capability.allowed ? 'granted' : 'denied'} clientId=${capability.clientId || 'n/a'} consumerId=${capability.consumerId || 'n/a'} reason=${capability.reason}`);
+          log.info(
+            `[s2s] promptGeneration:write ${capability.allowed ? 'granted' : 'denied'}`,
+            {
+              clientId: capability.clientId || 'n/a',
+              consumerId: capability.consumerId || 'n/a',
+              reason: capability.reason,
+            },
+          );
           if (!capability.allowed) {
             return forbidden('Prompt generation capability required');
           }
@@ -842,6 +849,7 @@ function BrandsController(ctx, log, env) {
             updatedBy,
             maxExpireFraction: promptGenerationMaxExpireFraction(context.env || env, log),
             classifyIntent: classifyIntent ?? undefined,
+            log,
           });
         } catch (error) {
           log.error('Prompt generation storage operation failed', error);

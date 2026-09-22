@@ -5084,6 +5084,80 @@ describe('prompts-storage', () => {
       });
     });
 
+    it('rejects duplicate explicit prompt IDs before calling the RPC', async () => {
+      const client = makeClient({ data: [], error: null });
+
+      await expect(applyPromptGeneration({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        source: 'gsc',
+        generationId: GENERATION_ID,
+        generationStartedAt: GENERATION_STARTED_AT,
+        prompts: [
+          {
+            id: PROMPT_ID,
+            prompt: 'First generated prompt',
+            regions: ['US'],
+            source: 'gsc',
+          },
+          {
+            id: PROMPT_ID,
+            prompt: 'Second generated prompt',
+            regions: ['DE'],
+            source: 'gsc',
+          },
+        ],
+        postgrestClient: client,
+      })).to.be.rejectedWith('Generation prompts must have unique prompt IDs');
+
+      expect(client.rpc).not.to.have.been.called;
+    });
+
+    it('deduplicates the natural prompt identity and reports the skipped row', async () => {
+      const client = makeClient({
+        data: [{
+          stale_generation: false,
+          refused: false,
+          created_count: 1,
+          updated_count: 0,
+          skipped_count: 0,
+          candidate_count: 0,
+          expired_count: 0,
+          active_after: 1,
+          expire_fraction: 0,
+          applied_generation_id: APPLIED_GENERATION_ID,
+          applied_generation_started_at: GENERATION_STARTED_AT,
+        }],
+        error: null,
+      });
+
+      const result = await applyPromptGeneration({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        source: 'gsc',
+        generationId: GENERATION_ID,
+        generationStartedAt: GENERATION_STARTED_AT,
+        prompts: [
+          {
+            id: 'prompt-a',
+            prompt: 'Same generated prompt',
+            regions: ['US'],
+            source: 'gsc',
+          },
+          {
+            id: 'prompt-b',
+            prompt: 'Same generated prompt',
+            regions: ['US'],
+            source: 'gsc',
+          },
+        ],
+        postgrestClient: client,
+      });
+
+      expect(result.skipped).to.equal(1);
+      expect(client.rpc.firstCall.args[1].p_prompts).to.have.length(1);
+    });
+
     it('returns no prompts for a fraction-guard refusal from the atomic RPC', async () => {
       const client = makeClient({
         data: [{
@@ -5154,10 +5228,20 @@ describe('prompts-storage', () => {
         prompts: [{ prompt: 'P', source: 'gsc' }],
         postgrestClient: client,
       })).to.be.rejectedWith('Generation start time must be a valid timestamp');
+      await expect(applyPromptGeneration({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        source: 'gsc',
+        generationId: GENERATION_ID,
+        generationStartedAt: 'Sep 18 2026 08:30:00 GMT',
+        prompts: [{ prompt: 'P', source: 'gsc' }],
+        postgrestClient: client,
+      })).to.be.rejectedWith('Generation start time must be a valid timestamp');
       expect(client.rpc).not.to.have.been.called;
     });
 
     it('fails explicitly when the RPC errors or returns no result', async () => {
+      const log = { error: sandbox.spy() };
       const args = {
         organizationId: ORG_ID,
         brandUuid: BRAND_UUID,
@@ -5165,6 +5249,7 @@ describe('prompts-storage', () => {
         generationId: GENERATION_ID,
         generationStartedAt: GENERATION_STARTED_AT,
         prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
+        log,
       };
       await expect(applyPromptGeneration({
         ...args,
@@ -5172,7 +5257,11 @@ describe('prompts-storage', () => {
           data: null,
           error: { message: 'database boom' },
         }),
-      })).to.be.rejectedWith('Failed to apply prompt generation: database boom');
+      })).to.be.rejectedWith('Failed to apply prompt generation');
+      expect(log.error).to.have.been.calledWith(
+        'Prompt generation RPC failed',
+        { message: 'database boom' },
+      );
       await expect(applyPromptGeneration({
         ...args,
         postgrestClient: makeClient({ data: [], error: null }),
@@ -5204,6 +5293,33 @@ describe('prompts-storage', () => {
           error: null,
         }),
       })).to.be.rejectedWith('invalid created_count');
+    });
+
+    it('fails closed when applied generation metadata is malformed', async () => {
+      await expect(applyPromptGeneration({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        source: 'gsc',
+        generationId: GENERATION_ID,
+        generationStartedAt: GENERATION_STARTED_AT,
+        prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
+        postgrestClient: makeClient({
+          data: [{
+            stale_generation: false,
+            refused: false,
+            created_count: 1,
+            updated_count: 0,
+            skipped_count: 0,
+            candidate_count: 0,
+            expired_count: 0,
+            active_after: 1,
+            expire_fraction: 0,
+            applied_generation_id: 'not-a-uuid',
+            applied_generation_started_at: GENERATION_STARTED_AT,
+          }],
+          error: null,
+        }),
+      })).to.be.rejectedWith('invalid applied generation metadata');
     });
   });
 });

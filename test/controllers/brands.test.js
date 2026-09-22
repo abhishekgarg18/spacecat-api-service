@@ -1148,6 +1148,17 @@ describe('Brands Controller', () => {
         message: 'Generation start time must be a valid timestamp',
       },
       {
+        label: 'generation start time is not ISO 8601',
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: 'Sep 18 2026 08:30:00 GMT',
+          source: 'gsc',
+          reconcile: true,
+        },
+        message: 'Generation start time must be a valid timestamp',
+      },
+      {
         label: 'reconciliation is not requested',
         data: {
           prompts: [{ prompt: 'P', regions: ['us'] }],
@@ -1248,9 +1259,24 @@ describe('Brands Controller', () => {
     });
 
     [
-      { capabilities: [], expectedStatus: 403, expectedRpcCalls: 0 },
-      { capabilities: ['promptGeneration:write'], expectedStatus: 201, expectedRpcCalls: 1 },
-    ].forEach(({ capabilities, expectedStatus, expectedRpcCalls }) => {
+      {
+        capabilities: [],
+        expectedStatus: 403,
+        expectedRpcCalls: 0,
+        expectedReason: 'missing-capability',
+      },
+      {
+        capabilities: ['promptGeneration:write'],
+        expectedStatus: 201,
+        expectedRpcCalls: 1,
+        expectedReason: 'granted',
+      },
+    ].forEach(({
+      capabilities,
+      expectedStatus,
+      expectedRpcCalls,
+      expectedReason,
+    }) => {
       it(`${expectedStatus === 201 ? 'allows' : 'rejects'} an ordinary S2S consumer based on promptGeneration:write`, async () => {
         const client = makeGenerationClient(generationOutcome());
         const consumer = {
@@ -1291,6 +1317,14 @@ describe('Brands Controller', () => {
 
         expect(response.status).to.equal(expectedStatus);
         expect(client.rpc.callCount).to.equal(expectedRpcCalls);
+        expect(loggerStub.info).to.have.been.calledWith(
+          `[s2s] promptGeneration:write ${expectedStatus === 201 ? 'granted' : 'denied'}`,
+          {
+            clientId: 'drs-client',
+            consumerId: 'consumer-1',
+            reason: expectedReason,
+          },
+        );
       });
     });
 
