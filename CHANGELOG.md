@@ -1,3 +1,10 @@
+# [1.827.0](https://github.com/adobe/spacecat-api-service/compare/v1.826.1...v1.827.0) (2026-09-22)
+
+
+### Features
+
+* **serenity:** multi-model + all-models platform on URL Inspector endpoints | LLMO-7732 ([#3322](https://github.com/adobe/spacecat-api-service/issues/3322)) ([3553442](https://github.com/adobe/spacecat-api-service/commit/3553442b4c7310422dac5b29cfd138ef36b1c4d3)), closes [#3272](https://github.com/adobe/spacecat-api-service/issues/3272)
+
 ## [1.826.1](https://github.com/adobe/spacecat-api-service/compare/v1.826.0...v1.826.1) (2026-09-21)
 
 
