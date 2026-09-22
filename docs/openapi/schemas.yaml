@@ -12476,10 +12476,24 @@ SerenityCreatePromptsResponse:
     published:
       type: boolean
       description: >
-        Whether the project was published as part of this request. Always true
-        unless the request set `deferPublish: true`, in which case the prompts
-        were written as drafts and the caller must publish separately
-        (serenity-docs#32).
+        Whether every affected project was confirmed published as part of this
+        request. False when ANY affected project failed to publish
+        (serenity-docs#472 §6 / LLMO-7533), when the request set
+        `deferPublish: true` (prompts written as drafts, caller publishes
+        separately — serenity-docs#32), and when publish is still running in the
+        background at response time (see `publishPending`). Do NOT treat
+        `published: false` alone as a failure — check `publishPending` first.
+    publishPending:
+      type: boolean
+      description: >
+        Present and true ONLY when publishing a large project exceeded the inline
+        wait budget and is completing best-effort in the background: the write
+        persisted but publish is not yet confirmed (LLMO brand-presence incident,
+        2026-09-22). Omitted on the normal fast path. When true, `published` is
+        false but this is NOT a failure — poll the project's publish status for
+        completion, and treat the returned `created`/`failed` as provisional (a
+        still-running quota rollback may move a `created` row to `failed`). NOT in
+        `required`; consumers must tolerate its absence.
     pendingClassificationCount:
       type: integer
       minimum: 0

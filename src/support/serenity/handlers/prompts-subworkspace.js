@@ -31,7 +31,6 @@ import {
   parseUpdatePromptBody,
   mapLimit,
   publishAffected,
-  reconcilePublishErrors,
   resolveSort,
   buildUpdateMetadata,
   buildPromptIndexByProject,
@@ -49,6 +48,7 @@ import {
   BULK_CREATE_CONCURRENCY,
   BULK_PROMPTS_MAX_ITEMS,
   deleteProjectBatches,
+  publishAffectedWithinBudget,
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
 import { resolveProject, buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
@@ -495,29 +495,26 @@ export async function handleCreatePromptsSubworkspace(
     };
   }
 
-  // Publish each affected project. A disguised metered-405 on publish is classified and surfaced by
-  // publishAffected / reconcilePublishErrors below (serenity-docs#72 §4.1) — see the alertContext.
+  // Publish each affected project, bounded so the request returns before the edge
+  // proxy timeout (~15s Fastly); a slow publish finishes best-effort in the
+  // background. serenity-docs#72 §4.1 (quota-rejected rollback) and serenity-docs#472
+  // §6 / LLMO-7533 (`published` false on any publish failure) run inside
+  // publishAffectedWithinBudget's publish+reconcile task and hold as before ON THE
+  // IN-BUDGET PATH; on the publishPending path the returned created/failed are a
+  // provisional pre-reconcile snapshot (client reconciles from publish_status).
+  // See the flat-mode twin handleCreatePrompts (LLMO brand-presence incident,
+  // 2026-09-22).
   const alertContext = { orgId, brandId, env };
-  const publishErrors = await publishAffected(
+  const { published, publishPending } = await publishAffectedWithinBudget({
     transport,
     workspaceId,
-    affectedProjectIds,
-    log,
-    undefined,
-    alertContext,
-  );
-  // serenity-docs#72 §4.1 atomicity: a quota-rejected publish rolls back (deletes) the prompts
-  // this request staged in that project and moves them into `failed` — never left as unpublished
-  // drafts. A non-quota publish failure is untouched (existing generic `publish:` 502 record).
-  await reconcilePublishErrors(
-    transport,
-    workspaceId,
-    publishErrors,
+    projectIds: affectedProjectIds,
     created,
     failed,
     log,
     alertContext,
-  );
+    startedAt,
+  });
 
   log?.info?.('serenity create-prompts (subworkspace): completed', {
     workspaceId,
@@ -525,7 +522,8 @@ export async function handleCreatePromptsSubworkspace(
     updated: updated.length,
     skipped: skipped.length,
     failed: failed.length,
-    published: publishErrors.length === 0,
+    published,
+    publishPending,
     upstreamCallCount: stats.upstreamCalls,
     elapsedMs: Date.now() - startedAt,
     targetedLookup,
@@ -536,10 +534,17 @@ export async function handleCreatePromptsSubworkspace(
     created: created.map(({ rollbackProjectId, ...rest }) => rest),
     updated,
     skipped,
-    failed,
+    // Snapshot `failed` (created is already a fresh array via .map): the background
+    // reconcile on the publishPending path keeps mutating the handler's arrays, so a
+    // by-reference `failed` could race a background push into the emitted body.
+    failed: [...failed],
     // serenity-docs#472 §6 / LLMO-7533: false whenever ANY affected project
     // failed to publish — see the flat-mode twin handleCreatePrompts.
-    published: publishErrors.length === 0,
+    published,
+    // Additive (LLMO brand-presence incident 2026-09-22): present only when the
+    // inline publish budget elapsed and publish is completing in the background;
+    // the client can poll publish_status. Omitted on the normal fast path.
+    ...(publishPending ? { publishPending: true } : {}),
   };
 }
 

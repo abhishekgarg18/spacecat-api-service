@@ -43,17 +43,28 @@ export { SerenityTransportError } from './serenity-transport-error.js';
 // draft-settings read on the v2 list returns a wrong-location/null-brand live
 // view. The per-method JSDoc on each method states which layer it reads and why.
 // Cap upstream calls so a slow Semrush response doesn't pin the Lambda for its
-// full wall budget. Semrush returns well under 5s in practice, but publishing a
-// large project (thousands of prompts) can exceed the previous 15s ceiling and
-// time out mid-write — the write persists upstream while the caller sees a
-// failure (LLMO brand-presence incident, 2026-09-22). Raised to 28s to sit just
-// under the API Gateway api-service integration hard cap of 30s (aligned in
-// spacecat-infrastructure #809), so our client still aborts with a clean 504
-// ("Semrush request timed out") before the gateway's own hard 504. This is a
-// stopgap; the durable fix is to take publish off the synchronous request path.
+// full wall budget. Semrush returns well under 5s in practice; 15s is a safe
+// ceiling that still gives the user a clean error rather than a Lambda timeout.
+// A slow publish no longer needs a longer ceiling here: the create handlers
+// bound the inline publish wait and return before the edge proxy timeout,
+// letting a slow publish finish best-effort in the background (see
+// publishAffectedWithinBudget in prompts.js — LLMO brand-presence incident,
+// 2026-09-22).
 // Exported so other direct (non-typed-client) Semrush callers — e.g. the
 // onboarding workspace-provisioning call — use the same ceiling.
-export const DEFAULT_TIMEOUT_MS = 28_000;
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
+// Publish is the one Project Engine call that legitimately needs longer than the
+// 15s general ceiling: Semrush re-publishes the WHOLE project, which for a large
+// project (thousands of prompts) can take ~20s+ (LLMO brand-presence incident,
+// 2026-09-22). The create handlers bound how long they WAIT on publish inline
+// (publishAffectedWithinBudget, ~12s) so the request still returns before the
+// edge timeout, but the publish CALL itself — inline up to the budget, then
+// best-effort in the background, and synchronously on the delete path — must be
+// allowed to actually finish; a 15s abort would re-strand exactly the large
+// projects this fixes. So publishProject alone runs on a dedicated client with
+// this longer per-attempt timeout; every other read/write keeps DEFAULT_TIMEOUT_MS.
+export const PUBLISH_TIMEOUT_MS = 28_000;
 
 /**
  * The two generated Semrush contracts this transport speaks. Every request shape below is
@@ -394,6 +405,14 @@ export function createSerenityTransport({ env, imsToken }) {
   // layer wraps it and calls it once per attempt).
   const projects = createSerenityProjectEngineTransport(projectEngineOptions);
 
+  // Dedicated publish client on the longer PUBLISH_TIMEOUT_MS ceiling (see the
+  // constant's rationale). Only publishProject routes through it; everything else
+  // stays on `projects` at DEFAULT_TIMEOUT_MS.
+  const publishProjects = createSerenityProjectEngineTransport({
+    ...projectEngineOptions,
+    fetch: createTimeoutFetch(PUBLISH_TIMEOUT_MS),
+  });
+
   // Raw Project Engine client, for the ops the facade does not expose yet — both
   // in-spec (the underlying generated `paths` type has the operation) but
   // unshipped as a named facade method: GET /v1/workspaces/{id}/brand-topics
@@ -711,7 +730,7 @@ export function createSerenityTransport({ env, imsToken }) {
      * @param {string} projectId
      */
     async publishProject(semrushWorkspaceId, projectId) {
-      return projects.publishProject(
+      return publishProjects.publishProject(
         { params: { path: { id: semrushWorkspaceId, project_id: projectId } } },
       );
     },
