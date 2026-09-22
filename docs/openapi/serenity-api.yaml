@@ -1869,7 +1869,7 @@ v2-serenity-url-inspector-filter-dimensions:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2066,7 +2066,7 @@ v2-serenity-brand-presence-sentiment-overview:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2301,7 +2301,7 @@ v2-serenity-brand-presence-subreddits:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2423,7 +2423,7 @@ v2-serenity-brand-presence-reddit-threads:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2546,7 +2546,7 @@ v2-serenity-brand-presence-youtube-videos:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2897,7 +2897,7 @@ v2-serenity-brand-presence-stats:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -3031,12 +3031,21 @@ v2-serenity-url-inspector-stats:
         in: query
         required: false
         description: |
-          AI model to scope stats to. Accepts a Semrush Elements model name
-          directly, or a SpaceCat/UI platform code (translated server-side).
-          Defaults to `search-gpt` when omitted or unrecognized.
+          AI model(s) to scope stats to. Accepts a Semrush Elements model name
+          directly, or a SpaceCat/UI platform code (translated server-side), OR
+          a comma-separated SUBSET (e.g. `openai,gemini` → `chatgpt-paid` OR
+          `gemini-2.5-flash`). Duplicate members and distinct codes that resolve
+          to the same Semrush model collapse to one. Defaults to `search-gpt`
+          when omitted or unrecognized. The special value `all` — alone or
+          anywhere in the list — omits the model filter and returns the
+          cross-model union (LLMO-7549). NOTE: `totalCitations` sum correctly
+          across a subset/all (distinct events), but `totalPromptsCited` is
+          additive-not-distinct across models (a prompt citing a URL under two
+          selected models is counted twice) — same caveat as `/owned-urls`.
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3048,11 +3057,14 @@ v2-serenity-url-inspector-stats:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3150,12 +3162,18 @@ v2-serenity-url-inspector-prompts-count:
         in: query
         required: false
         description: |
-          AI model to scope the count to. Accepts a Semrush Elements model
+          AI model(s) to scope the count to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Duplicate members and distinct
+          codes that resolve to the same Semrush model collapse to one. Defaults
+          to `search-gpt` when omitted or unrecognized. The special value `all` —
+          alone or anywhere in the list — omits the model filter and counts the
+          cross-model union (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3167,11 +3185,14 @@ v2-serenity-url-inspector-prompts-count:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3458,14 +3479,19 @@ v2-serenity-url-inspector-owned-urls:
         in: query
         required: false
         description: |
-          AI model to scope citations to. Accepts a Semrush Elements model
+          AI model(s) to scope citations to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
-          Unlike `/url-prompts`, the `all` sentinel is NOT supported here —
-          it resolves to the default single model.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Defaults to `search-gpt` when
+          omitted or unrecognized. The special value `all` — alone or anywhere
+          in the list — omits the model filter and returns the cross-model
+          union. NOTE: `citations` sum correctly across a subset (distinct
+          events), but `promptsCited` is additive-not-distinct across models
+          (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3477,11 +3503,14 @@ v2-serenity-url-inspector-owned-urls:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3645,14 +3674,18 @@ v2-serenity-url-inspector-cited-domains:
         in: query
         required: false
         description: |
-          AI model to scope citations to. Accepts a Semrush Elements model
+          AI model(s) to scope citations to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
-          The `all` sentinel is NOT supported — it resolves to the default
-          single model.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Duplicate members and distinct
+          codes that resolve to the same Semrush model collapse to one. Defaults
+          to `search-gpt` when omitted or unrecognized. The special value `all` —
+          alone or anywhere in the list — omits the model filter and returns the
+          cross-model union (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3664,11 +3697,14 @@ v2-serenity-url-inspector-cited-domains:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3808,14 +3844,18 @@ v2-serenity-url-inspector-domain-urls:
         in: query
         required: false
         description: |
-          AI model to scope citations to. Accepts a Semrush Elements model
+          AI model(s) to scope citations to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
-          The `all` sentinel is NOT supported — it resolves to the default
-          single model.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Duplicate members and distinct
+          codes that resolve to the same Semrush model collapse to one. Defaults
+          to `search-gpt` when omitted or unrecognized. The special value `all` —
+          alone or anywhere in the list — omits the model filter and returns the
+          cross-model union (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3827,11 +3867,14 @@ v2-serenity-url-inspector-domain-urls:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3983,7 +4026,7 @@ v2-serenity-market-tracking-trends:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4120,7 +4163,7 @@ v2-serenity-kpi-headlines:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4266,7 +4309,7 @@ v2-serenity-source-visibility-headline:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4406,7 +4449,7 @@ v2-serenity-competitor-summary:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query

@@ -20,6 +20,7 @@ import {
   buildModelFilter,
   buildModelOrFilter,
   resolveElementModels,
+  isKnownModel,
   buildAdvancedFilters,
 } from '../../../src/support/elements/constants.js';
 
@@ -168,6 +169,33 @@ describe('elements constants', () => {
 
     it('never returns an empty array, even for an all-blank comma value', () => {
       expect(resolveElementModels(',')).to.deep.equal([DEFAULT_ELEMENT_MODEL]);
+    });
+
+    it('drops an unrecognized member instead of coercing it to search-gpt (typo footgun)', () => {
+      // `gemnini` is a typo; it must NOT silently inject search-gpt into the OR.
+      expect(resolveElementModels('openai,gemnini')).to.deep.equal(['chatgpt-paid']);
+      expect(resolveElementModels('openai,search-gpt,bogus')).to.deep.equal(['chatgpt-paid', 'search-gpt']);
+    });
+
+    it('falls back to the default model when every member is unrecognized', () => {
+      expect(resolveElementModels('gemnini,claud')).to.deep.equal([DEFAULT_ELEMENT_MODEL]);
+    });
+  });
+
+  describe('isKnownModel', () => {
+    it('is true for a UI platform-code alias and a raw Semrush model', () => {
+      expect(isKnownModel('openai')).to.equal(true);
+      expect(isKnownModel('search-gpt')).to.equal(true);
+    });
+
+    it('is false for an unrecognized value or a non-string', () => {
+      expect(isKnownModel('gemnini')).to.equal(false);
+      expect(isKnownModel('all')).to.equal(false);
+      expect(isKnownModel(undefined)).to.equal(false);
+    });
+
+    it('is case-sensitive (canonical lowercase vocabulary)', () => {
+      expect(isKnownModel('OPENAI')).to.equal(false);
     });
   });
 

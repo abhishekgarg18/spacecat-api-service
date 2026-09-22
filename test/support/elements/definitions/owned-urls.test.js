@@ -74,6 +74,20 @@ describe('owned-urls definitions', () => {
       expect(buildOwnedUrlsStatsPayload({ platform: 'openai,gemini', projectId: 'proj-1' }).project_id)
         .to.equal('proj-1');
     });
+
+    it('omits the CBF_model OR for the `all` sentinel, keeping the dates', () => {
+      const payload = buildOwnedUrlsStatsPayload({ model: 'all', startDate: START, endDate: END });
+      expect(modelOrNode(payload)).to.be.undefined;
+      expect(payload.filters.advanced.filters).to.deep.equal([
+        { op: 'gte', val: START, col: 'CBF_date__start' },
+        { op: 'lte', val: END, col: 'CBF_date__end' },
+      ]);
+    });
+
+    it('treats `all` anywhere in a CSV as all-models (omit)', () => {
+      expect(modelOrNode(buildOwnedUrlsStatsPayload({ model: 'openai,all', startDate: START, endDate: END })))
+        .to.be.undefined;
+    });
   });
 
   describe('buildOwnedUrlsTrendPayload', () => {
@@ -111,6 +125,11 @@ describe('owned-urls definitions', () => {
       // exactly like stats, so the sparklines and totals stay on the same CBF_model set.
       expect(modelOrNode(buildOwnedUrlsTrendPayload({ model: 'openai,openai' })))
         .to.deep.equal({ op: 'or', filters: [{ op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' }] });
+    });
+
+    it('omits the CBF_model OR for the `all` sentinel (lockstep with stats)', () => {
+      expect(modelOrNode(buildOwnedUrlsTrendPayload({ model: 'all', startDate: START, endDate: END })))
+        .to.be.undefined;
     });
   });
 
