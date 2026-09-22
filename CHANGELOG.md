@@ -1,3 +1,10 @@
+# [1.828.0](https://github.com/adobe/spacecat-api-service/compare/v1.827.1...v1.828.0) (2026-09-22)
+
+
+### Features
+
+* **llmo:** accept promptIds filter on URL Inspector cited-domains ([#3301](https://github.com/adobe/spacecat-api-service/issues/3301)) ([9609df8](https://github.com/adobe/spacecat-api-service/commit/9609df80ed784d06517ce11722c76a22fb687507))
+
 ## [1.827.1](https://github.com/adobe/spacecat-api-service/compare/v1.827.0...v1.827.1) (2026-09-22)
 
 
