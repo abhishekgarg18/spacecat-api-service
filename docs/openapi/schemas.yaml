@@ -3299,6 +3299,34 @@ GeoExperimentValidationResponse:
       type: string
       enum:
         - queued
+GeoExperimentCancelResponse:
+  description: >-
+    Cancelling also clears each affected suggestion's internal EXPERIMENT_IN_PROGRESS lock
+    (the "unblock" step). That step is intentionally not represented here: unlike a failed
+    rollback, a failed unblock has no visible effect on the caller's deployed site, so it
+    isn't something a caller can act on -- it's fire-and-forget, and the only remediation
+    path is server-side logs.
+  type: object
+  required:
+    - status
+    - rolledBackSuggestionIds
+    - failedRollbackSuggestionIds
+  properties:
+    status:
+      type: string
+      enum: [CANCELLED]
+    rolledBackSuggestionIds:
+      type: array
+      items:
+        type: string
+        format: uuid
+      description: IDs of suggestions whose deployed changes were successfully rolled back
+    failedRollbackSuggestionIds:
+      type: array
+      items:
+        type: string
+        format: uuid
+      description: IDs of suggestions that were deployed but failed to roll back
 SuggestionStatus:
   description: Status of this suggestion; status reflects overall fix execution, flagged here for optimization
   type: string

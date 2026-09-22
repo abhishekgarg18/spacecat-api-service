@@ -442,6 +442,9 @@ export default function getRouteHandlers(
     'DELETE /sites/:siteId/geo-experiments/:geoExperimentId': suggestionsController.deleteGeoExperiment,
     'POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement': suggestionsController.triggerImpactMeasurement,
     'POST /sites/:siteId/geo-experiments/:geoExperimentId/validate': suggestionsController.triggerGeoExperimentValidation,
+    // No test/it/ coverage for any geo-experiments route (pre-existing, family-wide gap,
+    // not specific to cancel) -- see cancelGeoExperiment's doc comment in suggestions.js.
+    'POST /sites/:siteId/geo-experiments/:geoExperimentId/cancel': suggestionsController.cancelGeoExperiment,
     'GET /sites/:siteId/traffic/paid': paidController.getTopPaidPages,
     'GET /sites/:siteId/traffic/paid/page-type-platform-campaign': trafficController.getPaidTrafficByPageTypePlatformCampaign,
     'GET /sites/:siteId/traffic/paid/url-page-type': trafficController.getPaidTrafficByUrlPageType,
