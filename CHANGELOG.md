@@ -1,3 +1,10 @@
+## [1.827.1](https://github.com/adobe/spacecat-api-service/compare/v1.827.0...v1.827.1) (2026-09-22)
+
+
+### Bug Fixes
+
+* scope sites-resolve waiting-IP gate to the requested site (SITES-52047) ([#3326](https://github.com/adobe/spacecat-api-service/issues/3326)) ([2dafab2](https://github.com/adobe/spacecat-api-service/commit/2dafab21ac235e593b33f981792084308d82c8bc)), closes [Hi#level](https://github.com/Hi/issues/level) [throu#API](https://github.com/throu/issues/API) [throu#API](https://github.com/throu/issues/API)
+
 # [1.827.0](https://github.com/adobe/spacecat-api-service/compare/v1.826.1...v1.827.0) (2026-09-22)
 
 
