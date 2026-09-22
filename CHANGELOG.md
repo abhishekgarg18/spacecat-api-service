@@ -1,3 +1,10 @@
+## [1.829.2](https://github.com/adobe/spacecat-api-service/compare/v1.829.1...v1.829.2) (2026-09-22)
+
+
+### Bug Fixes
+
+* **serenity:** bound inline publish so prompt create returns before the edge timeout ([#3330](https://github.com/adobe/spacecat-api-service/issues/3330)) ([8aaff27](https://github.com/adobe/spacecat-api-service/commit/8aaff27bcde271e9da98d828f78dd0020bf28161)), closes [#3328](https://github.com/adobe/spacecat-api-service/issues/3328) [Hi#level](https://github.com/Hi/issues/level) [#809](https://github.com/adobe/spacecat-api-service/issues/809) [#809](https://github.com/adobe/spacecat-api-service/issues/809)
+
 ## [1.829.1](https://github.com/adobe/spacecat-api-service/compare/v1.829.0...v1.829.1) (2026-09-22)
 
 
