@@ -186,7 +186,7 @@ describe('provisionWorkspaceMember', () => {
     expect(url).to.equal('https://users.semrush.com/enterprise/users/api/v1/adobe-ims/workspace-members');
   });
 
-  it('passes an AbortSignal with the shared 15s Semrush timeout on the fetch call', async () => {
+  it('passes an AbortSignal with the shared 28s Semrush timeout on the fetch call', async () => {
     fetchStub.resolves({
       ok: true,
       status: 200,

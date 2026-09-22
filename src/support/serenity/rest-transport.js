@@ -43,11 +43,17 @@ export { SerenityTransportError } from './serenity-transport-error.js';
 // draft-settings read on the v2 list returns a wrong-location/null-brand live
 // view. The per-method JSDoc on each method states which layer it reads and why.
 // Cap upstream calls so a slow Semrush response doesn't pin the Lambda for its
-// full wall budget. Semrush returns well under 5s in practice; 15s is a safe
-// ceiling that still gives the user a clean error rather than a Lambda timeout.
+// full wall budget. Semrush returns well under 5s in practice, but publishing a
+// large project (thousands of prompts) can exceed the previous 15s ceiling and
+// time out mid-write — the write persists upstream while the caller sees a
+// failure (LLMO brand-presence incident, 2026-09-22). Raised to 28s to sit just
+// under the API Gateway api-service integration hard cap of 30s (aligned in
+// spacecat-infrastructure #809), so our client still aborts with a clean 504
+// ("Semrush request timed out") before the gateway's own hard 504. This is a
+// stopgap; the durable fix is to take publish off the synchronous request path.
 // Exported so other direct (non-typed-client) Semrush callers — e.g. the
 // onboarding workspace-provisioning call — use the same ceiling.
-export const DEFAULT_TIMEOUT_MS = 15_000;
+export const DEFAULT_TIMEOUT_MS = 28_000;
 
 /**
  * The two generated Semrush contracts this transport speaks. Every request shape below is
