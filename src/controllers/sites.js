@@ -2231,6 +2231,38 @@ function SitesController(ctx, log, env) {
       }
     };
 
+    // Site-scoped variant of the waiting-IP check, for the siteId path. Only treats the
+    // *requested* site as waiting when a WAITING_FOR_IP_ALLOWLISTING onboarding record
+    // actually belongs to it (matched by siteId, or baseURL when the record predates its
+    // siteId backfill). A stuck onboarding for a *different* domain in the same IMS org
+    // must not suppress resolution of this site (SITES-52047).
+    const isSiteWaitingForIpAllowlisting = async (site, org) => {
+      if (productCode !== ASO_PRODUCT_CODE) {
+        return false;
+      }
+      try {
+        const records = await PlgOnboarding.allByImsOrgId(org.getImsOrgId());
+        if (!Array.isArray(records)) {
+          return false;
+        }
+        const waitingStatus = PLG_STATUSES.WAITING_FOR_IP_ALLOWLISTING;
+        const siteBaseURL = normalizeHostCase(site.getBaseURL());
+        return records.some((r) => {
+          if (r.getStatus?.() !== waitingStatus) {
+            return false;
+          }
+          if (r.getSiteId?.() === site.getId()) {
+            return true;
+          }
+          const recBaseURL = r.getBaseURL?.();
+          return hasText(recBaseURL) && normalizeHostCase(recBaseURL) === siteBaseURL;
+        });
+      } catch (e) {
+        log.warn('[resolveSite] PlgOnboarding lookup failed, treating as not waiting', e);
+        return false;
+      }
+    };
+
     // callerImsOrg identifies the *caller* (the org their AEC shell is currently in),
     // independent of which org's data is being requested via organizationId/imsOrg.
     // We translate it to a Spacecat UUID once, up front, so the per-path remap can
@@ -2446,8 +2478,8 @@ function SitesController(ctx, log, env) {
               const hasCustomerVisibleEntitlement = entitlement
                 && CUSTOMER_VISIBLE_TIERS.includes(entitlement.getTier());
               if (callerIsInternal && !hasCustomerVisibleEntitlement
-                && await isOrgWaitingForIpAllowlisting(organization)) {
-                log.info(`[resolveSite] Internal caller (callerImsOrg=${callerImsOrg}): WAITING_FOR_IP_ALLOWLISTING detected, preserving no_entitlement_for_product for siteId=${siteId}`);
+                && await isSiteWaitingForIpAllowlisting(site, organization)) {
+                log.info(`[resolveSite] Internal caller (callerImsOrg=${callerImsOrg}): WAITING_FOR_IP_ALLOWLISTING detected for this site, preserving no_entitlement_for_product for siteId=${siteId}`);
                 return resolveFailure(
                   'No site found for the provided parameters',
                   'no_entitlement_for_product',

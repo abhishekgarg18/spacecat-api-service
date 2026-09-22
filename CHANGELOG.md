@@ -1,3 +1,52 @@
+## [1.829.2](https://github.com/adobe/spacecat-api-service/compare/v1.829.1...v1.829.2) (2026-09-22)
+
+
+### Bug Fixes
+
+* **serenity:** bound inline publish so prompt create returns before the edge timeout ([#3330](https://github.com/adobe/spacecat-api-service/issues/3330)) ([8aaff27](https://github.com/adobe/spacecat-api-service/commit/8aaff27bcde271e9da98d828f78dd0020bf28161)), closes [#3328](https://github.com/adobe/spacecat-api-service/issues/3328) [Hi#level](https://github.com/Hi/issues/level) [#809](https://github.com/adobe/spacecat-api-service/issues/809) [#809](https://github.com/adobe/spacecat-api-service/issues/809)
+
+## [1.829.1](https://github.com/adobe/spacecat-api-service/compare/v1.829.0...v1.829.1) (2026-09-22)
+
+
+### Bug Fixes
+
+* **serenity:** [CSO hotfix] raise Semrush client timeout 15s→28s to survive large-project publish ([#3328](https://github.com/adobe/spacecat-api-service/issues/3328)) ([4e30e2b](https://github.com/adobe/spacecat-api-service/commit/4e30e2b490be6d0e580e009a6ab7a0ef27f8cb50)), closes [Hi#level](https://github.com/Hi/issues/level) [#809](https://github.com/adobe/spacecat-api-service/issues/809) [#809](https://github.com/adobe/spacecat-api-service/issues/809)
+
+# [1.829.0](https://github.com/adobe/spacecat-api-service/compare/v1.828.0...v1.829.0) (2026-09-22)
+
+
+### Features
+
+* cancel an ongoing exp ([#3160](https://github.com/adobe/spacecat-api-service/issues/3160)) ([265ce2a](https://github.com/adobe/spacecat-api-service/commit/265ce2ad757441e510a0c9ddf418451cc132f225))
+
+# [1.828.0](https://github.com/adobe/spacecat-api-service/compare/v1.827.1...v1.828.0) (2026-09-22)
+
+
+### Features
+
+* **llmo:** accept promptIds filter on URL Inspector cited-domains ([#3301](https://github.com/adobe/spacecat-api-service/issues/3301)) ([9609df8](https://github.com/adobe/spacecat-api-service/commit/9609df80ed784d06517ce11722c76a22fb687507))
+
+## [1.827.1](https://github.com/adobe/spacecat-api-service/compare/v1.827.0...v1.827.1) (2026-09-22)
+
+
+### Bug Fixes
+
+* scope sites-resolve waiting-IP gate to the requested site (SITES-52047) ([#3326](https://github.com/adobe/spacecat-api-service/issues/3326)) ([2dafab2](https://github.com/adobe/spacecat-api-service/commit/2dafab21ac235e593b33f981792084308d82c8bc)), closes [Hi#level](https://github.com/Hi/issues/level) [throu#API](https://github.com/throu/issues/API) [throu#API](https://github.com/throu/issues/API)
+
+# [1.827.0](https://github.com/adobe/spacecat-api-service/compare/v1.826.1...v1.827.0) (2026-09-22)
+
+
+### Features
+
+* **serenity:** multi-model + all-models platform on URL Inspector endpoints | LLMO-7732 ([#3322](https://github.com/adobe/spacecat-api-service/issues/3322)) ([3553442](https://github.com/adobe/spacecat-api-service/commit/3553442b4c7310422dac5b29cfd138ef36b1c4d3)), closes [#3272](https://github.com/adobe/spacecat-api-service/issues/3272)
+
+## [1.826.1](https://github.com/adobe/spacecat-api-service/compare/v1.826.0...v1.826.1) (2026-09-21)
+
+
+### Bug Fixes
+
+* normalize Serenity tag names ([#3319](https://github.com/adobe/spacecat-api-service/issues/3319)) ([cd8006a](https://github.com/adobe/spacecat-api-service/commit/cd8006a48348af87f2228373022b4383cd74eee0))
+
 # [1.826.0](https://github.com/adobe/spacecat-api-service/compare/v1.825.0...v1.826.0) (2026-09-20)
 
 

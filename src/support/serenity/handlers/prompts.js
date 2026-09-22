@@ -66,6 +66,19 @@ export const MAX_TAG_IDS = MAX_PROMPT_TAG_IDS;
 // limits — the prior `serenity` testing exhausted Semrush's shared limit
 // with higher concurrency.
 export const BULK_CREATE_CONCURRENCY = 8;
+// Hotfix (LLMO brand-presence incident 2026-09-22): the create endpoint MUST
+// return before the CDN/edge first-byte proxy timeout (~15s Fastly) even when
+// Semrush publish is slow for a large project. The handler waits for publish
+// only up to the time remaining under this soft cap (measured from the request
+// start); if publish runs longer it returns a fast 2xx (prompts already
+// persisted) and the publish finishes best-effort in the background — the
+// client observes completion via publish_status. Kept a few seconds under the
+// ~15s edge timeout to leave margin for classify + write + response flush.
+// Ordering the timeouts respect: inline budget (12s) < publish call ceiling
+// (PUBLISH_TIMEOUT_MS 28s, rest-transport.js) — the request stops WAITING at 12s
+// but the publish CALL is allowed to finish (inline up to the budget, then in the
+// background) — and 12s sits a few seconds under the ~15s edge first-byte timeout.
+export const PUBLISH_INLINE_SOFT_CAP_MS = 12_000;
 // Matches the OpenAPI declaration (`maxItems: 500` on
 // SerenityCreatePromptsRequest.prompts and SerenityBulkDeletePromptsRequest.prompts).
 // Enforced here because the api-service does not run OpenAPI request validation
@@ -1158,6 +1171,102 @@ export async function reconcilePublishErrors(
       }
     }
   }
+}
+
+/**
+ * Publishes the affected projects WITHOUT ever blocking the response past the
+ * edge (Fastly/API-GW) first-byte proxy timeout (~15s). It waits for publish
+ * only up to the time remaining under {@link PUBLISH_INLINE_SOFT_CAP_MS} (an
+ * absolute deadline measured from `startedAt`, with NO lower floor, so it never
+ * schedules the response past the edge cap even when little budget remains); if the
+ * publish is still running when that budget elapses, it returns and the publish
+ * finishes best-effort in the background (the prompts are already persisted
+ * upstream and Semrush publish is idempotent, so the client can poll
+ * `publish_status`). This deliberately trades a guaranteed edge-safe response
+ * for eventual publish on large/slow projects, instead of blocking the request
+ * until the proxy returns a 503 (LLMO brand-presence incident, 2026-09-22).
+ *
+ * Background caveat: on Lambda the execution environment freezes once the
+ * handler responds, so a still-running background publish only continues if the
+ * container is reused; the write has already landed regardless, and a later
+ * publish (next create, or finalize) reconciles it. Publish is idempotent, so a
+ * duplicate publish is harmless.
+ *
+ * @param {object} args
+ * @param {SerenityTransport} args.transport
+ * @param {string} args.workspaceId - semrush workspace id.
+ * @param {string[]} args.projectIds - affected project ids to publish.
+ * @param {object[]} args.created - this request's created rows (for reconcile rollback).
+ * @param {object[]} args.failed - this request's failed rows (reconcile appends here).
+ * @param {object} [args.log]
+ * @param {object} args.alertContext - `{ orgId, brandId, env }` for quota alerts.
+ * @param {number} args.startedAt - request start epoch ms (for the budget calc).
+ *
+ * When it returns on the budget (publish still running), the caller's
+ * `created`/`failed` are a PRE-reconcile snapshot: a still-outstanding quota
+ * rollback may later move a `created` row to `failed`, so the caller marks them
+ * provisional via `publishPending` and the client reconciles from `publish_status`.
+ *
+ * @returns {Promise<{ published: boolean, publishPending: boolean }>} `published`
+ *   is true only when publish completed within budget with zero errors.
+ *   `publishPending` is true ONLY when publish is genuinely still running at
+ *   return (budget elapsed); a publish that already threw is reported
+ *   `published:false, publishPending:false` — it failed, it is not pending.
+ */
+export async function publishAffectedWithinBudget({
+  transport, workspaceId, projectIds, created, failed, log, alertContext, startedAt,
+}) {
+  let settled = false;
+  let errored = false;
+  let publishErrors = [];
+  // Kick off publish + reconcile as one task with its own rejection guard, so a
+  // background failure after we return can never surface as an unhandled rejection.
+  const task = (async () => {
+    publishErrors = await publishAffected(
+      transport,
+      workspaceId,
+      projectIds,
+      log,
+      undefined,
+      alertContext,
+    );
+    await reconcilePublishErrors(
+      transport,
+      workspaceId,
+      publishErrors,
+      created,
+      failed,
+      log,
+      alertContext,
+    );
+    settled = true;
+  })().catch((e) => {
+    errored = true;
+    log?.error?.('serenity create-prompts: background publish failed', {
+      workspaceId, error: e?.message,
+    });
+  });
+
+  // Absolute deadline at startedAt + PUBLISH_INLINE_SOFT_CAP_MS, clamped at 0 —
+  // NO lower floor. A floor could force an inline wait that pushes the response
+  // past the edge timeout in exactly the slow-write case the cap exists for; at 0
+  // a request that has already burned the budget defers publish immediately (a
+  // fast/already-resolved publish still settles via microtask before the 0ms timer).
+  const budgetMs = Math.max(0, PUBLISH_INLINE_SOFT_CAP_MS - (Date.now() - startedAt));
+  // Whichever settles first: the publish task, or the budget timer. Clear the
+  // timer on the fast path so a completed publish doesn't leave a dangling
+  // ~12s timer holding the event loop / Lambda open.
+  let budgetTimer;
+  const budgetElapsed = new Promise((resolve) => {
+    budgetTimer = setTimeout(resolve, budgetMs);
+  });
+  await Promise.race([task, budgetElapsed]);
+  clearTimeout(budgetTimer);
+
+  return {
+    published: settled && publishErrors.length === 0,
+    publishPending: !settled && !errored,
+  };
 }
 
 /**
@@ -2606,33 +2715,29 @@ export async function handleCreatePrompts(
   // caller (finalize) ignores this field regardless (it drives its own
   // confirmed-live bookkeeping from finalizeSerenityProjects' own publish step).
   let published = false;
+  let publishPending = false;
   if (publish) {
     const alertContext = { orgId, brandId, env };
-    const publishErrors = await publishAffected(
+    // serenity-docs#72 §4.1 atomicity (quota-rejected rollback) and serenity-docs#472
+    // §6 / LLMO-7533 (`published` is false whenever ANY affected project failed to
+    // publish) run inside publishAffectedWithinBudget's publish+reconcile task.
+    // They hold as before ON THE IN-BUDGET PATH. On the publishPending path (LLMO
+    // brand-presence incident, 2026-09-22) the response returns before reconcile
+    // settles, so the returned `created`/`failed` are a provisional pre-reconcile
+    // snapshot (a slow quota rollback may still move a `created` row to `failed`
+    // afterward); the client treats them as provisional when publishPending and
+    // reconciles from publish_status. Publish is idempotent and the write already
+    // persisted, so the upstream state is still eventually consistent.
+    ({ published, publishPending } = await publishAffectedWithinBudget({
       transport,
-      semrushWorkspaceId,
-      affectedProjectIds,
-      log,
-      undefined,
-      alertContext,
-    );
-    // serenity-docs#72 §4.1 atomicity: a quota-rejected publish rolls back (deletes) the prompts
-    // this request staged in that project and moves them into `failed` — never left as unpublished
-    // drafts. A non-quota publish failure is untouched (existing generic `publish:` 502 record).
-    await reconcilePublishErrors(
-      transport,
-      semrushWorkspaceId,
-      publishErrors,
+      workspaceId: semrushWorkspaceId,
+      projectIds: affectedProjectIds,
       created,
       failed,
       log,
       alertContext,
-    );
-    // serenity-docs#472 §6 / LLMO-7533: `published` must be false whenever ANY
-    // affected project failed to publish — never returned true unconditionally
-    // just because publish was attempted (Elmo used to infer success purely
-    // from batch position; the API must tell the truth here for that fix to work).
-    published = publishErrors.length === 0;
+      startedAt,
+    }));
   }
 
   // Write-path observability (fix spec §7): the one structured line that makes a
@@ -2647,6 +2752,7 @@ export async function handleCreatePrompts(
     skipped: skipped.length,
     failed: failed.length,
     published,
+    publishPending,
     upstreamCallCount: stats.upstreamCalls,
     elapsedMs: Date.now() - startedAt,
     targetedLookup,
@@ -2657,8 +2763,17 @@ export async function handleCreatePrompts(
     created: created.map(({ rollbackProjectId, ...rest }) => rest),
     updated,
     skipped,
-    failed,
+    // Snapshot `failed` (created is already a fresh array via .map). On the
+    // publishPending path the background reconcile keeps mutating the handler's
+    // `failed`/`created`, so returning `failed` by reference could race a
+    // background push into the emitted body; the snapshot is a stable, provisional
+    // view (see publishAffectedWithinBudget).
+    failed: [...failed],
     published,
+    // Additive (LLMO brand-presence incident 2026-09-22): present only when the
+    // inline publish budget elapsed and publish is completing in the background;
+    // the client can poll publish_status. Omitted on the normal fast path.
+    ...(publishPending ? { publishPending: true } : {}),
   };
 }
 

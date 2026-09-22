@@ -711,13 +711,48 @@ describe('remaining plain-tags regression coverage', () => {
             [root, family, middle, deepParent],
           ));
           levels[options.parentId].push(...created);
+          const parent = Object.values(levels)
+            .flat()
+            .find((item) => item.id === options.parentId);
+          if (parent) {
+            parent.children_count = levels[options.parentId].length;
+          }
           return Promise.resolve(created);
         }),
-        updateProjectTag: sinon.stub().callsFake((_ws, _project, id, body) => Promise.resolve({
-          id,
-          name: body.name,
-          parent_id: body.parentId,
-        })),
+        updateProjectTag: sinon.stub().callsFake((_ws, _project, id, body) => {
+          let moving;
+          let oldParentId;
+          for (const [levelParentId, items] of Object.entries(levels)) {
+            const index = items.findIndex((item) => item.id === id);
+            if (index >= 0) {
+              [moving] = items.splice(index, 1);
+              oldParentId = levelParentId;
+              break;
+            }
+          }
+          const parent = Object.values(levels)
+            .flat()
+            .find((item) => item.id === body.parentId);
+          moving.name = body.name;
+          moving.parent_id = body.parentId;
+          moving.path = [
+            ...(Array.isArray(parent?.path) ? parent.path : []),
+            { id: parent.id, name: parent.name },
+          ];
+          levels[body.parentId].push(moving);
+          parent.children_count = levels[body.parentId].length;
+          const oldParent = Object.values(levels)
+            .flat()
+            .find((item) => item.id === oldParentId);
+          if (oldParent) {
+            oldParent.children_count = levels[oldParentId].length;
+          }
+          return Promise.resolve({
+            id,
+            name: body.name,
+            parent_id: body.parentId,
+          });
+        }),
         publishProject: sinon.stub().resolves(),
       };
       return { transport, deepParent };
