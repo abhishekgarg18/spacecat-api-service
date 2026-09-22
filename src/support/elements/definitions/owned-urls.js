@@ -130,9 +130,10 @@ export function buildOwnedUrlsTrendPayload({
  *   urlId ('' — Semrush has no source_urls.id), products ([]), weeklyPromptsCited ([]).
  *
  * Only `domain_type='Owned'` rows are kept (client-side; the element ignores a
- * server-side content-type filter). Returns the FULL owned list sorted by
- * citations desc — the controller applies client-side pagination and then joins
- * traffic for just the page's URLs (Semrush has no server-side pagination).
+ * server-side content-type filter). The service retrieves every upstream page
+ * before this transform runs. Returns the FULL owned list sorted by citations
+ * desc — the controller applies client-facing pagination and then joins traffic
+ * for just the page's URLs.
  *
  * @param {Array<{region?: string, stats: object, trend: object}>} projectResults
  * @returns {Array<object>} Full owned-URL list, sorted by citations desc.

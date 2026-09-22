@@ -589,6 +589,87 @@ describe('createElementsService', () => {
     });
   });
 
+  describe('getOwnedUrls', () => {
+    it('uses complete paginated Stats-per-URL data before building the owned URL set', async () => {
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+        if (elementId === ELEMENT_IDS.STATS_PER_URL) {
+          expect(payload.statistics).to.deep.equal({ rowCount: { col: '*', func: 'count' } });
+          expect(payload.pagination).to.deep.equal({
+            limit: 50000,
+            offset: 0,
+            sort_columns: ['source asc'],
+          });
+          return {
+            blocks: {
+              data: [
+                {
+                  source: '/owned', citations: 5, prompts_with_citation: 2, domain_type: 'Owned',
+                },
+                {
+                  source: '/other', citations: 3, prompts_with_citation: 1, domain_type: 'Other',
+                },
+              ],
+              data_statistics: [{ rowCount: 2 }],
+            },
+          };
+        }
+        if (elementId === ELEMENT_IDS.URL_TRENDS) {
+          return { blocks: { lines: [] } };
+        }
+        throw new Error(`unexpected elementId: ${elementId}`);
+      });
+
+      const result = await service.getOwnedUrls('ws-1', {
+        projects: [{ region: 'US', projectId: 'proj-1' }],
+        model: 'all',
+        startDate: '2026-07-01',
+        endDate: '2026-07-07',
+      });
+
+      expect(result.map((row) => row.url)).to.deep.equal(['/owned']);
+    });
+  });
+
+  describe('getDomainUrls', () => {
+    it('uses complete paginated Stats-per-URL data before domain filtering', async () => {
+      transport.fetchElement.resolves({
+        blocks: {
+          data: [
+            {
+              source: 'https://example.com/a',
+              citations: 5,
+              prompts_with_citation: 2,
+              domain_type: 'Other',
+            },
+            {
+              source: 'https://other.example/b',
+              citations: 3,
+              prompts_with_citation: 1,
+              domain_type: 'Other',
+            },
+          ],
+          data_statistics: [{ rowCount: 2 }],
+        },
+      });
+
+      const result = await service.getDomainUrls('ws-1', {
+        projects: [{ region: 'US', projectId: 'proj-1' }],
+        hostname: 'example.com',
+        model: 'all',
+        startDate: '2026-07-01',
+        endDate: '2026-07-07',
+      });
+
+      expect(result.totalCount).to.equal(1);
+      expect(result.urls.map((row) => row.url)).to.deep.equal(['https://example.com/a']);
+      expect(transport.fetchElement.firstCall.args[2].pagination).to.deep.equal({
+        limit: 50000,
+        offset: 0,
+        sort_columns: ['source asc'],
+      });
+    });
+  });
+
   describe('getUrlInspectorStats', () => {
     const STATS_PER_URL_RESULT = {
       blocks: {
@@ -600,6 +681,7 @@ describe('createElementsService', () => {
             source: '/b', citations: 3, prompts_with_citation: 1, domain_type: 'Owned',
           },
         ],
+        data_statistics: [{ rowCount: 2 }],
       },
     };
     beforeEach(() => {
@@ -711,27 +793,24 @@ describe('createElementsService', () => {
       expect(statsCall.args[2]).to.not.have.property('project_id');
     });
 
-    it('settles a failing scope instead of rejecting the whole request, flagging the aggregate as partial', async () => {
+    it('fails closed when a full-range aggregate scope cannot be fetched', async () => {
       transport.fetchElement.withArgs('ws-1', ELEMENT_IDS.STATS_PER_URL, sinon.match.any)
         .rejects(new Error('stats-per-url upstream failure'));
-      const result = await service.getUrlInspectorStats('ws-1', {
+      await expect(service.getUrlInspectorStats('ws-1', {
         projects: [{ region: 'US', projectId: 'proj-1' }],
         startDate: '2026-07-01',
         endDate: '2026-07-07',
-      });
-      expect(result.stats).to.deep.equal({
-        uniqueUrls: 0, totalCitations: 0, totalPromptsCited: 0, partial: true,
-      });
-      expect(result.weeklyTrends.every((w) => w.partial)).to.equal(true);
+      })).to.be.rejectedWith('stats-per-url upstream failure');
     });
 
-    it('does not flag the aggregate as partial when only some scopes fail', async () => {
-      transport.fetchElement
-        .withArgs('ws-1', ELEMENT_IDS.STATS_PER_URL, sinon.match({ project_id: 'proj-us' }))
-        .resolves(STATS_PER_URL_RESULT);
-      transport.fetchElement
-        .withArgs('ws-1', ELEMENT_IDS.STATS_PER_URL, sinon.match({ project_id: 'proj-au' }))
-        .rejects(new Error('stats-per-url upstream failure for proj-au'));
+    it('keeps aggregate stats complete while marking a weekly trend partial', async () => {
+      transport.fetchElement.resetBehavior();
+      transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+        if (payload.pagination || payload.project_id === 'proj-us') {
+          return STATS_PER_URL_RESULT;
+        }
+        throw new Error('stats-per-url upstream failure for proj-au');
+      });
       const result = await service.getUrlInspectorStats('ws-1', {
         projects: [
           { region: 'US', projectId: 'proj-us' },
@@ -740,9 +819,9 @@ describe('createElementsService', () => {
         startDate: '2026-07-01',
         endDate: '2026-07-07',
       });
-      expect(result.stats.partial).to.equal(true);
-      // The succeeding scope's rows still contribute to the aggregate.
+      expect(result.stats.partial).to.equal(false);
       expect(result.stats.uniqueUrls).to.equal(2);
+      expect(result.weeklyTrends[0].partial).to.equal(true);
     });
 
     it('does not fan out a workspace-wide call for a projects entry missing a projectId', async () => {
