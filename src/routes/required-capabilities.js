@@ -185,8 +185,12 @@ export const INTERNAL_ROUTES = [
   // endpoint, not for S2S consumers
   'GET /tools/launchdarkly/flags',
   // Market Discovery (Brand24-backed POC) - UI-only, no S2S consumer
-  'GET /tools/market-discovery',
   'GET /tools/market-discovery/project-id',
+  'GET /tools/market-discovery/:projectId/ai-summary',
+  'GET /tools/market-discovery/:projectId/ai-insights',
+  'GET /tools/market-discovery/:projectId/daily-metrics',
+  'GET /tools/market-discovery/:projectId/project-events',
+  'GET /tools/market-discovery/:projectId/mentions',
   // Insights orchestration - admin-only via hasAdminAccess(); not for S2S consumers
   'POST /ephemeral-run/batch',
   'GET /ephemeral-run/batch/:batchId/status',

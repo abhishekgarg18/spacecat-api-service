@@ -21,8 +21,8 @@ const ENV = {
   BRAND24_ACCOUNT_ID: '999',
 };
 
-function makeContext(url) {
-  return { request: { url } };
+function makeContext(url, params = {}) {
+  return { request: { url }, params };
 }
 
 function jsonResponse(body, status = 200) {
@@ -49,32 +49,18 @@ describe('Market Discovery Controller', () => {
     }
   });
 
-  describe('getData', () => {
+  describe('getMentions (per-endpoint action shared by getAiSummary/getAiInsights/getDailyMetrics/getProjectEvents)', () => {
     it('returns 500 when Brand24 credentials are not configured', async () => {
       const unconfigured = MarketDiscoveryController({}, log, {});
-      const response = await unconfigured.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=mentions&projectId=1&startDate=2026-01-01&endDate=2026-01-02'),
+      const response = await unconfigured.getMentions(
+        makeContext('https://api.example.com/tools/market-discovery/1/mentions?startDate=2026-01-01&endDate=2026-01-02', { projectId: '1' }),
       );
       expect(response.status).to.equal(500);
     });
 
-    it('returns 400 when the endpoint query param is missing', async () => {
-      const response = await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?projectId=1&startDate=2026-01-01&endDate=2026-01-02'),
-      );
-      expect(response.status).to.equal(400);
-    });
-
-    it('returns 400 for an unknown endpoint key', async () => {
-      const response = await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=not-a-real-endpoint&projectId=1&startDate=2026-01-01&endDate=2026-01-02'),
-      );
-      expect(response.status).to.equal(400);
-    });
-
-    it('returns 400 when projectId is missing or invalid', async () => {
-      const response = await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=mentions&startDate=2026-01-01&endDate=2026-01-02'),
+    it('returns 400 when :projectId is missing or invalid', async () => {
+      const response = await controller.getMentions(
+        makeContext('https://api.example.com/tools/market-discovery/not-a-number/mentions?startDate=2026-01-01&endDate=2026-01-02', { projectId: 'not-a-number' }),
       );
       expect(response.status).to.equal(400);
     });
@@ -93,8 +79,8 @@ describe('Market Discovery Controller', () => {
         },
       }));
 
-      const response = await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=mentions&projectId=1&startDate=2026-01-01&endDate=2026-01-02'),
+      const response = await controller.getMentions(
+        makeContext('https://api.example.com/tools/market-discovery/1/mentions?startDate=2026-01-01&endDate=2026-01-02', { projectId: '1' }),
       );
       expect(response.status).to.equal(200);
       const body = await response.json();
@@ -116,28 +102,12 @@ describe('Market Discovery Controller', () => {
         data: { results: [], has_more_mentions: false },
       }));
 
-      const response = await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=mentions&projectId=1&startDate=2026-01-01&endDate=2026-01-02'),
+      const response = await controller.getMentions(
+        makeContext('https://api.example.com/tools/market-discovery/1/mentions?startDate=2026-01-01&endDate=2026-01-02', { projectId: '1' }),
       );
       const body = await response.json();
       expect(body.hasMore).to.equal(false);
       expect(body.cursor).to.equal('');
-    });
-
-    it('uses from/to (not date_from/date_to) for the daily-metrics endpoint', async () => {
-      fetchStub = sinon.stub(globalThis, 'fetch').resolves(jsonResponse({
-        status: 'success',
-        data: { days: [] },
-      }));
-
-      await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=daily-metrics&projectId=1&startDate=2026-01-01&endDate=2026-01-15'),
-      );
-
-      const [upstreamUrl] = fetchStub.firstCall.args;
-      expect(upstreamUrl).to.include('from=2026-01-01');
-      expect(upstreamUrl).to.include('to=2026-01-15');
-      expect(upstreamUrl).not.to.include('date_from');
     });
 
     it('returns 400 when Brand24 reports a non-success status', async () => {
@@ -146,8 +116,8 @@ describe('Market Discovery Controller', () => {
         message: 'invalid project',
       }));
 
-      const response = await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=mentions&projectId=1&startDate=2026-01-01&endDate=2026-01-02'),
+      const response = await controller.getMentions(
+        makeContext('https://api.example.com/tools/market-discovery/1/mentions?startDate=2026-01-01&endDate=2026-01-02', { projectId: '1' }),
       );
       expect(response.status).to.equal(400);
     });
@@ -155,11 +125,51 @@ describe('Market Discovery Controller', () => {
     it('returns 500 when the upstream fetch throws', async () => {
       fetchStub = sinon.stub(globalThis, 'fetch').rejects(new Error('network down'));
 
-      const response = await controller.getData(
-        makeContext('https://api.example.com/tools/market-discovery?endpoint=mentions&projectId=1&startDate=2026-01-01&endDate=2026-01-02'),
+      const response = await controller.getMentions(
+        makeContext('https://api.example.com/tools/market-discovery/1/mentions?startDate=2026-01-01&endDate=2026-01-02', { projectId: '1' }),
       );
       expect(response.status).to.equal(500);
       expect(log.error).to.have.been.called;
+    });
+  });
+
+  describe('getDailyMetrics', () => {
+    it('uses from/to (not date_from/date_to), matching daily-metrics\' own Brand24 range params', async () => {
+      fetchStub = sinon.stub(globalThis, 'fetch').resolves(jsonResponse({
+        status: 'success',
+        data: { days: [] },
+      }));
+
+      await controller.getDailyMetrics(
+        makeContext('https://api.example.com/tools/market-discovery/1/daily-metrics?startDate=2026-01-01&endDate=2026-01-15', { projectId: '1' }),
+      );
+
+      const [upstreamUrl] = fetchStub.firstCall.args;
+      expect(upstreamUrl).to.include('/api-data/v1/project/1/daily-metrics');
+      expect(upstreamUrl).to.include('from=2026-01-01');
+      expect(upstreamUrl).to.include('to=2026-01-15');
+      expect(upstreamUrl).not.to.include('date_from');
+    });
+  });
+
+  describe('getAiSummary/getAiInsights/getProjectEvents', () => {
+    it('each dispatches to its own Brand24 endpoint path', async () => {
+      fetchStub = sinon.stub(globalThis, 'fetch').resolves(jsonResponse({ status: 'success', data: {} }));
+
+      await controller.getAiSummary(
+        makeContext('https://api.example.com/tools/market-discovery/1/ai-summary', { projectId: '1' }),
+      );
+      expect(fetchStub.firstCall.args[0]).to.include('/api-data/v1/project/1/ai-summary');
+
+      await controller.getAiInsights(
+        makeContext('https://api.example.com/tools/market-discovery/1/ai-insights', { projectId: '1' }),
+      );
+      expect(fetchStub.secondCall.args[0]).to.include('/api-data/v1/project/1/ai-insights');
+
+      await controller.getProjectEvents(
+        makeContext('https://api.example.com/tools/market-discovery/1/project-events', { projectId: '1' }),
+      );
+      expect(fetchStub.thirdCall.args[0]).to.include('/api-data/v1/project/1/project_events');
     });
   });
 

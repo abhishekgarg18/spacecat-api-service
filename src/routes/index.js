@@ -531,8 +531,12 @@ export default function getRouteHandlers(
     'DELETE /tools/api-keys/:id': apiKeyController.deleteApiKey,
     'GET /tools/api-keys': apiKeyController.getApiKeys,
     'GET /tools/proxy': proxyController.getPreview,
-    'GET /tools/market-discovery': marketDiscoveryController.getData,
     'GET /tools/market-discovery/project-id': marketDiscoveryController.getProjectIdForDomain,
+    'GET /tools/market-discovery/:projectId/ai-summary': marketDiscoveryController.getAiSummary,
+    'GET /tools/market-discovery/:projectId/ai-insights': marketDiscoveryController.getAiInsights,
+    'GET /tools/market-discovery/:projectId/daily-metrics': marketDiscoveryController.getDailyMetrics,
+    'GET /tools/market-discovery/:projectId/project-events': marketDiscoveryController.getProjectEvents,
+    'GET /tools/market-discovery/:projectId/mentions': marketDiscoveryController.getMentions,
     'GET /tools/launchdarkly/flags': launchDarklyController.getFlags,
     'GET /monitoring/drs-bp-pg-audit': drsBpPgAuditController.getProjectionAudit,
 

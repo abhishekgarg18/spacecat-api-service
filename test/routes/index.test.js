@@ -641,7 +641,11 @@ describe('getRouteHandlers', () => {
   };
 
   const mockMarketDiscoveryController = {
-    getData: sinon.stub(),
+    getAiSummary: sinon.stub(),
+    getAiInsights: sinon.stub(),
+    getDailyMetrics: sinon.stub(),
+    getProjectEvents: sinon.stub(),
+    getMentions: sinon.stub(),
     getProjectIdForDomain: sinon.stub(),
   };
 
@@ -792,7 +796,6 @@ describe('getRouteHandlers', () => {
       'POST /tools/api-keys',
       'GET /tools/api-keys',
       'GET /tools/proxy',
-      'GET /tools/market-discovery',
       'GET /tools/market-discovery/project-id',
       'GET /tools/launchdarkly/flags',
       'GET /monitoring/drs-bp-pg-audit',
@@ -901,7 +904,6 @@ describe('getRouteHandlers', () => {
     expect(staticRoutes['POST /tools/api-keys']).to.equal(mockApiKeyController.createApiKey);
     expect(staticRoutes['GET /tools/api-keys']).to.equal(mockApiKeyController.getApiKeys);
     expect(staticRoutes['GET /tools/proxy']).to.equal(mockProxyController.getPreview);
-    expect(staticRoutes['GET /tools/market-discovery']).to.equal(mockMarketDiscoveryController.getData);
     expect(staticRoutes['GET /tools/market-discovery/project-id']).to.equal(mockMarketDiscoveryController.getProjectIdForDomain);
     expect(staticRoutes['GET /tools/launchdarkly/flags']).to.equal(mockLaunchDarklyController.getFlags);
     expect(staticRoutes['GET /monitoring/drs-bp-pg-audit']).to.equal(mockDrsBpPgAuditController.getProjectionAudit);
@@ -1302,6 +1304,11 @@ describe('getRouteHandlers', () => {
       'GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType',
       'GET /tools/scrape/jobs/by-url/:url/:processingType',
       'GET /tools/scrape/jobs/by-url/:url',
+      'GET /tools/market-discovery/:projectId/ai-summary',
+      'GET /tools/market-discovery/:projectId/ai-insights',
+      'GET /tools/market-discovery/:projectId/daily-metrics',
+      'GET /tools/market-discovery/:projectId/project-events',
+      'GET /tools/market-discovery/:projectId/mentions',
       'GET /sites/:siteId/fixes',
       'GET /sites/:siteId/deployed-opportunities',
       'GET /sites/:siteId/opportunities/:opportunityId/fixes',
@@ -1682,6 +1689,16 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /tools/scrape/jobs/by-base-url/:baseURL'].paramNames).to.deep.equal(['baseURL']);
     expect(dynamicRoutes['GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType'].handler).to.equal(mockScrapeJobController.getScrapeJobsByBaseURL);
     expect(dynamicRoutes['GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType'].paramNames).to.deep.equal(['baseURL', 'processingType']);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/ai-summary'].handler).to.equal(mockMarketDiscoveryController.getAiSummary);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/ai-summary'].paramNames).to.deep.equal(['projectId']);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/ai-insights'].handler).to.equal(mockMarketDiscoveryController.getAiInsights);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/ai-insights'].paramNames).to.deep.equal(['projectId']);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/daily-metrics'].handler).to.equal(mockMarketDiscoveryController.getDailyMetrics);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/daily-metrics'].paramNames).to.deep.equal(['projectId']);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/project-events'].handler).to.equal(mockMarketDiscoveryController.getProjectEvents);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/project-events'].paramNames).to.deep.equal(['projectId']);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/mentions'].handler).to.equal(mockMarketDiscoveryController.getMentions);
+    expect(dynamicRoutes['GET /tools/market-discovery/:projectId/mentions'].paramNames).to.deep.equal(['projectId']);
     expect(dynamicRoutes['PATCH /sites/:siteId/config/cdn-logs'].handler).to.equal(mockSitesController.updateCdnLogsConfig);
     expect(dynamicRoutes['PATCH /sites/:siteId/config/cdn-logs'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['GET /sites/:siteId/config/scraper'].handler).to.equal(mockSitesController.getScraperConfig);

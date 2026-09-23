@@ -25,15 +25,19 @@
  * own filtering on top of what Brand24 returns (see `mentionsFilter.js` for the one filter
  * already applied here).
  *
- * Two actions:
- *   - `getData` (`GET /tools/market-discovery`): `?endpoint=` selects the upstream Brand24 REST
- *     path via the registry in support/brand24/endpoints.js.
+ * Six actions, all path-based (matching every other route in this codebase — the SPA client
+ * never sends a query-string `?endpoint=` dispatch key):
+ *   - `getAiSummary`/`getAiInsights`/`getDailyMetrics`/`getProjectEvents`/`getMentions`
+ *     (`GET /tools/market-discovery/:projectId/<endpoint>`): each is a thin wrapper over
+ *     `fetchBrand24Endpoint` fixing the Brand24 endpoint key the registry in
+ *     support/brand24/endpoints.js dispatches on; `:projectId` is a path param, date range +
+ *     mentions filters stay query params.
  *   - `getProjectIdForDomain` (`GET /tools/market-discovery/project-id`): resolves a brand's
  *     domain to its tracked Brand24 project id server-side, so the SPA never has to fetch every
  *     tracked project's own domain list itself just to find the one match (and never sees the
  *     account's full project/domain topology at all).
  *
- * Both wired in src/index.js + src/routes/index.js.
+ * All wired in src/index.js + src/routes/index.js.
  */
 
 import {
@@ -45,50 +49,39 @@ import { filterUsableMentions } from '../support/brand24/mentionsFilter.js';
 import { normalizeMarketDiscoveryData } from '../support/brand24/mapping.js';
 import { callBrand24Endpoint } from '../support/brand24/client.js';
 
-/** Public (camelCase) query param name for each Brand24 path param the registry can require. */
-const PUBLIC_PATH_PARAM_NAMES = { project_id: 'projectId', account_id: 'accountId' };
-
 /** `www.Example.com` → `example.com`. */
 function normalizeDomain(domain) {
   return domain.trim().toLowerCase().replace(/^www\./, '');
 }
 
 function MarketDiscoveryController(context, log, env) {
-  const getData = async (reqContext) => {
+  /** Shared by the five per-endpoint actions below — auth check, path/query parsing, upstream
+   * fetch, and response mapping are otherwise identical; they differ only in `endpointKey`. */
+  const fetchBrand24Endpoint = async (endpointKey, reqContext) => {
     const apiKey = env?.BRAND24_API_KEY;
     const baseUrl = resolveBrand24BaseUrl(env);
     if (!apiKey || !baseUrl) {
       return internalServerError('BRAND24_BASE_URL/BRAND24_API_KEY are not configured');
     }
 
-    const params = new URL(reqContext.request.url).searchParams;
-
-    const endpointKey = params.get('endpoint');
-    if (!endpointKey) {
-      return badRequest('endpoint query parameter is required');
-    }
     const endpointDef = getBrand24Endpoint(endpointKey);
     if (!endpointDef) {
-      return badRequest(`Unknown endpoint "${endpointKey}"`);
+      return internalServerError(`Unknown endpoint "${endpointKey}"`);
     }
 
-    const pathValues = {};
-    for (const pathParam of endpointDef.pathParams) {
-      const publicParam = PUBLIC_PATH_PARAM_NAMES[pathParam] ?? pathParam;
-      // account_id defaults server-side (POC is scoped to a single Brand24 account,
-      // so the caller never needs to know or pass it) — every other path param
-      // (projectId) still comes from the request.
-      const rawValue = pathParam === 'account_id' && !params.get(publicParam)
-        ? env?.BRAND24_ACCOUNT_ID
-        : params.get(publicParam);
-      const parsed = parsePositiveInt(rawValue);
-      if (parsed === null) {
-        return badRequest(pathParam === 'account_id'
-          ? 'Missing or invalid accountId, and BRAND24_ACCOUNT_ID is not configured'
-          : `Missing or invalid ${publicParam}`);
-      }
-      pathValues[pathParam] = parsed;
+    const projectId = parsePositiveInt(reqContext.params?.projectId);
+    if (projectId === null) {
+      return badRequest('Missing or invalid projectId');
     }
+    // account_id defaults server-side (POC is scoped to a single Brand24 account, so the
+    // caller never needs to know or pass it).
+    const accountId = parsePositiveInt(env?.BRAND24_ACCOUNT_ID);
+    if (endpointDef.pathParams.includes('account_id') && accountId === null) {
+      return internalServerError('BRAND24_ACCOUNT_ID is not configured');
+    }
+    const pathValues = { project_id: projectId, account_id: accountId };
+
+    const params = new URL(reqContext.request.url).searchParams;
 
     // Range param names vary per endpoint — `daily-metrics` uses `from`/`to`, everything else
     // uses `date_from`/`date_to` (see support/brand24/endpoints.js). The SPA never needs to know
@@ -155,6 +148,12 @@ function MarketDiscoveryController(context, log, env) {
     return badRequest(message);
   };
 
+  const getAiSummary = (reqContext) => fetchBrand24Endpoint('ai-summary', reqContext);
+  const getAiInsights = (reqContext) => fetchBrand24Endpoint('ai-insights', reqContext);
+  const getDailyMetrics = (reqContext) => fetchBrand24Endpoint('daily-metrics', reqContext);
+  const getProjectEvents = (reqContext) => fetchBrand24Endpoint('project-events', reqContext);
+  const getMentions = (reqContext) => fetchBrand24Endpoint('mentions', reqContext);
+
   /**
    * Resolves `?domain=` to the tracked Brand24 project that owns it. One `projects-list` call,
    * then one `domains` call per project (bounded — the tracked account has a handful of
@@ -209,7 +208,14 @@ function MarketDiscoveryController(context, log, env) {
     return ok({ projectId: matchedProjectId });
   };
 
-  return { getData, getProjectIdForDomain };
+  return {
+    getAiSummary,
+    getAiInsights,
+    getDailyMetrics,
+    getProjectEvents,
+    getMentions,
+    getProjectIdForDomain,
+  };
 }
 
 export default MarketDiscoveryController;
