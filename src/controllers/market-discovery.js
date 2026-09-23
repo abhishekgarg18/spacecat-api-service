@@ -12,9 +12,11 @@
 
 /**
  * Market Discovery data source (POC — project-elmo-ui's Market Discovery dashboard), currently
- * backed by Brand24. Brand24's own API (api-data.brand24.com) sends no CORS headers and its key
- * must never reach a browser bundle, so the SPA calls this route instead: it holds
- * BRAND24_API_KEY server-side and forwards the request. This is not just a pass-through — every
+ * backed by Brand24. Brand24's own API (host read from `BRAND24_BASE_URL`, resolved via
+ * `resolveBrand24BaseUrl` in support/brand24/endpoints.js — same required-env convention
+ * `SEMRUSH_API_URL` uses, no hardcoded default) sends no CORS headers and its key must never
+ * reach a browser bundle, so the SPA calls this route instead: it holds BRAND24_API_KEY
+ * server-side and forwards the request. This is not just a pass-through — every
  * Brand24-specific detail (its snake_case field names, numeric sentiment codes, HTML-tagged
  * text, and its per-endpoint `date_from`/`date_to` vs `from`/`to` inconsistency — see
  * `rangeParamNames` in support/brand24/endpoints.js) is resolved here, so the SPA only ever
@@ -37,13 +39,11 @@
 import {
   ok, badRequest, notFound, internalServerError,
 } from '@adobe/spacecat-shared-http-utils';
-import { getBrand24Endpoint, buildBrand24Path } from '../support/brand24/endpoints.js';
+import { getBrand24Endpoint, buildBrand24Path, resolveBrand24BaseUrl } from '../support/brand24/endpoints.js';
 import { parsePositiveInt, validateDateRange } from '../support/brand24/validation.js';
 import { filterUsableMentions } from '../support/brand24/mentionsFilter.js';
 import { normalizeMarketDiscoveryData } from '../support/brand24/mapping.js';
 import { callBrand24Endpoint } from '../support/brand24/client.js';
-
-const BRAND24_BASE_URL = 'https://api-data.brand24.com';
 
 /** Public (camelCase) query param name for each Brand24 path param the registry can require. */
 const PUBLIC_PATH_PARAM_NAMES = { project_id: 'projectId', account_id: 'accountId' };
@@ -56,8 +56,9 @@ function normalizeDomain(domain) {
 function MarketDiscoveryController(context, log, env) {
   const getData = async (reqContext) => {
     const apiKey = env?.BRAND24_API_KEY;
-    if (!apiKey) {
-      return internalServerError('BRAND24_API_KEY is not configured');
+    const baseUrl = resolveBrand24BaseUrl(env);
+    if (!apiKey || !baseUrl) {
+      return internalServerError('BRAND24_BASE_URL/BRAND24_API_KEY are not configured');
     }
 
     const params = new URL(reqContext.request.url).searchParams;
@@ -117,7 +118,7 @@ function MarketDiscoveryController(context, log, env) {
       upstreamQuery.set(rangeToParam, endDate);
     }
 
-    const upstreamUrl = `${BRAND24_BASE_URL}${buildBrand24Path(endpointDef, pathValues)}?${upstreamQuery.toString()}`;
+    const upstreamUrl = `${baseUrl}${buildBrand24Path(endpointDef, pathValues)}?${upstreamQuery.toString()}`;
 
     let upstreamResponse;
     try {

@@ -21,6 +21,14 @@
  * trending-links) were dropped rather than kept as dead surface.
  */
 
+// Brand24's own API host — required env, same convention `SEMRUSH_API_URL` uses in
+// support/semrush/client.js (plain required var, no hardcoded default, checked
+// alongside the API key). One place to read it from rather than hardcoded
+// independently in both `client.js` and `controllers/market-discovery.js`.
+export function resolveBrand24BaseUrl(env) {
+  return env?.BRAND24_BASE_URL;
+}
+
 const DATE_QUERY = ['date_from', 'date_to'];
 
 function projectEndpoint(key, tail, extraQuery = [], maxRangeDays = null) {

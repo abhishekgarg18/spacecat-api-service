@@ -17,10 +17,8 @@
  * without re-deriving path building, date-range validation, and error handling from scratch.
  */
 
-import { getBrand24Endpoint, buildBrand24Path } from './endpoints.js';
+import { getBrand24Endpoint, buildBrand24Path, resolveBrand24BaseUrl } from './endpoints.js';
 import { validateDateRange } from './validation.js';
-
-const BRAND24_BASE_URL = 'https://api-data.brand24.com';
 
 /**
  * @param {object} args
@@ -45,8 +43,9 @@ export async function callBrand24Endpoint({
   }
 
   const apiKey = env?.BRAND24_API_KEY;
-  if (!apiKey) {
-    throw new Error('BRAND24_API_KEY is not configured');
+  const baseUrl = resolveBrand24BaseUrl(env);
+  if (!apiKey || !baseUrl) {
+    throw new Error('BRAND24_BASE_URL/BRAND24_API_KEY are not configured');
   }
 
   const resolvedPathValues = { ...pathValues };
@@ -72,7 +71,7 @@ export async function callBrand24Endpoint({
     throw new Error(rangeError);
   }
 
-  const upstreamUrl = `${BRAND24_BASE_URL}${buildBrand24Path(endpointDef, resolvedPathValues)}?${upstreamQuery.toString()}`;
+  const upstreamUrl = `${baseUrl}${buildBrand24Path(endpointDef, resolvedPathValues)}?${upstreamQuery.toString()}`;
 
   const upstreamResponse = await fetch(upstreamUrl, {
     headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
