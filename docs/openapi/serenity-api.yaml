@@ -3448,6 +3448,12 @@ v2-serenity-url-inspector-owned-urls:
       The service walks every bounded Semrush Stats-per-URL page before applying
       the API's client-facing `page`/`pageSize` slice. Only the resulting page's
       URLs are sent into the traffic join (keeps the join's URL list small).
+
+      Note the weekly citation trend comes from a *separate*, non-pageable Semrush
+      element capped at 50,000 lines — narrower than the paginated aggregate above.
+      Low-volume tail URLs beyond that cap are still returned, but with an empty
+      `weeklyCitations` array; an empty series means the trend was unavailable for
+      that URL, not that it had zero citations (see `SerenityOwnedUrlRow.weeklyCitations`).
     operationId: getSerenityUrlInspectorOwnedUrls
     security:
       - session_token: []

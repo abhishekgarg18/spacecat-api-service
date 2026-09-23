@@ -9834,7 +9834,14 @@ SerenityOwnedUrlRow:
       example: ['US']
     weeklyCitations:
       type: array
-      description: Per-ISO-week citation counts (`week` is `YYYY-'W'WW`, e.g. `2026-W07`).
+      description: |
+        Per-ISO-week citation counts (`week` is `YYYY-'W'WW`, e.g. `2026-W07`).
+        Sourced from a separate Semrush trend element that is independently
+        capped at 50,000 non-pageable lines (unlike the paginated Stats-per-URL
+        aggregate that drives `citations`/`regions`). URLs in the low-volume tail
+        beyond that cap can therefore be returned with an empty `weeklyCitations`
+        array: an empty series means the trend history was unavailable/truncated
+        for this URL, NOT that it had zero citations.
       items:
         type: object
         properties:

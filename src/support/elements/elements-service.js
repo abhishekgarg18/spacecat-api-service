@@ -745,14 +745,20 @@ export function createElementsService(transport, log) {
       page, pageSize,
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
-      const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
+      // Peak-preserving: this method has a single per-project fan-out (one
+      // Stats-per-URL walk each), so its historical peak was 8. Unlike
+      // getUrlInspectorStats (two 8-wide paths = 16), reusing the shared 16
+      // here would double upstream pressure, so bound both the project fan-out
+      // and its pagination follow-ups at 8.
+      const DOMAIN_URLS_PROJECT_CONCURRENCY = 8;
+      const schedule = createConcurrencyLimiter(DOMAIN_URLS_PROJECT_CONCURRENCY);
       const requestBudget = {
         remainingPages: STATS_PER_URL_MAX_REMAINING_PAGES,
         rows: STATS_PER_URL_MAX_TOTAL_ROWS,
       };
       const projectResults = await mapWithConcurrency(
         scopes,
-        STATS_PER_URL_CONCURRENCY,
+        DOMAIN_URLS_PROJECT_CONCURRENCY,
         async ({ region, projectId }) => {
           const stats = await fetchAllStatsPerUrlPages(
             transport,
