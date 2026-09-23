@@ -10,7 +10,10 @@
  * governing permissions and limitations under the License.
  */
 
-import { fromJson, toJson } from '@bufbuild/protobuf';
+import {
+  fromJson,
+  toJson,
+} from '@bufbuild/protobuf';
 import {
   COUNTRY_ENUM,
   LLM_ENUM,
@@ -19,22 +22,30 @@ import {
   OwnedSourcesTotalRequestSchema,
   OwnedSourcesTotalResponseSchema,
 } from '@quazar/ai-seo-ts/v2/source/messages_pb.js';
-import { SEARCH_TYPE_ENUM } from '@quazar/ai-seo-ts/v2/source/enums_pb.js';
 import {
   resolveCountry,
   engineToLlm,
   responseFromGrpcError,
+  resolveSearchType,
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
+  normalizeAiVisibilityTarget,
 } from '../../../grpc-utils.js';
 import { buildCitedPagesFilterQl } from './cited-pages.js';
 
 /* c8 ignore start */
 export async function handleCitedPagesTotals(sp, clients) {
-  const domain = sp.get('domain');
+  const domain = normalizeAiVisibilityTarget(sp.get('domain'));
+  if (!domain) {
+    return {
+      status: 400,
+      body: { error: 'invalid_request', message: 'domain is required' },
+    };
+  }
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.WORLDWIDE;
   const date = sp.get('date');
+  const searchType = resolveSearchType(domain);
 
   let totalsRequest;
   try {
@@ -46,7 +57,7 @@ export async function handleCitedPagesTotals(sp, clients) {
         target: { domain, name: domain },
         filter_ql: buildCitedPagesFilterQl(sp),
         target_date: date,
-        search_type: SEARCH_TYPE_ENUM.DOMAIN,
+        search_type: searchType,
       },
       PROTO_FROM_JSON,
     );

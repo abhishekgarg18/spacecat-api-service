@@ -37,11 +37,15 @@ import {
   validateSiteForRedirects,
   sendAutofixMessage,
   isViewAsTrialRequest,
+  isViewFullExperienceRequest,
   getImsUserTokenStrict,
+  getRawPromiseToken,
   resolveCallerImsUserId,
   sendGlobalImportRunMessage,
   triggerGlobalImportRun,
   triggerGeoExperimentImpactMeasurement,
+  checkGeoExperimentImpactMeasurement,
+  triggerBrandClaimsEnrich,
 } from '../../src/support/utils.js';
 
 use(chaiAsPromised);
@@ -743,6 +747,52 @@ describe('utils', () => {
 
       expect(result).to.be.false;
     });
+
+    it('bypasses PLG limiting (returns false) when x-view-full-experience is set and caller has admin access', async () => {
+      const requestContext = {
+        pathInfo: { headers: { 'x-client-type': 'sites-optimizer-ui', 'x-view-full-experience': 'true' } },
+      };
+      // Entitlement is PLG, but the admin override must win and short-circuit to false
+      context.dataAccess.Entitlement = {
+        findByOrganizationIdAndProductCode: sandbox.stub().resolves({ getTier: () => 'PLG' }),
+      };
+      const accessControlUtil = { hasAdminAccess: () => true };
+
+      const result = await getIsSummitPlgEnabled(site, context, requestContext, accessControlUtil);
+
+      expect(result).to.be.false;
+      // entitlement lookup must not be reached — the override short-circuits first
+      expect(context.dataAccess.Entitlement.findByOrganizationIdAndProductCode)
+        .to.not.have.been.called;
+    });
+
+    it('does NOT bypass PLG limiting for x-view-full-experience when caller lacks admin access', async () => {
+      const requestContext = {
+        pathInfo: { headers: { 'x-client-type': 'sites-optimizer-ui', 'x-view-full-experience': 'true' } },
+      };
+      context.dataAccess.Entitlement = {
+        findByOrganizationIdAndProductCode: sandbox.stub().resolves({ getTier: () => 'PLG' }),
+      };
+      const accessControlUtil = { hasAdminAccess: () => false };
+
+      const result = await getIsSummitPlgEnabled(site, context, requestContext, accessControlUtil);
+
+      // falls through to the entitlement check → PLG → limiting still applies
+      expect(result).to.be.true;
+    });
+
+    it('does NOT bypass PLG limiting for x-view-full-experience when no accessControlUtil is provided', async () => {
+      const requestContext = {
+        pathInfo: { headers: { 'x-client-type': 'sites-optimizer-ui', 'x-view-full-experience': 'true' } },
+      };
+      context.dataAccess.Entitlement = {
+        findByOrganizationIdAndProductCode: sandbox.stub().resolves({ getTier: () => 'PLG' }),
+      };
+
+      const result = await getIsSummitPlgEnabled(site, context, requestContext);
+
+      expect(result).to.be.true;
+    });
   });
 
   describe('getAsoEntitlement / getAsoTier', () => {
@@ -880,6 +930,44 @@ describe('utils', () => {
 
     it('returns false when pathInfo is undefined', () => {
       expect(isViewAsTrialRequest({})).to.be.false;
+    });
+  });
+
+  describe('isViewFullExperienceRequest', () => {
+    it('returns true when both x-client-type and x-view-full-experience headers are correct', () => {
+      const requestContext = {
+        pathInfo: { headers: { 'x-client-type': 'sites-optimizer-ui', 'x-view-full-experience': 'true' } },
+      };
+      expect(isViewFullExperienceRequest(requestContext)).to.be.true;
+    });
+
+    it('returns false when x-client-type is not sites-optimizer-ui', () => {
+      const requestContext = {
+        pathInfo: { headers: { 'x-client-type': 'other-client', 'x-view-full-experience': 'true' } },
+      };
+      expect(isViewFullExperienceRequest(requestContext)).to.be.false;
+    });
+
+    it('returns false when x-view-full-experience header is absent', () => {
+      const requestContext = {
+        pathInfo: { headers: { 'x-client-type': 'sites-optimizer-ui' } },
+      };
+      expect(isViewFullExperienceRequest(requestContext)).to.be.false;
+    });
+
+    it('returns false when x-view-full-experience is not "true"', () => {
+      const requestContext = {
+        pathInfo: { headers: { 'x-client-type': 'sites-optimizer-ui', 'x-view-full-experience': 'false' } },
+      };
+      expect(isViewFullExperienceRequest(requestContext)).to.be.false;
+    });
+
+    it('returns false when requestContext is undefined', () => {
+      expect(isViewFullExperienceRequest(undefined)).to.be.false;
+    });
+
+    it('returns false when pathInfo is undefined', () => {
+      expect(isViewFullExperienceRequest({})).to.be.false;
     });
   });
 
@@ -1212,6 +1300,40 @@ describe('utils', () => {
     });
   });
 
+  describe('triggerBrandClaimsEnrich', () => {
+    let sandbox;
+    let sqsStub;
+    let context;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sqsStub = { sendMessage: sandbox.stub().resolves() };
+      context = {
+        env: { AUDIT_JOBS_QUEUE_URL: 'https://sqs.example.com/queue' },
+        sqs: sqsStub,
+      };
+    });
+
+    afterEach(() => sandbox.restore());
+
+    it('publishes a brand-claims audit message with top-level mode=enrich', async () => {
+      const site = { getId: () => 'site-123' };
+      const slackContext = { channelId: 'C1', threadTs: 'T1' };
+
+      await triggerBrandClaimsEnrich(site, slackContext, context);
+
+      expect(sqsStub.sendMessage).to.have.been.calledOnce;
+      const [queueUrl, message] = sqsStub.sendMessage.firstCall.args;
+      expect(queueUrl).to.equal('https://sqs.example.com/queue');
+      expect(message).to.deep.equal({
+        type: 'brand-claims',
+        siteId: 'site-123',
+        mode: 'enrich',
+        auditContext: { slackContext: { channelId: 'C1', threadTs: 'T1' } },
+      });
+    });
+  });
+
   describe('queueDetectCdnAudit', () => {
     let sandbox;
     let context;
@@ -1341,14 +1463,17 @@ describe('utils', () => {
       baseURL = 'https://example.com',
       authoringType = CS,
       deliveryType = AEM_CS,
-      deliveryConfig = { programId: 'p1', environmentId: 'e1' },
+      deliveryConfig: initialDeliveryConfig = { programId: 'p1', environmentId: 'e1' },
     } = {}) {
+      let deliveryConfig = initialDeliveryConfig;
       return {
         getId: () => id,
         getBaseURL: () => baseURL,
         getAuthoringType: () => authoringType,
         getDeliveryType: () => deliveryType,
         getDeliveryConfig: () => deliveryConfig,
+        setDeliveryConfig: (newConfig) => { deliveryConfig = newConfig; },
+        save: async () => Promise.resolve(),
       };
     }
 
@@ -1593,6 +1718,84 @@ describe('utils', () => {
         ),
       ).to.be.rejectedWith('SQS down');
       expect(context.log.error).to.have.been.calledOnce;
+    });
+
+    it('sets asoOverlayRedirectAutofixEnabled and appends broken-backlinks when site is valid for redirects', async () => {
+      const site = makeSite();
+      await queueDeliveryConfigWriter(
+        { site, baseURL: 'https://example.com', slackContext: {} },
+        context,
+      );
+      expect(site.getDeliveryConfig()).to.deep.equal({
+        programId: 'p1',
+        environmentId: 'e1',
+        asoOverlayRedirectAutofixEnabled: true,
+        mysticatLegacyAutofixBridgeOpportunities: ['broken-backlinks'],
+      });
+    });
+
+    it('does not touch deliveryConfig when site is not valid for redirects', async () => {
+      const site = makeSite({ authoringType: NON_CS, deliveryType: 'AEM_AMS' });
+      await queueDeliveryConfigWriter(
+        { site, baseURL: 'https://example.com', slackContext: {} },
+        context,
+      );
+      expect(site.getDeliveryConfig()).to.deep.equal({ programId: 'p1', environmentId: 'e1' });
+    });
+
+    it('preserves and dedupes pre-existing mysticatLegacyAutofixBridgeOpportunities entries', async () => {
+      const site = makeSite({
+        deliveryConfig: {
+          programId: 'p1',
+          environmentId: 'e1',
+          mysticatLegacyAutofixBridgeOpportunities: ['alt-text', 'broken-backlinks'],
+        },
+      });
+      await queueDeliveryConfigWriter(
+        { site, baseURL: 'https://example.com', slackContext: {} },
+        context,
+      );
+      expect(site.getDeliveryConfig().mysticatLegacyAutofixBridgeOpportunities).to.deep.equal([
+        'alt-text',
+        'broken-backlinks',
+      ]);
+    });
+
+    it('logs an error and leaves mysticatLegacyAutofixBridgeOpportunities untouched when it is not an array', async () => {
+      const site = makeSite({
+        deliveryConfig: {
+          programId: 'p1',
+          environmentId: 'e1',
+          mysticatLegacyAutofixBridgeOpportunities: 'not-an-array',
+        },
+      });
+      const result = await queueDeliveryConfigWriter(
+        { site, baseURL: 'https://example.com', slackContext: {} },
+        context,
+      );
+      expect(result).to.deep.equal({ ok: true });
+      expect(site.getDeliveryConfig()).to.deep.equal({
+        programId: 'p1',
+        environmentId: 'e1',
+        mysticatLegacyAutofixBridgeOpportunities: 'not-an-array',
+        asoOverlayRedirectAutofixEnabled: true,
+      });
+      expect(context.log.error).to.have.been.calledWithMatch(
+        'mysticatLegacyAutofixBridgeOpportunities is not an array',
+      );
+    });
+
+    it('logs and returns a warning without derailing when site.save() rejects', async () => {
+      const site = makeSite();
+      site.save = sandbox.stub().rejects(new Error('optimistic lock conflict'));
+      const result = await queueDeliveryConfigWriter(
+        { site, baseURL: 'https://example.com', slackContext: {} },
+        context,
+      );
+      expect(result.ok).to.be.true;
+      expect(result.warning).to.include('optimistic lock conflict');
+      expect(context.log.error).to.have.been.calledWithMatch('Failed to save site');
+      expect(sqsStub.sendMessage).to.have.been.calledOnce;
     });
   });
 
@@ -1994,6 +2197,79 @@ describe('utils', () => {
     });
   });
 
+  describe('getRawPromiseToken', () => {
+    const ctx = (token) => ({
+      pathInfo: { headers: token === undefined ? {} : { 'x-promise-token': token } },
+    });
+
+    it('decodes and returns the promise token when the header is present', () => {
+      expect(getRawPromiseToken(ctx('promise%20token%20xyz'))).to.equal('promise token xyz');
+    });
+
+    it('returns an already-decoded token unchanged', () => {
+      expect(getRawPromiseToken(ctx('raw-promise-token'))).to.equal('raw-promise-token');
+    });
+
+    it('returns the raw header value when it is not valid percent-encoding', () => {
+      expect(getRawPromiseToken(ctx('promise%zztoken'))).to.equal('promise%zztoken');
+    });
+
+    it('returns undefined when the header is absent', () => {
+      expect(getRawPromiseToken(ctx())).to.equal(undefined);
+    });
+
+    it('returns undefined when the header is empty', () => {
+      expect(getRawPromiseToken(ctx(''))).to.equal(undefined);
+    });
+
+    it('returns undefined when the context is nullish', () => {
+      expect(getRawPromiseToken(undefined)).to.equal(undefined);
+    });
+  });
+
+  describe('exchangePromiseTokenResponse', () => {
+    it('returns the complete IMS rotation response while exchangePromiseToken preserves its access-token return type', async () => {
+      const exchangeToken = sinon.stub().resolves({
+        access_token: 'access-token',
+        promise_token: 'rotated-token',
+        promise_token_expires_in: 14399,
+        token_type: 'bearer',
+      });
+      const createFrom = sinon.stub().returns({ exchangeToken });
+      const {
+        exchangePromiseToken,
+        exchangePromiseTokenResponse,
+      } = await esmock('../../src/support/utils.js', {
+        '@adobe/spacecat-shared-ims-client': {
+          ImsPromiseClient: {
+            createFrom,
+            CLIENT_TYPE: { CONSUMER: 'consumer', EMITTER: 'emitter' },
+          },
+        },
+      });
+      const context = { env: {} };
+
+      const result = await exchangePromiseTokenResponse(context, 'raw-token', 'SEMRUSH');
+      const accessToken = await exchangePromiseToken(context, 'next-raw-token', 'SEMRUSH');
+
+      expect(result).to.deep.equal({
+        access_token: 'access-token',
+        promise_token: 'rotated-token',
+        promise_token_expires_in: 14399,
+        token_type: 'bearer',
+      });
+      expect(accessToken).to.equal('access-token');
+      expect(createFrom).to.have.been.calledTwice;
+      expect(createFrom).to.have.been.calledWith(
+        context,
+        'consumer',
+        { pair: 'SEMRUSH' },
+      );
+      expect(exchangeToken).to.have.been.calledWith('raw-token', false);
+      expect(exchangeToken).to.have.been.calledWith('next-raw-token', false);
+    });
+  });
+
   describe('resolveSemrushImsToken audience selection', () => {
     let resolveSemrushImsToken;
     let createFromStub;
@@ -2226,6 +2502,34 @@ describe('utils', () => {
 
       expect(sqs.sendMessage).to.have.been.calledOnceWithExactly('queue-url', {
         type: 'TRIGGER_IMPACT_MEASUREMENT',
+        geoExperimentId: 'geo-exp-1',
+        triggeredBy: 'unknown',
+      });
+    });
+  });
+
+  describe('checkGeoExperimentImpactMeasurement', () => {
+    it('sends a CHECK_IMPACT_MEASUREMENT message with the given triggeredBy', async () => {
+      const sqs = { sendMessage: sinon.stub().resolves() };
+      const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };
+
+      await checkGeoExperimentImpactMeasurement('geo-exp-1', 'user@example.com', lambdaContext);
+
+      expect(sqs.sendMessage).to.have.been.calledOnceWithExactly('queue-url', {
+        type: 'CHECK_IMPACT_MEASUREMENT',
+        geoExperimentId: 'geo-exp-1',
+        triggeredBy: 'user@example.com',
+      });
+    });
+
+    it('falls back triggeredBy to "unknown" when not provided', async () => {
+      const sqs = { sendMessage: sinon.stub().resolves() };
+      const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };
+
+      await checkGeoExperimentImpactMeasurement('geo-exp-1', undefined, lambdaContext);
+
+      expect(sqs.sendMessage).to.have.been.calledOnceWithExactly('queue-url', {
+        type: 'CHECK_IMPACT_MEASUREMENT',
         geoExperimentId: 'geo-exp-1',
         triggeredBy: 'unknown',
       });

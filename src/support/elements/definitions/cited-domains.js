@@ -10,7 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { resolveElementModel } from '../constants.js';
+import { containsAllModelsToken, resolveElementModels, buildModelOrFilter } from '../constants.js';
+import { buildFacetedTagFilters } from './prompts.js';
 
 // Legacy default window is a rolling 28 days (see defaultDateRange in
 // llmo-brand-presence.js). Kept inline here so this definition stays pure and does
@@ -43,7 +44,8 @@ function defaultDateRange() {
  *
  * @param {object} [params]
  * @param {string} [params.model] - AI model filter value (Semrush engine name or UI
- *   platform code). Translated + validated via {@link resolveElementModel}.
+ *   platform code), or a comma-separated subset (`a,b`) → an N-member CBF_model OR;
+ *   the `all` sentinel omits the filter (cross-model union). LLMO-7549.
  * @param {string} [params.platform] - Legacy alias for `model`; `model` takes precedence.
  * @param {string} [params.startDate] - ISO date (YYYY-MM-DD). Defaults to 28 days ago.
  * @param {string} [params.endDate] - ISO date (YYYY-MM-DD). Defaults to today.
@@ -55,24 +57,30 @@ function defaultDateRange() {
  *   when a caller selects more than one project.
  */
 export function buildCitedDomainsPayload({
-  model, platform, startDate, endDate, category, projectId,
+  model, platform, startDate, endDate, category, tagPaths, projectId,
 } = {}) {
-  const resolvedModel = resolveElementModel(model || platform);
+  const requestedModel = model || platform;
   const defaults = defaultDateRange();
   const start = startDate || defaults.startDate;
   const end = endDate || defaults.endDate;
 
   const advancedFilters = [
-    { op: 'or', filters: [{ op: 'eq', val: resolvedModel, col: 'CBF_model' }] },
     { op: 'gte', val: start, col: 'CBF_date__start' },
     { op: 'lte', val: end, col: 'CBF_date__end' },
   ];
+  // `all` sentinel (anywhere in a CSV) → omit CBF_model entirely (deduped cross-model
+  // union), checked BEFORE resolveElementModels which would coerce a bare `all` to the
+  // default model. Otherwise `model`/`platform` may be a comma-separated subset
+  // (LLMO-7549): a single model yields the same one-member CBF_model OR as before
+  // (buildModelOrFilter([x]) === the prior wrap), ≥2 emit an N-member OR. unshift keeps
+  // the single-model payload byte-identical (CBF_model first, then dates).
+  if (!containsAllModelsToken(requestedModel)) {
+    advancedFilters.unshift(buildModelOrFilter(resolveElementModels(requestedModel)));
+  }
   // Category is a namespaced Semrush tag (`category__<label>`). Verified honored by this
   // element (unlike region/brand/content-type filters, which it ignores). Callers already
   // include the `category__` prefix, so the value is sent straight through unmodified.
-  if (category) {
-    advancedFilters.push({ op: 'eq', val: category, col: 'CBF_tags' });
-  }
+  advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
 
   return {
     // Project scoping: a Semrush project == one (brand, market). Selecting it via the

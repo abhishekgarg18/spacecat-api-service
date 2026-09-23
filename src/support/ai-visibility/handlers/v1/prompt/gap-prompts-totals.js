@@ -10,7 +10,10 @@
  * governing permissions and limitations under the License.
  */
 
-import { fromJson, toJson } from '@bufbuild/protobuf';
+import {
+  fromJson,
+  toJson,
+} from '@bufbuild/protobuf';
 import {
   COUNTRY_ENUM,
   LLM_ENUM,
@@ -21,17 +24,26 @@ import {
 } from '@quazar/ai-seo-ts/v2/prompt/messages_pb.js';
 import {
   resolveCountry,
+  resolveSearchType,
   engineToLlm,
   brandTarget,
   parseCompetitorDomainsList,
   responseFromGrpcError,
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
+  normalizeAiVisibilityTarget,
 } from '../../../grpc-utils.js';
 
 /* c8 ignore start */
 export async function handleGapPromptsTotals(sp, clients) {
-  const domain = sp.get('domain');
+  const domain = normalizeAiVisibilityTarget(sp.get('domain'));
+  if (!domain) {
+    return {
+      status: 400,
+      body: { error: 'invalid_request', message: 'domain is required' },
+    };
+  }
+  const searchType = resolveSearchType(domain);
   const competitorDomains = parseCompetitorDomainsList(sp);
   const competitors = competitorDomains.length > 0
     ? competitorDomains.map(brandTarget)
@@ -51,6 +63,7 @@ export async function handleGapPromptsTotals(sp, clients) {
       target: { domain, name: domain },
       competitors,
       target_date: date,
+      search_type: searchType,
     };
     if (topicId) {
       totalsJson.topic_hash = topicId;

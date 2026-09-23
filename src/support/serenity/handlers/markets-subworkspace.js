@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import {
@@ -27,6 +27,7 @@ import {
   defaultMarketName,
   listTagsForProject,
   listProjectTagTree,
+  tagConstraints,
   listSliceModels,
   listUnionModels,
   syncModelsForProject,
@@ -34,7 +35,7 @@ import {
   validateParentIdQuery,
 } from './markets.js';
 import {
-  listMarkets, resolveProject, mapPublishStatus, projectToSlice,
+  listMarkets, resolveProject, mapPublishStatus, projectToSlice, primaryUrlOf,
 } from '../subworkspace-projects.js';
 import { ensureSubworkspace } from '../workspace-lifecycle.js';
 import {
@@ -43,11 +44,22 @@ import {
 import { provisionDimensionTree, ensureServerOwnedValue } from '../tag-tree.js';
 import { classifyBrandedTag, needlesFromNames } from '../branded-classifier.js';
 import { classifyPromptIntents, AI_GEN_CLASSIFY_MAX, computeWriteDeadline } from '../intent-classification.js';
-import { collectBrandUrlEntries, attachBrandUrlsToProject, primaryDomainSet } from '../brand-urls.js';
+import {
+  collectBrandUrlEntries,
+  attachBrandUrlsToProject,
+  ensureOwnBrandBenchmark,
+  assertMainBrandBenchmark,
+  primaryDomainSet,
+  primaryIdentitySet,
+} from '../brand-urls.js';
 import { resolveProjects } from '../resolve-projects.js';
-import { buildReservedDomains, syncCompetitorBenchmarksForProject } from '../competitor-benchmarks.js';
+import {
+  buildReservedIdentities,
+  syncCompetitorBenchmarksForProject,
+} from '../competitor-benchmarks.js';
 import { collectAliasNames } from '../brand-aliases.js';
 import { upsertMappingRow, tombstoneMappingRow } from '../mapping-rows.js';
+import { primaryUrlPatchBody } from '../project-provisioning.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
@@ -289,11 +301,13 @@ function validateCreateBody(body) {
  * Generates topics + prompts for (domain, country) via the AI-SEO service
  * (transport.getBrandTopics) and attaches them to the project. Keeps the top
  * `topicCap` topics by search volume (0 = keep all) and tags every prompt with
- * the standard closed-dimension values ({@link STANDARD_PROMPT_TAG_VALUES}, minus
- * its seeded `intent` default), the producing `source/semrush` value, plus a
- * branded / non-branded `type` value derived from `brandNames` (brand name +
- * aliases) and a per-prompt server-classified `intent` value (serenity-docs#32,
- * replacing the seeded `Informational` default). Returns the topic/prompt counts.
+ * the standard closed-dimension values ({@link STANDARD_PROMPT_TAG_VALUES} —
+ * `origin/ai` plus the seeded `intent` default — minus that seeded `intent`
+ * default, which is classified per prompt below instead), the producing
+ * `source/semrush` value, plus a branded / non-branded `type` value derived
+ * from `brandNames` (brand name + aliases) and a per-prompt server-classified
+ * `intent` value (serenity-docs#32, replacing the seeded `Informational`
+ * default). Returns the topic/prompt counts.
  * A generation that yields nothing is a clean no-op (no upstream write).
  *
  * The generated topic name is NOT attached. Under the dimension-root model a
@@ -428,7 +442,10 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
   for (const text of allTexts) {
     const typeValue = classifyBrandedTag(text, needles);
     const intentValue = intentByText.get(text) ?? INTENT_VALUE.INFORMATIONAL;
-    const key = `${typeValue} ${intentValue}`;
+    // `\0` cannot occur in either vocabulary value, so the composite key is
+    // collision-free. Keep it escaped — a literal byte makes whole-file scanners
+    // treat this file as binary and silently skip it.
+    const key = `${typeValue}\0${intentValue}`;
     const bucket = byTagSet.get(key);
     if (bucket) {
       bucket.items.push(text);
@@ -515,10 +532,18 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   competitor list (region-filtered, domain-only). Read-merged with Semrush's
  *   existing/auto-generated list before publish. Best-effort: a failed sync is
  *   logged (non-fatal) and never aborts the create.
- * @param {'require'|'best-effort'|'skip'} [options.publishMode='require'] - how
- *   to publish: `require` throws on failure (the default markets endpoint);
- *   `best-effort` swallows a quota 405 (empty-units publish, workspace doc §5)
- *   and leaves the project a draft; `skip` does not publish at all.
+ * @param {'require'|'skip'} [options.publishMode='require'] - how to publish:
+ *   `require` throws on failure (the default markets endpoint, and — since
+ *   SITES-49206 — every create, including an empty-units project: Semrush no
+ *   longer enforces AI limits, so there is no quota 405 left to tolerate);
+ *   `skip` does not publish at all (LLMO-5492 defer-publish). The main-brand
+ *   benchmark invariant (LLMO-7421) still runs regardless of `publishMode` —
+ *   see the `assertMainBrandBenchmark` call below — but only confirms the
+ *   DRAFT state AT THIS CALL. A `skip` caller that later triggers its OWN
+ *   publish (outside this function) must re-run `ensureOwnBrandBenchmark` +
+ *   `assertMainBrandBenchmark` immediately before that publish, since project
+ *   state can drift between the two calls; this function does not, and
+ *   cannot, guarantee the invariant still holds at a publish it never makes.
  * @param {any} [options.dataAccess] - when supplied, upserts the
  *   `brand_to_semrush_projects` mapping row for this project (best-effort,
  *   never fails the create). Omit for a `brand` that is not yet a persisted
@@ -631,11 +656,46 @@ export async function handleCreateMarketSubworkspace(
     }
   }
 
+  // The url the project TRACKS. Create IGNORES `primary_url` — whatever spelling
+  // goes in comes back as the apex — so it can only be set by a PATCH, and that
+  // PATCH has to land before the publish below or the value stays in draft.
+  // Applied on the adopt-a-leftover-draft branch too: such a draft was created by
+  // an earlier attempt that never got this far, so it does not have the value yet.
+  //
+  // Both the caller-threaded url and the brandDomain fallback go through the
+  // identity normalizer, so a caller that hands over a full URL, a trailing slash
+  // or a mixed-case host still writes the one spelling the upstream stores — and
+  // one the drift check compares equal to.
+  //
+  // Best-effort: this handler has no orphan-cleanup seam (unlike handleCreateMarket,
+  // which deletes and rethrows), and failing a whole market create because the
+  // tracked url could not be refined would be a worse outcome than a market that is
+  // live on the apex — the state every market is in today. A divergence is
+  // recoverable by the data-service reconcile, which repairs primary_url in place.
+  const primaryUrl = siteIdentityFromUrlString(
+    hasText(body?.primaryUrl) ? body.primaryUrl : body?.brandDomain,
+  );
+  // Truthy check (not hasText) so tsc narrows `string | null` -> `string`;
+  // siteIdentityFromUrlString only ever returns a real host string or null.
+  if (primaryUrl) {
+    try {
+      await transport.updateProject(
+        workspaceId,
+        projectId,
+        primaryUrlPatchBody(primaryUrl),
+      );
+    } catch (e) {
+      log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_PRIMARY_URL_DIVERGENCE — could not set primary_url (non-fatal); market tracks its apex domain', {
+        workspaceId, projectId, primaryUrl, error: e?.message,
+      });
+    }
+  }
+
   // Provision the dimension-root taxonomy on the project (independent of prompts),
   // so classification can later apply intent/origin/type values per prompt and the
   // Categories surface has a `category` root to hang customer categories under.
   // Idempotent (resolve-before-create), and unconditional: every project carries
-  // exactly the four dimension roots, whether or not it has prompts yet.
+  // exactly the six dimension roots, whether or not it has prompts yet.
   const provisioned = await provisionDimensionTree(transport, workspaceId, projectId, log);
 
   // Attach the selected AI models (LLMs) to the project before populating /
@@ -683,13 +743,47 @@ export async function handleCreateMarketSubworkspace(
     );
   }
 
-  // Push the brand's URLs (own sites + social + earned) onto this market's
-  // own-brand benchmark (created on demand when Semrush hasn't provisioned one),
-  // region-filtered to the market. Done before publish so the URLs are part of
-  // the same published version. Best-effort: URL enrichment must never abort the
-  // brand create — a benchmark/URL hiccup is logged and skipped, not propagated,
-  // so the whole block (INCLUDING the project listing the skip set needs) sits
-  // inside the try.
+  // Resolve/repair the own-brand benchmark before best-effort URL enrichment.
+  // Two concerns converge here, both blocking (NOT best-effort like the
+  // URL/competitor syncs below):
+  //   - LLMO-7421: exactly one main_brand:true benchmark must exist in the
+  //     DRAFT before this market is allowed to publish, or Brand Presence has
+  //     no customer baseline. A project that can't establish its own-brand
+  //     benchmark must not publish and must not reach `upsertMappingRow`
+  //     (recorded as complete). A retry re-enters this handler, re-resolves
+  //     the same still-draft project via the leftover-draft adopt branch
+  //     above, and retries idempotently (ensureOwnBrandBenchmark is safe to
+  //     re-run). Checked only pre-publish: publish is asynchronous (a 202
+  //     with the project transitioning to live in the background — see
+  //     `publish-status.js`), so a published-view read taken immediately
+  //     after the publish call below resolves would race that transition
+  //     rather than confirm anything; that confirmation is deferred to the
+  //     fleet reconciliation this ticket also scopes.
+  //   - Semrush may have auto-created the benchmark from customer-cased
+  //     brand_names, so project creation is also the blocking point that
+  //     repairs those stored aliases (mixed-case aliases need a blocking
+  //     withhold/re-add repair) before publish.
+  const ownBrand = {
+    name: hasText(body.brandDisplayName) ? body.brandDisplayName : body.brandNames[0],
+    domain: body.brandDomain,
+    primaryUrl,
+    aliases: aliasNames,
+  };
+  await ensureOwnBrandBenchmark(
+    transport,
+    workspaceId,
+    projectId,
+    ownBrand,
+    log,
+    { repairUnflagged: true, repairAliasCase: true },
+  );
+  // The authoritative id: assertMainBrandBenchmark re-reads and requires
+  // exactly one flagged benchmark, so it (not ensureOwnBrandBenchmark's own
+  // return value) is the single source of truth callers below should use.
+  const ownBrandBenchmarkId = await assertMainBrandBenchmark(transport, workspaceId, projectId);
+
+  // URL attachment remains best-effort. The benchmark itself is already
+  // guaranteed to exist and be flagged by this point.
   try {
     // Skip EVERY market's primary domain, not just this one's: a market-mirror
     // brand's other-market primary must not surface as a website URL here either
@@ -700,18 +794,27 @@ export async function handleCreateMarketSubworkspace(
       body.brandDomain,
       ...siblings.map((p) => p?.domain),
     ]);
+    // The same skip keyed on what each market TRACKS. This market's own tracked
+    // url is the one PATCHed above; a sibling's comes from its project, which the
+    // listing already carries.
+    const primaryIdentities = primaryIdentitySet([
+      primaryUrl,
+      ...siblings.map((p) => primaryUrlOf(p)),
+    ]);
     const brandUrlEntries = collectBrandUrlEntries(
       brandUrlSources,
       body.market,
       primaryDomains,
+      primaryIdentities,
     );
     await attachBrandUrlsToProject(
       transport,
       workspaceId,
       projectId,
       brandUrlEntries,
-      { name: body.brandDisplayName, domain: body.brandDomain, aliases: aliasNames },
+      ownBrand,
       log,
+      ownBrandBenchmarkId,
     );
   } catch (e) {
     // Best-effort, but DELIBERATELY non-self-healing: the brand is left live with
@@ -732,7 +835,7 @@ export async function handleCreateMarketSubworkspace(
   try {
     // Reserve the brand's own domains (this market's project domain + the brand's
     // own website URLs) so a competitor can't be one of the brand's own properties.
-    const reservedDomains = buildReservedDomains(
+    const reservedIdentities = buildReservedIdentities(
       [body.brandDomain],
       brandUrlSources?.urls,
     );
@@ -744,7 +847,7 @@ export async function handleCreateMarketSubworkspace(
       [],
       body.market,
       log,
-      reservedDomains,
+      reservedIdentities,
     );
   } catch (e) {
     // Same non-self-healing best-effort seam as the URL attach above — distinct
@@ -754,9 +857,12 @@ export async function handleCreateMarketSubworkspace(
     });
   }
 
-  // Publish per mode. 'best-effort' swallows a quota 405 (publishing an
-  // empty-units child 405s as a disguised quota rejection, workspace doc §5) and
-  // leaves the project a draft so the brand still succeeds.
+  // Publish per mode. SITES-49206: Semrush no longer enforces AI project/prompt limits for
+  // proxy-routed LLMO workspaces (confirmed live, including a direct empty-units publish probe
+  // against a throwaway workspace, 2026-08-17), so there is no longer a 'best-effort' mode that
+  // tolerates a quota 405 by leaving an empty-units project a draft — every publish (including an
+  // empty one) now always runs this same 'require' path. A 405 here would mean Semrush is
+  // enforcing again, which is exactly what this classify-and-throw exists to catch.
   let published = false;
   if (publishMode === 'require') {
     try {
@@ -789,41 +895,6 @@ export async function handleCreateMarketSubworkspace(
         throw toQuotaExceededError();
       }
       throw e;
-    }
-  } else if (publishMode === 'best-effort') {
-    try {
-      await transport.publishProject(workspaceId, projectId);
-      published = true;
-    } catch (e) {
-      if (isMeteredQuota(e)) {
-        // Swallowed by design (best-effort provisioning must not fail the brand create), but this
-        // IS a quota rejection and the event that creates the dark draft market a customer later
-        // trips over — serenity-docs#72 §5 requires it to alert even though nothing failed here.
-        // The call below is side-effect-only (its returned error is intentionally discarded, never
-        // thrown — best-effort swallows it) purely to run `recordRejection('quotaExceeded')`
-        // inside it, so the CloudWatch metric this alarm will key on fires here too, keeping the
-        // classifier + alerting signal consistent between this swallowed path and the `require`
-        // path above (MysticatBot review, non-blocking nit).
-        toQuotaExceededError();
-        log?.warn?.('handleCreateMarketSubworkspace: publish skipped — quota exceeded, project left as draft', {
-          workspaceId, projectId,
-        });
-        // serenity-docs#72 §5 bullet 2: "the swallow is still a quota rejection... MUST emit the
-        // same (deduplicated) alert, marked as originating from the best-effort provisioning
-        // path" — the event that creates the dark draft market a customer later trips over.
-        // Awaited for the same Lambda-freeze reason as the require branch above.
-        await alertQuotaRejection({
-          orgId,
-          brandId: brand.getId(),
-          workspaceId,
-          market: `${body.market}/${languageCode}`,
-          caseType: 'brandCarveExhausted',
-          dimension: 'prompts',
-          swallowed: true,
-        }, env, log);
-      } else {
-        throw e;
-      }
     }
   }
 
@@ -941,7 +1012,7 @@ export async function handleDeleteMarketSubworkspace(
  * @param {string} workspaceId - Semrush (sub-)workspace id.
  * @param {string} projectId - AIO project id.
  * @param {any} [log] - logger, used to surface a ceiling-hit truncation warning.
- * @returns {Promise<{ items: Array<{ id?: string, name?: string }> }>}
+ * @returns {Promise<{ items: Array<{ id?: string, name?: string }>, complete: boolean }>}
  */
 async function listStandaloneProjectTags(transport, workspaceId, projectId, log) {
   const items = [];
@@ -965,11 +1036,11 @@ async function listStandaloneProjectTags(transport, workspaceId, projectId, log)
       log?.warn?.('listStandaloneProjectTags: page ceiling hit; standalone tag set may be truncated', {
         workspaceId, projectId, pages: PAGE_LIMIT, limit: LIMIT,
       });
-      break;
+      return { items, complete: false };
     }
     page += 1;
   }
-  return { items };
+  return { items, complete: true };
 }
 
 /**
@@ -996,30 +1067,29 @@ export async function handleListTagsSubworkspace(transport, workspaceId, query, 
   // NESTED-TREE MODE (parity with flat handleListTags): a `parentId` query param
   // drills the standalone AIO tag tree instead of the prompt-derived merge below.
   if (query?.parentId !== undefined) {
-    return listProjectTagTree(
+    const explicitPaging = query.page !== undefined || query.limit !== undefined;
+    const result = await listProjectTagTree(
       transport,
       workspaceId,
       projectId,
       validateParentIdQuery(String(query.parentId)),
       log,
+      undefined,
+      {
+        explicit: explicitPaging,
+        page: query.page,
+        limit: query.limit,
+      },
     );
+    return { ...result, constraints: tagConstraints() };
   }
   // A tag exists in two forms: attached to ≥1 prompt (listTagsForProject scans the
   // prompt vocabulary) OR standalone (registered via createProjectTags but not yet
   // carried by any prompt — e.g. a just-created, still-empty category).
-  // The Categories surface must round-trip BOTH, so merge them by tag name. The
-  // standalone list is best-effort: a hiccup there must not regress the
-  // prompt-derived behavior that already worked.
+  // The Categories surface must round-trip BOTH, so merge them by tag name.
   const [fromPrompts, standalone] = await Promise.all([
     listTagsForProject(transport, workspaceId, projectId, { geoTargetId, languageCode }, log),
-    Promise.resolve()
-      .then(() => listStandaloneProjectTags(transport, workspaceId, projectId, log))
-      .catch((e) => {
-        log?.warn?.('handleListTagsSubworkspace: standalone tag list failed (non-fatal)', {
-          workspaceId, projectId, error: e?.message,
-        });
-        return { items: [] };
-      }),
+    listStandaloneProjectTags(transport, workspaceId, projectId, log),
   ]);
   // Merge by ID, not by name. Names are unique only per (project, parent), so a
   // sub-category `human` and the `origin` value `human` are two distinct tags —
@@ -1062,7 +1132,7 @@ export async function handleListTagsSubworkspace(transport, workspaceId, query, 
       byId.set(entry.id, entry);
     }
   }
-  return { items: [...byId.values()] };
+  return { items: [...byId.values()], complete: fromPrompts.complete && standalone.complete };
 }
 
 /**

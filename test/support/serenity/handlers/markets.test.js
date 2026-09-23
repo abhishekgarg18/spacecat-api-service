@@ -25,6 +25,7 @@ import {
   handleListModels,
   handleUpdateModels,
   listLanguageCatalog,
+  resolveLanguageId,
   resolveLocation,
   clearLanguageCache,
   clearTagCache,
@@ -38,6 +39,11 @@ use(sinonChai);
 
 const BRAND = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const WORKSPACE = 'workspace-1';
+
+// Shared across the create-market tests below (MysticatBot review, LLMO-7421):
+// a single flagged own-brand benchmark, satisfying the pre-publish invariant
+// without each test re-declaring the same listBenchmarks resolve value.
+const FLAGGED_BENCHMARKS = { aio_benchmarks: [{ id: 'bm-1', main_brand: true }] };
 
 function makeProject({
   semrushProjectId, geoTargetId, languageCode, remove, siteId = null,
@@ -166,6 +172,19 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     expect(result.body.error).to.equal('invalidRequest');
   });
 
+  it('400s on a siteId that is not a UUID', async () => {
+    // Flat mode records the value straight onto a uuid column, so a malformed one
+    // has to be rejected here rather than at the write.
+    const transport = {};
+    const dataAccess = makeDataAccess([]);
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', siteId: 'not-a-uuid', brandNames: ['Adobe'],
+    }, fakeLog());
+    expect(result.status).to.equal(400);
+    expect(result.body.error).to.equal('invalidRequest');
+    expect(result.body.message).to.match(/siteId must be a valid UUID/);
+  });
+
   it('400s on unknown market', async () => {
     const transport = {};
     const dataAccess = makeDataAccess([]);
@@ -194,8 +213,10 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.resolves();
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
 
@@ -241,44 +262,304 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     expect(upstreamBody.brand_names).to.deep.equal(['Adobe']);
   });
 
+  it('PATCHes settings.ai.primary_url from body.primaryUrl before publishing (#348)', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().resolves(),
+    };
+
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US',
+      languageCode: 'en',
+      brandDomain: 'nba.com',
+      primaryUrl: 'https://www.nba.com/kings/',
+      brandNames: ['NBA'],
+    }, fakeLog());
+
+    expect(result.status).to.equal(201);
+    expect(transport.updateProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-new', {
+      type: 'ai',
+      primary_url: 'www.nba.com/kings',
+    });
+    // set before publish so it's part of the published version
+    expect(transport.updateProject).to.have.been.calledBefore(transport.publishProject);
+  });
+
+  it('falls back to brandDomain for primary_url when body.primaryUrl is absent (#348)', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().resolves(),
+    };
+
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US',
+      languageCode: 'en',
+      brandDomain: 'adobe.com',
+      brandNames: ['Adobe'],
+    }, fakeLog());
+
+    expect(result.status).to.equal(201);
+    expect(transport.updateProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-new', {
+      type: 'ai',
+      primary_url: 'adobe.com',
+    });
+  });
+
+  it('a failed primary_url PATCH is best-effort — market still publishes 201 (#348)', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().rejects(new Error('patch boom')),
+      publishProject: sinon.stub().resolves(),
+    };
+    const log = fakeLog();
+
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US',
+      languageCode: 'en',
+      brandDomain: 'adobe.com',
+      brandNames: ['Adobe'],
+    }, log);
+
+    expect(result.status).to.equal(201);
+    expect(transport.publishProject).to.have.been.calledOnce;
+    expect(log.warn).to.have.been.called;
+  });
+
   it('derives brandDomain from a supplied siteId when brandDomain is absent (LLMO-6405)', async () => {
     const dataAccess = makeDataAccess([]);
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.resolves();
     dataAccess.Site.findById.resolves({ getBaseURL: () => 'https://acme.com/path' });
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
 
     const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
-      market: 'US', languageCode: 'en', siteId: 'site-42', brandNames: ['Adobe'],
+      market: 'US', languageCode: 'en', siteId: '00000000-0000-4000-8000-000000000042', brandNames: ['Adobe'],
     }, fakeLog());
 
     expect(result.status).to.equal(201);
-    expect(dataAccess.Site.findById).to.have.been.calledOnceWith('site-42');
+    expect(dataAccess.Site.findById).to.have.been.calledOnceWith('00000000-0000-4000-8000-000000000042');
     // The Semrush project domain is the hostname resolved from the site base_url.
     expect(transport.createProject.firstCall.args[1].domain).to.equal('acme.com');
   });
 
-  it('prefers an explicit brandDomain over the siteId (does not read the Site)', async () => {
+  it('records the market\'s own Site on the mapping row when the caller names one', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    dataAccess.Site.findById.resolves({ getBaseURL: () => 'https://kisqali.de' });
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-de', name: 'German', code: 'de' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-de' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().resolves(),
+    };
+
+    await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'DE', languageCode: 'de', siteId: '00000000-0000-4000-8000-0000000000de', brandNames: ['Kisqali'],
+    }, fakeLog());
+
+    // site_id is the PER-MARKET source of truth for the url a project tracks
+    // (serenity-docs#356). It is the identity this project was just provisioned
+    // against, so recording it here is what stops the market resolving to its
+    // brand's anchor by fallback later.
+    expect(dataAccess.BrandSemrushProject.create).to.have.been.calledOnceWithExactly({
+      brandId: BRAND,
+      semrushProjectId: 'proj-de',
+      geoTargetId: 2276,
+      languageCode: 'de',
+      siteId: '00000000-0000-4000-8000-0000000000de',
+    });
+  });
+
+  it('records no Site when the market was created from a bare brandDomain', async () => {
     const dataAccess = makeDataAccess([]);
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.resolves();
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().resolves(),
+    };
+
+    await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', brandNames: ['Adobe'],
+    }, fakeLog());
+
+    // Flat mode resolves no Site from a raw domain, and inventing the brand's
+    // anchor here would assert a per-market fact nobody stated.
+    const created = dataAccess.BrandSemrushProject.create.firstCall.args[0];
+    expect(created).to.not.have.property('siteId');
+  });
+
+  it('PATCHes the tracked url with the site path the domain cannot carry', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    dataAccess.Site.findById.resolves({ getBaseURL: () => 'https://nba.com/kings' });
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
 
     const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
-      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', siteId: 'site-42', brandNames: ['Adobe'],
+      market: 'US', languageCode: 'en', siteId: '00000000-0000-4000-8000-000000000042', brandNames: ['Kings'],
     }, fakeLog());
 
     expect(result.status).to.equal(201);
-    expect(dataAccess.Site.findById).to.not.have.been.called;
-    expect(transport.createProject.firstCall.args[1].domain).to.equal('adobe.com');
+    // `domain` is the bare host (a path there is a hard 400 upstream) and the
+    // tracked url carries the path. Both come from the ONE Site read.
+    expect(transport.createProject.firstCall.args[1].domain).to.equal('nba.com');
+    expect(transport.updateProject.firstCall.args[2]).to.deep.equal({
+      type: 'ai', primary_url: 'nba.com/kings',
+    });
+    expect(dataAccess.Site.findById).to.have.been.calledOnce;
+  });
+
+  it('tracks the bare host when the caller supplies a brandDomain', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().resolves(),
+    };
+
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', brandNames: ['Adobe'],
+    }, fakeLog());
+
+    expect(result.status).to.equal(201);
+    // A brandDomain is a bare domain by contract, so its identity is just its host —
+    // domain and tracked url agree, which is what an apex brand should look like.
+    expect(transport.updateProject.firstCall.args[2]).to.deep.equal({
+      type: 'ai', primary_url: 'adobe.com',
+    });
+  });
+
+  it('a failed primary_url PATCH keeps the market — it publishes on its apex', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    dataAccess.Site.findById.resolves({ getBaseURL: () => 'https://nba.com/kings' });
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-orphan-patch' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().rejects(new Error('upstream 503')),
+      publishProject: sinon.stub().resolves(),
+      deleteProject: sinon.stub().resolves(),
+    };
+    const log = fakeLog();
+
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', siteId: '00000000-0000-4000-8000-000000000042', brandNames: ['Kings'],
+    }, log);
+
+    // The subpath identity was derived from the Site and attempted...
+    expect(transport.updateProject).to.have.been.calledOnceWith(
+      WORKSPACE,
+      'proj-orphan-patch',
+      { type: 'ai', primary_url: 'nba.com/kings' },
+    );
+    // ...and its failure does not cost the customer the market. It goes live on
+    // `nba.com`, which is where every market sat before this change, and the
+    // data-service reconcile repairs the tracked url in place.
+    expect(result.status).to.equal(201);
+    expect(transport.publishProject).to.have.been.calledOnce;
+    expect(transport.deleteProject).to.not.have.been.called;
+    expect(log.warn).to.have.been.called;
+  });
+
+  it('resolves the supplied siteId\'s domain over a conflicting brandDomain (siteId authoritative)', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    dataAccess.Site.findById.resolves({ getBaseURL: () => 'https://nba.com/kings' });
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().resolves(),
+    };
+
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', siteId: '00000000-0000-4000-8000-000000000042', brandNames: ['Adobe'],
+    }, fakeLog());
+
+    expect(result.status).to.equal(201);
+    // The siteId resolves, so it wins: the Site IS read, and its domain — not
+    // the literal 'adobe.com' also supplied — is what the project is created
+    // against.
+    expect(dataAccess.Site.findById).to.have.been.calledOnce;
+    expect(transport.createProject.firstCall.args[1].domain).to.equal('nba.com');
+    expect(transport.updateProject.firstCall.args[2]).to.deep.equal({
+      type: 'ai', primary_url: 'nba.com/kings',
+    });
+  });
+
+  it('logs market-created telemetry with the resolved brandDomain/primaryUrl', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    dataAccess.BrandSemrushProject.create.resolves();
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().resolves(),
+    };
+    const log = fakeLog();
+
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', brandNames: ['Adobe'],
+    }, log);
+
+    expect(result.status).to.equal(201);
+    expect(log.info).to.have.been.calledWithMatch(/serenity create-market: market created/);
+    // The fields are the entire point of this event — a regression that logs the
+    // wrong resolved identity must fail here, not just a missing log call.
+    expect(log.info.firstCall.args[1]).to.include({
+      brandId: BRAND,
+      brandDomain: 'adobe.com',
+      primaryUrl: 'adobe.com',
+      semrushWorkspaceId: WORKSPACE,
+      semrushProjectId: 'proj-new',
+      siteId: null,
+      generatePrompts: false,
+    });
   });
 
   it('400s when a supplied siteId does not resolve to a site domain', async () => {
@@ -286,11 +567,11 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.Site.findById.resolves(null); // unknown site
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
     };
 
     const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
-      market: 'US', languageCode: 'en', siteId: 'site-missing', brandNames: ['Adobe'],
+      market: 'US', languageCode: 'en', siteId: '00000000-0000-4000-8000-00000000dead', brandNames: ['Adobe'],
     }, fakeLog());
 
     expect(result.status).to.equal(400);
@@ -334,7 +615,7 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     const transport = {
       // English not in catalog → resolveLanguageId returns null
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-de', name: 'German' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-de', name: 'German', code: 'de' }] }),
     };
 
     const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
@@ -345,14 +626,14 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     expect(result.body.error).to.equal('unknownLanguage');
   });
 
-  // Branch coverage: ICU DisplayNames returns the input verbatim for unknown
-  // tags. The handler guards against that and returns null from
-  // isoToEnglishName, which surfaces as 400 unknownLanguage.
-  it('400s when the language tag is not a real language (ICU returns it unchanged)', async () => {
+  // Branch coverage: a syntactically valid but unresolvable code (not a key in
+  // the catalog's byCode map) surfaces as 400 unknownLanguage — no fallback
+  // heuristic catches it (LLMO-7420: exact code match only).
+  it('400s when the language code is not in the Semrush catalog', async () => {
     const dataAccess = makeDataAccess([]);
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
     };
     clearLanguageCache();
 
@@ -390,7 +671,7 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     const dataAccess = makeDataAccess([]);
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     const transport = {
-      // Items exist but the {name, id} contract is broken — no `name` field.
+      // Items exist but the {code, id} contract is broken — no `code` field.
       listLanguages: sinon.stub().resolves({ items: [{ unexpected: 'shape' }] }),
     };
     const log = fakeLog();
@@ -402,7 +683,7 @@ describe('handlers/markets.js — handleCreateMarket', () => {
 
     expect(result.status).to.equal(400);
     expect(log.warn).to.have.been.calledWithMatch(
-      'resolveLanguageId: language catalog returned no usable names — upstream field shape may have changed',
+      'resolveLanguageId: language catalog returned no usable codes — upstream field shape may have changed',
       sinon.match.object,
     );
   });
@@ -447,8 +728,10 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.resolves();
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-orphan-1' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().rejects(new Error('upstream 503')),
       deleteProject: sinon.stub().resolves(),
     };
@@ -462,7 +745,7 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     // Best-effort cleanup of the upstream project that failed to publish.
     expect(transport.deleteProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-orphan-1');
     expect(log.error).to.have.been.calledWithMatch(
-      'handleCreateMarket: publish failed; upstream project cleaned up',
+      'handleCreateMarket: provisioning failed; upstream project cleaned up',
       sinon.match({
         semrushProjectId: 'proj-orphan-1',
         geoTargetId: 2840,
@@ -480,8 +763,10 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     const dataAccess = makeDataAccess([]);
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-orphan-3' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().rejects(new Error('upstream 503')),
       deleteProject: sinon.stub().rejects(new Error('cleanup network glitch')),
     };
@@ -496,7 +781,7 @@ describe('handlers/markets.js — handleCreateMarket', () => {
       sinon.match({ semrushProjectId: 'proj-orphan-3' }),
     );
     expect(log.error).to.have.been.calledWithMatch(
-      'handleCreateMarket: orphaned upstream project after publish failure',
+      'handleCreateMarket: orphaned upstream project after provisioning failure',
       sinon.match({ cleanedUp: false }),
     );
   });
@@ -511,8 +796,10 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.rejects(new Error('duplicate key value violates unique constraint'));
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-orphan-2' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
     const log = fakeLog();
@@ -536,8 +823,10 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     const dataAccess = makeDataAccess([]);
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({}), // missing id
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub(),
     };
 
@@ -555,8 +844,10 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.resolves();
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-de', name: 'German' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-de', name: 'German', code: 'de' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-x' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
 
@@ -579,8 +870,10 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.resolves();
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-x' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
 
@@ -635,8 +928,10 @@ describe('handlers/markets.js — language-catalog cache (Important #8)', () => 
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);
     dataAccess.BrandSemrushProject.create.resolves();
     const transport = {
-      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
       createProject: sinon.stub().resolves({ id: 'proj-1' }),
+      updateProject: sinon.stub().resolves(),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
       publishProject: sinon.stub().resolves(),
     };
 
@@ -664,8 +959,10 @@ describe('handlers/markets.js — language-catalog cache (Important #8)', () => 
       dataAccess.BrandSemrushProject.findBySlice.resolves(null);
       dataAccess.BrandSemrushProject.create.resolves();
       const transport = {
-        listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English' }] }),
+        listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
         createProject: sinon.stub().resolves({ id: 'proj-1' }),
+        updateProject: sinon.stub().resolves(),
+        listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
         publishProject: sinon.stub().resolves(),
       };
 
@@ -960,7 +1257,7 @@ describe('handlers/markets.js — handleListTags / handleListModels', () => {
       geoTargetId: 2840, languageCode: 'en',
     }, fakeLog());
 
-    expect(result).to.deep.equal({ items: [] });
+    expect(result).to.deep.equal({ items: [], complete: true });
     expect(transport.listPromptsByTags).to.have.callCount(2);
   });
 
@@ -1014,12 +1311,12 @@ describe('handlers/markets.js — handleListTags / handleListModels', () => {
     expect(transport.listPromptsByTags).to.have.callCount(1);
   });
 
-  // Regression guard for the truncation warn log: when every one of the 50
+  // Regression guard for fail-closed reads: when every one of the 50
   // pages we read comes back full (200 items), there's at least one more page
   // upstream we never saw and the tag set is incomplete. We surface this to
   // operators via a `warn` log so the symptom (missing tag in the UI) is
   // diagnosable from log search.
-  it('listTags emits a warn log when the pagination ceiling is hit with full pages', async () => {
+  it('listTags returns a partial result when the pagination ceiling is hit with full pages', async () => {
     const project = makeProject({
       semrushProjectId: 'proj-big', geoTargetId: 2840, languageCode: 'en',
     });
@@ -1035,13 +1332,14 @@ describe('handlers/markets.js — handleListTags / handleListModels', () => {
     };
     const log = fakeLog();
 
-    await handleListTags(transport, dataAccess, BRAND, WORKSPACE, {
+    const result = await handleListTags(transport, dataAccess, BRAND, WORKSPACE, {
       geoTargetId: 2840, languageCode: 'en',
     }, log);
 
+    expect(result.complete).to.equal(false);
     expect(transport.listPromptsByTags).to.have.callCount(50);
     expect(log.warn).to.have.been.calledWithMatch(
-      'handleListTags: tag pagination ceiling reached, tag set is truncated',
+      'handleListTags: tag pagination ceiling reached',
       sinon.match({
         projectId: 'proj-big',
         pagesWalked: 50,
@@ -1075,7 +1373,13 @@ describe('handlers/markets.js — handleListTags / handleListModels', () => {
     }, fakeLog());
 
     expect(result.items).to.deep.equal([{
-      id: 'root-1', name: 'category:Footwear', parentId: null, childrenCount: 2, path: null,
+      id: 'root-1',
+      name: 'category:Footwear',
+      parentId: null,
+      childrenCount: 2,
+      promptsCount: 0,
+      path: null,
+      compatibility: { state: 'readOnly', reason: 'separatorInName' },
     }]);
     // Tree read, not the prompt-derived path.
     expect(transport.listPromptsByTags).to.not.have.been.called;
@@ -1118,9 +1422,48 @@ describe('handlers/markets.js — handleListTags / handleListModels', () => {
       name: 'category:Sneakers',
       parentId: 'root-1',
       childrenCount: 0,
+      promptsCount: 0,
       path: [{ id: 'root-1', name: 'category:Footwear' }],
+      compatibility: { state: 'readOnly', reason: 'separatorInName' },
     }]);
     expect(transport.listProjectTags.firstCall.args[2]).to.include({ parentId: 'root-1', draft: true });
+  });
+
+  it('listTags (TREE read) maps a non-zero upstream prompts_count through as promptsCount', async () => {
+    const project = makeProject({
+      semrushProjectId: 'proj-tree', geoTargetId: 2840, languageCode: 'en',
+    });
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(project);
+    const transport = {
+      listPromptsByTags: sinon.stub(),
+      listProjectTags: sinon.stub().resolves({
+        page: 1,
+        total: 1,
+        items: [{
+          id: 'child-1',
+          name: 'category:Sneakers',
+          parent_id: 'root-1',
+          children_count: 0,
+          prompts_count: 7,
+          path: [{ id: 'root-1', name: 'category:Footwear' }],
+        }],
+      }),
+    };
+
+    const result = await handleListTags(transport, dataAccess, BRAND, WORKSPACE, {
+      geoTargetId: 2840, languageCode: 'en', parentId: 'root-1',
+    }, fakeLog());
+
+    expect(result.items).to.deep.equal([{
+      id: 'child-1',
+      name: 'category:Sneakers',
+      parentId: 'root-1',
+      childrenCount: 0,
+      promptsCount: 7,
+      path: [{ id: 'root-1', name: 'category:Footwear' }],
+      compatibility: { state: 'readOnly', reason: 'separatorInName' },
+    }]);
   });
 
   it('listTags 400s a parentId query over the length ceiling (MysticatBot review, PR 2737)', async () => {
@@ -1151,30 +1494,120 @@ describe('handlers/markets.js — handleListTags / handleListModels', () => {
     expect(transport.listProjectTags).to.not.have.been.called;
   });
 
-  it('listProjectTagTree warns and stops at the page ceiling when the last page is still full', async () => {
+  it('listProjectTagTree fails closed when pagination repeats without progress', async () => {
     const fullPage = Array.from({ length: 100 }, (_, i) => ({
       id: `tag-${i}`, name: `Tag ${i}`, parent_id: null, children_count: 0,
     }));
     const listProjectTags = sinon.stub().resolves({ page: 1, total: 5000, items: fullPage });
     const log = fakeLog();
 
-    const result = await listProjectTagTree(
+    await expect(listProjectTagTree(
       { listProjectTags },
       WORKSPACE,
       'proj-tree',
       '',
       log,
-    );
+    )).to.be.rejected.then((error) => {
+      expect(error.status).to.equal(503);
+      expect(error.code).to.equal('tagTreeReadIncomplete');
+    });
 
-    // 50 pages x 100 items, stopped by the ceiling rather than running forever.
-    expect(result.items).to.have.lengthOf(5000);
-    expect(listProjectTags.callCount).to.equal(50);
+    expect(listProjectTags.callCount).to.equal(2);
     expect(log.warn).to.have.been.calledOnceWith(
-      'listProjectTagTree: page ceiling hit; tag level may be truncated',
+      'listProjectTagTree: incomplete tag level',
       sinon.match({
-        semrushWorkspaceId: WORKSPACE, projectId: 'proj-tree', parentId: '', pages: 50, limit: 100,
+        semrushWorkspaceId: WORKSPACE,
+        projectId: 'proj-tree',
+        parentId: '',
+        page: 2,
+        reason: 'unexpectedPage',
       }),
     );
+  });
+
+  it('listProjectTagTree invokes onBeforePage before every page of the accumulate loop, '
+    + 'stopping further pages once it throws', async () => {
+    const fullPage = (page) => Array.from({ length: 100 }, (_, i) => ({
+      id: `tag-p${page}-${i}`, name: `Tag ${page}-${i}`, parent_id: null, children_count: 0,
+    }));
+    const listProjectTags = sinon.stub().callsFake((_workspace, _project, options) => (
+      Promise.resolve({ page: options.page, total: 500, items: fullPage(options.page) })
+    ));
+    let calls = 0;
+    const onBeforePage = sinon.stub().callsFake(() => {
+      calls += 1;
+      if (calls === 3) {
+        throw new Error('deadline exceeded');
+      }
+    });
+
+    await expect(listProjectTagTree(
+      { listProjectTags },
+      WORKSPACE,
+      'proj-tree',
+      '',
+      fakeLog(),
+      undefined,
+      { onBeforePage },
+    )).to.be.rejectedWith('deadline exceeded');
+
+    // onBeforePage fired for pages 1 and 2 (both allowed to proceed) and for the
+    // would-be page 3, where it threw — so only 2 actual upstream page requests
+    // went out, never a 3rd.
+    expect(onBeforePage.callCount).to.equal(3);
+    expect(listProjectTags.callCount).to.equal(2);
+  });
+
+  it('listProjectTagTree invokes onBeforePage once before the explicit single-page request', async () => {
+    const listProjectTags = sinon.stub().resolves({
+      page: 1,
+      total: 1,
+      items: [{
+        id: 'tag-1', name: 'Tag 1', parent_id: null, children_count: 0,
+      }],
+    });
+    const onBeforePage = sinon.stub();
+
+    const result = await listProjectTagTree(
+      { listProjectTags },
+      WORKSPACE,
+      'proj-tree',
+      '',
+      fakeLog(),
+      undefined,
+      {
+        explicit: true, page: 1, limit: 10, onBeforePage,
+      },
+    );
+
+    expect(result.items).to.have.length(1);
+    expect(onBeforePage).to.have.been.calledOnce;
+    expect(listProjectTags).to.have.been.calledOnce;
+  });
+
+  it('listProjectTagTree reports a caller-supplied page budget as limit exhaustion', async () => {
+    const fullPage = (page) => Array.from({ length: 100 }, (_, i) => ({
+      id: `tag-p${page}-${i}`, name: `Tag ${page}-${i}`, parent_id: null, children_count: 0,
+    }));
+    const listProjectTags = sinon.stub().callsFake((_workspace, _project, options) => (
+      Promise.resolve({ page: options.page, total: 300, items: fullPage(options.page) })
+    ));
+
+    await expect(listProjectTagTree(
+      { listProjectTags },
+      WORKSPACE,
+      'proj-tree',
+      '',
+      fakeLog(),
+      undefined,
+      { maxPages: 2 },
+    )).to.be.rejected.then((error) => {
+      expect(error.status).to.equal(503);
+      expect(error.code).to.equal('tagTreeLimitExceeded');
+      expect(error.details).to.deep.equal({ budget: 'pages', maximum: 2 });
+    });
+
+    expect(listProjectTags.callCount).to.equal(2);
   });
 
   it('listModels (no market) unions the models enabled across all the brand\'s projects', async () => {
@@ -1405,6 +1838,7 @@ describe('handlers/markets.js — handleUpdateModels', () => {
       addAiModel: sinon.stub().resolves(addResult),
       deleteAiModelsByIds: sinon.stub().resolves(deleteResult),
       // The model sync publishes after a real change so the new set goes live.
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
   }
@@ -1882,22 +2316,90 @@ describe('handlers/markets.js — handleUpdateModels', () => {
   });
 });
 
-describe('listLanguageCatalog', () => {
-  it('returns the Semrush language catalog, name-sorted, dropping nameless rows', async () => {
+describe('resolveLanguageId', () => {
+  beforeEach(() => {
+    clearLanguageCache();
+  });
+
+  // Regression test for the LLMO-7309 root cause: the old English-name-matching
+  // approach collapsed zh-Hans/zh-Hant to the same "Chinese" name and could not
+  // disambiguate them. Direct code resolution must keep them distinct.
+  it('resolves zh-Hans, zh-Hant, and fil — the LLMO-7309 motivating regression scenarios', async () => {
     const transport = {
       listLanguages: sinon.stub().resolves({
         items: [
-          { id: 'l-fr', name: 'French' },
-          { id: 'l-en', name: 'English' },
-          { id: 'l-bad' }, // no name → dropped
+          { id: 'lang-zh-s', name: 'Chinese Simplified', code: 'zh-Hans' },
+          { id: 'lang-zh-t', name: 'Chinese Traditional', code: 'zh-Hant' },
+          { id: 'lang-fil', name: 'Filipino', code: 'fil' },
+        ],
+      }),
+    };
+    expect(await resolveLanguageId(transport, 'zh-hans')).to.equal('lang-zh-s');
+    expect(await resolveLanguageId(transport, 'zh-hant')).to.equal('lang-zh-t');
+    expect(await resolveLanguageId(transport, 'fil')).to.equal('lang-fil');
+    // The bare primary subtag must NOT resolve when only script-qualified entries exist —
+    // proves there is no `.split('-')[0]`-style fallback lurking anywhere in this path.
+    expect(await resolveLanguageId(transport, 'zh')).to.equal(null);
+  });
+
+  it('returns null for a code not present in the catalog (no name-matching fallback)', async () => {
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+    };
+    expect(await resolveLanguageId(transport, 'xx')).to.equal(null);
+  });
+
+  it('returns null for a null/empty languageCode without ever calling the transport (early-return guard)', async () => {
+    const transport = { listLanguages: sinon.stub().resolves({ items: [] }) };
+    expect(await resolveLanguageId(transport, null)).to.equal(null);
+    expect(await resolveLanguageId(transport, '')).to.equal(null);
+    expect(transport.listLanguages).to.not.have.been.called;
+  });
+});
+
+describe('listLanguageCatalog', () => {
+  it('returns the Semrush language catalog, name-sorted, dropping nameless/codeless rows', async () => {
+    const transport = {
+      listLanguages: sinon.stub().resolves({
+        items: [
+          { id: 'l-fr', name: 'French', code: 'fr' },
+          { id: 'l-en', name: 'English', code: 'en' },
+          { id: 'l-bad' }, // no name/code → dropped
+          { id: 'l-nocode', name: 'NoCode' }, // no code → dropped
         ],
       }),
     };
     const result = await listLanguageCatalog(transport);
     expect(result.items).to.deep.equal([
-      { id: 'l-en', name: 'English' },
-      { id: 'l-fr', name: 'French' },
+      { id: 'l-en', name: 'English', code: 'en' },
+      { id: 'l-fr', name: 'French', code: 'fr' },
     ]);
+  });
+
+  it('warns when entries are dropped for missing code', async () => {
+    const transport = {
+      listLanguages: sinon.stub().resolves({
+        items: [
+          { id: 'l-en', name: 'English', code: 'en' },
+          { id: 'l-nocode', name: 'NoCode' }, // no code → dropped, should warn
+        ],
+      }),
+    };
+    const log = fakeLog();
+    await listLanguageCatalog(transport, log);
+    expect(log.warn).to.have.been.calledWithMatch(
+      'listLanguageCatalog: dropped entries missing code or id — upstream field shape may have changed',
+      { droppedCount: 1 },
+    );
+  });
+
+  it('does not warn when no entries are dropped', async () => {
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'l-en', name: 'English', code: 'en' }] }),
+    };
+    const log = fakeLog();
+    await listLanguageCatalog(transport, log);
+    expect(log.warn).to.not.have.been.called;
   });
 
   it('tolerates a 404/405 catalog by returning an empty list', async () => {
@@ -1924,7 +2426,7 @@ describe('handlers/markets.js — defensive branch coverage', () => {
   // Line 615: `...(logCtx || {})` — the `|| {}` else branch fires when logCtx
   // is undefined. listTagsForProject reaches this only when the truncation
   // ceiling is hit AND logCtx was not supplied.
-  it('listTagsForProject spreads empty object when logCtx is undefined (truncation warn path)', async () => {
+  it('listTagsForProject returns partial data when logCtx is undefined and the read is incomplete', async () => {
     // Re-import so we can call listTagsForProject directly with logCtx omitted.
     const { listTagsForProject: ltp, clearTagCache: ctc } = await import(
       '../../../../src/support/serenity/handlers/markets.js'
@@ -1941,34 +2443,51 @@ describe('handlers/markets.js — defensive branch coverage', () => {
     };
     const log = fakeLog();
     // Call without logCtx (fourth arg omitted → undefined).
-    const result = await ltp(transport, WORKSPACE, 'proj-test', undefined, log);
+    const result = await ltp(
+      transport,
+      WORKSPACE,
+      'proj-test',
+      undefined,
+      log,
+    );
+    expect(result.complete).to.equal(false);
     // The warn fired; no logCtx keys in the spread means the warn object
     // only has the five built-in keys (semrushWorkspaceId, projectId, …).
     expect(log.warn).to.have.been.calledOnce;
-    expect(result.items.length).to.be.greaterThan(0);
   });
 
-  // Line 799: `id: hasText(l.id)?String(l.id):null` — the null branch fires
-  // when a language item has a blank or missing `id` field. listLanguageCatalog
-  // keeps such rows (they have a valid name) and maps id to null.
-  it('listLanguageCatalog maps a language item with missing id to null', async () => {
+  // listLanguageCatalog drops any entry with a blank or missing `id` entirely —
+  // it never maps id to null and keeps the row, since such an entry could never
+  // resolve at createProject time (see the `resolvable` filter in the handler).
+  it('listLanguageCatalog drops entries with a missing or blank id — they can never resolve', async () => {
     const transport = {
       listLanguages: sinon.stub().resolves({
         items: [
-          { name: 'English' }, // no id at all
-          { id: '', name: 'French' }, // blank id — hasText('') is false
-          { id: 'l-de', name: 'German' }, // normal
+          { name: 'English', code: 'en' }, // no id at all → dropped
+          { id: '', name: 'French', code: 'fr' }, // blank id — hasText('') is false → dropped
+          { id: 'l-de', name: 'German', code: 'de' }, // normal
         ],
       }),
     };
     const result = await listLanguageCatalog(transport);
-    // All three have names so none are dropped. id-less/blank-id rows get null.
-    const english = result.items.find((l) => l.name === 'English');
-    const french = result.items.find((l) => l.name === 'French');
-    const german = result.items.find((l) => l.name === 'German');
-    expect(english.id).to.equal(null);
-    expect(french.id).to.equal(null);
-    expect(german.id).to.equal('l-de');
+    expect(result.items).to.deep.equal([{ id: 'l-de', name: 'German', code: 'de' }]);
+  });
+
+  it('warns when entries are dropped for missing id (not just missing code)', async () => {
+    const transport = {
+      listLanguages: sinon.stub().resolves({
+        items: [
+          { id: 'l-en', name: 'English', code: 'en' },
+          { name: 'French', code: 'fr' }, // no id → dropped, should warn
+        ],
+      }),
+    };
+    const log = fakeLog();
+    await listLanguageCatalog(transport, log);
+    expect(log.warn).to.have.been.calledWithMatch(
+      'listLanguageCatalog: dropped entries missing code or id — upstream field shape may have changed',
+      { droppedCount: 1 },
+    );
   });
 
   // Line 871: `const ctx = logCtx || {}` in syncModelsForProject — the `|| {}`
@@ -1992,6 +2511,7 @@ describe('handlers/markets.js — defensive branch coverage', () => {
           }],
         }),
       addAiModel: sinon.stub().resolves({}),
+      updateProject: sinon.stub().resolves(),
       publishProject: sinon.stub().resolves(),
     };
     const log = fakeLog();

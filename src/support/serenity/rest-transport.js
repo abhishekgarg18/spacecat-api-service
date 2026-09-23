@@ -21,6 +21,7 @@ import {
 import { createSerenityUserManagerApiClient } from '@adobe/spacecat-shared-user-manager-client';
 import { ErrorWithStatusCode } from '../utils.js';
 import { SerenityTransportError } from './serenity-transport-error.js';
+import { endpointOf } from '../url-utils.js';
 
 // Compatibility re-export: internal callers now import SerenityTransportError directly from
 // the leaf module (`./serenity-transport-error.js`); this only exists for any external consumer
@@ -44,7 +45,26 @@ export { SerenityTransportError } from './serenity-transport-error.js';
 // Cap upstream calls so a slow Semrush response doesn't pin the Lambda for its
 // full wall budget. Semrush returns well under 5s in practice; 15s is a safe
 // ceiling that still gives the user a clean error rather than a Lambda timeout.
-const DEFAULT_TIMEOUT_MS = 15_000;
+// A slow publish no longer needs a longer ceiling here: the create handlers
+// bound the inline publish wait and return before the edge proxy timeout,
+// letting a slow publish finish best-effort in the background (see
+// publishAffectedWithinBudget in prompts.js — LLMO brand-presence incident,
+// 2026-09-22).
+// Exported so other direct (non-typed-client) Semrush callers — e.g. the
+// onboarding workspace-provisioning call — use the same ceiling.
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
+// Publish is the one Project Engine call that legitimately needs longer than the
+// 15s general ceiling: Semrush re-publishes the WHOLE project, which for a large
+// project (thousands of prompts) can take ~20s+ (LLMO brand-presence incident,
+// 2026-09-22). The create handlers bound how long they WAIT on publish inline
+// (publishAffectedWithinBudget, ~12s) so the request still returns before the
+// edge timeout, but the publish CALL itself — inline up to the budget, then
+// best-effort in the background, and synchronously on the delete path — must be
+// allowed to actually finish; a 15s abort would re-strand exactly the large
+// projects this fixes. So publishProject alone runs on a dedicated client with
+// this longer per-attempt timeout; every other read/write keeps DEFAULT_TIMEOUT_MS.
+export const PUBLISH_TIMEOUT_MS = 28_000;
 
 /**
  * The two generated Semrush contracts this transport speaks. Every request shape below is
@@ -68,14 +88,6 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 /** @typedef {Parameters<PeTransport['listPromptsByTagIds']>[0]['body']} PromptsListBody */
 /** @typedef {Parameters<PeTransport['patchPromptsMetadataBatch']>[0]['body']} MetadataBatchBody */
 /** @typedef {MetadataBatchBody['items'][number]['metadata']} PromptMetadataPatch */
-
-/**
- * The `resources` allocation object shared by the v2 child-create and the v2 resources
- * transfer. It is REQUIRED on child-create: every field inside it is optional, so `{}` is
- * the contract's way to express "no allocation".
- *
- * @typedef {UmSchemas['handlers.createWorkspaceV2Resources']} WorkspaceResources
- */
 
 /**
  * The env keys this transport reads. All optional: each is resolved defensively and a
@@ -202,7 +214,7 @@ function normalizeBaseUrl(raw, varName) {
  * @param {TransportEnv} env
  * @returns {string} canonical `protocol//host` origin
  */
-function baseUrl(env) {
+export function baseUrl(env) {
   return normalizeBaseUrl(env?.SEMRUSH_PROJECTS_BASE_URL, 'SEMRUSH_PROJECTS_BASE_URL');
 }
 
@@ -216,10 +228,14 @@ function baseUrl(env) {
  * (LLMO / api-service#2656). The error message names whichever var was the
  * effective source so a misconfiguration is unambiguous.
  *
+ * Exported for the onboarding workspace-provisioning call
+ * (`src/support/onboarding/workspace-provisioning.js`), which hits this User
+ * Manager path directly rather than going through the typed client built below.
+ *
  * @param {TransportEnv} env
  * @returns {string} canonical `protocol//host` origin
  */
-function usersBaseUrl(env) {
+export function usersBaseUrl(env) {
   // Bound first, then narrowed by `typeof`: `hasText` is not a TS type guard, so it
   // cannot take a `string | undefined` (see this dir's CLAUDE.md). Same idiom as
   // `normalizeBaseUrl` above. Behaviour is unchanged either way — `hasText` already
@@ -235,10 +251,24 @@ function usersBaseUrl(env) {
 /**
  * Wraps global fetch with the transport's 15s ceiling and the
  * `Accept: application/json` header sent on every call — neither of which the
- * typed client imposes itself. An abort maps to the same 504
- * SerenityTransportError the hand-rolled user-manager path raises. openapi-fetch
- * invokes this with a `Request` object as `input`; the timeout signal is applied
- * via the `init` argument (which fetch honours even for a Request input).
+ * typed client imposes itself. openapi-fetch invokes this with a `Request`
+ * object as `input`; the timeout signal is applied via the `init` argument
+ * (which fetch honours even for a Request input).
+ *
+ * A caller-supplied signal (e.g. a traversal-wide deadline racing a
+ * `listProjectTagTree` page — see `loadTagTreeSnapshot`) is COMBINED with this
+ * wrapper's own timeout signal via `AbortSignal.any`, never replaced: either
+ * one aborting the fetch is honoured. openapi-fetch bakes a per-call `signal`
+ * INTO the constructed `Request` object rather than forwarding it via `init`
+ * (`Request.prototype.signal` always reflects it, defaulting to a never-
+ * aborting signal when none was supplied) — so the caller signal is read from
+ * `input.signal` for a `Request` input, falling back to `init.signal` for the
+ * hand-rolled (URL-string `input`) user-manager call sites. Only an abort
+ * where THIS wrapper's own timeout is the one that actually fired maps to the
+ * 504 SerenityTransportError the hand-rolled user-manager path also raises; a
+ * caller-signal-triggered abort propagates as the caller's own
+ * error/rejection reason instead, so the caller's own deadline handling
+ * applies rather than being misreported as a Semrush timeout.
  *
  * @param {number} timeoutMs
  * @returns {typeof globalThis.fetch} a drop-in fetch, as both typed clients expect.
@@ -247,16 +277,27 @@ function createTimeoutFetch(timeoutMs) {
   return async function timeoutFetch(input, init) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const callerSignal = input instanceof Request ? input.signal : init?.signal;
+    const signal = callerSignal
+      ? AbortSignal.any([callerSignal, controller.signal])
+      : controller.signal;
     if (input instanceof Request && !input.headers.has('Accept')) {
       input.headers.set('Accept', 'application/json');
     }
     try {
-      return await fetch(input, { ...(init ?? {}), signal: controller.signal });
+      return await fetch(input, { ...(init ?? {}), signal });
     } catch (e) {
-      if (e?.name === 'AbortError') {
+      if (e?.name === 'AbortError' && controller.signal.aborted) {
+        // Attach what identifies the aborted call (SITES-49993): openapi-fetch
+        // passes a Request as `input` (method + url); the hand-rolled paths
+        // pass a URL string with the method on `init`.
+        const method = init?.method ?? (input instanceof Request ? input.method : undefined);
+        const url = input instanceof Request ? input.url : String(input);
         throw new SerenityTransportError(
           504,
           `Semrush request timed out after ${timeoutMs}ms`,
+          undefined,
+          { method, endpoint: endpointOf(url) },
         );
       }
       throw e;
@@ -292,6 +333,7 @@ function unwrap(method, result) {
       response.status,
       `Semrush ${method} ${response.url} failed: ${response.status}`,
       body === '' ? null : body,
+      { method, endpoint: endpointOf(response.url) },
     );
   }
   return data ?? null;
@@ -363,13 +405,23 @@ export function createSerenityTransport({ env, imsToken }) {
   // layer wraps it and calls it once per attempt).
   const projects = createSerenityProjectEngineTransport(projectEngineOptions);
 
-  // Raw Project Engine client, ONLY for GET /v1/workspaces/{id}/brand-topics: the
-  // facade does not expose a brand-topics method yet (it is in-spec — the future
-  // 29th facade method — but unshipped as of 1.14.0), so this one call keeps the
-  // raw client + the local `unwrap`. Same options as the facade above.
-  // TODO(LLMO): once @adobe/spacecat-shared-project-engine-client ships a brand-topics facade
-  // method, retire `projectsRaw` and route brand-topics through `projects` like the other 28 ops
-  // (this is the only remaining raw Project Engine caller in this file).
+  // Dedicated publish client on the longer PUBLISH_TIMEOUT_MS ceiling (see the
+  // constant's rationale). Only publishProject routes through it; everything else
+  // stays on `projects` at DEFAULT_TIMEOUT_MS.
+  const publishProjects = createSerenityProjectEngineTransport({
+    ...projectEngineOptions,
+    fetch: createTimeoutFetch(PUBLISH_TIMEOUT_MS),
+  });
+
+  // Raw Project Engine client, for the ops the facade does not expose yet — both
+  // in-spec (the underlying generated `paths` type has the operation) but
+  // unshipped as a named facade method: GET /v1/workspaces/{id}/brand-topics
+  // (unshipped as of 1.14.0) and DELETE .../aio/tags (`deleteProjectTags`,
+  // expected in spacecat-shared#1903/1.21.0 but still missing). Same options as
+  // the facade above.
+  // TODO(LLMO): once @adobe/spacecat-shared-project-engine-client ships facade
+  // methods for brand-topics and tag-delete, retire `projectsRaw` and route both
+  // through `projects` like the other facade ops.
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
 
   // Typed User Manager client over the sub-workspace lifecycle gateway (same
@@ -576,8 +628,11 @@ export function createSerenityTransport({ env, imsToken }) {
      * batch is ATOMIC upstream: a CHECK violation on ANY item (e.g. a `created_by`
      * / `updated_by` longer than 100 chars) rolls the WHOLE batch back and answers
      * 400 — so callers must isolate a deterministic offender rather than retry the
-     * batch whole. No caller yet; it exposes the batch write surface the ADR pins
-     * for bulk stampers.
+     * batch whole. Called by the create endpoint's upsert path to stamp the rows it
+     * replaced; that caller logs rather than isolating, and treats a failure as
+     * non-fatal, because the tag write it follows has already landed and `callerId`
+     * — the only field that could trip the CHECK — is length-capped by
+     * `resolveCallerId`.
      *
      * @param {string} semrushWorkspaceId
      * @param {string} projectId
@@ -675,7 +730,7 @@ export function createSerenityTransport({ env, imsToken }) {
      * @param {string} projectId
      */
     async publishProject(semrushWorkspaceId, projectId) {
-      return projects.publishProject(
+      return publishProjects.publishProject(
         { params: { path: { id: semrushWorkspaceId, project_id: projectId } } },
       );
     },
@@ -769,7 +824,7 @@ export function createSerenityTransport({ env, imsToken }) {
      *
      * NESTING (1-level category tree): pass `parentId` to create the names as
      * CHILDREN of that upstream tag id — a single call, no separate re-parent
-     * needed (verified live 2026-07-01 against adobe-hackathon.semrush.com: the
+     * needed (verified live 2026-07-01 against www.semrush.com: the
      * child comes back with `parent_id` set and lists under the parent). The one
      * `parent_id` applies to every name in the batch. Omit for a flat/root tag.
      *
@@ -816,12 +871,17 @@ export function createSerenityTransport({ env, imsToken }) {
      * @param {number} [opts.page]
      * @param {number} [opts.limit]
      * @param {boolean} [opts.draft] - read the draft view (see unpublished tags).
+     * @param {AbortSignal} [opts.signal] - forwarded to the underlying
+     *   openapi-fetch call so a caller-owned deadline (e.g. the tag-tree
+     *   traversal's `AbortSignal.timeout`) can abort an already-in-flight
+     *   request, not just gate the next one. Combined (never replacing) with
+     *   the client's own per-attempt `createTimeoutFetch` ceiling.
      */
     async listProjectTags(
       semrushWorkspaceId,
       projectId,
       {
-        parentId = '', search = '', page = 1, limit = 100, draft,
+        parentId = '', search = '', page = 1, limit = 100, draft, signal,
       } = {},
     ) {
       return projects.listProjectTags(
@@ -832,6 +892,7 @@ export function createSerenityTransport({ env, imsToken }) {
               parent_id: parentId, search, page, limit, ...(draft ? { draft: true } : {}),
             },
           },
+          ...(signal ? { signal } : {}),
         },
       );
     },
@@ -881,6 +942,51 @@ export function createSerenityTransport({ env, imsToken }) {
     },
 
     /**
+     * DELETE /v2/workspaces/{ws}/projects/{pid}/aio/tags — batch-deletes tags by
+     * id (model.BatchDeleteRequest body). Detaches every id from every carrying
+     * prompt before removing the tag record; never deletes a prompt (category-
+     * delete.md §3). 204 on success.
+     *
+     * FACADE GAP: `deleteProjectTags` was expected to ship as a named facade
+     * method in spacecat-shared#1903 (released as 1.21.0, this repo's pinned
+     * version) — it did not; the currently-published client exposes no such
+     * method (only `get`/`post` are wrapped for this path), even though the
+     * underlying generated `paths` type DOES declare the `delete` operation
+     * (`aio-delete-tags`). Routed through the raw client + local `unwrap`
+     * (same escape hatch as `getBrandTopics` above) until a future
+     * spacecat-shared release adds the facade method.
+     *
+     * No `prompt_id` query is sent — the vendored contract's declared-required
+     * `prompt_id` is corrected optional (spacecat-shared CR25): a live batch
+     * delete with no `prompt_id` at all 204s and deletes exactly the requested
+     * ids, and every delete this proxy composes is project-wide (a whole tag
+     * subtree), never scoped to one prompt. The generated operation type still
+     * declares `prompt_id` required (the CR25 "corrected optional" half also
+     * hasn't shipped), so `query` below is cast past that stale requirement —
+     * narrowly, on the `query` value alone, so `params.path` and `body` stay
+     * checked against the real generated types. The cast changes what
+     * TYPESCRIPT accepts, not what is SENT: `query` is `undefined`, so nothing
+     * is added to the request URL.
+     *
+     * @param {string} semrushWorkspaceId
+     * @param {string} projectId
+     * @param {string[]} tagIds - upstream tag ids to delete (a subtree,
+     *   composed by the caller — see tag-tree.js collectSubtreeIds).
+     */
+    async deleteProjectTags(semrushWorkspaceId, projectId, tagIds) {
+      return unwrap('DELETE', await projectsRaw.DELETE(
+        '/v2/workspaces/{id}/projects/{project_id}/aio/tags',
+        {
+          params: {
+            path: { id: semrushWorkspaceId, project_id: projectId },
+            query: /** @type {any} */ (undefined),
+          },
+          body: { ids: tagIds },
+        },
+      ));
+    },
+
+    /**
      * POST /v1/workspaces/{ws}/projects — creates a new Semrush AIO project.
      *
      * @param {string} semrushWorkspaceId
@@ -895,7 +1001,7 @@ export function createSerenityTransport({ env, imsToken }) {
     /**
      * DELETE /v1/workspaces/{ws}/projects/{pid} — removes an upstream
      * project. Upstream support verified 2026-05-28 against
-     * adobe-hackathon.semrush.com:
+     * www.semrush.com:
      *
      *   OPTIONS /v1/workspaces/{ws}/projects/{pid} → 405, allow: DELETE, GET, PATCH
      *   DELETE  /v1/workspaces/{ws}/projects/<bogus> → 404 {"message":"not found"}
@@ -990,8 +1096,9 @@ export function createSerenityTransport({ env, imsToken }) {
 
     /**
      * GET /v1/languages — returns Semrush's language catalog. Used to resolve
-     * the language_id UUID from an ISO 639-1 code (e.g. 'en' → UUID). The
-     * caller is expected to cache the result (catalog is stable).
+     * the language_id UUID from a BCP-47 `code` (e.g. 'zh-Hans' → UUID),
+     * exact match, case-insensitive (LLMO-7420 — no English-name matching).
+     * The caller is expected to cache the result (catalog is stable).
      */
     async listLanguages() {
       return projects.listLanguages({});
@@ -1053,11 +1160,10 @@ export function createSerenityTransport({ env, imsToken }) {
      * OWN allocation, not the master pool (live-verified 2026-07-02).
      *
      * NOTE (SITES-49206): the just-in-time allocator that read this before a metered op was removed
-     * once Semrush stopped enforcing AI limits for proxy-routed LLMO workspaces, but this read has
-     * a live production caller — `elements.js` `checkAccess` (GET .../brand-presence/access,
-     * LLMO-6747) probes it with the user's IMS token and reads a 401/403 as `hasAccess: false`. It
-     * is therefore NOT canary-scoped and outlives the metered-405 canary; do not couple its
-     * lifetime to §10.6/§10.7. (The canary also happens to use it as its step-1 read.)
+     * once Semrush stopped enforcing AI limits for proxy-routed LLMO workspaces. This read has a
+     * live production caller — `elements.js` `checkAccess` (GET .../brand-presence/access,
+     * LLMO-6747) probes it with the user's IMS token and reads a 401/403 as `hasAccess: false` —
+     * and stays regardless of allocator/canary history (see ADR-010).
      *
      * @param {string} workspaceId
      */
@@ -1065,36 +1171,6 @@ export function createSerenityTransport({ env, imsToken }) {
       return unwrap('GET', await users.GET(
         '/v1/workspaces/{id}/resources',
         { params: { path: { id: workspaceId } } },
-      ));
-    },
-
-    /**
-     * POST /v2/workspaces/{ws}/resources/transfer — set a sub-workspace's AI resource totals
-     * (ABSOLUTE, not a delta), drawing the difference from / returning it to the parent pool.
-     * A public user-token endpoint (workspace doc §5/§7).
-     *
-     * NOTE (SITES-49206): the just-in-time allocator that used to call this — `transferOnce` /
-     * `transferAndSettle` in the removed `resource-manager.js` — is gone. The sole remaining caller
-     * is the retained metered-405 canary (`scripts/serenity-metered-405-canary.mjs`, step 2), which
-     * drains a throwaway sub-workspace to zero prompt headroom to provoke the disguised 405. Unlike
-     * `getWorkspaceResources` above (which has a live `elements.js` caller), this method is
-     * canary-scoped: it is retired WITH the canary under serenity-docs#72 §10.6/§10.7 ("delete
-     * last"). No production lifecycle path calls it: a child is created with no allocation and
-     * never carries one (see `workspace-lifecycle.js`).
-     *
-     * V2 wraps the resources under a `resources` key (WorkspaceResourcesTransferV2Form
-     * → createWorkspaceV2Resources); `payload` is the bare resources object
-     * (`{ ai: { projects, prompts } }`, the aiProductResources shape), so wrap it here. That `ai`
-     * shape is the SAME one proven live as the v2 child-create `resources` body
-     * (createSubworkspace).
-     *
-     * @param {string} workspaceId
-     * @param {WorkspaceResources} payload - bare resources object, wrapped here.
-     */
-    async transferWorkspaceResources(workspaceId, payload) {
-      return unwrap('POST', await users.POST(
-        '/v2/workspaces/{id}/resources/transfer',
-        { params: { path: { id: workspaceId } }, body: { resources: payload } },
       ));
     },
 
@@ -1262,11 +1338,20 @@ export function createSerenityTransport({ env, imsToken }) {
 
     /**
      * POST /v2/workspaces/{ws}/projects/{pid}/ai_models/benchmarks — batch-create
-     * benchmarks. Body is an ARRAY of `{ brand_name, domain, brand_aliases?,
-     * color? }`. The API cannot set `main_brand` (system-managed); a created
-     * benchmark is a regular tracked brand. Returns `{ ids: [...], existing_count }`.
-     * We use it to create the project's own-brand benchmark when Semrush has not
-     * auto-provisioned one (the `benchmark_id` brand URLs must attach to).
+     * benchmarks. Body is an ARRAY of `{ brand_name, domain, primary_url?,
+     * brand_aliases?, color?, main_brand? }`. `primary_url` is honoured at create
+     * (live-verified 2026-08-19) and is what a subpath brand must carry, since
+     * `domain` alone scores it against its bare host. `main_brand: true` IS ALSO
+     * accepted and honoured at create (live-verified; see mysticat-data-service
+     * PR #945/executor.py `_own_brand_body` — a prior version of this doc claimed
+     * the API cannot set it, which was the root cause of LLMO-7421: every
+     * benchmark this codebase created was left unflagged). It can only be set at
+     * create — a PUT never sets it (see `updateBenchmark` below) — so repairing
+     * an unflagged own-domain benchmark means delete-then-recreate-flagged, not
+     * an in-place update. Returns `{ ids: [...], existing_count }`. We use it to
+     * create/repair the project's own-brand benchmark (see
+     * `ensureOwnBrandBenchmark` / `assertMainBrandBenchmark` in `brand-urls.js`)
+     * — the `benchmark_id` brand URLs must attach to.
      *
      * @param {string} workspaceId
      * @param {string} projectId
@@ -1315,7 +1400,14 @@ export function createSerenityTransport({ env, imsToken }) {
      * - A field left OUT of the body is cleared, not preserved: a PUT of
      *   `{brand_name, domain}` empties `brand_aliases`. Always send the full list.
      * - `domain` is required in practice (a body without it 400s on `primary_url`),
-     *   even though the generated request type marks nothing required.
+     *   even though the generated request type marks nothing required. It and
+     *   `primary_url` are ONE value: writing either sets both, `root_domain` keeps
+     *   the registrable form, and a body carrying a host-only `domain` therefore
+     *   RESETS a benchmark that tracks a subpath. Send `primary_url` on every write
+     *   — the value the benchmark should keep, not the plan's bare host
+     *   (live-verified 2026-08-19).
+     * - `main_brand` survives the PUT but cannot be set by it; the tracked url,
+     *   unlike the flag, does move in place.
      * - An alias is identified case-insensitively and keeps the spelling it was
      *   created with, so a PUT cannot re-case one, and two spellings of the same
      *   alias in one list are refused with a 409 that fails the whole write.

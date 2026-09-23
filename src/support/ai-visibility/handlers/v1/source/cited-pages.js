@@ -10,7 +10,10 @@
  * governing permissions and limitations under the License.
  */
 
-import { fromJson, toJson } from '@bufbuild/protobuf';
+import {
+  fromJson,
+  toJson,
+} from '@bufbuild/protobuf';
 import {
   COUNTRY_ENUM,
   LLM_ENUM,
@@ -21,7 +24,6 @@ import {
   SourcesResponseSchema,
 } from '@quazar/ai-seo-ts/v2/source/messages_pb.js';
 import {
-  SEARCH_TYPE_ENUM,
   SOURCE_CATEGORY_ENUM,
   SOURCES_REQUEST_ORDER_BY_ENUM,
 } from '@quazar/ai-seo-ts/v2/source/enums_pb.js';
@@ -31,8 +33,10 @@ import {
   engineToLlm,
   responseFromGrpcError,
   escapeQlString,
+  resolveSearchType,
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
+  normalizeAiVisibilityTarget,
 } from '../../../grpc-utils.js';
 
 /* c8 ignore start */
@@ -45,13 +49,20 @@ export function buildCitedPagesFilterQl(sp) {
 }
 
 export async function handleCitedPages(sp, clients) {
-  const domain = sp.get('domain');
+  const domain = normalizeAiVisibilityTarget(sp.get('domain'));
+  if (!domain) {
+    return {
+      status: 400,
+      body: { error: 'invalid_request', message: 'domain is required' },
+    };
+  }
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const country = resolveCountry(sp) || COUNTRY_ENUM.WORLDWIDE;
   const sortBy = sp.get('sortBy') || SOURCES_REQUEST_ORDER_BY_ENUM.PROMPTS_COUNT;
   const sortDirection = sp.get('sortDirection') || ORDER_DIRECTION_ENUM.DESC;
   const date = sp.get('date');
   const { limit, offset } = parseLimitOffset(sp);
+  const searchType = resolveSearchType(domain);
 
   let listRequest;
   try {
@@ -69,7 +80,7 @@ export async function handleCitedPages(sp, clients) {
         },
         range: { limit, offset },
         target_date: date,
-        search_type: SEARCH_TYPE_ENUM.DOMAIN,
+        search_type: searchType,
       },
       PROTO_FROM_JSON,
     );

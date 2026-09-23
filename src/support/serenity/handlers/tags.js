@@ -12,6 +12,7 @@
 
 // @ts-check
 
+import { createHash } from 'node:crypto';
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
@@ -21,26 +22,33 @@ import {
 } from '../validation.js';
 import { resolveProject } from '../subworkspace-projects.js';
 import {
-  ALL_DIMENSIONS, SERVER_OWNED_DIMENSIONS,
+  ALL_DIMENSIONS, DIMENSION, SERVER_OWNED_DIMENSIONS,
   isClosedDimension, isServerOwnedDimension, closedValuesOf, isDimensionRootName,
-  MAX_TAG_NAME_LEN,
+  INTENT_ROOT_NAME, MAX_RAW_TAG_NAME_LEN, MAX_TAG_NAME_LEN,
+  dimensionOfRootName, normalizeTagName,
 } from '../prompt-tags.js';
 import {
   ensureServerOwnedValue,
+  ensureChildren,
+  indexLevelByName,
   ensureDimensionRoots,
   findTagsInTree,
   assertParentPlacement,
   assertParentWithinDimension,
+  collectSubtreeIds,
+  readTagTreeSnapshot,
+  incompatibleTaxonomyError,
 } from '../tag-tree.js';
-import { republishBestEffort } from '../brand-urls.js';
+import { republish } from '../brand-urls.js';
+import { invalidateTagCacheForProject } from './markets.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
 /**
  * POST /serenity/tags — create a prompt TAG on a single market.
  *
- * Every tag is BARE-NAMED and lives under one of the five dimension roots
- * (`category`, `intent`, `origin`, `type`, `source`) on a market's project — the
+ * Every tag is BARE-NAMED and lives under one of the registered dimension roots
+ * (`category`, `tag`, `intent`, `origin`, `type`, `source`) on a market's project — the
  * `aio/tags` surface, via {@link createProjectTags}. A tag's dimension is its
  * root ancestor, never a prefix on its name, so `type` in the request body
  * names the dimension the value belongs to rather than something written into
@@ -51,10 +59,8 @@ import { republishBestEffort } from '../brand-urls.js';
  * root) and are created resolve-or-create — a small, project-wide-shared set every
  * caller may need the id of. The three CLOSED ones additionally enum-check the
  * `name`; `source` is open (source-dimension.md) so any bare name resolves-or-
- * creates. The one CUSTOMER-AUTHORED open dimension (`category`) carries
- * customer values: a category hangs under the `category` root, a sub-category
- * under a category (via `parentId`). The UI's "Categories" view is the `category`
- * root's subtree across the brand's markets.
+ * creates. The CUSTOMER-AUTHORED open dimensions (`category` and `tag`) carry
+ * customer values beneath their own roots.
  *
  * Both the flat-mode and subworkspace-mode handlers resolve the market's project
  * id from the `(geoTargetId, languageCode)` slice and register one tag.
@@ -83,6 +89,57 @@ function validateParentIdFormat(id) {
       400,
     );
   }
+}
+
+async function ensureCanonicalChild(
+  transport,
+  semrushWorkspaceId,
+  projectId,
+  parentId,
+  name,
+  log,
+) {
+  const existing = await indexLevelByName(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    parentId,
+    log,
+  );
+  if (existing.has(name)) {
+    return ensureChildren(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      parentId,
+      [name],
+      log,
+      () => [],
+      existing,
+    );
+  }
+  const canonicalMatches = [...existing.entries()]
+    .filter(([storedName]) => normalizeTagName(storedName) === name);
+  const matchingIds = new Set(canonicalMatches.map(([, id]) => id));
+  if (matchingIds.size > 1) {
+    throw new ErrorWithStatusCode(
+      `multiple sibling tags normalize to "${name}" under the requested parent`,
+      409,
+    );
+  }
+  if (matchingIds.size === 1) {
+    existing.set(name, canonicalMatches[0][1]);
+  }
+  return ensureChildren(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    parentId,
+    [name],
+    log,
+    () => [],
+    existing,
+  );
 }
 
 /**
@@ -117,7 +174,7 @@ function parseParentId(raw) {
  * its dimension while every carrying prompt stays attached.
  *
  * An explicit `null` is rejected. Under the dimension-root model the root level
- * is reserved for the four dimension roots, so promoting a tag to a root is never
+ * is reserved for the six dimension roots, so promoting a tag to a root is never
  * a legal request -- it would produce a tag with no dimension.
  *
  * @param {object} body - the raw request body.
@@ -152,9 +209,10 @@ function parseUpdateParentId(body) {
  * {@link ErrorWithStatusCode} on the first problem. Returns the parsed
  * `{ type, name, geoTargetId, languageCode, parentId, isClosed }`.
  *
- * `type` names one of {@link ALL_DIMENSIONS}. `name` is BARE — a `:` is
- * rejected rather than rewritten, and a reserved dimension-root name is refused
- * so no value can shadow a root. `parentId` (optional) is the upstream id of
+ * `type` names one of {@link ALL_DIMENSIONS}. `name` is normalized to the
+ * canonical Semrush-compatible BARE form before validation; a reserved
+ * dimension-root name is refused so no value can shadow a root. `parentId`
+ * (optional) is the upstream id of
  * the tag the new one nests under; it is only legal for the CUSTOMER-AUTHORED open
  * dimension (`category`), since a server-owned dimension's values are always
  * direct children of its root.
@@ -188,43 +246,52 @@ function parseCreateTagBody(body) {
   }
   const isClosed = isClosedDimension(type);
   const isServerOwned = isServerOwnedDimension(type);
+  const rawValue = typeof body?.name === 'string' ? body.name : '';
+  if ([...rawValue].length > MAX_RAW_TAG_NAME_LEN) {
+    throw new ErrorWithStatusCode(
+      `name raw input must not exceed ${MAX_RAW_TAG_NAME_LEN} characters`,
+      400,
+    );
+  }
   const rawName = hasText(body?.name) ? String(body.name).trim() : '';
-  if (!rawName) {
+  const name = isServerOwned ? rawName : normalizeTagName(rawName);
+  if (!name) {
     throw new ErrorWithStatusCode('name is required', 400);
   }
-  if (rawName.length > MAX_TAG_NAME_LEN) {
+  const nameLength = [...name].length;
+  if (nameLength > MAX_TAG_NAME_LEN) {
     throw new ErrorWithStatusCode(
       `name must not exceed ${MAX_TAG_NAME_LEN} characters`,
       400,
     );
   }
-  // Tag names are bare under the dimension-root model — a tag's dimension is its
-  // root ancestor, never a prefix on its name. A `:` would be a stale caller
-  // trying to smuggle a dimension into the name; reject rather than rewrite.
-  if (rawName.includes(':')) {
+  if (name.includes('__')) {
+    throw new ErrorWithStatusCode('name must not contain "__"', 400);
+  }
+  if (isServerOwned && name.includes(':')) {
     throw new ErrorWithStatusCode('name must not contain ":"', 400);
   }
-  // The root level holds exactly the five dimension roots. A value may not
+  // Preserve the established system-owned contract. Customer-authored names
+  // replace controls and every other unsupported code point with whitespace.
+  // eslint-disable-next-line no-control-regex
+  if (isServerOwned && /[\u0000-\u001F\u007F]/.test(name)) {
+    throw new ErrorWithStatusCode('name must not contain control characters', 400);
+  }
+  // The root level holds the registered dimension roots. A value may not
   // shadow one of their names, or the tree would have two tags a reader cannot
   // tell apart by name at the level that matters. The CHECK covers every reserved
   // name (both intent spellings); the MESSAGE names only the dimensions, so the
   // `$abv_tags$` marker — a Semrush-internal detail that means nothing to a
   // customer — stays out of a customer-facing 400.
-  if (isDimensionRootName(rawName)) {
+  if (isDimensionRootName(name)
+    || ALL_DIMENSIONS.some((dimension) => normalizeTagName(dimension) === name)
+    || normalizeTagName(INTENT_ROOT_NAME) === name) {
     throw new ErrorWithStatusCode(
       `name must not be a reserved dimension root name (${ALL_DIMENSIONS.join(', ')})`,
       400,
     );
   }
-  // Reject C0/C1-adjacent control characters (incl. DEL): unprintable chars have
-  // no legitimate place in a customer-authored tag value and cause UI + upstream
-  // confusion. Zero-width joiners (U+200C/U+200D) are intentionally NOT banned —
-  // they are legitimate in some scripts and emoji sequences.
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001F\u007F]/.test(rawName)) {
-    throw new ErrorWithStatusCode('name must not contain control characters', 400);
-  }
-  if (isClosed && !(/** @type {readonly string[]} */ (closedValuesOf(type))).includes(rawName)) {
+  if (isClosed && !(/** @type {readonly string[]} */ (closedValuesOf(type))).includes(name)) {
     throw new ErrorWithStatusCode(
       `name is not a valid ${type} value`,
       400,
@@ -250,28 +317,8 @@ function parseCreateTagBody(body) {
     );
   }
   return {
-    type, name: rawName, geoTargetId, languageCode, parentId, isClosed, isServerOwned,
+    type, name, geoTargetId, languageCode, parentId, isClosed, isServerOwned,
   };
-}
-
-/**
- * Picks the created/updated tag's upstream id + parent id out of the transport
- * result. `createProjectTags` resolves to a LIST (model.TreeNodeResponse[]);
- * `updateProjectTag` to a single object. Returns `{ id, parentId }` with
- * `parentId` falling back to the requested `parentId` (so the echo is stable even
- * if the upstream omits it), or null.
- *
- * @param {any} result - transport result (array for create, object for update).
- * @param {string | null | undefined} requestedParentId
- * @returns {{ id: string | undefined, parentId: string | null }}
- */
-function pickTagIds(result, requestedParentId) {
-  const node = Array.isArray(result) ? result[0] : result;
-  const id = node && typeof node.id === 'string' ? node.id : undefined;
-  const parentId = node && typeof node.parent_id === 'string' && node.parent_id
-    ? node.parent_id
-    : (requestedParentId ?? null);
-  return { id, parentId };
 }
 
 /**
@@ -290,8 +337,54 @@ function requireCreatedId(id) {
   return id;
 }
 
+function assertTagAuthoringDepth(
+  item,
+  maximumDepth,
+  allowUnboundedTagAuthoring,
+  message,
+) {
+  if (allowUnboundedTagAuthoring
+    || !item
+    || dimensionOfRootName(item.rootName) !== DIMENSION.TAG
+    || item.depth <= maximumDepth) {
+    return;
+  }
+  const error = new ErrorWithStatusCode(message, 400);
+  error.code = ERROR_CODES.INVALID_REQUEST;
+  throw error;
+}
+
+async function readTagDto(
+  transport,
+  semrushWorkspaceId,
+  projectId,
+  id,
+  fallback,
+  log,
+) {
+  const snapshot = await readTagTreeSnapshot(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    log,
+  );
+  const item = snapshot.byId.get(id);
+  if (!item) {
+    return fallback;
+  }
+  return {
+    id: item.id,
+    name: item.name,
+    parentId: item.parentId,
+    path: item.fullPath.slice(0, -1),
+    compatibility: item.compatibility,
+    childrenCount: item.childrenCount,
+    promptsCount: item.promptsCount,
+  };
+}
+
 /**
- * The id of an OPEN dimension's root tag, provisioning the four dimension roots
+ * The id of an OPEN dimension's root tag, provisioning the six dimension roots
  * if the project predates them. An open-dimension create with no `parentId`
  * hangs the new value directly under this root.
  *
@@ -328,6 +421,7 @@ async function resolveOpenRootId(transport, semrushWorkspaceId, projectId, dimen
  * @param {string} dimension - the open dimension named by the request.
  * @param {string | undefined} parentId - the caller-supplied parent, if any.
  * @param {object} [log] - logger.
+ * @param {boolean} [allowUnboundedTagAuthoring=false]
  * @returns {Promise<string>}
  */
 async function resolveTargetParent(
@@ -337,9 +431,35 @@ async function resolveTargetParent(
   dimension,
   parentId,
   log,
+  allowUnboundedTagAuthoring = false,
 ) {
   if (parentId === undefined) {
     return resolveOpenRootId(transport, semrushWorkspaceId, projectId, dimension, log);
+  }
+  if (dimension === 'tag') {
+    const snapshot = await readTagTreeSnapshot(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      log,
+    );
+    const parent = snapshot.byId.get(parentId);
+    if (parent?.compatibility?.state === 'readOnly') {
+      throw incompatibleTaxonomyError([parent]);
+    }
+    if (!parent || parent.rootName !== 'tag') {
+      throw new ErrorWithStatusCode(
+        'parentId must be the "tag" root or one of its descendants',
+        400,
+      );
+    }
+    assertTagAuthoringDepth(
+      parent,
+      2,
+      allowUnboundedTagAuthoring,
+      'parentId must be the "tag" root or one of its direct children',
+    );
+    return parentId;
   }
   await assertParentWithinDimension(
     transport,
@@ -372,6 +492,7 @@ function marketNotFound() {
  * @param {string} semrushWorkspaceId - the org's (parent) workspace id.
  * @param {object} body - request body ({ type, name, geoTargetId, languageCode, parentId? }).
  * @param {object} log - logger.
+ * @param {boolean} [allowUnboundedTagAuthoring=false]
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleCreateTag(
@@ -381,6 +502,7 @@ export async function handleCreateTag(
   semrushWorkspaceId,
   body,
   log,
+  allowUnboundedTagAuthoring = false,
 ) {
   const {
     type, name, geoTargetId, languageCode, parentId, isServerOwned,
@@ -408,16 +530,37 @@ export async function handleCreateTag(
       brandId, geoTargetId, languageCode, type, name, created,
     });
     // A create leaves the project in `live_with_unpublished_updates`; publish so
-    // the new value is live (only when we actually seeded one). Best-effort:
-    // republishBestEffort swallows the quota-405 disguise, matching the brand-URL
-    // / alias / benchmark write paths.
+    // the new value is live (only when we actually seeded one).
+    // Errors (including a real quota rejection) propagate, matching the brand-URL
+    // / alias / benchmark write paths (SITES-49206 — see brand-urls.js `republish`).
     if (created) {
-      await republishBestEffort(transport, semrushWorkspaceId, projectId, log);
+      await republish(transport, semrushWorkspaceId, projectId, log);
     }
+    const tag = await readTagDto(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      id,
+      {
+        id,
+        name,
+        parentId: rootId,
+        path: null,
+        compatibility: { state: 'canonical', reason: null },
+        childrenCount: 0,
+        promptsCount: 0,
+      },
+      log,
+    );
     return {
       status: 200,
       body: {
-        brandId, geoTargetId, languageCode, type, name, id, parentId: rootId, created,
+        brandId,
+        geoTargetId,
+        languageCode,
+        type,
+        ...tag,
+        created,
       },
     };
   }
@@ -434,30 +577,54 @@ export async function handleCreateTag(
     type,
     parentId,
     log,
+    allowUnboundedTagAuthoring,
   );
-  const created = await transport.createProjectTags(
+  const { byName, createdNames } = await ensureCanonicalChild(
+    transport,
     semrushWorkspaceId,
     projectId,
-    [name],
-    { parentId: targetParentId },
+    targetParentId,
+    name,
+    log,
   );
-  const { id, parentId: createdParentId } = pickTagIds(created, targetParentId);
+  const id = byName.get(name);
+  const wasCreated = createdNames.includes(name);
   log?.info?.('handleCreateTag: registered tag', {
     brandId, geoTargetId, languageCode, name, parentId: targetParentId,
   });
-  // Publish so the newly created tag is live rather than left as a draft
-  // (`live_with_unpublished_updates`). Best-effort — see the closed-path note.
-  await republishBestEffort(transport, semrushWorkspaceId, projectId, log);
+  // eslint-disable-next-line no-use-before-define
+  const persisted = await verifyPersistedTag(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    requireCreatedId(id),
+    name,
+    targetParentId,
+    log,
+    !wasCreated,
+  );
+  // Publish only after the draft tree proves the new name and placement.
+  if (wasCreated) {
+    await republish(transport, semrushWorkspaceId, projectId, log);
+  }
+  const tag = {
+    id: persisted.id,
+    name: persisted.name,
+    parentId: persisted.parentId,
+    path: persisted.fullPath.slice(0, -1),
+    compatibility: persisted.compatibility,
+    childrenCount: persisted.childrenCount,
+    promptsCount: persisted.promptsCount,
+  };
   return {
-    status: 201,
+    status: wasCreated ? 201 : 200,
     body: {
       brandId,
       geoTargetId,
       languageCode,
       type,
-      name,
-      id: requireCreatedId(id),
-      parentId: createdParentId,
+      ...tag,
+      created: wasCreated,
     },
   };
 }
@@ -470,6 +637,7 @@ export async function handleCreateTag(
  * @param {string} workspaceId - the brand's subworkspace id.
  * @param {object} body - request body ({ type, name, geoTargetId, languageCode, parentId? }).
  * @param {object} log - logger.
+ * @param {boolean} [allowUnboundedTagAuthoring=false]
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleCreateTagSubworkspace(
@@ -477,6 +645,7 @@ export async function handleCreateTagSubworkspace(
   workspaceId,
   body,
   log,
+  allowUnboundedTagAuthoring = false,
 ) {
   const {
     type, name, geoTargetId, languageCode, parentId, isServerOwned,
@@ -499,14 +668,34 @@ export async function handleCreateTagSubworkspace(
     log?.info?.('handleCreateTagSubworkspace: resolved server-owned-dimension value', {
       geoTargetId, languageCode, type, name, created,
     });
-    // Publish the seeded value so it is live (best-effort). See handleCreateTag.
+    // Publish the seeded value so it is live. See handleCreateTag.
     if (created) {
-      await republishBestEffort(transport, workspaceId, projectId, log);
+      await republish(transport, workspaceId, projectId, log);
     }
+    const tag = await readTagDto(
+      transport,
+      workspaceId,
+      projectId,
+      id,
+      {
+        id,
+        name,
+        parentId: rootId,
+        path: null,
+        compatibility: { state: 'canonical', reason: null },
+        childrenCount: 0,
+        promptsCount: 0,
+      },
+      log,
+    );
     return {
       status: 200,
       body: {
-        geoTargetId, languageCode, type, name, id, parentId: rootId, created,
+        geoTargetId,
+        languageCode,
+        type,
+        ...tag,
+        created,
       },
     };
   }
@@ -518,28 +707,53 @@ export async function handleCreateTagSubworkspace(
     type,
     parentId,
     log,
+    allowUnboundedTagAuthoring,
   );
-  const created = await transport.createProjectTags(
+  const { byName, createdNames } = await ensureCanonicalChild(
+    transport,
     workspaceId,
     projectId,
-    [name],
-    { parentId: targetParentId },
+    targetParentId,
+    name,
+    log,
   );
-  const { id, parentId: createdParentId } = pickTagIds(created, targetParentId);
+  const id = byName.get(name);
+  const wasCreated = createdNames.includes(name);
   log?.info?.('handleCreateTagSubworkspace: registered tag', {
     geoTargetId, languageCode, name, parentId: targetParentId,
   });
-  // Publish so the newly created tag is live rather than a draft (best-effort).
-  await republishBestEffort(transport, workspaceId, projectId, log);
+  // eslint-disable-next-line no-use-before-define
+  const persisted = await verifyPersistedTag(
+    transport,
+    workspaceId,
+    projectId,
+    requireCreatedId(id),
+    name,
+    targetParentId,
+    log,
+    !wasCreated,
+  );
+  // Publish only after the draft tree proves the new name and placement.
+  if (wasCreated) {
+    await republish(transport, workspaceId, projectId, log);
+  }
+  const tag = {
+    id: persisted.id,
+    name: persisted.name,
+    parentId: persisted.parentId,
+    path: persisted.fullPath.slice(0, -1),
+    compatibility: persisted.compatibility,
+    childrenCount: persisted.childrenCount,
+    promptsCount: persisted.promptsCount,
+  };
   return {
-    status: 201,
+    status: wasCreated ? 201 : 200,
     body: {
       geoTargetId,
       languageCode,
       type,
-      name,
-      id: requireCreatedId(id),
-      parentId: createdParentId,
+      ...tag,
+      created: wasCreated,
     },
   };
 }
@@ -573,35 +787,21 @@ function requireTagId(tagId) {
  *
  * @param {object} body - request body ({ name, parentId?, geoTargetId, languageCode }).
  * @returns {{
- *   value: string, parentId: string | undefined,
+ *   value: string, rawValue: string, parentId: string | undefined,
  *   geoTargetId: number, languageCode: string,
  * }}
  */
 function parseUpdateTagBody(body) {
-  const rawName = hasText(body?.name) ? String(body.name).trim() : '';
-  if (!rawName) {
+  const rawValue = typeof body?.name === 'string' ? body.name : '';
+  if ([...rawValue].length > MAX_RAW_TAG_NAME_LEN) {
+    throw new ErrorWithStatusCode(
+      `name raw input must not exceed ${MAX_RAW_TAG_NAME_LEN} characters`,
+      400,
+    );
+  }
+  const value = hasText(body?.name) ? String(body.name).trim() : '';
+  if (!value) {
     throw new ErrorWithStatusCode('name is required', 400);
-  }
-  const value = rawName;
-  if (value.length > MAX_TAG_NAME_LEN) {
-    throw new ErrorWithStatusCode(
-      `name value must not exceed ${MAX_TAG_NAME_LEN} characters`,
-      400,
-    );
-  }
-  // Names are bare: a tag's dimension is its root ancestor, not a name prefix.
-  if (value.includes(':')) {
-    throw new ErrorWithStatusCode('name must not contain ":"', 400);
-  }
-  if (isDimensionRootName(value)) {
-    throw new ErrorWithStatusCode(
-      `name must not be a reserved dimension root name (${ALL_DIMENSIONS.join(', ')})`,
-      400,
-    );
-  }
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001F\u007F]/.test(value)) {
-    throw new ErrorWithStatusCode('name must not contain control characters', 400);
   }
   const parentId = parseUpdateParentId(body);
   const geoTargetId = normalizeGeoTargetId(Number(body?.geoTargetId));
@@ -616,38 +816,102 @@ function parseUpdateTagBody(body) {
     );
   }
   return {
-    value, parentId, geoTargetId, languageCode,
+    value, rawValue, parentId, geoTargetId, languageCode,
   };
 }
 
-/**
- * Resolves a PATCH's target and, when the caller supplied one, its prospective
- * parent — in a SINGLE tree walk against one snapshot. Walking twice would both
- * double the sequential upstream reads and let the parent move between the two
- * traversals, so the ancestry proved for it need not still hold.
- *
- * @param {SerenityTransport} transport
- * @param {string} semrushWorkspaceId
- * @param {string} projectId
- * @param {string} tagId - the PATCH target's id.
- * @param {string | undefined} parentId - the requested parent, when re-parenting.
- * @param {object} [log] - logger.
- * @returns {Promise<{ target: import('../tag-tree.js').TagPosition,
- *   parent: import('../tag-tree.js').TagPosition }>} `parent` mirrors `target`
- *   when no re-parent was requested; the callers ignore it in that case.
- */
-async function resolveUpdateTargets(
+function normalizeChangedTagName(rawValue) {
+  const value = normalizeTagName(rawValue);
+  if (!value) {
+    throw new ErrorWithStatusCode('name is required', 400);
+  }
+  if ([...value].length > MAX_TAG_NAME_LEN) {
+    throw new ErrorWithStatusCode(
+      `name value must not exceed ${MAX_TAG_NAME_LEN} characters`,
+      400,
+    );
+  }
+  if (value.includes('__')) {
+    throw new ErrorWithStatusCode('name must not contain "__"', 400);
+  }
+  if (isDimensionRootName(value)
+    || ALL_DIMENSIONS.some((dimension) => normalizeTagName(dimension) === value)
+    || normalizeTagName(INTENT_ROOT_NAME) === value) {
+    throw new ErrorWithStatusCode(
+      `name must not be a reserved dimension root name (${ALL_DIMENSIONS.join(', ')})`,
+      400,
+    );
+  }
+  return value;
+}
+
+function assertNoSiblingNameCollision(snapshot, tagId, parentId, name) {
+  const canonicalName = normalizeTagName(name);
+  const collision = snapshot.items.find(
+    (item) => item.id !== tagId
+      && item.parentId === parentId
+      && normalizeTagName(item.name) === canonicalName,
+  );
+  if (collision) {
+    throw new ErrorWithStatusCode(
+      `a sibling tag named "${name}" already exists under the requested parent`,
+      409,
+    );
+  }
+}
+
+async function verifyPersistedTag(
   transport,
   semrushWorkspaceId,
   projectId,
   tagId,
-  parentId,
+  expectedName,
+  expectedParentId,
   log,
+  allowCanonicalEquivalentName = false,
 ) {
-  const wanted = parentId === undefined ? [tagId] : [tagId, parentId];
-  const found = await findTagsInTree(transport, semrushWorkspaceId, projectId, wanted, log);
-  const target = /** @type {import('../tag-tree.js').TagPosition} */ (found.get(tagId));
-  return { target, parent: /** @type {any} */ (found.get(parentId ?? tagId)) };
+  // The PATCH response can echo the request even when the draft tree stores a
+  // rewritten value. Only a forced post-write tree read proves persistence.
+  const snapshot = await readTagTreeSnapshot(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    log,
+    { forceRefresh: true },
+  );
+  const item = snapshot.byId.get(tagId);
+  const nameMatches = item?.name === expectedName
+    || (allowCanonicalEquivalentName && normalizeTagName(item?.name ?? '') === expectedName);
+  if (!item || !nameMatches || item.parentId !== expectedParentId) {
+    throw new ErrorWithStatusCode(
+      `upstream did not persist the requested tag name/parent for "${expectedName}"`,
+      502,
+    );
+  }
+  return item;
+}
+
+/**
+ * @param {{
+ *   depth: number,
+ *   parentId: string | null,
+ *   rootName: string,
+ *   fullPath: Array<{ id: string }>,
+ * } | undefined} item
+ * @returns {import('../tag-tree.js').TagPosition}
+ */
+function positionFromSnapshot(item) {
+  if (!item) {
+    return {
+      kind: 'unknown', parentId: null, rootName: null, ancestorIds: [],
+    };
+  }
+  return {
+    kind: item.depth === 1 ? 'root' : 'descendant',
+    parentId: item.parentId,
+    rootName: dimensionOfRootName(item.rootName),
+    ancestorIds: item.fullPath.slice(0, -1).map((part) => part.id),
+  };
 }
 
 /**
@@ -693,7 +957,12 @@ function buildUpdatePayload(parsed, target, tagId) {
     err.code = ERROR_CODES.TAG_NOT_FOUND;
     throw err;
   }
-  if (isServerOwnedDimension(/** @type {string} */ (target.rootName))) {
+  if (!target.rootName) {
+    const error = new ErrorWithStatusCode('Unable to determine the tag dimension', 503);
+    error.code = ERROR_CODES.TAG_TREE_READ_INCOMPLETE;
+    throw error;
+  }
+  if (isServerOwnedDimension(target.rootName)) {
     throw new ErrorWithStatusCode(
       `a value of the server-owned "${target.rootName}" dimension cannot be renamed or re-parented`,
       400,
@@ -727,6 +996,7 @@ function buildUpdatePayload(parsed, target, tagId) {
  * @param {string} tagId - upstream tag id to update.
  * @param {object} body - request body ({ name, parentId?, geoTargetId, languageCode }).
  * @param {object} log - logger.
+ * @param {boolean} [allowUnboundedTagAuthoring=false]
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleUpdateTag(
@@ -737,6 +1007,7 @@ export async function handleUpdateTag(
   tagId,
   body,
   log,
+  allowUnboundedTagAuthoring = false,
 ) {
   const id = requireTagId(tagId);
   const parsed = parseUpdateTagBody(body);
@@ -750,36 +1021,93 @@ export async function handleUpdateTag(
     throw marketNotFound();
   }
   const projectId = row.getSemrushProjectId();
-  const { target, parent } = await resolveUpdateTargets(
+  // Always bypass the Lambda-local snapshot before choosing the parent to
+  // resend. Semrush exposes no tag ETag/version or conditional PATCH header,
+  // while omitting parent_id promotes the node to root; a fresh read is
+  // therefore the strongest available guard. A concurrent external re-parent
+  // between this GET and PATCH remains an unavoidable upstream TOCTOU boundary.
+  const snapshot = await readTagTreeSnapshot(
     transport,
     semrushWorkspaceId,
     projectId,
-    id,
-    parsed.parentId,
     log,
+    { forceRefresh: true },
   );
-  const { name, parentIdToSend } = buildUpdatePayload(parsed, target, id);
+  const snapshotTarget = snapshot.byId.get(id);
+  const snapshotParent = parsed.parentId ? snapshot.byId.get(parsed.parentId) : null;
+  const incompatible = [snapshotTarget, snapshotParent]
+    .filter((item) => item?.compatibility?.state === 'readOnly');
+  if (incompatible.length > 0) {
+    throw incompatibleTaxonomyError(incompatible);
+  }
+  assertTagAuthoringDepth(
+    snapshotTarget,
+    3,
+    allowUnboundedTagAuthoring,
+    'plain tags may only be authored at depth 2 or 3 beneath the "tag" root',
+  );
+  if (parsed.parentId !== undefined) {
+    assertTagAuthoringDepth(
+      snapshotParent,
+      2,
+      allowUnboundedTagAuthoring,
+      'plain tags may only be authored at depth 2 or 3 beneath the "tag" root',
+    );
+  }
+  const name = snapshotTarget && parsed.value === snapshotTarget.name
+    ? snapshotTarget.name
+    : normalizeChangedTagName(parsed.rawValue);
+  const target = positionFromSnapshot(snapshotTarget);
+  const parent = positionFromSnapshot(
+    parsed.parentId === undefined ? snapshotTarget : snapshotParent ?? undefined,
+  );
+  const { parentIdToSend } = buildUpdatePayload({ ...parsed, value: name }, target, id);
   if (parsed.parentId !== undefined) {
     // A re-parent may move a tag within its dimension, never across one — and
     // never under the tag's own subtree, which would strand it outside the tree.
     assertParentPlacement(/** @type {string} */ (target.rootName), parent, id);
   }
-  const updated = await transport.updateProjectTag(
+  const identityUnchanged = snapshotTarget
+    && name === snapshotTarget.name
+    && parentIdToSend === snapshotTarget.parentId;
+  if (!identityUnchanged) {
+    assertNoSiblingNameCollision(snapshot, id, parentIdToSend, name);
+  }
+  await transport.updateProjectTag(
     semrushWorkspaceId,
     projectId,
     id,
     { name, parentId: parentIdToSend },
   );
-  const { parentId: updatedParentId } = pickTagIds(updated, parentIdToSend);
+  invalidateTagCacheForProject(semrushWorkspaceId, projectId);
+  const persisted = await verifyPersistedTag(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    id,
+    name,
+    parentIdToSend,
+    log,
+  );
   log?.info?.('handleUpdateTag: updated tag', {
     brandId, geoTargetId, languageCode, tagId: id, name, parentId: parentIdToSend,
   });
-  // Publish so the rename / re-parent is live rather than a draft (best-effort).
-  await republishBestEffort(transport, semrushWorkspaceId, projectId, log);
+  // Publish so the rename / re-parent is live rather than a draft.
+  await republish(transport, semrushWorkspaceId, projectId, log);
   return {
     status: 200,
     body: {
-      brandId, geoTargetId, languageCode, tagId: id, name, parentId: updatedParentId,
+      brandId,
+      geoTargetId,
+      languageCode,
+      tagId: id,
+      id,
+      name: persisted.name,
+      parentId: persisted.parentId,
+      path: persisted.fullPath.slice(0, -1),
+      compatibility: persisted.compatibility,
+      childrenCount: persisted.childrenCount,
+      promptsCount: persisted.promptsCount,
     },
   };
 }
@@ -795,6 +1123,7 @@ export async function handleUpdateTag(
  * @param {string} tagId - upstream tag id to update.
  * @param {object} body - request body ({ name, parentId?, geoTargetId, languageCode }).
  * @param {object} log - logger.
+ * @param {boolean} [allowUnboundedTagAuthoring=false]
  * @returns {Promise<{status: number, body: object}>}
  */
 export async function handleUpdateTagSubworkspace(
@@ -803,6 +1132,7 @@ export async function handleUpdateTagSubworkspace(
   tagId,
   body,
   log,
+  allowUnboundedTagAuthoring = false,
 ) {
   const id = requireTagId(tagId);
   const parsed = parseUpdateTagBody(body);
@@ -812,36 +1142,488 @@ export async function handleUpdateTagSubworkspace(
     throw marketNotFound();
   }
   const projectId = String(project.id);
-  const { target, parent } = await resolveUpdateTargets(
+  // Same unavoidable TOCTOU boundary as the flat handler: the upstream update
+  // has no CAS primitive, so force-refresh immediately before resending the
+  // required parent_id rather than trusting a potentially stale local snapshot.
+  const snapshot = await readTagTreeSnapshot(
     transport,
     workspaceId,
     projectId,
-    id,
-    parsed.parentId,
     log,
+    { forceRefresh: true },
   );
-  const { name, parentIdToSend } = buildUpdatePayload(parsed, target, id);
+  const snapshotTarget = snapshot.byId.get(id);
+  const snapshotParent = parsed.parentId ? snapshot.byId.get(parsed.parentId) : null;
+  const incompatible = [snapshotTarget, snapshotParent]
+    .filter((item) => item?.compatibility?.state === 'readOnly');
+  if (incompatible.length > 0) {
+    throw incompatibleTaxonomyError(incompatible);
+  }
+  assertTagAuthoringDepth(
+    snapshotTarget,
+    3,
+    allowUnboundedTagAuthoring,
+    'plain tags may only be authored at depth 2 or 3 beneath the "tag" root',
+  );
+  if (parsed.parentId !== undefined) {
+    assertTagAuthoringDepth(
+      snapshotParent,
+      2,
+      allowUnboundedTagAuthoring,
+      'plain tags may only be authored at depth 2 or 3 beneath the "tag" root',
+    );
+  }
+  const name = snapshotTarget && parsed.value === snapshotTarget.name
+    ? snapshotTarget.name
+    : normalizeChangedTagName(parsed.rawValue);
+  const target = positionFromSnapshot(snapshotTarget);
+  const parent = positionFromSnapshot(
+    parsed.parentId === undefined ? snapshotTarget : snapshotParent ?? undefined,
+  );
+  const { parentIdToSend } = buildUpdatePayload({ ...parsed, value: name }, target, id);
   if (parsed.parentId !== undefined) {
     // A re-parent may move a tag within its dimension, never across one — and
     // never under the tag's own subtree, which would strand it outside the tree.
     assertParentPlacement(/** @type {string} */ (target.rootName), parent, id);
   }
-  const updated = await transport.updateProjectTag(
+  const identityUnchanged = snapshotTarget
+    && name === snapshotTarget.name
+    && parentIdToSend === snapshotTarget.parentId;
+  if (!identityUnchanged) {
+    assertNoSiblingNameCollision(snapshot, id, parentIdToSend, name);
+  }
+  await transport.updateProjectTag(
     workspaceId,
     projectId,
     id,
     { name, parentId: parentIdToSend },
   );
-  const { parentId: updatedParentId } = pickTagIds(updated, parentIdToSend);
+  invalidateTagCacheForProject(workspaceId, projectId);
+  const persisted = await verifyPersistedTag(
+    transport,
+    workspaceId,
+    projectId,
+    id,
+    name,
+    parentIdToSend,
+    log,
+  );
   log?.info?.('handleUpdateTagSubworkspace: updated tag', {
     geoTargetId, languageCode, tagId: id, name, parentId: parentIdToSend,
   });
-  // Publish so the rename / re-parent is live rather than a draft (best-effort).
-  await republishBestEffort(transport, workspaceId, projectId, log);
+  // Publish so the rename / re-parent is live rather than a draft.
+  await republish(transport, workspaceId, projectId, log);
   return {
     status: 200,
     body: {
-      geoTargetId, languageCode, tagId: id, name, parentId: updatedParentId,
+      geoTargetId,
+      languageCode,
+      tagId: id,
+      id,
+      name: persisted.name,
+      parentId: persisted.parentId,
+      path: persisted.fullPath.slice(0, -1),
+      compatibility: persisted.compatibility,
+      childrenCount: persisted.childrenCount,
+      promptsCount: persisted.promptsCount,
     },
   };
+}
+
+/**
+ * Validates the DELETE query's `(geoTargetId, languageCode)` market slice.
+ * Shared by both handler families -- there is no body on a DELETE, so the
+ * slice travels as query params, same convention as the other slice-scoped
+ * GETs (e.g. handleListTags).
+ *
+ * @param {object} query - the raw query params.
+ * @returns {{ geoTargetId: number, languageCode: string }}
+ */
+function requireSliceQuery(query) {
+  const geoTargetId = normalizeGeoTargetId(Number(query?.geoTargetId));
+  if (geoTargetId === null) {
+    throw new ErrorWithStatusCode('geoTargetId must be a positive integer', 400);
+  }
+  const languageCode = normalizeLanguageCode(query?.languageCode);
+  if (languageCode === null) {
+    throw new ErrorWithStatusCode(
+      'languageCode must match ^[a-z]{2,3}(-[a-z]{2,4})?$',
+      400,
+    );
+  }
+  return { geoTargetId, languageCode };
+}
+
+/**
+ * @param {SerenityTransport} transport
+ * @param {string} semrushWorkspaceId
+ * @param {string} projectId
+ * @param {string[]} subtreeIds
+ * @returns {Promise<string[]>}
+ */
+async function listAffectedPromptIds(
+  transport,
+  semrushWorkspaceId,
+  projectId,
+  subtreeIds,
+) {
+  const affected = new Set();
+  let page = 1;
+  const limit = 200;
+  const maxPages = 100;
+  const subtree = new Set(subtreeIds);
+  while (page <= maxPages) {
+    // eslint-disable-next-line no-await-in-loop
+    const response = await transport.listPromptsByTags(semrushWorkspaceId, projectId, {
+      tag_ids: [],
+      page,
+      limit,
+    });
+    const prompts = Array.isArray(response?.items) ? response.items : [];
+    for (const prompt of prompts) {
+      const hasAffectedTag = (Array.isArray(prompt?.tags) ? prompt.tags : [])
+        .some((tag) => subtree.has(typeof tag === 'string' ? tag : String(tag?.id ?? '')));
+      if (hasAffectedTag && prompt?.id != null) {
+        affected.add(String(prompt.id));
+      }
+    }
+    if (prompts.length < limit) {
+      return [...affected].sort();
+    }
+    page += 1;
+  }
+  const error = new ErrorWithStatusCode('Unable to establish complete tag impact', 503);
+  error.code = ERROR_CODES.IMPACT_UNAVAILABLE;
+  throw error;
+}
+
+/**
+ * @param {SerenityTransport} transport
+ * @param {string} semrushWorkspaceId
+ * @param {string} projectId
+ * @param {string} tagId
+ * @param {object} [log]
+ * @returns {Promise<{
+ *   tagId: string,
+ *   name: string,
+ *   path: Array<{ id: string, name: string }>,
+ *   descendantCount: number,
+ *   affectedPromptCount: number,
+ *   complete: true,
+ *   revision: string,
+ *   deletedIds: string[],
+ * }>}
+ */
+export async function buildTagImpact(transport, semrushWorkspaceId, projectId, tagId, log) {
+  const snapshot = await readTagTreeSnapshot(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    log,
+  );
+  const target = snapshot.byId.get(tagId);
+  if (!target) {
+    const error = new ErrorWithStatusCode('No tag with this id on this market', 404);
+    error.code = ERROR_CODES.TAG_NOT_FOUND;
+    throw error;
+  }
+  if (target.depth === 1) {
+    throw new ErrorWithStatusCode(
+      `a dimension root (${ALL_DIMENSIONS.join(', ')}) cannot be inspected for deletion`,
+      400,
+    );
+  }
+  const dimension = dimensionOfRootName(target.rootName);
+  if (isServerOwnedDimension(dimension)) {
+    throw new ErrorWithStatusCode(
+      `a value of the server-owned "${dimension}" dimension cannot be deleted`,
+      400,
+    );
+  }
+  if (target.compatibility?.state === 'readOnly') {
+    throw incompatibleTaxonomyError([target]);
+  }
+  const subtree = snapshot.items.filter((item) => (
+    item.id === tagId || item.fullPath.some((part) => part.id === tagId)
+  ));
+  const subtreeIds = subtree.map((item) => item.id);
+  const affectedPromptIds = await listAffectedPromptIds(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    subtreeIds,
+  );
+  const canonical = JSON.stringify({
+    projectId,
+    tagId,
+    nodes: subtree
+      .map((item) => ({
+        id: item.id,
+        parentId: item.parentId,
+        name: item.name,
+        rootFirstPath: item.fullPath.map((part) => ({ id: part.id, name: part.name })),
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    affectedPromptIds,
+  });
+  const revision = `"${createHash('sha256').update(canonical).digest('base64url')}"`;
+  return {
+    tagId,
+    name: target.name,
+    path: target.fullPath,
+    descendantCount: subtree.length - 1,
+    affectedPromptCount: affectedPromptIds.length,
+    complete: true,
+    revision,
+    deletedIds: subtreeIds,
+  };
+}
+
+/**
+ * Deletes a tag and its whole subtree in one upstream batch call. It refuses
+ * dimension roots, server-owned values, and unknown tags before collecting the
+ * descendant ids, then publishes the resulting draft mutation. When supplied,
+ * `ifMatch` must match a complete impact snapshot to prevent deleting a
+ * subtree that changed after the caller inspected it.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} semrushWorkspaceId
+ * @param {string} projectId
+ * @param {string} tagId - the delete target's id.
+ * @param {object} [log] - logger.
+ * @param {string} [ifMatch] - expected tag-impact revision.
+ * @returns {Promise<{ deletedIds: string[] }>}
+ */
+async function deleteResolvedTag(
+  transport,
+  semrushWorkspaceId,
+  projectId,
+  tagId,
+  log,
+  ifMatch,
+) {
+  // Two reads, not one redundant one: findTagsInTree resolves THIS id's own
+  // position/kind (root? server-owned? unknown?), while collectSubtreeIds below
+  // walks its DESCENDANTS. Neither can answer the other's question.
+  const found = await findTagsInTree(transport, semrushWorkspaceId, projectId, [tagId], log);
+  const target = found.get(tagId);
+  if (!target || target.kind === 'unknown') {
+    const err = new ErrorWithStatusCode('No tag with this id on this market', 404);
+    err.code = ERROR_CODES.TAG_NOT_FOUND;
+    throw err;
+  }
+  if (target.kind === 'root') {
+    throw new ErrorWithStatusCode(
+      `a dimension root (${ALL_DIMENSIONS.join(', ')}) cannot be deleted`,
+      400,
+    );
+  }
+  if (isServerOwnedDimension(/** @type {string} */ (target.rootName))) {
+    throw new ErrorWithStatusCode(
+      `a value of the server-owned "${target.rootName}" dimension cannot be deleted`,
+      400,
+    );
+  }
+  let deletedIds;
+  if (ifMatch) {
+    const impact = await buildTagImpact(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      tagId,
+      log,
+    );
+    if (ifMatch !== impact.revision) {
+      const error = new ErrorWithStatusCode('Tag impact changed; refresh before deleting', 412);
+      error.code = ERROR_CODES.IMPACT_STALE;
+      throw error;
+    }
+    deletedIds = impact.deletedIds;
+  } else {
+    deletedIds = await collectSubtreeIds(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      tagId,
+      log,
+    );
+  }
+  await transport.deleteProjectTags(semrushWorkspaceId, projectId, deletedIds);
+  invalidateTagCacheForProject(semrushWorkspaceId, projectId);
+  await republish(transport, semrushWorkspaceId, projectId, log);
+  return { deletedIds };
+}
+
+/**
+ * DELETE /serenity/tags/:tagId (flat mode) -- delete a category (or
+ * sub-category) and its whole subtree, preserving every carrying prompt
+ * (category-delete.md). The market's project id comes from the persisted
+ * `BrandSemrushProject` mapping, same resolution as handleUpdateTag.
+ *
+ * @param {SerenityTransport} transport
+ * @param {object} dataAccess - data-access layer (BrandSemrushProject).
+ * @param {string} brandId - brand UUID.
+ * @param {string} semrushWorkspaceId - the org's (parent) workspace id.
+ * @param {string} tagId - upstream tag id to delete.
+ * @param {object} query - query params ({ geoTargetId, languageCode }).
+ * @param {object} log - logger.
+ * @returns {Promise<{status: number, deletedIds: string[]}>} deletedIds is unread by
+ *   the controller (which always returns 204 with no body) — kept for the log line above
+ *   and for test introspection, not a consumed contract.
+ */
+export async function handleDeleteTag(
+  transport,
+  dataAccess,
+  brandId,
+  semrushWorkspaceId,
+  tagId,
+  query,
+  log,
+  ifMatch,
+) {
+  const id = requireTagId(tagId);
+  const { geoTargetId, languageCode } = requireSliceQuery(query);
+  const row = await dataAccess.BrandSemrushProject.findBySlice(
+    brandId,
+    geoTargetId,
+    languageCode,
+  );
+  if (!row) {
+    throw marketNotFound();
+  }
+  const projectId = row.getSemrushProjectId();
+  const { deletedIds } = await deleteResolvedTag(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    id,
+    log,
+    ifMatch,
+  );
+  log?.info?.('handleDeleteTag: deleted tag subtree', {
+    brandId, geoTargetId, languageCode, tagId: id, deletedIds,
+  });
+  return { status: 204, deletedIds };
+}
+
+/**
+ * DELETE /serenity/tags/:tagId (subworkspace mode) -- the market's project is
+ * resolved live from the brand's own subworkspace listing, same resolution as
+ * handleUpdateTagSubworkspace. See {@link handleDeleteTag} for the delete
+ * semantics this shares.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId - the brand's subworkspace id.
+ * @param {string} tagId - upstream tag id to delete.
+ * @param {object} query - query params ({ geoTargetId, languageCode }).
+ * @param {object} log - logger.
+ * @returns {Promise<{status: number, deletedIds: string[]}>} deletedIds is unread by
+ *   the controller (which always returns 204 with no body) — kept for the log line above
+ *   and for test introspection, not a consumed contract.
+ */
+export async function handleDeleteTagSubworkspace(
+  transport,
+  workspaceId,
+  tagId,
+  query,
+  log,
+  ifMatch,
+) {
+  const id = requireTagId(tagId);
+  const { geoTargetId, languageCode } = requireSliceQuery(query);
+  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  if (!project) {
+    throw marketNotFound();
+  }
+  const projectId = String(project.id);
+  const { deletedIds } = await deleteResolvedTag(
+    transport,
+    workspaceId,
+    projectId,
+    id,
+    log,
+    ifMatch,
+  );
+  log?.info?.('handleDeleteTagSubworkspace: deleted tag subtree', {
+    geoTargetId, languageCode, tagId: id, deletedIds,
+  });
+  return { status: 204, deletedIds };
+}
+
+/**
+ * Resolves a flat-mode market and returns its complete tag-delete impact
+ * snapshot without exposing the internal `deletedIds` bookkeeping field.
+ *
+ * @param {SerenityTransport} transport
+ * @param {object} dataAccess
+ * @param {string} brandId
+ * @param {string} semrushWorkspaceId
+ * @param {string} tagId
+ * @param {object} query
+ * @param {object} [log]
+ * @returns {Promise<{status: number, body: object}>}
+ */
+export async function handleTagImpact(
+  transport,
+  dataAccess,
+  brandId,
+  semrushWorkspaceId,
+  tagId,
+  query,
+  log,
+) {
+  const id = requireTagId(tagId);
+  const { geoTargetId, languageCode } = requireSliceQuery(query);
+  const row = await dataAccess.BrandSemrushProject.findBySlice(
+    brandId,
+    geoTargetId,
+    languageCode,
+  );
+  if (!row) {
+    throw marketNotFound();
+  }
+  const impact = await buildTagImpact(
+    transport,
+    semrushWorkspaceId,
+    row.getSemrushProjectId(),
+    id,
+    log,
+  );
+  const { deletedIds: _, ...body } = impact;
+  return { status: 200, body };
+}
+
+/**
+ * Resolves a subworkspace-mode market and returns its complete tag-delete
+ * impact snapshot without exposing the internal `deletedIds` bookkeeping field.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} tagId
+ * @param {object} query
+ * @param {object} [log]
+ * @returns {Promise<{status: number, body: object}>}
+ */
+export async function handleTagImpactSubworkspace(
+  transport,
+  workspaceId,
+  tagId,
+  query,
+  log,
+) {
+  const id = requireTagId(tagId);
+  const { geoTargetId, languageCode } = requireSliceQuery(query);
+  const project = await resolveProject(transport, workspaceId, geoTargetId, languageCode, log);
+  if (!project) {
+    throw marketNotFound();
+  }
+  const impact = await buildTagImpact(
+    transport,
+    workspaceId,
+    String(project.id),
+    id,
+    log,
+  );
+  const { deletedIds: _, ...body } = impact;
+  return { status: 200, body };
 }

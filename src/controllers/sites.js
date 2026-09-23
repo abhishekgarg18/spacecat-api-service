@@ -28,6 +28,7 @@ import {
   isArray,
   getStoredMetrics,
   isValidUUID,
+  isValidUrl,
   deepEqual,
   isNonEmptyObject,
   canonicalizeUrl,
@@ -39,6 +40,7 @@ import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/confi
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
 
 import RUMAPIClient from '@adobe/spacecat-shared-rum-api-client';
+import SeoClient from '@adobe/mysticat-shared-seo-client';
 import TierClient from '@adobe/spacecat-shared-tier-client';
 import { SiteDto } from '../dto/site.js';
 import { SiteIdentityDto } from '../dto/site-identity.js';
@@ -48,7 +50,7 @@ import { validateRepoUrl } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
 import {
   wwwUrlResolver, resolveWwwUrl, getAsoEntitlement, getAsoTier, CUSTOMER_VISIBLE_TIERS,
-  isInternalOrg,
+  isInternalOrg, resolveSemrushImsToken,
 } from '../support/utils.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import { CAP_SITE_READ_ALL, CAP_SITE_CREATE } from '../routes/capability-constants.js';
@@ -62,6 +64,10 @@ import {
   resolveProductCode,
 } from '../support/tier-provisioning.js';
 import { getBrandBySite, isSemrushMarketMirrorSite } from '../support/brands-storage.js';
+import { normalizeHostCase } from '../support/url-utils.js';
+import { createSerenityTransport } from '../support/serenity/rest-transport.js';
+import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
+import { isSemrushTransportError, unwrapTransportCause } from '../support/serenity/errors.js';
 import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
 import { requirePostgrestForFacsMappings } from '../support/postgrest-availability.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
@@ -69,6 +75,12 @@ import { ASO_PRODUCT_CODE, STATUSES as PLG_STATUSES } from './plg/plg-onboarding
 import { guardProvisioningLlmoFields } from '../support/llmo-config-guards.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
+
+// Default / ceiling for the number of organic keywords the keyword-CPC endpoint pulls from Semrush.
+// The consumer (RoBV per-topic CPC clustering) wants a broad sample, but the ceiling bounds the
+// upstream cost and response size.
+const DEFAULT_KEYWORD_CPC_LIMIT = 1000;
+const MAX_KEYWORD_CPC_LIMIT = 10000;
 
 /**
  * Builds the standard resolve-site success payload. Fetches the org's ASO entitlement at
@@ -96,6 +108,36 @@ async function buildResolveData(org, site, context, asoEntitlement) {
     isSummitPlgEnabled,
     asoTier,
   };
+}
+
+/**
+ * Recursively deep-merges `patch` into `base`, returning a new object.
+ *
+ * Merge semantics (used for PATCH of nested config like hlxConfig/deliveryConfig):
+ * - Omitted keys keep their existing value in `base`.
+ * - A `null` value deletes the key.
+ * - Plain objects are merged recursively; arrays and non-object values replace.
+ * - Dangerous keys (`__proto__`/`constructor`/`prototype`) are ignored to
+ *   prevent prototype pollution from an untrusted request body.
+ *
+ * @param {object} base - Existing value.
+ * @param {object} patch - Incoming partial patch.
+ * @returns {object} Merged result.
+ */
+function deepMerge(base, patch) {
+  const result = { ...(isObject(base) ? base : {}) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      // Ignore prototype-pollution vectors from the request body.
+    } else if (value === null) {
+      delete result[key];
+    } else if (isObject(value) && isObject(result[key])) {
+      result[key] = deepMerge(result[key], value);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
 }
 
 /**
@@ -1164,43 +1206,78 @@ function SitesController(ctx, log, env) {
       return badRequest('Request body required');
     }
 
-    // A site's URL is immutable once it backs a Semrush-managed brand. That brand's
-    // tracked domain lives on its Semrush projects/markets, which have no
-    // domain-update path (the domain is set only at project-create time), so
-    // letting the SpaceCat site URL drift would desync the site from its Semrush
-    // projects. Only the URL is gated here — every other site field stays editable.
-    // The brand lookup runs only when a URL change is actually requested, so the
-    // common patch path (no baseURL) pays no extra query.
-    //
-    // TODO (~2026-07-07): Semrush is expected to support changing a project's
-    // primary URL — which is its main (own-brand, `main_brand: true`) benchmark
-    // domain, see ensureOwnBrandBenchmark in support/serenity/brand-urls.js — in
-    // ~2 weeks (heads-up received 2026-06-23). Once available, relax this guard to
-    // propagate the new URL to each market's main benchmark (and republish) instead
-    // of blocking the edit.
-    if (hasText(requestBody.baseURL) && requestBody.baseURL !== site.getBaseURL()) {
+    // Normalize a trailing slash ONCE, up front — so `https://x.com/` and `https://x.com`
+    // (or a subpath with/without one) compare, collide-check, propagate, and persist
+    // identically, matching how `createSite` normalizes its input before ever touching
+    // `Site.findByBaseURL`. Deliberately NOT reusing `composeBaseURL`/`canonicalizeUrl`
+    // here — both also strip `www.`, which this feature must NOT collapse (a Semrush
+    // project's identity treats `www.x.com` and `x.com` as distinct sites; see
+    // `siteIdentityFromUrlString`'s own "do NOT collapse www vs apex" contract). The host's
+    // case is normalized here too — hosts are case-insensitive (RFC 3986 / WHATWG URL), so
+    // `Site1.com` and `site1.com` must compare, collide-check, propagate, and persist as the
+    // same value — but the path is left untouched, since paths ARE case-sensitive.
+    const nextBaseURL = hasText(requestBody.baseURL)
+      ? normalizeHostCase(requestBody.baseURL.replace(/\/$/, ''))
+      : requestBody.baseURL;
+
+    // A site's URL backing a Semrush-managed brand can be changed, but only for the
+    // brand's OWN primary site — see serenity-docs#349. A registrable-domain change is
+    // ALSO allowed here today, on the strength of an earlier version of this comment that
+    // claimed Semrush's project PATCH persists a changed `domain` (not just `primary_url`)
+    // and that "would this lose history?" therefore does not apply to a cross-domain edit.
+    // That claim was WRONG and has been corrected — live-verified 2026-09-01 against
+    // www.semrush.com (the earlier comment's `adobe-hackathon.semrush.com` test host is now
+    // decommissioned; see semrush-project-domain-immutable-once-published in project
+    // memory): a Semrush project's `domain` is settable only at create time. A PATCH that
+    // changes `domain` on an already-published project is accepted and echoed back once,
+    // then silently dropped from every later read, including after a republish — only
+    // `primary_url` and the own-brand benchmark's `domain`/`primary_url` genuinely move in
+    // place. So `propagateSiteUrlToSemrush` does NOT keep a market project's `domain` in
+    // step with a cross-domain rename made here: it moves `primary_url` and the benchmark,
+    // but the project's `domain` stays on whatever it was at first publish, producing the
+    // same domain/primary_url split the Add Market siteId/brandDomain precedence bug
+    // produced. Fixing that (or gating this cross-domain path until it's fixed) is tracked
+    // separately — this comment update corrects the factual claim only, it does not change
+    // the code path below. A market-mirror site (linked via brand_sites, type='serenity')
+    // stays immutable: whether/how a mirror should follow a rename is a separate, open
+    // decision (issue #349 workstream 4) this change does not make. The brand lookup runs
+    // only when a URL change is actually requested, so the common patch path (no baseURL)
+    // pays no extra query.
+    if (hasText(nextBaseURL) && nextBaseURL !== site.getBaseURL()) {
+      if (!isValidUrl(nextBaseURL)) {
+        return badRequest('baseURL must be a valid URL');
+      }
+
+      const collidingSite = await Site.findByBaseURL(nextBaseURL);
+      if (collidingSite && collidingSite.getId() !== site.getId()) {
+        return createResponse({
+          message: 'A site with this baseURL already exists',
+          code: 'siteUrlTaken',
+        }, 409);
+      }
+
       const postgrestClient = context.dataAccess?.services?.postgrestClient;
       if (postgrestClient?.from) {
-        // Two ways a site can back a Semrush-managed brand, both immutable:
+        // Two ways a site can back a Semrush-managed brand:
         //  - the brand's OWN primary site (brands.site_id) — getBrandBySite, or
         //  - a Semrush market mirror linked via brand_sites (type='serenity'),
         //    which a serenity brand shell (no brands.site_id) reaches ONLY here.
         // The lookups can throw on a transient PostgREST error; map that to a 5xx
         // rather than letting it escape this catch-less handler as an opaque 500.
-        let attachedToSemrushBrand = false;
+        let attachedBrand = null;
+        let isMirror = false;
         try {
-          const attachedBrand = await getBrandBySite(
+          attachedBrand = await getBrandBySite(
             site.getOrganizationId(),
             site.getId(),
             postgrestClient,
             log,
           );
-          attachedToSemrushBrand = hasText(attachedBrand?.semrushSubWorkspaceId)
-            || await isSemrushMarketMirrorSite(
-              site.getOrganizationId(),
-              site.getId(),
-              postgrestClient,
-            );
+          isMirror = !attachedBrand && await isSemrushMarketMirrorSite(
+            site.getOrganizationId(),
+            site.getId(),
+            postgrestClient,
+          );
         } catch (lookupError) {
           log.error('updateSite: failed to resolve Semrush-brand attachment for URL-immutability guard', {
             siteId: site.getId(),
@@ -1208,13 +1285,60 @@ function SitesController(ctx, log, env) {
           });
           return internalServerError('Could not verify whether this site URL is editable; please retry');
         }
-        if (attachedToSemrushBrand) {
+
+        // v1 scope: market-mirror sites stay immutable (see comment above).
+        if (isMirror) {
           return forbidden('Updating the URL of a site attached to a Semrush-managed brand is not allowed');
+        }
+
+        if (hasText(attachedBrand?.semrushSubWorkspaceId)) {
+          try {
+            await propagateSiteUrlToSemrush({
+              dataAccess: context.dataAccess,
+              transport: createSerenityTransport({
+                env: context.env,
+                imsToken: await resolveSemrushImsToken(context, log, 'sites'),
+              }),
+              workspaceId: attachedBrand.semrushSubWorkspaceId,
+              brandId: attachedBrand.id,
+              siteId: site.getId(),
+              brandIdentity: { name: attachedBrand.name, aliases: attachedBrand.brandAliases },
+              newBaseURL: nextBaseURL,
+              log,
+            });
+          } catch (propagationError) {
+            const err = unwrapTransportCause(propagationError);
+            log.error('updateSite: Semrush URL propagation failed', {
+              siteId: site.getId(),
+              brandId: attachedBrand.id,
+              status: err?.status,
+              error: err?.message,
+            });
+            if (isSemrushTransportError(err)) {
+              // Never echo an upstream message (it embeds the gateway host + workspace/
+              // project UUIDs) — mirrors the brands.js re-sync's error hygiene.
+              return createResponse({ message: 'Failed to update the tracked URL in Semrush' }, 502);
+            }
+            const status = err?.status || 500;
+            return createResponse({
+              message: status === 500 ? 'Failed to update the tracked URL in Semrush' : err.message,
+              ...(err?.code ? { code: err.code } : {}),
+            }, status);
+            // toQuotaExceededError() sets status=409, code='quotaExceeded' — passes through above.
+          }
+          // NOT persisted on failure: the Semrush call runs BEFORE site.save() below, so a
+          // thrown error here returns before `updates` is ever set for baseURL.
         }
       }
     }
 
     let updates = false;
+
+    if (hasText(nextBaseURL) && nextBaseURL !== site.getBaseURL()) {
+      site.setBaseURL(nextBaseURL);
+      updates = true;
+    }
+
     if (isBoolean(requestBody.isLive) && requestBody.isLive !== site.getIsLive()) {
       site.toggleLive();
       updates = true;
@@ -1331,12 +1455,15 @@ function SitesController(ctx, log, env) {
       ? requestBody.authoringType
       : site.getAuthoringType();
 
+    // Deep-merge `deliveryConfig`/`hlxConfig` so a partial patch (e.g. hlxConfig with only
+    // rso+code) preserves omitted sub-keys like hlxConfig.content.source. An explicit `null`
+    // for a sub-key deletes it; omitting the field entirely keeps the existing value.
     const nextDeliveryConfig = isObject(requestBody.deliveryConfig)
-      ? requestBody.deliveryConfig
+      ? deepMerge(site.getDeliveryConfig(), requestBody.deliveryConfig)
       : site.getDeliveryConfig();
 
     const nextHlxConfig = isObject(requestBody.hlxConfig)
-      ? requestBody.hlxConfig
+      ? deepMerge(site.getHlxConfig(), requestBody.hlxConfig)
       : site.getHlxConfig();
 
     const authoringTypeChanged = nextAuthoringType !== site.getAuthoringType();
@@ -1514,6 +1641,77 @@ function SitesController(ctx, log, env) {
       return ok({ ...objectWrapper, [objectResponseDataKey]: metricsData });
     }
     return ok(metricsData);
+  };
+
+  /**
+   * `GET /sites/:siteId/keyword-cpc?country=&limit=`
+   *
+   * The site's organic keywords with Semrush CPC — the raw material the RoBV dashboard
+   * clusters into per-topic CPC. Returns `{ baseURL, keywords: [{ keyword, volume, cpc }] }`
+   * where `cpc` is INTEGER US CENTS (Semrush `Cp` × 100; `0` when Semrush has no CPC).
+   */
+  const getSiteKeywordCpc = async (context) => {
+    const siteId = context.params?.siteId;
+    const country = context.data?.country;
+    const limitParam = context.data?.limit;
+    // Drop branded keywords (the brand's own name) — those carry very high, navigational CPC
+    // that distorts a "category" cost estimate. Opt-in; defaults to including all keywords.
+    const excludeBranded = context.data?.excludeBranded === 'true';
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+
+    let limit = DEFAULT_KEYWORD_CPC_LIMIT;
+    if (hasText(limitParam)) {
+      limit = parseInt(limitParam, 10);
+      if (Number.isNaN(limit) || limit < 1) {
+        return badRequest('limit must be a positive integer');
+      }
+      limit = Math.min(limit, MAX_KEYWORD_CPC_LIMIT);
+    }
+
+    // country is optional; when present it must be an ISO 3166-1 alpha-2 code (Semrush database).
+    if (hasText(country) && !/^[a-z]{2}$/i.test(country)) {
+      return badRequest('country must be an ISO 3166-1 alpha-2 code');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('Only users belonging to the organization can view its metrics');
+    }
+
+    const baseURL = site.getBaseURL();
+
+    try {
+      const seoClient = SeoClient.createFrom(context);
+      const options = { limit };
+      // Semrush databases are lowercase ISO-2 codes; the client defaults to `us` when omitted.
+      if (hasText(country)) {
+        options.country = country.toLowerCase();
+      }
+      if (excludeBranded) {
+        options.excludeBranded = true;
+      }
+      const { result } = await seoClient.getOrganicKeywords(baseURL, options);
+      const keywords = (result?.keywords ?? []).map((kw) => ({
+        keyword: kw.keyword,
+        // Coerce to the documented integer contract (volume, cpc-in-cents) rather than
+        // trusting the client to honour it.
+        volume: Math.round(Number(kw.volume)) || 0,
+        cpc: Math.round(Number(kw.cpc)) || 0,
+      }));
+      return ok({ baseURL, keywords });
+    } catch (error) {
+      // Keep the upstream detail in the log only — SeoClient/Semrush errors can carry API keys,
+      // internal URLs, or rate-limit details — and return a generic message to the caller.
+      log.error(`Error fetching keyword CPC for site ${siteId}: ${error.message}`);
+      return internalServerError('Failed to fetch keyword CPC data');
+    }
   };
 
   const getLatestSiteMetrics = async (context) => {
@@ -2033,6 +2231,38 @@ function SitesController(ctx, log, env) {
       }
     };
 
+    // Site-scoped variant of the waiting-IP check, for the siteId path. Only treats the
+    // *requested* site as waiting when a WAITING_FOR_IP_ALLOWLISTING onboarding record
+    // actually belongs to it (matched by siteId, or baseURL when the record predates its
+    // siteId backfill). A stuck onboarding for a *different* domain in the same IMS org
+    // must not suppress resolution of this site (SITES-52047).
+    const isSiteWaitingForIpAllowlisting = async (site, org) => {
+      if (productCode !== ASO_PRODUCT_CODE) {
+        return false;
+      }
+      try {
+        const records = await PlgOnboarding.allByImsOrgId(org.getImsOrgId());
+        if (!Array.isArray(records)) {
+          return false;
+        }
+        const waitingStatus = PLG_STATUSES.WAITING_FOR_IP_ALLOWLISTING;
+        const siteBaseURL = normalizeHostCase(site.getBaseURL());
+        return records.some((r) => {
+          if (r.getStatus?.() !== waitingStatus) {
+            return false;
+          }
+          if (r.getSiteId?.() === site.getId()) {
+            return true;
+          }
+          const recBaseURL = r.getBaseURL?.();
+          return hasText(recBaseURL) && normalizeHostCase(recBaseURL) === siteBaseURL;
+        });
+      } catch (e) {
+        log.warn('[resolveSite] PlgOnboarding lookup failed, treating as not waiting', e);
+        return false;
+      }
+    };
+
     // callerImsOrg identifies the *caller* (the org their AEC shell is currently in),
     // independent of which org's data is being requested via organizationId/imsOrg.
     // We translate it to a Spacecat UUID once, up front, so the per-path remap can
@@ -2248,8 +2478,8 @@ function SitesController(ctx, log, env) {
               const hasCustomerVisibleEntitlement = entitlement
                 && CUSTOMER_VISIBLE_TIERS.includes(entitlement.getTier());
               if (callerIsInternal && !hasCustomerVisibleEntitlement
-                && await isOrgWaitingForIpAllowlisting(organization)) {
-                log.info(`[resolveSite] Internal caller (callerImsOrg=${callerImsOrg}): WAITING_FOR_IP_ALLOWLISTING detected, preserving no_entitlement_for_product for siteId=${siteId}`);
+                && await isSiteWaitingForIpAllowlisting(site, organization)) {
+                log.info(`[resolveSite] Internal caller (callerImsOrg=${callerImsOrg}): WAITING_FOR_IP_ALLOWLISTING detected for this site, preserving no_entitlement_for_product for siteId=${siteId}`);
                 return resolveFailure(
                   'No site found for the provided parameters',
                   'no_entitlement_for_product',
@@ -2448,6 +2678,7 @@ function SitesController(ctx, log, env) {
     // site metrics
     getSiteMetricsBySource,
     getPageMetricsBySource,
+    getSiteKeywordCpc,
     getLatestSiteMetrics,
     getGraph,
   };

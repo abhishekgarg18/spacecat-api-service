@@ -999,6 +999,12 @@ SiteUpdate:
     name:
       description: The name of the site
       type: string
+    baseURL:
+      description: >-
+        The base URL of the site. Changing the URL of a site attached to a
+        Semrush-managed brand's own primary site propagates the change to
+        Semrush; a market-mirror site stays immutable — see PATCH /sites/{siteId}.
+      $ref: '#/URL'
     deliveryType:
       description: The type of the delivery this site is using
       $ref: '#/DeliveryType'
@@ -2565,6 +2571,36 @@ PageMetricList:
   items:
     oneOf:
       - $ref: './schemas.yaml#/PageOrganicKeywords'
+KeywordCpc:
+  type: object
+  properties:
+    keyword:
+      type: string
+      description: The keyword phrase (Semrush `Ph`).
+    volume:
+      type: integer
+      description: Monthly search volume for the keyword (Semrush `Nq`).
+    cpc:
+      type: integer
+      description: Cost-per-click in integer US cents (Semrush `Cp` × 100); `0` when unknown.
+  required:
+    - keyword
+    - volume
+    - cpc
+KeywordCpcList:
+  type: object
+  properties:
+    baseURL:
+      type: string
+      format: uri
+      description: The site base URL the keywords were fetched for.
+    keywords:
+      type: array
+      items:
+        $ref: './schemas.yaml#/KeywordCpc'
+  required:
+    - baseURL
+    - keywords
 DocImportData:
   title: 'Doc Import'
   description: 'There are no data properties available for doc based imports.'
@@ -3263,6 +3299,34 @@ GeoExperimentValidationResponse:
       type: string
       enum:
         - queued
+GeoExperimentCancelResponse:
+  description: >-
+    Cancelling also clears each affected suggestion's internal EXPERIMENT_IN_PROGRESS lock
+    (the "unblock" step). That step is intentionally not represented here: unlike a failed
+    rollback, a failed unblock has no visible effect on the caller's deployed site, so it
+    isn't something a caller can act on -- it's fire-and-forget, and the only remediation
+    path is server-side logs.
+  type: object
+  required:
+    - status
+    - rolledBackSuggestionIds
+    - failedRollbackSuggestionIds
+  properties:
+    status:
+      type: string
+      enum: [CANCELLED]
+    rolledBackSuggestionIds:
+      type: array
+      items:
+        type: string
+        format: uuid
+      description: IDs of suggestions whose deployed changes were successfully rolled back
+    failedRollbackSuggestionIds:
+      type: array
+      items:
+        type: string
+        format: uuid
+      description: IDs of suggestions that were deployed but failed to roll back
 SuggestionStatus:
   description: Status of this suggestion; status reflects overall fix execution, flagged here for optimization
   type: string
@@ -3932,14 +3996,6 @@ Brand:
       description: Read-only. The base URL of the primary site, resolved from baseSiteId.
       type: string
       readOnly: true
-    semrushWorkspaceId:
-      description: >-
-        Read-only. DEPRECATED — kept for backward compatibility only, mirrored
-        from semrushSubWorkspaceId (below). Prefer semrushSubWorkspaceId; this
-        field will be removed once every direct consumer has migrated.
-      type: [string, 'null']
-      readOnly: true
-      deprecated: true
     semrushSubWorkspaceId:
       description: >-
         Read-only. The brand's own Semrush sub-workspace id (dual-mode) — the
@@ -3954,8 +4010,8 @@ Brand:
         live for THIS brand: the brand's own LLMO/serenity override if it has
         one, otherwise its organization's value. Independent of
         semrushSubWorkspaceId, which is set when the brand is provisioned — a
-        brand can be bound to a sub-workspace for some time before it is
-        released. An organization migrating in waves has both answers among its
+        brand remains bound to a sub-workspace until deactivation clears the
+        pointer. An organization migrating in waves has both answers among its
         brands, so consumers must read this per brand rather than deriving one
         answer for the organization.
       type: boolean
@@ -3971,13 +4027,13 @@ Brand:
       readOnly: true
     pendingSemrushProvisioning:
       description: >-
-        Read-only. Deferred Semrush provisioning data for a pending (draft)
-        brand: the primary URL + initial market chosen at "Save as pending"
-        before the brand's sub-workspace + project exist. Fed into activation;
-        each market that provisions is removed and the field is nulled once none
-        remain (failed markets stay for retry). Null for a non-pending brand (or
-        a draft with no provisioning data yet). primaryUrl may be null (saved as
-        pending before a URL was entered).
+        Read-only. DEPRECATED (SITES-49448): the deferred Semrush provisioning
+        staging blob for a pending (draft) brand — the primary URL + initial
+        market chosen at "Save as pending" before the brand's sub-workspace +
+        project existed. No longer read or written by activation (a pending
+        brand's primary URL is now a Site selection written to baseSiteId at
+        create time); this is a historical remnant of a legacy draft, or null.
+        The column is slated for removal once existing legacy drafts drain.
       type: [object, 'null']
       readOnly: true
       properties:
@@ -4276,6 +4332,50 @@ FixList:
   type: array
   items:
     $ref: '#/Fix'
+
+DeployedOpportunity:
+  type: object
+  description: A single opportunity deployment (a DEPLOYED/PUBLISHED fix joined to its opportunity title).
+  properties:
+    opportunityId:
+      type: string
+      format: uuid
+    opportunityTitle:
+      type: [string, 'null']
+      description: The deployed opportunity's title, or null if it could not be resolved.
+    type:
+      type: string
+      description: Fix type (e.g. CONTENT_UPDATE, REDIRECT_UPDATE).
+    status:
+      type: string
+      description: Fix status — DEPLOYED or PUBLISHED.
+    fixId:
+      type: string
+      format: uuid
+    deployedAt:
+      type: string
+      format: date-time
+      description: The deploy moment (deployedAt, falling back to executedAt).
+    changeDetails:
+      type: object
+      description: |
+        Structured description of what the fix changed (mirrors the fix's `changeDetails`).
+        May be large — can include diffs — and is returned for every deploy in the response.
+
+DeployedOpportunitiesTimeline:
+  type: array
+  description: Deployed opportunities grouped by UTC deploy date, ascending.
+  items:
+    type: object
+    properties:
+      date:
+        type: string
+        description: UTC deploy date (YYYY-MM-DD).
+        example: '2026-08-15'
+      deployments:
+        type: array
+        items:
+          $ref: '#/DeployedOpportunity'
 
 FixListResponse:
   type: object
@@ -6815,11 +6915,14 @@ V2PromptInput:
       default: human
       description: >-
         Who authored the prompt's text. SERVICE-PRINCIPAL-ONLY and read-only for
-        end users: a user-authenticated request (IMS/JWT) has this field IGNORED
+        end users: an end-user request (IMS/JWT session) has this field IGNORED
         (never rejected) and the value derived as `human`; only a service
-        principal (e.g. the generation pipeline) may assert it, validated against
-        the enum. It is never patched on update — it is fixed by the writer that
-        created the row (origin-dimension.md §3).
+        principal may assert it, validated against the enum. A service principal
+        is an S2S consumer/admin or a scoped/legacy API key — e.g. the DRS
+        generation pipeline, which posts `origin: ai`. Note an S2S caller
+        authenticates with a JWT, so the principal is resolved from the token's
+        S2S claims, not the auth type alone. It is never patched on update — it is
+        fixed by the writer that created the row (origin-dimension.md §3).
     intent:
       type: string
       description: >-
@@ -6955,7 +7058,7 @@ CustomerConfigUrl:
       items:
         type: string
       description: Regions where this URL is applicable
-      example: ["GL", "US", "GB"]
+      example: ["US", "GB"]
 CustomerConfigSocialAccount:
   type: object
   description: A social media account for a brand
@@ -6978,7 +7081,7 @@ CustomerConfigSocialAccount:
       items:
         type: string
       description: Regions where this account is relevant
-      example: ["GL"]
+      example: ["US"]
 CustomerConfigBrandAlias:
   type: object
   description: An alternative name for a brand
@@ -7041,7 +7144,7 @@ CustomerConfigRelatedBrand:
       items:
         type: string
       description: Regions where this relationship is relevant
-      example: ["GL"]
+      example: ["US"]
 CustomerConfigEarnedContent:
   type: object
   description: Earned media content source
@@ -7074,7 +7177,7 @@ CustomerConfigEarnedContent:
       items:
         type: string
       description: Regions where this source is relevant
-      example: ["GL"]
+      example: ["US"]
 CustomerConfigBrand:
   type: object
   description: A brand configuration with all associated metadata
@@ -7109,7 +7212,7 @@ CustomerConfigBrand:
       items:
         type: string
       description: Regions where this brand operates
-      example: ["GL", "US", "GB"]
+      example: ["US", "GB"]
     description:
       type: string
       description: Detailed description of the brand
@@ -7769,9 +7872,18 @@ V2SemrushRejectedAlias:
       type: string
       description: ISO-3166 country code of that market.
       example: 'us'
+    name:
+      type: [string, 'null']
+      description: >-
+        Name of the benchmark the aliases were attached to (null when absent).
+        This is what identifies the benchmark: a project can hold several
+        benchmarks on one domain, told apart by their name.
+      example: 'Phoenix Suns'
     domain:
       type: [string, 'null']
-      description: Benchmark domain the aliases were attached to (null when absent).
+      description: >-
+        Domain of that benchmark (null when absent). Not an identifier on its
+        own - use `name` to tell sibling benchmarks on one domain apart.
       example: 'www.example.com'
     aliases:
       type: array
@@ -7783,17 +7895,15 @@ V2SemrushRejectedAlias:
 V2PendingSemrushProvisioning:
   type: [object, 'null']
   description: >-
-    Deferred Semrush provisioning data for a pending (draft) brand: the primary
-    URL + initial markets (each with its chosen AI models/LLMs) collected at
-    "Save as pending" before the brand's sub-workspace + project exist, plus
-    whether activation should generate topics/prompts. Activation provisions each
-    market and removes it from the blob, nulling the field once none remain
-    (failed markets stay for retry). markets may be empty: with a primaryUrl a
-    single US/EN fallback project is provisioned; with neither a primaryUrl nor a
-    market a sub-workspace-only brand is provisioned. On a brand response this is
-    read-only and null for a non-pending brand. On a PATCH it is honored only
-    while the brand is (and stays) pending — the draft Markets tab appends a
-    market / edits a market's LLMs — and ignored otherwise.
+    DEPRECATED (SITES-49448): the deferred Semrush provisioning staging blob
+    (primary URL + initial markets collected at "Save as pending" before a
+    sub-workspace/project existed). The brand and market management model
+    replaced everything it staged — a pending brand's primary URL is now a Site
+    selection written to baseSiteId at create time, and activation no longer
+    reads or writes this field. Read-only on a brand response (a historical
+    remnant of a legacy draft, or null); always ignored on a PATCH regardless of
+    the brand's status. The column is slated for removal once existing legacy
+    drafts drain.
   properties:
     primaryUrl:
       type: [string, 'null']
@@ -8003,7 +8113,13 @@ V2BrandInput:
   properties:
     name:
       type: string
-      description: Brand name (unique per organization, used as upsert key)
+      description: >-
+        Brand name (unique per organization, used as upsert key). An active
+        brand's name is additionally checked case- and whitespace-insensitively
+        against every other active brand in the organization (trim, collapse
+        internal whitespace, lowercase) — "Acme Inc" and "acme  inc" collide
+        even though they differ in exact spelling. A collision is rejected with
+        409 `brand_duplicate_active_name`.
     status:
       type: string
       enum: [active, pending]
@@ -8067,6 +8183,13 @@ V2BrandUpdateInput:
   properties:
     name:
       type: string
+      description: >-
+        Brand name. A rename that leaves the brand active, or a promotion to
+        active, is checked case- and whitespace-insensitively against every
+        other active brand in the organization (trim, collapse internal
+        whitespace, lowercase) — "Acme Inc" and "acme  inc" collide even
+        though they differ in exact spelling. A collision is rejected with
+        409 `brand_duplicate_active_name`.
     status:
       type: string
       enum: [active, pending]
@@ -8117,9 +8240,8 @@ V2BrandUpdateInput:
       allOf:
         - $ref: '#/V2PendingSemrushProvisioning'
       description: >-
-        Deferred Semrush provisioning data. Honored only while the brand is (and
-        stays) pending — the draft Markets tab appends a market / edits a
-        market's LLMs; silently ignored on a non-pending brand.
+        DEPRECATED (SITES-49448): always ignored on a PATCH, regardless of the
+        brand's status — no supplied value is ever persisted.
     expectedUpdatedAt:
       type: string
       format: date-time
@@ -8197,6 +8319,50 @@ V2BrandActivateResponse:
     baseSiteId: 'b2c3d4e5-6789-01ab-cdef-2345678901ab'
     promptGenerationJobId: 'c3d4e5f6-7890-12ab-cdef-3456789012ab'
     scheduleId: 'd4e5f6a7-8901-23ab-cdef-4567890123ab'
+
+BrandMarket:
+  type: object
+  description: |
+    A whole-country market configured for a brand, derived from a
+    `BrandSemrushProject` row. `region` is derived server-side from the
+    row's `geoTargetId` (a Google Ads Geo Target ID) via the whole-country
+    inverse of the `criterion_id = 2000 + ISO numeric` formula — a row whose
+    `geoTargetId` is not a whole country (city/region/postal code, etc.) is
+    omitted rather than mislabeled. This shape has no `status` or `siteId`:
+    the underlying store carries neither column.
+  required:
+    - region
+    - languageCode
+    - geoTargetId
+  properties:
+    # Whole-country only today; sub-national geo would land as a new field, not an overload of region.
+    region:
+      type: string
+      description: ISO 3166-1 alpha-2 country code.
+      example: 'IN'
+    languageCode:
+      type: string
+      description: BCP-47 primary subtag.
+      example: 'en'
+    geoTargetId:
+      type: integer
+      description: Google Ads Geo Target ID for the market.
+      example: 2356
+  example:
+    region: 'IN'
+    languageCode: 'en'
+    geoTargetId: 2356
+
+BrandMarketsResponse:
+  type: object
+  description: Response envelope for listing a brand's markets.
+  required:
+    - markets
+  properties:
+    markets:
+      type: array
+      items:
+        $ref: '#/BrandMarket'
 
 V2Category:
   type: object
@@ -9631,6 +9797,190 @@ SerenityUrlInspectorUrlPrompts:
         $ref: '#/SerenityUrlInspectorUrlPromptRow'
   required: [prompts]
 
+SerenityOwnedUrlRow:
+  type: object
+  description: |
+    One owned URL from the URL Inspector "Your cited URLs" table. Citations,
+    `weeklyCitations` and `regions` come from the Semrush Stats-per-URL element;
+    `agenticHits`/`agenticHitsTrend`/`referralHits`/`referralHitsTrend` are
+    hybrid-joined server-side from the Adobe Postgres traffic pipeline (NOT
+    Semrush) by `(site_id, url_path)` — the only non-Semrush data on this row.
+    They default to `0`/`[]` when `siteId` is omitted from the request, the
+    traffic RPC errors, or the URL has no matching Postgres traffic in range.
+  required: [urlId, url, citations, promptsCited, products, regions, weeklyCitations, weeklyPromptsCited, agenticHits, agenticHitsTrend, referralHits, referralHitsTrend]
+  properties:
+    urlId:
+      type: string
+      description: Always empty — Semrush has no `source_urls.id` equivalent (LLMO-6086 gap).
+      example: ''
+    url:
+      type: string
+      format: uri
+      example: 'https://www.lovesac.com/sactionals/'
+    citations:
+      type: integer
+      example: 42
+    promptsCited:
+      type: integer
+      example: 11
+    products:
+      type: array
+      items: { type: string }
+      description: Always empty — no per-URL product source on the element (Semrush gap).
+      example: []
+    regions:
+      type: array
+      items: { type: string }
+      example: ['US']
+    weeklyCitations:
+      type: array
+      description: Per-ISO-week citation counts (`week` is `YYYY-'W'WW`, e.g. `2026-W07`).
+      items:
+        type: object
+        properties:
+          week: { type: string, example: '2026-W07' }
+          value: { type: integer, example: 6 }
+        required: [week, value]
+    weeklyPromptsCited:
+      type: array
+      description: Always empty — the trend element exposes mentions + positions only (Semrush gap).
+      items: { type: object }
+      example: []
+    agenticHits:
+      type: integer
+      description: |
+        Sum of CDN-log agentic-traffic hits for this URL from Postgres, scoped
+        to the request's `agentTypes` inclusion list (omitted → every agent
+        type). `0` when `siteId` was not supplied or no Postgres traffic
+        matched.
+      example: 128
+    agenticHitsTrend:
+      type: array
+      description: Per-week agentic-hits breakdown from the same Postgres join, sorted ascending by `weekStart`.
+      items:
+        type: object
+        properties:
+          weekStart: { type: [string, 'null'], format: date, example: '2026-02-09' }
+          value: { type: integer, example: 18 }
+        required: [weekStart, value]
+    referralHits:
+      type: integer
+      description: |
+        Sum of referral pageviews for this URL from `referral_traffic_<source>`,
+        selected by the request's `referralSource` (default `optel`). `0` when
+        `siteId` was not supplied or no Postgres traffic matched.
+      example: 5
+    referralHitsTrend:
+      type: array
+      description: Per-week referral-hits breakdown from the same Postgres join, sorted ascending by `weekStart`.
+      items:
+        type: object
+        properties:
+          weekStart: { type: [string, 'null'], format: date, example: '2026-02-09' }
+          value: { type: integer, example: 1 }
+        required: [weekStart, value]
+
+SerenityOwnedUrlsResponse:
+  type: object
+  properties:
+    urls:
+      type: array
+      items:
+        $ref: '#/SerenityOwnedUrlRow'
+    totalCount:
+      type: integer
+      description: Full post-filter (owned) URL count, independent of `page`/`pageSize`.
+      example: 137
+  required: [urls, totalCount]
+
+SerenityCitedDomainRow:
+  type: object
+  description: One domain cited alongside owned URLs, from the Semrush Cited Domains element.
+  required: [domain, totalCitations, totalUrls, promptsCited, contentType, categories, regions]
+  properties:
+    domain:
+      type: string
+      example: 'reddit.com'
+    totalCitations:
+      type: integer
+      example: 84
+    totalUrls:
+      type: integer
+      example: 6
+    promptsCited:
+      type: integer
+      example: 19
+    contentType:
+      type: string
+      description: Semrush ownership classification (e.g. `Owned`, `Third Party`); drives the UI's owned-vs-third-party filter.
+      example: 'Third Party'
+    categories:
+      type: string
+      description: Always empty — no per-domain category source on the element (Semrush gap).
+      example: ''
+    regions:
+      type: string
+      description: Always empty — no per-domain region source on the element (Semrush gap).
+      example: ''
+
+SerenityCitedDomainsResponse:
+  type: object
+  properties:
+    domains:
+      type: array
+      items:
+        $ref: '#/SerenityCitedDomainRow'
+    totalCount:
+      type: integer
+      description: Full post-filter domain count, independent of `page`/`pageSize`.
+      example: 52
+  required: [domains, totalCount]
+
+SerenityDomainUrlRow:
+  type: object
+  description: One URL under a cited domain (Cited Third-Party drilldown), from the same Semrush element as owned-urls minus the traffic hybrid.
+  required: [urlId, url, contentType, citations, promptsCited, categories, regions]
+  properties:
+    urlId:
+      type: string
+      description: Always empty — Semrush has no `source_urls.id` equivalent (LLMO-6086/6160 gap).
+      example: ''
+    url:
+      type: string
+      format: uri
+      example: 'https://www.reddit.com/r/BuyItForLife/comments/example/'
+    contentType:
+      type: string
+      description: Semrush ownership classification (e.g. `Owned`, `Third Party`).
+      example: 'Third Party'
+    citations:
+      type: integer
+      example: 3
+    promptsCited:
+      type: integer
+      example: 2
+    categories:
+      type: string
+      description: Always empty — no per-URL category source on the element (Semrush gap).
+      example: ''
+    regions:
+      type: string
+      description: Comma-joined region codes (unlike `SerenityOwnedUrlRow.regions`, which is an array).
+      example: 'US,CA'
+
+SerenityDomainUrlsResponse:
+  type: object
+  properties:
+    urls:
+      type: array
+      items:
+        $ref: '#/SerenityDomainUrlRow'
+    totalCount:
+      type: integer
+      description: Full post-filter (post-hostname-filter, when supplied) URL count, independent of `page`/`pageSize`.
+      example: 8
+  required: [urls, totalCount]
+
 UrlInspectorFilterDimensions:
   type: object
   description: |
@@ -10457,11 +10807,17 @@ AiVisibilityV1BrandStatsByLLMResponse:
 AiVisibilityV1BrandCompetitorsStatsByDate:
   type: object
   description: |
-    One row from `CompetitorsMetrics.StatsResponse.ByDate` as native protobuf JSON.
+    One row from `CompetitorService.StatsResponse.ByDate` (v2) as native protobuf JSON.
     UInt64 fields are serialized as JSON strings.
   properties:
     date:
       $ref: '#/AiVisibilitySemrushDate'
+    isoDate:
+      type: string
+      description: |
+        The row's date as an ISO-8601 string. Added by the v2 `CompetitorService`
+        message; the v1 `CompetitorsMetrics` message did not carry it. Always
+        present in the response.
     visibility:
       type: integer
       description: AI Visibility score for the brand on this date
@@ -10497,7 +10853,7 @@ AiVisibilityV1BrandCompetitorsStatsByBrand:
 AiVisibilityV1BrandCompetitorsStatsResponse:
   type: object
   description: |
-    Native Semrush `CompetitorsMetrics.StatsResponse` protobuf JSON from
+    Native Semrush `CompetitorService.StatsResponse` (v2) protobuf JSON from
     `GET /llmo/ai-visibility/v1/brand/competitors-stats`, plus `srFilters`
     from the API layer.
   properties:
@@ -11891,9 +12247,14 @@ SerenityPrompt:
         different dimensions (a sub-category `human` and the `source` value
         `human`). Read a tag's dimension from `path[0].name`, never from its
         own name — bearing in mind that `path[0].name` is the root's UPSTREAM
-        name, which for the intent dimension is `$abv_tags$intent`, or the
-        pre-rename `intent` on a project the rename has not reached. Match both
-        spellings when keying on that dimension.
+        name, which for the intent dimension is `$abv_tags$intent` and for the
+        other four is the dimension key itself.
+
+        On a plain prompt list, the service does not read the complete project
+        taxonomy, so otherwise-valid embedded tags carry
+        `compatibility.state: unverified` with reason `taxonomyNotLoaded`.
+        `tagFilterMode=faceted-v1` reads the complete taxonomy and returns
+        authoritative compatibility.
     tagIds:
       type: array
       items: { type: string }
@@ -11943,9 +12304,8 @@ SerenityPromptTag:
     normalizes that absence to `null`, so a tag whose `path` is `null` is a
     dimension root and its own `name` names its dimension upstream. Names are
     passed through exactly as upstream holds them, so the intent root reads
-    `$abv_tags$intent` — or the pre-rename `intent` on a project the rename has
-    not reached. The dimension is `intent` either way.
-  required: [id, name]
+    `$abv_tags$intent`. The dimension is `intent`.
+  required: [id, name, compatibility]
   properties:
     id:
       type: string
@@ -11968,6 +12328,8 @@ SerenityPromptTag:
         properties:
           id: { type: string }
           name: { type: string }
+    compatibility:
+      $ref: '#/SerenityTagCompatibility'
   example:
     id: "uuid-1"
     name: "Trail"
@@ -11982,10 +12344,26 @@ SerenityPromptListResponse:
   properties:
     items:
       type: array
-      items: { $ref: '#/SerenityPrompt' }
+      items: { $ref: '#/SerenityEditablePrompt' }
     total: { type: integer }
     page: { type: integer }
     limit: { type: integer }
+
+SerenityEditablePrompt:
+  allOf:
+    - { $ref: '#/SerenityPrompt' }
+    - type: object
+      required: [tags]
+      properties:
+        tags:
+          type: array
+          items: { $ref: '#/SerenityEditablePromptTag' }
+
+SerenityEditablePromptTag:
+  allOf:
+    - { $ref: '#/SerenityPromptTag' }
+    - type: object
+      required: [parentId, path, compatibility]
 
 SerenityPromptInput:
   type: object
@@ -11996,11 +12374,19 @@ SerenityPromptInput:
     (project, parent). A `tags` key is rejected with 400.
   required: [text, geoTargetId, languageCode, tagIds]
   properties:
-    text: { type: string }
+    text:
+      type: string
+      maxLength: 10000
+      description: >
+        PLACEHOLDER limit (LLMO-7533 §6) — the real Semrush prompt-text length
+        contract is not yet confirmed; this bound is deliberately generous so it
+        never falsely rejects real content before the true limit is known. Also
+        rejects C0 control characters other than TAB/LF/CR, and DEL.
     tagIds:
       type: array
       items: { type: string }
       minItems: 1
+      maxItems: 50
       description: Upstream tag ids to attach to this prompt.
     geoTargetId:
       type: integer
@@ -12027,14 +12413,46 @@ SerenityCreatePromptsRequest:
         carries `published: false`). Used for chunked CSV imports, where the
         client posts several chunks and issues a single publish after the last
         one (serenity-docs#32). Omitted/false publishes once at the end of the
-        call as usual.
+        call as usual. This is a SYNCHRONOUS-path hint only and does NOT trigger
+        async processing — use `async` for that.
+    async:
+      type: boolean
+      default: false
+      description: >
+        When true, the request is processed ASYNCHRONOUSLY: instead of
+        classifying + creating + publishing inline, the whole write is enqueued
+        to a background job and the endpoint returns 202 with a job id to poll
+        via `GET .../serenity/prompts/jobs/{jobId}` (serenity-docs#33).
+        Deliberately distinct from `deferPublish` (a synchronous publish-batching
+        hint) so that the synchronous CSV-chunking client — which sets
+        `deferPublish` on every non-final chunk — is never routed to async
+        unexpectedly. Omitted/false processes synchronously as usual.
 
 SerenityCreatePromptsResponse:
   type: object
+  additionalProperties: false
   required: [created, skipped, failed, published]
   properties:
     created:
       type: array
+      description: Prompts that did not previously exist in the project and were created.
+      items: { $ref: '#/SerenityPrompt' }
+    updated:
+      type: array
+      description: >
+        Prompts whose text ALREADY existed in the project: rather than being
+        created again, their tags were REPLACED with the ones this request
+        supplied (plus the server-computed `type` and `intent`, and the prompt's
+        stored `source`, which is a creation fact and is never re-derived on an
+        edit). This is what makes a repeated CSV import an update rather than an
+        additive write — the upstream create folds a repeated text into
+        `existing_count` but still attaches the tag ids it is given, which would
+        otherwise leave the prompt carrying several categories at once.
+
+        Always present on a live response. NOT in `required` because an async
+        job's stored `result` may have been persisted before this field existed
+        (`GET .../serenity/prompts/jobs/{jobId}` replays that stored payload
+        verbatim); treat an absent value as an empty list.
       items: { $ref: '#/SerenityPrompt' }
     skipped:
       type: array
@@ -12058,10 +12476,218 @@ SerenityCreatePromptsResponse:
     published:
       type: boolean
       description: >
-        Whether the project was published as part of this request. Always true
-        unless the request set `deferPublish: true`, in which case the prompts
-        were written as drafts and the caller must publish separately
-        (serenity-docs#32).
+        Whether every affected project was confirmed published as part of this
+        request. False when ANY affected project failed to publish
+        (serenity-docs#472 §6 / LLMO-7533), when the request set
+        `deferPublish: true` (prompts written as drafts, caller publishes
+        separately — serenity-docs#32), and when publish is still running in the
+        background at response time (see `publishPending`). Do NOT treat
+        `published: false` alone as a failure — check `publishPending` first.
+    publishPending:
+      type: boolean
+      description: >
+        Present and true ONLY when publishing a large project exceeded the inline
+        wait budget and is completing best-effort in the background: the write
+        persisted but publish is not yet confirmed (LLMO brand-presence incident,
+        2026-09-22). Omitted on the normal fast path. When true, `published` is
+        false but this is NOT a failure — poll the project's publish status for
+        completion, and treat the returned `created`/`failed` as provisional (a
+        still-running quota rollback may move a `created` row to `failed`). NOT in
+        `required`; consumers must tolerate its absence.
+    pendingClassificationCount:
+      type: integer
+      minimum: 0
+    requeuedJobId:
+      type: [string, 'null']
+      format: uuid
+
+SerenityFinalizePromptsRequest:
+  type: object
+  required: [slices]
+  properties:
+    slices:
+      type: array
+      minItems: 1
+      maxItems: 50
+      items:
+        type: object
+        required: [geoTargetId, languageCode]
+        properties:
+          geoTargetId: { type: integer, minimum: 1 }
+          languageCode:
+            type: string
+            pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
+      description: >
+        (geoTargetId, languageCode) slices to finalize (publish) any pending
+        draft state for. The project for each slice is resolved through the
+        SAME org/brand/workspace authorization as prompt creation — a
+        caller-supplied project or workspace id is never accepted here.
+
+SerenityFinalizePromptsResponse:
+  type: object
+  required: [slices]
+  properties:
+    slices:
+      type: array
+      items: { $ref: '#/SerenityFinalizeSliceResult' }
+
+SerenityFinalizeSliceResult:
+  type: object
+  required: [geoTargetId, languageCode, outcome]
+  properties:
+    geoTargetId: { type: integer }
+    languageCode: { type: string }
+    outcome:
+      type: string
+      enum: [alreadyPublished, published, pending, failed]
+      description: >
+        `alreadyPublished`: the project was already live with no pending
+        draft — no-op. `published`: a pending draft was published and
+        CONFIRMED live within the bounded confirm budget. `pending`: publish
+        was accepted (or was already in progress) but not confirmed live
+        within budget — poll again later; never treat as live. `failed`: a
+        terminal publish failure (including a permanent quota rejection), an
+        upstream read failure, or the slice could not be resolved to a
+        project (`code: marketNotFound`).
+    publishStatus:
+      type: [string, 'null']
+      description: The raw upstream `publish_status` observed, when available.
+    error: { type: string }
+    code: { type: string }
+    permanent:
+      type: boolean
+      description: True for a permanent (non-retryable) failure, e.g. a quota rejection.
+
+SerenityPromptsJobAccepted:
+  type: object
+  description: |
+    202 body for an async prompt-create (`async: true`). The write runs
+    asynchronously on the job runner; poll `jobId` at
+    `GET .../serenity/prompts/jobs/{jobId}`.
+  required: [jobId, jobType, status]
+  properties:
+    jobId:
+      type: string
+      format: uuid
+    jobType:
+      type: string
+      enum: [classifyPrompts]
+    status:
+      type: string
+      description: The job's initial state (IN_PROGRESS at enqueue time).
+      enum: [IN_PROGRESS, COMPLETED, FAILED]
+
+SerenityPromptsJobStatus:
+  type: object
+  description: |
+    Poll response for an async Serenity job. Secret-free by design — the job's
+    internal metadata (promise token etc.) is never exposed. `COMPLETED` means
+    processing is terminal, not necessarily full business success: a bulk-tags
+    caller must inspect `result.outcome`, `failureCount`, and `publish.state`.
+  required: [jobId, jobType, status, result, error]
+  properties:
+    jobId:
+      type: string
+      format: uuid
+    jobType:
+      type: string
+      enum: [classifyPrompts, bulkTags, tagImpact]
+    status:
+      type: string
+      enum: [IN_PROGRESS, COMPLETED, FAILED]
+    result:
+      description: >
+        The job result once COMPLETED (the same envelope the synchronous create
+        returns: created/skipped/failed/published, plus
+        pendingClassificationCount/requeuedJobId). Null while IN_PROGRESS or on
+        FAILED.
+      oneOf:
+        - { $ref: '#/SerenityCreatePromptsResponse' }
+        - { $ref: '#/SerenityBulkTagsResult' }
+        - { $ref: '#/SerenityTagImpact' }
+        - { type: 'null' }
+    error:
+      description: |
+        The sanitized public failure envelope once FAILED; null otherwise.
+        `promptCorpusIncomplete` is retryable and means the worker reached the
+        observable 20,000-prompt ceiling without proving the cohort complete.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [code, message, retryable]
+          properties:
+            code:
+              type: string
+              enum: [invalidRequest, promptNotFound, serenityUpstreamError, tagLimitExceeded, incompatibleTagTaxonomy, promptCorpusIncomplete, jobFailed]
+            message: { type: string }
+            retryable: { type: boolean }
+        - { type: 'null' }
+
+SerenityMarketGenerationJobStatus:
+  type: object
+  description: |
+    Poll response for an async Semrush-market prompt-generation job
+    (serenity-docs#443). Secret-free by design — the job's internal metadata
+    (the delegated Semrush promise token) is never exposed.
+  required: [jobId, jobType, status, result, error]
+  properties:
+    jobId:
+      type: string
+      format: uuid
+    jobType:
+      type: string
+      enum: [generateSemrushMarket]
+    status:
+      type: string
+      enum: [IN_PROGRESS, COMPLETED, FAILED]
+    result:
+      description: The job result once COMPLETED; null otherwise.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          properties:
+            promptCount: { type: integer }
+            projectId: { type: string }
+            published: { type: boolean }
+            verdict: { type: string, enum: [ship] }
+        - { type: 'null' }
+    error:
+      description: The sanitized public failure envelope once FAILED; null otherwise.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [code, message, retryable, needsReauth]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            retryable: { type: boolean }
+            needsReauth:
+              type: boolean
+              description: True when the job stalled on an expired Semrush token; use the /reauth endpoint.
+        - { type: 'null' }
+    createdAt:
+      type: string
+      format: date-time
+      description: When the job was created.
+    updatedAt:
+      type: string
+      format: date-time
+      description: When the job record was last updated.
+
+SerenityMarketGenerationJobAccepted:
+  type: object
+  description: The 202 acknowledgement returned when a generation job is (re-)enqueued.
+  required: [jobId, jobType, status]
+  properties:
+    jobId:
+      type: string
+      format: uuid
+    jobType:
+      type: string
+      enum: [generateSemrushMarket]
+    status:
+      type: string
+      enum: [IN_PROGRESS]
 
 SerenityUpdatePromptRequest:
   type: object
@@ -12081,11 +12707,16 @@ SerenityUpdatePromptRequest:
     languageCode:
       type: string
       pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
-    text: { type: string }
+    text:
+      type: string
+      maxLength: 10000
+      description: >
+        PLACEHOLDER limit (LLMO-7533 §6) — see SerenityPromptInput.text.
     tagIds:
       type: array
       items: { type: string }
       minItems: 1
+      maxItems: 50
       description: Upstream tag ids the prompt carries after the edit (full replacement set).
 
 SerenityBulkDeletePromptsRequest:
@@ -12121,6 +12752,104 @@ SerenityBulkDeletePromptsResponse:
           languageCode: { type: string }
           status: { type: integer }
           message: { type: string }
+
+SerenityBulkTagsRequest:
+  type: object
+  additionalProperties: false
+  required: [geoTargetId, languageCode, operation, tagIds, filter]
+  properties:
+    geoTargetId: { type: integer, minimum: 1 }
+    languageCode: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
+    operation: { type: string, enum: [assign, remove] }
+    tagIds:
+      type: array
+      minItems: 1
+      maxItems: 50
+      uniqueItems: true
+      items: { type: string, maxLength: 128 }
+    filter:
+      type: object
+      additionalProperties: false
+      required: [tagFilterMode]
+      properties:
+        search: { type: string, maxLength: 500 }
+        tagIds:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, maxLength: 128 }
+        tagFilterMode: { type: string, enum: [faceted-v1] }
+
+SerenityBulkTagsAccepted:
+  type: object
+  description: |
+    Acceptance/replay envelope. Matching is worker-owned, so a newly accepted
+    response does not claim a prompt count. A replay of a terminal completed job
+    may echo its business `outcome`.
+  required: [jobId, jobType, status, replayed]
+  properties:
+    jobId: { type: string, format: uuid }
+    jobType: { type: string, enum: [bulkTags] }
+    status: { type: string, enum: [IN_PROGRESS, COMPLETED, FAILED] }
+    replayed: { type: boolean }
+    outcome: { type: string, enum: [SUCCEEDED, PARTIAL_FAILURE] }
+
+SerenityBulkTagsResult:
+  type: object
+  additionalProperties: false
+  required:
+    [outcome, matchedCount, updatedCount, unchangedCount, failureCount, failuresPage, publish]
+  properties:
+    outcome:
+      type: string
+      enum: [SUCCEEDED, PARTIAL_FAILURE]
+      description: |
+        Explicit business outcome. `PARTIAL_FAILURE` means at least one prompt
+        failed or the final project publish failed even though the AsyncJob
+        status is `COMPLETED`.
+    matchedCount:
+      type: integer
+      minimum: 0
+      description: Prompts matched by the frozen normalized filter during the worker-time corpus scan.
+    updatedCount: { type: integer, minimum: 0 }
+    unchangedCount: { type: integer, minimum: 0 }
+    failureCount: { type: integer, minimum: 0 }
+    failuresPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [semrushPromptId, code, message, retryable]
+            properties:
+              semrushPromptId: { type: string }
+              code: { type: string }
+              message: { type: string }
+              retryable: { type: boolean }
+        nextCursor: { type: [string, 'null'] }
+    publish:
+      type: object
+      required: [state, error]
+      properties:
+        state:
+          type: string
+          enum: [SUCCEEDED, FAILED, SKIPPED]
+          description: |
+            `SKIPPED` means no prompt update landed. A publish-only retry reports
+            `SUCCEEDED` or `FAILED` without reapplying prompt mutations.
+        error:
+          oneOf:
+            - type: object
+              required: [code, message, retryable]
+              properties:
+                code: { type: string }
+                message: { type: string }
+                retryable: { type: boolean }
+                details: { type: object }
+            - { type: 'null' }
 
 SerenityMarketStatus:
   type: string
@@ -12167,10 +12896,22 @@ SerenityMarket:
       description: Upstream Semrush AIO project id for this slice (sub-workspace mode only).
     domain:
       description: |
-        The market's own domain (its primary URL host, e.g. "example.com").
-        Each market has its own primary URL/domain — the brand itself has none.
-        Additive, sub-workspace mode only. Surfaced so the market overview can
-        display it. Null when the upstream project carries no domain.
+        The registrable domain the market's upstream project is filed under
+        (e.g. "example.com"). Each market has its own domain — the brand itself
+        has none. It cannot carry a path, so for a market whose site is a
+        subdomain or a subpath it names the parent rather than the tracked site;
+        read `primaryUrl` for that. Additive, sub-workspace mode only. Null when
+        the upstream project carries no domain.
+      oneOf:
+        - type: string
+        - type: 'null'
+    primaryUrl:
+      description: |
+        The url the market's upstream project actually analyses (Semrush
+        `settings.ai.primary_url`) — host plus path, scheme-less, e.g.
+        "nba.com/lakers". This is the value the market overview displays, since
+        it is the only one that distinguishes markets sharing a domain. Additive,
+        sub-workspace mode only. Null when the upstream project carries none.
       oneOf:
         - type: string
         - type: 'null'
@@ -12246,10 +12987,10 @@ SerenityActivateRequest:
 
     A PENDING (draft) brand activates SUB-WORKSPACE-ONLY: it ensures the brand's
     own Semrush sub-workspace and flips the brand active, with NO project. The
-    wizard's approve sends an EMPTY body `{}`; any `markets`/`brandDomain` (or the
-    legacy `pending_semrush_provisioning` stash) are IGNORED for provisioning. The
-    brand is anchored by its primary site (`brands.site_id`, set at create), and
-    markets are added afterwards from the Markets tab.
+    wizard's approve sends an EMPTY body `{}`; any `markets`/`brandDomain` are
+    IGNORED for provisioning. The brand is anchored by its primary site
+    (`brands.site_id`, set at create), and markets are added afterwards from the
+    Markets tab.
 
     An ALREADY-ACTIVE brand (reactivation / onboarding API) provisions the markets
     supplied in the body: per market it creates-or-resumes a draft project and
@@ -12364,9 +13105,9 @@ SerenityDeactivateResponse:
   type: object
   description: |
     Result of decommissioning a brand's sub-workspace: every project is
-    deleted and the allocation released back to the parent pool, but the
-    workspace and its `semrush_workspace_id` pointer are KEPT for reuse
-    (never-delete). The brand status is set to `pending`.
+    deleted with no allocation transfer. The workspace shell remains upstream,
+    the brand's `semrush_sub_workspace_id` pointer is cleared, and the brand
+    status is set to `pending`.
   required: [brandId, status]
   properties:
     brandId:
@@ -12426,6 +13167,13 @@ SerenityCreateMarketRequest:
       minItems: 1
       items: { type: string }
       description: Brand-name variants the upstream should match in model answers.
+    primaryUrl:
+      type: [string, 'null']
+      description: |
+        Full tracked URL identity for the brand (may include subdomain/subpath,
+        e.g. www.nba.com/kings). Written to Semrush `settings.ai.primary_url` via
+        a best-effort PATCH before publish (serenity-docs#348). Optional — falls
+        back to `brandDomain` (host-only) when omitted.
 
 SerenityTag:
   type: object
@@ -12444,6 +13192,13 @@ SerenityTag:
       description: |
         Number of direct children under this tag. Populated by the TREE read
         (typically non-zero only on root categories).
+    promptsCount:
+      type: integer
+      description: |
+        Number of prompts directly carrying this tag. Populated by the TREE read;
+        used to show cascade impact before a delete. Deliberately not in the
+        top-level `required` list, same as `childrenCount`: absent on the flat,
+        prompt-derived listing.
     path:
       type: [array, 'null']
       description: |
@@ -12454,6 +13209,40 @@ SerenityTag:
         properties:
           id: { type: string }
           name: { type: string }
+    compatibility:
+      $ref: '#/SerenityTagCompatibility'
+
+SerenityTagCompatibility:
+  type: object
+  required: [state, reason]
+  properties:
+    state:
+      type: string
+      enum: [canonical, readOnly, unverified]
+      description: |
+        `canonical` and `readOnly` are authoritative only when derived from a
+        complete project taxonomy. Plain prompt lists avoid that expensive tree
+        read and return `unverified` for tags not locally provable as read-only.
+    reason:
+      type: [string, 'null']
+      enum: [caseVariantRoot, ambiguousPath, separatorInName, taxonomyNotLoaded, null]
+
+SerenityTagConstraints:
+  type: object
+  required:
+    - maxPromptTagIds
+    - maxTagFilterValues
+    - bulkIdempotencyTtlSeconds
+    - maxTagSearchQueryLength
+    - maxTagSearchLimit
+    - defaultTagSearchLimit
+  properties:
+    maxPromptTagIds: { type: integer, example: 50 }
+    maxTagFilterValues: { type: integer, example: 50 }
+    bulkIdempotencyTtlSeconds: { type: integer, example: 86400 }
+    maxTagSearchQueryLength: { type: integer, example: 200 }
+    maxTagSearchLimit: { type: integer, example: 100 }
+    defaultTagSearchLimit: { type: integer, example: 25 }
 
 SerenityTagListResponse:
   type: object
@@ -12462,6 +13251,79 @@ SerenityTagListResponse:
     items:
       type: array
       items: { $ref: '#/SerenityTag' }
+    page: { type: integer, minimum: 1 }
+    limit: { type: integer, minimum: 0, maximum: 100 }
+    total: { type: integer, minimum: 0 }
+    complete: { type: boolean }
+    constraints: { $ref: '#/SerenityTagConstraints' }
+
+SerenityTagSearchItem:
+  type: object
+  additionalProperties: false
+  required: [id, name, parentId, depth, path, match]
+  properties:
+    id: { type: string }
+    name: { type: string }
+    parentId: { type: string }
+    depth: { type: integer, minimum: 2 }
+    path:
+      type: array
+      minItems: 1
+      items: { type: string }
+      description: |
+        The tag's ancestry as display names, from its top-level ancestor down to
+        and INCLUDING the tag's own name as the last element. Only the `tag`
+        dimension root is excluded, so `path` always ends with `name` and its
+        length equals `depth - 1`.
+    match:
+      type: string
+      enum: [exact, prefix, substring, path]
+
+SerenityTagSearchResponse:
+  type: object
+  additionalProperties: false
+  required: [items, cursor, complete]
+  properties:
+    items:
+      type: array
+      items: { $ref: '#/SerenityTagSearchItem' }
+    cursor:
+      type: [string, 'null']
+      description: |
+        Opaque, versioned base64url continuation state, or null on the final
+        page. It is bound to the normalized query and taxonomy revision and
+        carries no tenant or project authority.
+    complete:
+      type: boolean
+      enum: [true]
+      description: |
+        Always `true` on a 200: the page is not budget-truncated (budget
+        exhaustion and traversal failures return 503 instead). It is NOT a
+        point-in-time consistency claim — concurrent writes into an
+        already-visited level appear on a later call. Kept as a
+        forward-compatible discriminator should a degraded/partial mode ship.
+
+SerenityTagImpact:
+  type: object
+  additionalProperties: false
+  required: [tagId, name, path, descendantCount, affectedPromptCount, complete, revision]
+  properties:
+    tagId: { type: string }
+    name: { type: string }
+    path:
+      type: array
+      items:
+        type: object
+        required: [id, name]
+        properties:
+          id: { type: string }
+          name: { type: string }
+    descendantCount: { type: integer, minimum: 0 }
+    affectedPromptCount: { type: integer, minimum: 0 }
+    complete: { type: boolean, enum: [true] }
+    revision:
+      type: string
+      description: Quoted HTTP entity tag for this exact impact snapshot.
 
 SerenityModel:
   type: object
@@ -12486,14 +13348,17 @@ SerenityModelListResponse:
 
 SerenityLanguage:
   type: object
-  required: [name]
+  required: [id, name, code]
   properties:
     id:
-      type: [string, 'null']
-      description: Semrush language catalog id (null when the catalog omits it).
+      type: string
+      description: Semrush language catalog id. An entry the upstream catalog returned without a usable id is dropped from this list entirely (LLMO-7420) — it could never resolve at createProject time, so it is never offered as an option.
     name:
       type: string
-      description: English language name as Semrush spells it (the match key).
+      description: English language name as Semrush spells it. Metadata/fallback text only — not a resolution key (LLMO-7420).
+    code:
+      type: string
+      description: BCP-47 language code (e.g. zh-Hans, zh-Hant, fil) — the stable identifier a client persists and later sends back as languageCode (LLMO-7420). Matching is case-insensitive (RFC 5646); store and send it as returned here, exact casing is not significant.
 
 SerenityLanguageListResponse:
   type: object
@@ -12502,6 +13367,105 @@ SerenityLanguageListResponse:
     items:
       type: array
       items: { $ref: '#/SerenityLanguage' }
+
+BrandClaimsFeedbackRequest:
+  oneOf:
+    - $ref: '#/BrandClaimsReportFeedbackRequest'
+    - $ref: '#/BrandClaimsClaimFeedbackRequest'
+  discriminator:
+    propertyName: feedbackScope
+    mapping:
+      report: '#/BrandClaimsReportFeedbackRequest'
+      claim_cluster: '#/BrandClaimsClaimFeedbackRequest'
+
+BrandClaimsReportFeedbackRequest:
+  type: object
+  additionalProperties: false
+  required: [eventId, brandId, rating]
+  properties:
+    eventId:
+      type: string
+      format: uuid
+      description: Client-generated UUIDv4 idempotency key for this submission.
+    brandId:
+      type: string
+      format: uuid
+      description: Brand being reviewed. The service verifies it belongs to the site's organization.
+    rating:
+      type: string
+      enum: [up, down]
+      description: Whether the Brand Claims experience was useful.
+    feedbackScope:
+      type: string
+      enum: [report]
+      default: report
+      description: Feedback applies to the overall Brand Claims report.
+    entryPoint:
+      type: string
+      enum: [report_overview]
+      default: report_overview
+      description: UI entry point where the feedback was submitted. Omit for legacy clients.
+    comment:
+      type: string
+      maxLength: 4000
+      description: Optional additional feedback.
+
+BrandClaimsClaimFeedbackRequest:
+  type: object
+  additionalProperties: false
+  required: [eventId, brandId, rating, feedbackScope, clusterId, claimText]
+  properties:
+    eventId:
+      type: string
+      format: uuid
+      description: Client-generated UUIDv4 idempotency key for this submission.
+    brandId:
+      type: string
+      format: uuid
+      description: Brand being reviewed. The service verifies it belongs to the site's organization.
+    rating:
+      type: string
+      enum: [up, down]
+      description: Whether the visible claim cluster was useful.
+    feedbackScope:
+      type: string
+      enum: [claim_cluster]
+      description: Feedback applies to one visible claim cluster.
+    entryPoint:
+      type: string
+      enum: [claim_details, claim_inline]
+      default: claim_details
+      description: UI entry point where the feedback was submitted. Omit for legacy clients.
+    comment:
+      type: string
+      maxLength: 4000
+      description: Optional additional feedback.
+    clusterId:
+      type: string
+      maxLength: 200
+      description: Identifier of the visible claim cluster.
+    claimText:
+      type: string
+      maxLength: 4000
+      description: Immutable snapshot of the representative claim text.
+    model:
+      type: string
+      maxLength: 100
+      description: Optional model selected when claim_cluster feedback was submitted.
+    sourceFile:
+      type: string
+      maxLength: 1024
+      description: Optional Brand Claims source-file/run snapshot associated with the cluster.
+
+BrandClaimsFeedbackResponse:
+  type: object
+  additionalProperties: false
+  required: [id]
+  properties:
+    id:
+      type: string
+      format: uuid
+      description: Accepted feedback event id.
 
 SerenityUpdateModelsRequest:
   type: object
@@ -12529,13 +13493,18 @@ SerenityErrorResponse:
   description: |
     Unified error envelope for the /serenity/* surface. `error` is a stable
     machine-readable token (`invalidRequest`, `serenityUpstreamError`,
-    `sliceExists`, etc.); `message` is a sanitized human-readable summary.
+    `promptCorpusIncomplete`, `sliceExists`, etc.); `message` is a sanitized
+    human-readable summary.
     Provider-specific detail (upstream HTTP status, raw body) is deliberately
     NOT exposed — it is logged server-side instead.
   required: [error, message]
   properties:
     error: { type: string }
     message: { type: string }
+    requestId: { type: string }
+    retryable: { type: boolean }
+    fieldErrors: { type: object }
+    details: { type: object }
 
 SerenityWorkspaceAccess:
   type: object
@@ -12563,8 +13532,20 @@ SerenityBrandPresenceSentimentOverview:
     verbatim so the existing chart consumes it drop-in — the absolute values
     differ from the Postgres-backed legacy endpoint (Semrush metrics), but the
     shape, `sentiment[]` ordering, and colors are identical.
-  required: [weeklyTrends]
+  required: [metric, weeklyTrends]
   properties:
+    metric:
+      type: string
+      enum: [prompts, mentions]
+      description: |
+        The resolved `metric` the `sentiment[]` percentages were computed over —
+        echoed back so a caller can confirm which definition it received.
+
+        Temporary (LLMO-7457). The `metric` REQUEST parameter is removed once the
+        UI has migrated to `mentions`, but this response field is not simply
+        dropped: at that point the enum must NARROW to `[mentions]`, so a client
+        that switches on it keeps working. `mentionCounts` and `sentimentTotal`
+        are permanent; `promptCounts` goes with the `prompts` branch.
     weeklyTrends:
       type: array
       description: One entry per ISO week in the requested range, ordered oldest-first.
@@ -12575,6 +13556,9 @@ SerenityBrandPresenceSentimentOverview:
           - weekNumber
           - year
           - sentiment
+          - mentionCounts
+          - promptCounts
+          - sentimentTotal
           - totalPrompts
           - promptsWithSentiment
         properties:
@@ -12598,10 +13582,43 @@ SerenityBrandPresenceSentimentOverview:
                   enum: [Positive, Neutral, Negative]
                 value:
                   type: integer
-                  description: Percentage of prompts-with-sentiment in this bucket (0-100).
+                  description: |
+                    Percentage of the selected `metric`'s total in this bucket
+                    (0-100). The denominator is the sum of the three buckets
+                    (`sentimentTotal`), matching how the Semrush MFE normalises.
                 color:
                   type: string
                   description: Legacy sentiment swatch hex.
+          mentionCounts:
+            type: object
+            description: |
+              Raw per-sentiment MENTION counts for the week (the element's
+              `value`). Returned regardless of `metric`, so a caller can render
+              true counts alongside the percentages as the Semrush MFE does.
+            required: [positive, neutral, negative]
+            properties:
+              positive: { type: integer, example: 443 }
+              neutral: { type: integer, example: 571 }
+              negative: { type: integer, example: 7 }
+          promptCounts:
+            type: object
+            description: |
+              Raw per-sentiment PROMPT counts for the week (the element's
+              `value__prompts`). Returned regardless of `metric`.
+
+              Temporary (LLMO-7457): removed alongside the `prompts` branch once
+              the UI has migrated to `mentions`.
+            required: [positive, neutral, negative]
+            properties:
+              positive: { type: integer, example: 165 }
+              neutral: { type: integer, example: 208 }
+              negative: { type: integer, example: 7 }
+          sentimentTotal:
+            type: integer
+            description: |
+              The denominator used for `sentiment[]` — the sum of the three
+              buckets of whichever count set `metric` selected.
+            example: 1021
           totalPrompts:
             type: integer
             description: |
@@ -12609,13 +13626,20 @@ SerenityBrandPresenceSentimentOverview:
           promptsWithSentiment:
             type: integer
             description: |
-              Positive + Neutral + Negative prompt counts. NOTE: the three
-              sentiment buckets are overlapping sets (a prompt with mixed-sentiment
-              mentions counts in each), so this can exceed `totalPrompts`; do not
-              derive a coverage ratio from the two.
+              Positive + Neutral + Negative PROMPT counts. Always prompt-based,
+              whatever `metric` is set to, so this field never changes meaning.
+              NOTE: the three sentiment buckets are overlapping sets (a prompt
+              with mixed-sentiment mentions counts in each), so this can exceed
+              `totalPrompts`; do not derive a coverage ratio from the two. This
+              overlap is not a defect — the Semrush MFE normalises over the same
+              sum-of-three.
           mentions:
             type: integer
-            description: Stubbed 0 (parity with the legacy contract).
+            description: |
+              Stubbed 0 (parity with the legacy contract). This is NOT a mention
+              count — it has always been a hardcoded 0 on this endpoint. For real
+              per-sentiment mention data, read `mentionCounts` above; a 0 here
+              does not mean the brand has no mentions.
           citations:
             type: integer
             description: Stubbed 0 (parity with the legacy contract).
@@ -12626,6 +13650,226 @@ SerenityBrandPresenceSentimentOverview:
             type: array
             description: Stubbed empty (parity with the legacy contract).
             items: { type: object }
+
+SerenityBrandPresenceSubredditRow:
+  type: object
+  description: Per-subreddit Reddit stats for one (subreddit, project).
+  required: [subreddit, subredditKey, mentions, prompts, responsesWithCitations, threads, visibility]
+  properties:
+    subreddit:
+      type: string
+      description: Subreddit display name (with the `r/` prefix).
+      example: 'r/Lovesac'
+    subredditKey:
+      type: string
+      description: Subreddit name without the `r/` prefix.
+      example: 'Lovesac'
+    link:
+      type: string
+      description: Subreddit link/handle as returned by the element.
+      example: 'r/Lovesac'
+    mentions:
+      type: integer
+      example: 4407
+    prompts:
+      type: integer
+      description: Number of prompts whose responses cited this subreddit.
+      example: 430
+    responsesWithCitations:
+      type: integer
+      example: 2603
+    threads:
+      type: integer
+      example: 1879
+    visibility:
+      type: number
+      format: float
+      description: Within-window visibility share for the subreddit (0..1).
+      example: 0.7477736282677392
+    projectId:
+      type: string
+      format: uuid
+      description: Semrush project the row belongs to.
+      example: 'cb4f6443-e01f-4075-a586-85511f136e31'
+
+SerenityBrandPresenceResponseFeedRecord:
+  type: object
+  additionalProperties: false
+  required: [projectId, prompt, response, date, model, responses, sources, tags]
+  properties:
+    projectId:
+      type: string
+      description: Server-resolved Semrush project for the selected market.
+    prompt: { type: string, minLength: 1 }
+    response: { type: string, minLength: 1 }
+    date: { type: string, format: date }
+    model:
+      type: string
+      enum: [search-gpt]
+    responses:
+      type: integer
+      minimum: 0
+    sources:
+      type: array
+      description: |
+        Per-execution source URLs in upstream order. Order is load-bearing because current
+        Claims numeric citations resolve by source-array index; never sort or deduplicate.
+      items: { type: string }
+    tags:
+      type: array
+      items: { type: string }
+
+SerenityBrandPresenceResponseFeedPage:
+  type: object
+  additionalProperties: false
+  required: [offset, pageSize, returned, rowCount, nextOffset]
+  properties:
+    offset: { type: integer, minimum: 0 }
+    pageSize: { type: integer, minimum: 1, maximum: 500 }
+    returned: { type: integer, minimum: 0, maximum: 500 }
+    rowCount: { type: integer, minimum: 0 }
+    nextOffset:
+      type: [integer, 'null']
+      minimum: 0
+
+SerenityBrandPresenceResponseFeedSlice:
+  type: object
+  additionalProperties: false
+  required: [geoTargetId, languageCode, date, model]
+  properties:
+    geoTargetId: { type: integer, minimum: 1 }
+    languageCode: { type: string, minLength: 1 }
+    date: { type: string, format: date }
+    model:
+      type: string
+      enum: [search-gpt]
+
+SerenityBrandPresenceResponseFeed:
+  type: object
+  additionalProperties: false
+  required: [data, page, slice]
+  properties:
+    data:
+      type: array
+      items: { $ref: '#/SerenityBrandPresenceResponseFeedRecord' }
+    page: { $ref: '#/SerenityBrandPresenceResponseFeedPage' }
+    slice: { $ref: '#/SerenityBrandPresenceResponseFeedSlice' }
+
+SerenityBrandPresenceSubreddits:
+  type: object
+  description: |
+    Per-subreddit Reddit stats from the Semrush "Subreddits" element (faf56e29),
+    sorted by `mentions` descending (tie-broken by `subredditKey`) and paginated.
+    `totalCount` is the full pre-pagination row count. In workspace-wide mode (no
+    `projectId`) the same subreddit can appear once per project.
+  required: [subreddits, totalCount]
+  properties:
+    subreddits:
+      type: array
+      items:
+        $ref: '#/SerenityBrandPresenceSubredditRow'
+    totalCount:
+      type: integer
+      example: 107
+
+SerenityBrandPresenceRedditThreadRow:
+  type: object
+  description: A single Reddit thread ranked by response count.
+  required: [link, mentions, prompts, responses, subreddit, thread]
+  properties:
+    link:
+      type: string
+      description: Thread URL.
+      example: 'https://www.reddit.com/r/BuyItForLife/comments/1kqgvja/lovesac_sactional_is_it_worth_it'
+    mentions:
+      type: integer
+      example: 75
+    prompts:
+      type: integer
+      description: Number of prompts whose responses cited this thread.
+      example: 28
+    responses:
+      type: integer
+      description: Number of AI responses citing this thread. Endpoint's ranking metric ("citation count").
+      example: 62
+    subreddit:
+      type: string
+      description: Subreddit the thread belongs to (with the `r/` prefix).
+      example: 'r/BuyItForLife'
+    thread:
+      type: string
+      description: Thread title, as returned by the element.
+      example: 'LoveSac Sactional, is it worth it? : r/BuyItForLife - Reddit'
+    urlCbf:
+      type: string
+      description: Opaque Semrush custom-field-value key for the thread URL.
+      example: '59bfcb03-11df-44ff-867a-ac2b30c49578:eq:https_C0L_//www.reddit.com/r/BuyItForLife/comments/1kqgvja/lovesac_sactional_is_it_worth_it'
+
+SerenityBrandPresenceRedditThreads:
+  type: object
+  description: |
+    Top Reddit threads from the Semrush "Reddit Threads" element (5af96fd9), sorted by
+    `responses` descending (tie-broken by `urlCbf`) and paginated. `totalCount` is the
+    full pre-pagination row count.
+  required: [threads, totalCount]
+  properties:
+    threads:
+      type: array
+      items:
+        $ref: '#/SerenityBrandPresenceRedditThreadRow'
+    totalCount:
+      type: integer
+      example: 42
+
+SerenityBrandPresenceYoutubeVideoRow:
+  type: object
+  description: A single YouTube video ranked by citation count.
+  required: [channel, citations, link, prompts, video, views]
+  properties:
+    channel:
+      type: string
+      description: YouTube channel name. Empty string when the element has no channel data for this video.
+      example: 'Lovesac'
+    citations:
+      type: integer
+      description: Number of AI responses citing this video. Endpoint's ranking metric ("citation count").
+      example: 53
+    link:
+      type: string
+      description: Video URL.
+      example: 'https://www.youtube.com/watch?v=4ECf112-SSc'
+    prompts:
+      type: integer
+      description: Number of prompts whose responses cited this video.
+      example: 47
+    video:
+      type: string
+      description: Video title, as returned by the element.
+      example: 'Lovesac Product Guide - CitySac Overview'
+    views:
+      type: integer
+      description: View count, coerced to 0 when the element has no tracked view count for this video.
+      example: 106100
+    urlCbf:
+      type: string
+      description: Opaque Semrush custom-field-value key for the video URL.
+      example: '59bfcb03-11df-44ff-867a-ac2b30c49578:eq:https_C0L_//www.youtube.com/watch?v=4ECf112-SSc'
+
+SerenityBrandPresenceYoutubeVideos:
+  type: object
+  description: |
+    Top YouTube videos from the Semrush "YouTube Videos" element (05e624db), sorted by
+    `citations` descending (tie-broken by `urlCbf`) and paginated. `totalCount` is the
+    full pre-pagination row count.
+  required: [videos, totalCount]
+  properties:
+    videos:
+      type: array
+      items:
+        $ref: '#/SerenityBrandPresenceYoutubeVideoRow'
+    totalCount:
+      type: integer
+      example: 42
 
 SerenityBrandPresenceTopics:
   type: object
@@ -12724,6 +13968,7 @@ SerenityBrandPresenceTopicPromptRow:
     - citations
     - visibility
     - volume
+    - executions
   properties:
     prompt:
       type: string
@@ -12739,10 +13984,19 @@ SerenityBrandPresenceTopicPromptRow:
       description: Semrush project title for the prompt's market (e.g. `US-en`).
     mentions:
       type: integer
-      description: Brand mentions for this prompt.
+      description: >-
+        Executions where the brand was mentioned for this prompt (a subset of
+        `executions`, so `mentions <= executions`). Not the total run count.
+        CONTRACT VERIFIED live 2026-09-07 (Lovesac, one topic, 30-day window, 10
+        models = 100 rows): 0 violations of `mentions <= days <= window`.
     citations:
       type: integer
-      description: Citations for this prompt.
+      description: >-
+        Per-execution citation count for this prompt. Not bounded by `mentions`
+        (`citations > mentions` occurs — a prompt can be cited more often than the
+        brand is named), and may even exceed `executions` when a single response
+        cites multiple owned sources — so clamp `citations / executions` to 1 when
+        presenting it as a percentage (the consumer does).
     visibility:
       type: number
       description: Visibility score (0-100).
@@ -12757,6 +14011,17 @@ SerenityBrandPresenceTopicPromptRow:
     volume:
       type: integer
       description: Search volume for the prompt.
+    executions:
+      type: integer
+      description: >-
+        Number of executions (Semrush runs) for this prompt in the window —
+        the denominator for a per-execution citation rate (`citations / executions`).
+        Semrush runs a prompt at most once per model/date/project, so this equals
+        the count of days the prompt ran (days-with-data). Scoped to this element's
+        single model (default `search-gpt`), topic, and any requested project(s)
+        (`CBF_project`) — it is NOT an all-model aggregate and is not comparable to
+        `stats.total_executions` (which OMITS `CBF_model` on the default view, so it
+        is an all-model figure — see `buildModelFilter`, LLMO-7093).
 
 SerenityFilterDimensionItem:
   type: object
@@ -12833,10 +14098,8 @@ SerenityUrlInspectorFilterDimensions:
     page_intents:
       type: array
       description: >-
-        Distinct intent-prefixed tags. The prefix is the intent root's name on that
-        project — `$abv_tags$intent__`, or `intent__` on a project the rename has not
-        reached yet — and `id` is the original tag value, carrying whichever prefix
-        that project uses.
+        Distinct `$abv_tags$intent__`-prefixed tags. The prefix is the intent root's
+        upstream name, and `id` is the original tag value carrying that prefix.
       items: { $ref: '#/SerenityFilterDimensionItem' }
     origins:
       type: array
@@ -13709,6 +14972,23 @@ StateAccessMapping:
     resourceId:
       type: string
       example: '11111111-2222-4333-9444-555555555555'
+    compositeKeyType1:
+      type: string
+      description: |
+        Composite-key slot 1 *type* (DB `composite_key_type_1`) — the scope
+        dimension the binding is narrowed by. Product-anchored (ASO →
+        `opportunity`); `all` is the sentinel meaning no composite scoping. NOT
+        NULL server-side (defaults to `all`), so it is always present.
+      example: opportunity
+    compositeKeyValue1:
+      type: string
+      description: |
+        Composite-key slot 1 *value* (DB `composite_key_value_1`) paired with
+        `compositeKeyType1` (e.g. an opportunity type such as `security`). `all`
+        means every value in the dimension (site-wide). NOT NULL server-side
+        (defaults to `all`). Matched exactly and case-sensitively against the live
+        `Opportunity.type` at enforcement — send the exact type string.
+      example: security
     imsOrgId:
       type: string
       example: ABC123@AdobeOrg
@@ -13759,6 +15039,24 @@ StateAccessMappingCreateRequest:
     resourceId:
       type: string
       example: '11111111-2222-4333-9444-555555555555'
+    compositeKeyType1:
+      type: string
+      description: |
+        Optional composite-key slot 1 *type* (mirrors DB `composite_key_type_1`).
+        Anchored per product: when sent it MUST equal the product's slot-1
+        dimension (ASO → `opportunity`) or the request is rejected; omit to have it
+        filled from config. Products without composite scoping reject a non-`all`
+        value here (an explicit `all` is accepted as a no-op).
+      example: opportunity
+    compositeKeyValue1:
+      type: string
+      description: |
+        Composite-key slot 1 *value* (mirrors DB `composite_key_value_1`) paired
+        with `compositeKeyType1` (e.g. `security`). Omit — or send `all` — to scope
+        to every value in the dimension; defaults to `all` server-side. Trimmed on
+        write and matched exactly and case-sensitively against the live
+        `Opportunity.type` at enforcement — send the exact type string.
+      example: security
     grantedCapabilities:
       type: array
       minItems: 1
@@ -13830,6 +15128,22 @@ UserCapabilitiesResponse:
         items:
           type: string
           enum: [jwt, 'state:user', 'state:org']
+    siteCapabilities:
+      type: array
+      description: |
+        Composite products only (e.g. ASO). Capabilities that enforce site-wide
+        regardless of the opportunity-type qualifier (`can_configure`,
+        `can_manage_users`). Absent for non-composite products.
+      items: { $ref: '#/StateGrantedCapability' }
+    opportunityCapabilities:
+      type: object
+      description: |
+        Composite products only (e.g. ASO). Opportunity capabilities keyed by
+        the composite qualifier value (`all` = every opportunity type on the
+        resource). Absent for non-composite products.
+      additionalProperties:
+        type: array
+        items: { $ref: '#/StateGrantedCapability' }
 
 FacsAuditEvent:
   type: object
@@ -14058,22 +15372,206 @@ TicketCreateRequest:
       items:
         $ref: '#/TicketAttachment'
       maxItems: 10
-OnboardingNotificationResponse:
+OnboardingProvisioningResponse:
   type: object
   required:
-    - notified
+    - provisioned
     - workspaceId
+    - role
   properties:
-    notified:
+    provisioned:
       type: boolean
       example: true
     workspaceId:
-      type: [string, 'null']
-      description: The org-level Semrush workspace ID, or null if the org has none.
-      example: "ws-123"
-    reason:
       type: string
+      description: The Semrush workspace ID the caller was granted admin access to.
+      example: "ws-123"
+    role:
+      type: string
+      description: The role granted to the caller in the Semrush workspace.
+      example: "admin"
+    alreadyMember:
+      type: boolean
       description: >-
-        Present only when notified is false. Explains why no notification was
-        sent (e.g. a duplicate request arrived within the per-org cooldown window).
-      example: "recently notified"
+        Present and true when the caller was already a member of the
+        workspace (or its parent) before this call — Semrush's 409 response,
+        which is treated as success rather than an error.
+      example: true
+CreateOaeValidationJobRequest:
+  type: object
+  required:
+    - siteId
+    - type
+    - suggestionIds
+  properties:
+    siteId:
+      type: string
+      format: uuid
+      description: The site the suggestions belong to.
+    type:
+      type: string
+      enum: [routing]
+      description: The validator to run against each suggestion.
+    suggestionIds:
+      type: array
+      items:
+        type: string
+        format: uuid
+      minItems: 1
+      description: The suggestions to validate.
+CreateOaeValidationJobResponse:
+  type: object
+  properties:
+    jobId:
+      type: string
+      format: uuid
+      description: The ID of the newly created OAE validation job.
+OaeValidationJobResponse:
+  type: object
+  properties:
+    jobId:
+      type: string
+      format: uuid
+      description: The ID of the OAE validation job.
+    suggestions:
+      type: array
+      description: Per-suggestion validation status and outcome.
+      items:
+        type: object
+        properties:
+          suggestionId:
+            type: string
+            format: uuid
+          status:
+            type: string
+            enum: [IN_PROGRESS, COMPLETE, FAILED]
+          outcome:
+            type: [string, 'null']
+            enum: [pass, fail, unknown, null]
+            description: The validation result once status is COMPLETE; null until then.
+          completedAt:
+            type: [string, 'null']
+            format: date-time
+          metadata:
+            type: [object, 'null']
+            description: Validator-specific detail (e.g. origin_status, or a network error reason).
+
+LookupByUrlRequest:
+  type: object
+  additionalProperties: false
+  required:
+    - urls
+  properties:
+    urls:
+      type: array
+      description: >
+        Source URLs to match, up to 100 entries (each at most 2048 characters). Matching is
+        done after canonicalization (scheme / www / trailing-slash normalization). Non-string,
+        empty, oversized, or unsafe (containing a raw double-quote or control character)
+        entries are dropped; an empty array, or a list where every entry is dropped, returns
+        an empty result set, not a 400.
+      items:
+        type: string
+      maxItems: 100
+    fields:
+      type: string
+      description: >
+        Optional comma-separated sparse-fieldset projection (e.g. `id,type,status,data`).
+        Omitted → a lightweight default projection that omits the heavy `data` blob. `id`
+        (and `opportunityId` for suggestions) is always included. A non-string value is a 400.
+    status:
+      type: string
+      description: >
+        Optional status filter - a single value, or multiple as a comma-separated string (e.g.
+        `NEW,APPROVED`). Omitted → dismissed statuses are hidden by default (opportunities hide
+        `IGNORED`; suggestions hide `SKIPPED`, `REJECTED`, `OUTDATED`). A non-string value is
+        a 400.
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 100
+    cursor:
+      type: string
+      description: Opaque keyset cursor from a previous response's `pagination.cursor`.
+    locale:
+      type: string
+      description: Optional locale for the returned DTOs, same as the sibling read endpoints.
+
+LookupPagination:
+  type: object
+  properties:
+    limit:
+      type: integer
+    cursor:
+      type: [string, 'null']
+    hasMore:
+      type: boolean
+
+OpportunitiesByUrlResponse:
+  type: object
+  properties:
+    results:
+      type: array
+      description: >
+        One entry per requested URL (input order; includes duplicates and no-match URLs).
+        `opportunityIds` is page-relative - an empty array means "no match on this page",
+        which is NOT the same as "no match at all" once `pagination.hasMore` is true. Use
+        `unmatchedUrls` for a definitive whole-result-set answer.
+      items:
+        type: object
+        properties:
+          url:
+            type: string
+          opportunityIds:
+            type: array
+            items:
+              type: string
+    opportunities:
+      type: object
+      description: >
+        Map keyed by opportunity id; each distinct matched opportunity on this page appears
+        once, projected to `fields` or the lightweight default.
+      additionalProperties:
+        $ref: '#/Opportunity'
+    unmatchedUrls:
+      type: array
+      description: >
+        Requested URLs matching zero opportunities across the whole result set (not just this
+        page). First page only (absent when a cursor is supplied).
+      items:
+        type: string
+    pagination:
+      $ref: '#/LookupPagination'
+
+SuggestionsByUrlResponse:
+  type: object
+  properties:
+    results:
+      type: array
+      description: One entry per requested URL that has at least one matching suggestion on this page.
+      items:
+        type: object
+        properties:
+          url:
+            type: string
+          suggestionIds:
+            type: array
+            items:
+              type: string
+    suggestions:
+      type: object
+      description: >
+        Map keyed by suggestion id; each distinct suggestion on this page appears once. Each
+        value force-includes `opportunityId` (the result spans opportunities).
+      additionalProperties:
+        $ref: '#/Suggestion'
+    unmatchedUrls:
+      type: array
+      description: >
+        Requested URLs matching zero suggestions across the whole result set (not just this
+        page). First page only (absent when a cursor is supplied).
+      items:
+        type: string
+    pagination:
+      $ref: '#/LookupPagination'

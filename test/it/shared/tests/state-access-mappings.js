@@ -685,6 +685,130 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(res.body.product).to.equal('ASO');
         expect(res.body.resourceType).to.equal('site');
         expect(res.body.grantedCapabilities).to.have.members(['aso/can_view', 'aso/can_edit']);
+        // D6: for ASO the composite TYPE defaults to the product dimension
+        // ('opportunity') and the value to 'all' when omitted — aligning with the
+        // #923 backfill so a plain create dedups against existing rows.
+        expect(res.body.compositeKeyType1).to.equal('opportunity');
+        expect(res.body.compositeKeyValue1).to.equal('all');
+      });
+
+      it('POST creates a composite-scoped ASO binding (opportunity/security)', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.post(
+          BASE,
+          {
+            subjectType: 'user',
+            subjectId: USER_SUBJECT,
+            resourceType: 'site',
+            resourceId: SITE_RESOURCE_ID,
+            compositeKeyType1: 'opportunity',
+            compositeKeyValue1: 'security',
+            grantedCapabilities: ['aso/can_view', 'aso/can_edit'],
+          },
+          { 'x-product': 'aso' },
+        );
+        // Same subject + resource as the site-wide row above, differing ONLY by
+        // the composite qualifier: this is a NEW row (201), not an upsert (200) —
+        // proving the qualifier is threaded through the duplicate-detection lookup.
+        expect(res.status).to.equal(201);
+        expect(res.body.compositeKeyType1).to.equal('opportunity');
+        expect(res.body.compositeKeyValue1).to.equal('security');
+      });
+
+      it('GET returns both the site-wide and composite-scoped bindings (composite is part of uniqueness)', async () => {
+        const http = getHttpClient();
+        const res = await http.admin.get(
+          `${BASE}?resourceType=site&resourceId=${SITE_RESOURCE_ID}`,
+          { 'x-product': 'aso' },
+        );
+        expect(res.status).to.equal(200);
+        // Two DISTINCT active rows for the same subject+resource — only possible
+        // because composite_key_type_1/value_1 are in the active-row unique index
+        // (pre-composite the partial unique index allowed just one active row here).
+        expect(res.body.items).to.be.an('array').with.lengthOf(2);
+        const qualifiers = res.body.items
+          .map((m) => `${m.compositeKeyType1}/${m.compositeKeyValue1}`);
+        expect(qualifiers).to.have.members(['opportunity/all', 'opportunity/security']);
+      });
+
+      it('GET filters by the composite qualifier', async () => {
+        const http = getHttpClient();
+        const res = await http.admin.get(
+          `${BASE}?resourceType=site&resourceId=${SITE_RESOURCE_ID}`
+          + '&compositeKeyType1=opportunity&compositeKeyValue1=security',
+          { 'x-product': 'aso' },
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.items).to.be.an('array').with.lengthOf(1);
+        expect(res.body.items[0].compositeKeyType1).to.equal('opportunity');
+        expect(res.body.items[0].compositeKeyValue1).to.equal('security');
+      });
+
+      it('POST rejects can_configure scoped to an opportunity type (400)', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.post(
+          BASE,
+          {
+            subjectType: 'user',
+            subjectId: USER_SUBJECT,
+            resourceType: 'site',
+            resourceId: SITE_RESOURCE_ID,
+            compositeKeyType1: 'opportunity',
+            compositeKeyValue1: 'security',
+            grantedCapabilities: ['aso/can_configure'],
+          },
+          { 'x-product': 'aso' },
+        );
+        // Site-level caps enforce site-wide, so they may only live on the 'all'
+        // row — a qualifier-scoped grant carrying them is rejected.
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.contain('Site-level capabilities');
+      });
+
+      it('POST rejects can_manage_users scoped to an opportunity type (400)', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.post(
+          BASE,
+          {
+            subjectType: 'user',
+            subjectId: USER_SUBJECT,
+            resourceType: 'site',
+            resourceId: SITE_RESOURCE_ID,
+            compositeKeyType1: 'opportunity',
+            compositeKeyValue1: 'security',
+            grantedCapabilities: ['aso/can_manage_users'],
+          },
+          { 'x-product': 'aso' },
+        );
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.contain('Site-level capabilities');
+      });
+
+      it('GET /user/capabilities returns the two-tier fields for ASO', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.get(
+          `/user/capabilities/${SITE_RESOURCE_ID}?resourceType=site`,
+          { 'x-product': 'aso' },
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.product).to.equal('ASO');
+        // Composite product → the two-tier view is present; the caller's JWT
+        // manage cap is bucketed into siteCapabilities.
+        expect(res.body.siteCapabilities)
+          .to.be.an('array')
+          .that.includes('aso/can_manage_users');
+        expect(res.body.opportunityCapabilities).to.be.an('object');
+      });
+
+      it('GET /user/capabilities omits the two-tier fields for LLMO (non-composite)', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.get(
+          `/user/capabilities/${BRAND_RESOURCE_ID_2}?resourceType=brand`,
+          { 'x-product': 'llmo' },
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.siteCapabilities).to.be.undefined;
+        expect(res.body.opportunityCapabilities).to.be.undefined;
       });
     });
   });

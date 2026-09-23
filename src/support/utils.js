@@ -42,6 +42,7 @@ import {
   PROMISE_TOKEN_REQUIRED_ERROR_CODE,
 } from '../utils/constants.js';
 import { updateRumConfig } from './rum-config-service.js';
+import { notifyForcedTierDowngrade } from './slack/tier-change-alert.js';
 // Two signals indicate a previous paid onboarding:
 // 1. ahref-paid-pages import — unique to the paid profile's import set.
 // 2. onboardConfig.lastProfile === 'paid' — set for sites backfilled via script or onboarded
@@ -85,19 +86,10 @@ export const sanitizeExecutionName = (value) => {
   return executionName.slice(0, 80);
 };
 
-/**
- * Checks if the url parameter "url" equals "ALL".
- * @param {string} url - URL parameter.
- * @returns {boolean} True if url equals "ALL", false otherwise.
- */
-export const isAuditForAllUrls = (url) => url.toUpperCase() === 'ALL';
-
-/**
- * Checks if the deliveryType parameter "deliveryType" equals "ALL".
- * @param {string} deliveryType - deliveryType parameter.
- * @returns {boolean} True if deliveryType equals "ALL", false otherwise.
- */
-export const isAuditForAllDeliveryTypes = (deliveryType) => deliveryType.toUpperCase() === 'ALL';
+// Re-exported from a dependency-free leaf so lower-level modules (e.g. utils/slack/base.js) can
+// use these predicates without importing this hub module — importing them from here would create
+// an import cycle once this module imports slack helpers (SITES-50179).
+export { isAuditForAllUrls, isAuditForAllDeliveryTypes } from './audit-run-scope.js';
 
 /**
  * Sends an audit message for a single URL.
@@ -122,6 +114,35 @@ export const sendAuditMessage = async (
   siteId,
   auditContext,
   data: auditData,
+});
+
+/**
+ * Triggers a Brand Claims off-site opportunity ENRICHMENT run for a site (LLMO-7312).
+ *
+ * Sends the `brand-claims` audit message with a top-level `mode: 'enrich'` field
+ * (mirrors `onDemand`), which the audit worker forwards onto its ready-signal so
+ * mystique's BP consumer runs the cache-safe link refresh (force only the matcher +
+ * delivery) instead of a full claims recompute.
+ *
+ * @param {Site} site - The site object.
+ * @param {Object} slackContext - The Slack context object.
+ * @param {Object} lambdaContext - The Lambda context object.
+ * @returns {Promise} A promise representing the trigger operation.
+ */
+export const triggerBrandClaimsEnrich = async (
+  site,
+  slackContext,
+  lambdaContext,
+) => lambdaContext.sqs.sendMessage(lambdaContext.env.AUDIT_JOBS_QUEUE_URL, {
+  type: 'brand-claims',
+  siteId: site.getId(),
+  mode: 'enrich',
+  auditContext: {
+    slackContext: {
+      channelId: slackContext.channelId,
+      threadTs: slackContext.threadTs,
+    },
+  },
 });
 
 // todo: prototype - untested
@@ -330,6 +351,18 @@ export const sendAuditMessages = async (
  * @param {Object} lambdaContext - The Lambda context object.
  * @return {Promise} - A promise representing the audit trigger operation.
  */
+// Offsite Opportunities audit types (LLMO-6973). Single source of truth — imported by
+// src/support/slack/commands/run-audit.js, which already depends on this module for
+// triggerAuditForSite, so importing this predicate back into it introduces no new cycle.
+export const OFFSITE_AUDIT_TYPES = [
+  'offsite-brand-presence',
+  'cited-analysis',
+  'reddit-analysis',
+  'youtube-analysis',
+  'wikipedia-analysis',
+];
+export const isOffsiteAuditType = (auditType) => OFFSITE_AUDIT_TYPES.includes(auditType);
+
 export const triggerAuditForSite = async (
   site,
   auditType,
@@ -346,6 +379,15 @@ export const triggerAuditForSite = async (
       channelId: slackContext.channelId,
       threadTs: slackContext.threadTs,
     },
+    // LLMO-6973: stamp the dispatching service into the message's auditContext, scoped
+    // strictly to the five offsite audit types — spacecat-audit-worker reads this (via an
+    // `origin` marker, see the audit_orchestration_spacecat_request_received "trigger"/"peer"
+    // fields) to tell a scheduled run apart from a Slack-triggered one, but only for offsite
+    // analyses. Gated here (rather than added unconditionally) to keep this shared framework
+    // code's message shape byte-for-byte unchanged for every other audit type in the system,
+    // mirroring how spacecat-jobs-dispatcher's equivalent change stays strictly scoped to
+    // offsite-brand-presence in its own shared dispatch path.
+    ...(isOffsiteAuditType(auditType) && { origin: 'api-service' }),
     ...auditContext,
   },
   site.getId(),
@@ -409,6 +451,33 @@ export const triggerGeoExperimentImpactMeasurement = async (
   lambdaContext,
 ) => lambdaContext.sqs.sendMessage(lambdaContext.env.LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL, {
   type: 'TRIGGER_IMPACT_MEASUREMENT',
+  geoExperimentId,
+  triggeredBy: triggeredBy || 'unknown',
+});
+
+/**
+ * Sends a message to the llmo-experimentation-engine-queue to manually check an in-flight
+ * Mystique impact-measurement task for a GeoExperiment (see
+ * llmo-experimentation-engine's docs/decisions/007-manual-impact-measurement-check-completed-
+ * status.md for the handler contract).
+ *
+ * NOTE: this does NOT return the check result — it only requests that the engine poll Mystique
+ * and update the GeoExperiment if the task has finished. Needed because
+ * triggerGeoExperimentImpactMeasurement can re-arm a COMPLETED experiment while leaving it
+ * COMPLETED (invisible to the engine's cron sweep), so a manual check is the only way to advance
+ * it short of the engine's own bounded stuck-check safety net.
+ *
+ * @param {string} geoExperimentId - The GeoExperiment ID to check.
+ * @param {string} triggeredBy - Identity of the caller, for the engine's log line.
+ * @param {Object} lambdaContext - The Lambda context object (sqs, env).
+ * @return {Promise} - A promise representing the SQS send operation.
+ */
+export const checkGeoExperimentImpactMeasurement = async (
+  geoExperimentId,
+  triggeredBy,
+  lambdaContext,
+) => lambdaContext.sqs.sendMessage(lambdaContext.env.LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL, {
+  type: 'CHECK_IMPACT_MEASUREMENT',
   geoExperimentId,
   triggeredBy: triggeredBy || 'unknown',
 });
@@ -673,19 +742,45 @@ export function isViewAsTrialRequest(requestContext) {
 }
 
 /**
+ * Returns true when the request originates from the sites-optimizer-ui client
+ * and carries the x-view-full-experience header, i.e. an internal user has asked
+ * to view the full (non-PLG-limited) experience. This only inspects the headers;
+ * the admin gate that actually authorises the bypass is applied by the caller
+ * (see getIsSummitPlgEnabled), so a customer sending the header alone changes nothing.
+ * @param {Object} requestContext - Per-request context with pathInfo.headers
+ * @returns {boolean}
+ */
+export function isViewFullExperienceRequest(requestContext) {
+  const headers = requestContext?.pathInfo?.headers;
+  return headers?.['x-client-type'] === 'sites-optimizer-ui'
+    && headers?.['x-view-full-experience'] === 'true';
+}
+
+/**
  * Returns whether the summit-plg audit handler is enabled for the site in configuration.
  * No entitlement check; use when the site was already resolved via TierClient (e.g. sites-resolve).
  * @param {Object} site - Site entity
  * @param {Object} context - Request context with dataAccess, log
  * @param {Object} [requestContext] - Optional per-request context; when provided, the check
  *   is gated on the x-client-type header being 'sites-optimizer-ui'.
+ * @param {Object} [accessControlUtil] - Optional AccessControlUtil for the caller. Required
+ *   to honour the internal "view full experience" override; when the request carries
+ *   x-view-full-experience and the caller has admin access, PLG limiting is bypassed.
  * @returns {Promise<boolean>}
  */
-export async function getIsSummitPlgEnabled(site, context, requestContext) {
+export async function getIsSummitPlgEnabled(site, context, requestContext, accessControlUtil) {
   try {
     if (requestContext) {
       const clientType = requestContext.pathInfo?.headers?.['x-client-type'];
       if (clientType !== 'sites-optimizer-ui') {
+        return false;
+      }
+      // Internal "View full experience" override: an admin caller (e.g. running a
+      // custom demo) can bypass PLG limiting to see the full paid experience without
+      // changing the site's tier. Gated on hasAdminAccess() so a customer cannot
+      // self-unlock entitlement-gated data merely by sending the header.
+      if (isViewFullExperienceRequest(requestContext)
+        && accessControlUtil?.hasAdminAccess?.()) {
         return false;
       }
       if (isViewAsTrialRequest(requestContext)) {
@@ -875,16 +970,21 @@ export async function getIMSPromiseToken(context, pair) {
 }
 
 /**
- * Exchange a promise token for an IMS access token.
+ * Exchanges a promise token and returns IMS's complete rotation response. Use
+ * this when the caller needs both the immediate access token and the rotated
+ * promise token for a deferred follow-up operation.
  * @param {object} context - The context of the request.
- * @param {string} promiseToken - The promise token to exchange (e.g. from request payload).
- * @param {string} [pair] - Optional IMS promise-pair selector (see
- *   {@link resolvePromisePair}). Omitted => the default pair. MUST match the pair
- *   that minted the token, or IMS rejects the exchange.
- * @returns {Promise<{ access_token: string }>} The access token response.
+ * @param {string} promiseToken - The promise token to exchange.
+ * @param {string} [pair] - Optional IMS promise-pair selector.
+ * @returns {Promise<{
+ *   access_token: string,
+ *   promise_token: string,
+ *   promise_token_expires_in: number,
+ *   token_type?: string,
+ * }>} The access token and rotated promise token response.
  * @throws {ErrorWithStatusCode} - If the promise token is missing.
  */
-export async function exchangePromiseToken(context, promiseToken, pair) {
+export async function exchangePromiseTokenResponse(context, promiseToken, pair) {
   if (!promiseToken) {
     throw new ErrorWithStatusCode('Missing promise token', STATUS_BAD_REQUEST);
   }
@@ -895,11 +995,25 @@ export async function exchangePromiseToken(context, promiseToken, pair) {
     { pair },
   );
 
-  const accessToken = (await imsClient.exchangeToken(
+  return imsClient.exchangeToken(
     promiseToken,
     !!context.env?.AUTOFIX_CRYPT_SECRET && !!context.env?.AUTOFIX_CRYPT_SALT,
-  )).access_token;
-  return accessToken;
+  );
+}
+
+/**
+ * Exchange a promise token for an IMS access token.
+ * @param {object} context - The context of the request.
+ * @param {string} promiseToken - The promise token to exchange (e.g. from request payload).
+ * @param {string} [pair] - Optional IMS promise-pair selector (see
+ *   {@link resolvePromisePair}). Omitted => the default pair. MUST match the pair
+ *   that minted the token, or IMS rejects the exchange.
+ * @returns {Promise<{ access_token: string }>} The access token response.
+ * @throws {ErrorWithStatusCode} - If the promise token is missing.
+ */
+export async function exchangePromiseToken(context, promiseToken, pair) {
+  const result = await exchangePromiseTokenResponse(context, promiseToken, pair);
+  return result.access_token;
 }
 
 /**
@@ -940,6 +1054,46 @@ export function resolveCallerImsUserId(context) {
 }
 
 /**
+ * The SEMRUSH IMS promise-pair selector, re-exported from the SDK so callers can
+ * compare against it (e.g. validating `resolvePromisePair`'s return value) without
+ * hardcoding the string literal — if the SDK constant's value ever changes, callers
+ * comparing against this export change with it instead of silently rejecting every
+ * valid request.
+ *
+ * A FUNCTION, not a top-level const: `resolvePromisePair` below only reads
+ * `ImsPromiseClient.PROMISE_PAIR` lazily, inside its own body, which is why test
+ * suites elsewhere in this repo mock `ImsPromiseClient` with only the members
+ * their own test cases exercise (e.g. `{ createFrom, CLIENT_TYPE }`, no
+ * `PROMISE_PAIR`) — evaluating `.PROMISE_PAIR.SEMRUSH` eagerly at module load
+ * would throw against any such partial mock the moment this module is imported,
+ * regardless of whether that test ever touches this export.
+ */
+export function getSemrushPair() {
+  return ImsPromiseClient.PROMISE_PAIR.SEMRUSH;
+}
+
+/**
+ * Reads and decodes the caller's `x-promise-token` header, if present, WITHOUT
+ * exchanging it. Used by callers that need to hand the caller's promise token
+ * onward (e.g. the async job runner enqueue path) rather than exchange it for
+ * an access token themselves.
+ * @param {object} context
+ * @returns {string|undefined} The decoded promise token, or undefined if absent.
+ */
+export function getRawPromiseToken(context) {
+  const header = context?.pathInfo?.headers?.[X_PROMISE_TOKEN_HEADER];
+  if (!hasText(header)) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(header);
+  } catch {
+    // Bearer-style tokens may contain literal %; use as-is.
+    return header;
+  }
+}
+
+/**
  * Resolves the IMS access token to forward to the Semrush gateway for a request.
  *
  * Preferred path: the caller sends `x-promise-token` (minted by POST /auth/v2/promise).
@@ -972,14 +1126,8 @@ export async function resolveSemrushImsToken(
   fallback = getImsUserTokenStrict,
 ) {
   const pair = resolvePromisePair(context);
-  const promiseTokenHeader = context?.pathInfo?.headers?.[X_PROMISE_TOKEN_HEADER];
-  if (hasText(promiseTokenHeader)) {
-    let decoded = promiseTokenHeader;
-    try {
-      decoded = decodeURIComponent(promiseTokenHeader);
-    } catch {
-      // Bearer-style tokens may contain literal %; use as-is.
-    }
+  const decoded = getRawPromiseToken(context);
+  if (decoded !== undefined) {
     try {
       return await exchangePromiseToken(context, decoded, pair);
     } catch (e) {
@@ -1709,12 +1857,36 @@ export async function queueDeliveryConfigWriter(
 
     const siteId = site.getId();
     let redirectParams = {};
+    let dbWriteWarning;
 
     // update-redirects is optional for onboarding, skip if the site is not eligible
     const {
       validForRedirects, skipMessage, programId, environmentId,
     } = validateSiteForRedirects(site);
     if (validForRedirects) {
+      const currentDeliveryConfig = site.getDeliveryConfig();
+      const existingBridge = currentDeliveryConfig?.mysticatLegacyAutofixBridgeOpportunities;
+      const newDeliveryConfig = {
+        ...currentDeliveryConfig,
+        asoOverlayRedirectAutofixEnabled: true,
+      };
+      if (existingBridge !== undefined && !Array.isArray(existingBridge)) {
+        log.error(
+          '[delivery-config-writer] mysticatLegacyAutofixBridgeOpportunities is not an array '
+          + `(got ${typeof existingBridge}) for site ${siteId}; skipping bridge opportunities write.`,
+        );
+      } else {
+        newDeliveryConfig.mysticatLegacyAutofixBridgeOpportunities = [
+          ...new Set([...(existingBridge || []), 'broken-backlinks']),
+        ];
+      }
+      site.setDeliveryConfig(newDeliveryConfig);
+      try {
+        await site.save();
+      } catch (error) {
+        log.error(`[delivery-config-writer] Failed to save site ${siteId}: ${error.message}`);
+        dbWriteWarning = `Delivery config save failed for site ${siteId}: ${error.message}`;
+      }
       redirectParams = {
         programId: String(programId),
         environmentId: String(environmentId),
@@ -1748,7 +1920,7 @@ export async function queueDeliveryConfigWriter(
     }
 
     await sqs.sendMessage(env.AUDIT_JOBS_QUEUE_URL, payload);
-    return { ok: true };
+    return { ok: true, ...(dbWriteWarning ? { warning: dbWriteWarning } : {}) };
   } catch (error) {
     log.error(error);
     throw error;
@@ -1767,6 +1939,11 @@ export async function queueDeliveryConfigWriter(
  * @param {Object} context - Lambda context containing dataAccess, log, etc.
  * @param {Object} additionalParams - Additional parameters
  * @param {string} additionalParams.tier - Entitlement tier
+ * @param {boolean} [additionalParams.forceTierUpdate] - When true, allows the onboard
+ *   command to promote a protected tier to the requested one. By default a PLG org's
+ *   tier/entitlement/enrollment and audit config are fully preserved, and a PRE_ONBOARD org's
+ *   tier is preserved while its enrollment is still bound (SITES-49886). Separate from
+ *   `force`, which only overrides the paid-profile downgrade guard.
  * @param {Object} options - Additional options
  * @param {Function} options.urlProcessor - Function to process the URL
  *                                          (e.g., extractURLFromSlackInput)
@@ -1891,6 +2068,63 @@ export const onboardSingleSite = async (
       return reportLine;
     }
 
+    // Only one domain is supported under a PLG ASO entitlement — that's an org-level
+    // record, not per-site. The RESTRICTED_TIERS check above only blocks *requesting*
+    // tier=PLG here; it does nothing to stop this command from onboarding a brand-new
+    // domain (tier FREE_TRIAL/PAID) into an org that already holds a PLG entitlement
+    // bound to a different site. SITES-49886 (#3074) stopped that from silently
+    // downgrading/retiering the shared entitlement, but still lets the new domain's
+    // Site row get created and its audits/opportunities run once. Block it outright
+    // here instead — mirroring the "one onboarded domain per IMS org" invariant the
+    // dedicated PLG flow enforces (see handleExistingOnboardedDomain) — unless the
+    // caller already owns that entitlement's enrollment (re-onboarding the same site)
+    // or explicitly overrides via forceTierUpdate (same escape hatch as SITES-49886).
+    // PRE_ONBOARD is deliberately not covered here — it's an internal staging tier
+    // without the "single customer-facing domain" constraint PLG has.
+    // Fail-open on lookup errors — getAsoEntitlement already swallows its own and
+    // returns null.
+    //
+    // Resolve the org from the site itself when it already exists, not from imsOrgID.
+    // createSiteAndOrganization ignores imsOrgID entirely for an existing site and always
+    // keys off site.getOrganizationId() — imsOrgID can legitimately point elsewhere (it
+    // defaults to env.DEMO_IMS_ORG when the caller omits it on a re-onboard). Checking
+    // imsOrgID's org here would look at the wrong org's entitlement, let a re-onboard that
+    // should be blocked run its full pipeline (audits, CDN detection, brand-profile) for
+    // nothing, and only have the later protected-tier check (which does use the site's real
+    // org) skip the entitlement write after all that work already happened. Only fall back
+    // to resolving by imsOrgID for a genuinely new site, where there's no existing org to read.
+    try {
+      const orgId = prefetchedSite
+        ? prefetchedSite.getOrganizationId()
+        : (await dataAccess.Organization.findByImsOrgId(imsOrgID))?.getId();
+      const asoEntitlement = orgId ? await getAsoEntitlement(orgId, context) : null;
+      const existingTier = asoEntitlement?.getTier() ?? null;
+
+      if (existingTier === EntitlementModel.TIERS.PLG) {
+        const existingEnrollments = prefetchedSite
+          ? await prefetchedSite.getSiteEnrollments()
+          : [];
+        const isSameEnrolledSite = existingEnrollments?.some(
+          (se) => se.getEntitlementId() === asoEntitlement.getId(),
+        );
+
+        if (!isSameEnrolledSite) {
+          if (additionalParams.forceTierUpdate) {
+            log.warn(`Force-onboarding ${baseURL} into IMS org ${imsOrgID} despite an existing ${existingTier} entitlement bound to a different site; that site's enrollment will NOT be revoked automatically.`);
+            await say(`:warning: IMS org \`${imsOrgID}\` already has a *${existingTier}* ASO entitlement bound to a different site. Proceeding anyway (Force Tier Update) — that site's enrollment will *not* be revoked automatically.`);
+          } else {
+            reportLine.errors = `Blocked: IMS org ${imsOrgID} already has a ${existingTier}-tier ASO entitlement bound to a different site — only one domain is supported per org on this tier`;
+            reportLine.status = 'Failed';
+            log.error(`Refusing to onboard ${baseURL} into IMS org ${imsOrgID}: existing ${existingTier} entitlement is bound to a different site`);
+            await say(`:x: IMS org \`${imsOrgID}\` already has a *${existingTier}* ASO entitlement bound to a different site. Only one domain is supported per org on this tier — use the PLG onboarding flow to displace it, or select *Force Tier Update* to override.`);
+            return reportLine;
+          }
+        }
+      }
+    } catch (singleDomainGuardError) {
+      log.warn(`Single-domain tier guard check failed for IMS org ${imsOrgID}, skipping guard:`, singleDomainGuardError);
+    }
+
     await say(`:gear: Starting environment setup for site ${baseURL} with imsOrgID: ${imsOrgID} and tier: ${tier} using the ${profileName} profile`);
     await say(':key: Please make sure you have access to the AEM Shared Production Demo environment. Request access here: https://demo.adobe.com/demos/internal/AemSharedProdEnv.html');
 
@@ -1935,15 +2169,88 @@ export const onboardSingleSite = async (
       prefetchedSite,
     );
 
+    // Protected-tier guard (SITES-49886): ASO entitlements are org-level.
+    //
+    // PLG: the onboard command must NOT touch the tier/entitlement/enrollment —
+    // TierClient.createEntitlement(FREE_TRIAL) would otherwise overwrite (downgrade) the
+    // existing PLG tier, exposing all opportunities instead of the limited PLG set.
+    // Onboarding is unsupported for PLG; we only run audits/opportunities once (below) and
+    // leave the earlier config untouched.
+    //
+    // PRE_ONBOARD: an internal staging tier (set by the move-plg-site flow) that must be
+    // promoted deliberately, never silently downgraded. We preserve the TIER but still bind
+    // the site enrollment — passing the org's existing PRE_ONBOARD tier to createEntitlement
+    // leaves the tier as-is (currentTier === tier, so no setTier) while still creating the
+    // enrollment when the site has none. Audits/opportunities run normally (PRE_ONBOARD is not
+    // in the PLG skip branch). This is not a RESTRICTED_TIERS violation: that guard blocks
+    // *requesting* tier=PRE_ONBOARD; here we only re-assert the org's already-existing tier.
+    //
+    // additionalParams.forceTierUpdate is the sole escape hatch for both tiers (kept separate
+    // from `force`, which only overrides the paid-profile downgrade guard): it lets onboarding
+    // promote either tier to the requested FREE_TRIAL/PAID.
+    const existingAso = await getAsoEntitlement(organizationId, context);
+    const existingTier = existingAso?.getTier() ?? null;
+    const forced = !!additionalParams.forceTierUpdate;
+    const isPlgOrg = existingTier === EntitlementModel.TIERS.PLG;
+    const isPreOnboardOrg = existingTier === EntitlementModel.TIERS.PRE_ONBOARD;
+    // preservePlgTier: PLG is fully preserved — skip the entitlement/enrollment write AND the
+    // audit-config change below. preservePreOnboardTier: preserve only the tier — the enrollment
+    // is still bound and audit config still runs normally. `forced` overrides both.
+    const preservePlgTier = isPlgOrg && !forced;
+    const preservePreOnboardTier = isPreOnboardOrg && !forced;
+
+    // Both preserve paths report the org's true, unchanged tier rather than the requested one.
+    if (preservePlgTier || preservePreOnboardTier) {
+      reportLine.tier = existingTier;
+    }
+
     // Create entitlement and enrollment
-    await createEntitlementAndEnrollment(
-      site,
-      context,
-      slackContext,
-      reportLine,
-      EntitlementModel.PRODUCT_CODES.ASO,
-      tier,
-    );
+    if (preservePlgTier) {
+      log.info(`Preserving ${existingTier} tier for org ${organizationId} - skipping entitlement/enrollment write during onboard of ${baseURL}`);
+      await say(`:lock: Org for \`${baseURL}\` is on the *${existingTier}* tier — onboarding will NOT change the tier, entitlement, or enrollment. Running audits and opportunities only. (Use *Force Tier Update* to override.)`);
+    } else {
+      // Preserve a PRE_ONBOARD staging tier by re-asserting it (createEntitlement then only
+      // binds the missing enrollment); promote everything else — and PRE_ONBOARD too when
+      // forceTierUpdate is set — to the requested tier.
+      if (preservePreOnboardTier) {
+        log.info(`Preserving ${existingTier} tier for org ${organizationId} while binding the site enrollment during onboard of ${baseURL}`);
+        await say(`:lock: Org for \`${baseURL}\` is on the internal *${existingTier}* tier — onboarding will keep that tier and only ensure the site enrollment. (Use *Force Tier Update* to promote it.)`);
+      }
+      const effectiveTier = preservePreOnboardTier ? existingTier : tier;
+      const { entitlement } = await createEntitlementAndEnrollment(
+        site,
+        context,
+        slackContext,
+        reportLine,
+        EntitlementModel.PRODUCT_CODES.ASO,
+        effectiveTier,
+      );
+
+      // SITES-50179: the Force Tier Update escape hatch was exercised on a PLG org (isPlgOrg is
+      // only true in this branch when forceTierUpdate bypassed the guard above). If it downgraded
+      // PLG to FREE_TRIAL — the exact transition that silently exposed the full opportunity set in
+      // the original incident — alert the team so every deliberate override is visible without
+      // manual auditing. A PRE_ONBOARD promotion is an expected admin action and is deliberately
+      // not alerted. Best-effort: never blocks onboarding.
+      if (isPlgOrg && tier === EntitlementModel.TIERS.FREE_TRIAL) {
+        await notifyForcedTierDowngrade(
+          {
+            baseURL,
+            organizationId,
+            imsOrgID,
+            siteId: site.getId(),
+            entitlementId: entitlement?.getId?.(),
+            fromTier: existingTier,
+            toTier: tier,
+            profileName,
+            sourceChannelId: slackContext.channelId,
+            sourceThreadTs: slackContext.threadTs,
+          },
+          env,
+          log,
+        );
+      }
+    }
 
     // Create new project or assign existing project
     const project = await createProject(
@@ -2116,48 +2423,60 @@ export const onboardSingleSite = async (
     //     enabled, so a prior scheduled/paid enablement can't leak this run's audit
     //     set into the scheduler. The direct triggerAuditForSite calls below still
     //     fire once — enable status only gates scheduling, not triggering.
-    const latestConfiguration = await Configuration.findLatest();
     const wantEnabled = scheduledRun || profile.protected;
-    const auditsChanged = [];
-    for (const auditType of auditTypes) {
-      /* eslint-disable no-await-in-loop */
-      const isEnabled = latestConfiguration.isHandlerEnabledForSite(auditType, site);
-      if (wantEnabled && !isEnabled) {
-        latestConfiguration.enableHandlerForSite(auditType, site);
-        auditsChanged.push(auditType);
-      } else if (!wantEnabled && isEnabled) {
-        latestConfiguration.disableHandlerForSite(auditType, site);
-        auditsChanged.push(auditType);
-      }
-    }
-
-    if (auditsChanged.length > 0) {
-      try {
-        await latestConfiguration.save();
-        if (wantEnabled) {
-          log.debug(`Enabled the following audits for site ${siteID}: ${auditsChanged.join(', ')}`);
-          if (scheduledRun) {
-            await say(
-              `:calendar: *Scheduled onboarding:* These audits were enabled in site configuration for recurring runs: ${auditsChanged.join(', ')}`,
-            );
-          }
-        } else {
-          log.debug(`Disabled the following previously-enabled audits for site ${siteID}: ${auditsChanged.join(', ')}`);
-        }
-      } catch (error) {
-        log.error(`Failed to save configuration for site ${siteID}:`, error);
-        throw error;
-      }
+    // Protected-tier orgs (SITES-49886): leave the existing audit scheduling config exactly
+    // as-is. Enabling/disabling handlers here would alter a PLG customer's recurring-audit
+    // setup; we only run audits once (below). Skipped unless forceTierUpdate.
+    if (preservePlgTier) {
+      log.debug(`Preserving existing audit configuration for ${existingTier}-tier site ${siteID}`);
     } else {
-      log.debug(`Audit configuration already matches the desired state (${wantEnabled ? 'enabled' : 'disabled'}) for site ${siteID}`);
+      const latestConfiguration = await Configuration.findLatest();
+      const auditsChanged = [];
+      for (const auditType of auditTypes) {
+        /* eslint-disable no-await-in-loop */
+        const isEnabled = latestConfiguration.isHandlerEnabledForSite(auditType, site);
+        if (wantEnabled && !isEnabled) {
+          latestConfiguration.enableHandlerForSite(auditType, site);
+          auditsChanged.push(auditType);
+        } else if (!wantEnabled && isEnabled) {
+          latestConfiguration.disableHandlerForSite(auditType, site);
+          auditsChanged.push(auditType);
+        }
+      }
+
+      if (auditsChanged.length > 0) {
+        try {
+          await latestConfiguration.save();
+          if (wantEnabled) {
+            log.debug(`Enabled the following audits for site ${siteID}: ${auditsChanged.join(', ')}`);
+            if (scheduledRun) {
+              await say(
+                `:calendar: *Scheduled onboarding:* These audits were enabled in site configuration for recurring runs: ${auditsChanged.join(', ')}`,
+              );
+            }
+          } else {
+            log.debug(`Disabled the following previously-enabled audits for site ${siteID}: ${auditsChanged.join(', ')}`);
+          }
+        } catch (error) {
+          log.error(`Failed to save configuration for site ${siteID}:`, error);
+          throw error;
+        }
+      } else {
+        log.debug(`Audit configuration already matches the desired state (${wantEnabled ? 'enabled' : 'disabled'}) for site ${siteID}`);
+      }
     }
 
     reportLine.audits = auditTypes.join(', ');
     const auditsMessage = reportLine.audits || 'None';
     const importsMessage = reportLine.imports || 'None';
-    const statusMessage = scheduledRun
-      ? `:white_check_mark: *For site ${baseURL}*: Adding imports: ${importsMessage} and audits: ${auditsMessage} to scheduled run`
-      : `:white_check_mark: *For site ${baseURL}*: Enabled imports: ${importsMessage}; triggered (not scheduled) audits: ${auditsMessage}`;
+    let statusMessage;
+    if (preservePlgTier) {
+      statusMessage = `:white_check_mark: *For site ${baseURL}*: Audit scheduling config preserved (${existingTier} tier); triggered audits once: ${auditsMessage}`;
+    } else if (scheduledRun) {
+      statusMessage = `:white_check_mark: *For site ${baseURL}*: Adding imports: ${importsMessage} and audits: ${auditsMessage} to scheduled run`;
+    } else {
+      statusMessage = `:white_check_mark: *For site ${baseURL}*: Enabled imports: ${importsMessage}; triggered (not scheduled) audits: ${auditsMessage}`;
+    }
     await say(statusMessage);
 
     // trigger audit runs

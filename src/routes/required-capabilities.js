@@ -13,6 +13,7 @@
 import {
   CAP_CONFIGURATION_READ,
   CAP_CONFIGURATION_WRITE,
+  CAP_ENTITLEMENT_CREATE,
   CAP_FIX_ENTITY_CREATE,
   CAP_ORG_READ_ALL,
   CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE,
@@ -62,9 +63,10 @@ export const INTERNAL_ROUTES = [
   'DELETE /sites/:siteId/geo-experiments/:geoExperimentId',
   'POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement',
   'POST /sites/:siteId/geo-experiments/:geoExperimentId/validate',
+  'POST /sites/:siteId/geo-experiments/:geoExperimentId/cancel',
 
-  // Slack - event subscriptions and commands use Slack's signature verification
-  'GET /slack/events',
+  // Slack - event subscriptions and commands are authenticated by the Slack request
+  // signature (slackSignatureWrapper), not by a SpaceCat capability.
   'POST /slack/events',
   'POST /slack/channels/invite-by-user-id',
 
@@ -96,6 +98,7 @@ export const INTERNAL_ROUTES = [
   'POST /sites/:siteId/llmo/cdn-onboard/cloudfront/deploy',
   'POST /sites/:siteId/llmo/cdn-onboard/cloudfront/plan',
   'GET /sites/:siteId/llmo/cdn-onboard/cloudfront/permissions',
+  'GET /sites/:siteId/llmo/cdn-onboard/cloudfront/template',
   'POST /sites/:siteId/llmo/cdn-onboard/cloudfront/log-delivery',
   'POST /sites/:siteId/llmo/cdn-onboard/cloudfront/log-rescan',
   'PUT /sites/:siteId/llmo/opportunities-reviewed',
@@ -114,6 +117,7 @@ export const INTERNAL_ROUTES = [
   // via hasLlmoCapabilityForSite (isLLMOAdministrator fallback for non-FACS orgs).
   'GET /sites/:siteId/llmo/cdn-onboard/akamai/config',
   'GET /sites/:siteId/llmo/cdn-onboard/akamai/properties',
+  'GET /sites/:siteId/llmo/cdn-onboard/akamai/versions',
   'POST /sites/:siteId/llmo/cdn-onboard/akamai/plan',
   'POST /sites/:siteId/llmo/cdn-onboard/akamai/deploy',
   'GET /sites/:siteId/llmo/cdn-onboard/akamai/deploy-status',
@@ -142,11 +146,11 @@ export const INTERNAL_ROUTES = [
   'GET /trial-users/email-preferences',
   'PATCH /trial-users/email-preferences',
 
-  // Entitlement upsert + PLG site enrollment - admin/manual provisioning only, not S2S
-  'POST /organizations/:organizationId/entitlements',
+  // Entitlement tier PATCH - S2S-admin-only (hasS2SAdminAccess), not a general S2S
+  // capability. The POST create/ensure + PLG site-enrollment routes moved to
+  // routeRequiredCapabilities under entitlement:create so the Mystique S2S consumer can
+  // provision entitlements on the unified onboarding path (SITES-50526).
   'PATCH /organizations/:organizationId/entitlements',
-  'POST /sites/:siteId/site-enrollments',
-  'POST /sites/:siteId/entitlements',
   // Feature flags write - admin only, mysticat-backed org config
   'PUT /organizations/:organizationId/feature-flags/:product/:flagName',
   'DELETE /organizations/:organizationId/feature-flags/:product/:flagName',
@@ -177,6 +181,9 @@ export const INTERNAL_ROUTES = [
   'GET /tools/api-keys',
   // URL preview proxy - UI-only utility for iframe rendering; not for S2S consumers
   'GET /tools/proxy',
+  // LaunchDarkly flags summary - admin-only via hasAdminAccess(); internal tooling
+  // endpoint, not for S2S consumers
+  'GET /tools/launchdarkly/flags',
   // Insights orchestration - admin-only via hasAdminAccess(); not for S2S consumers
   'POST /ephemeral-run/batch',
   'GET /ephemeral-run/batch/:batchId/status',
@@ -272,6 +279,16 @@ const routeRequiredCapabilities = {
 
   // Organizations
   'GET /organizations': CAP_ORG_READ_ALL,
+  'GET /organizations/by-product-code/:productCode': CAP_ORG_READ_ALL,
+  // Mapped (not INTERNAL_ROUTES) so readOnlyAdminWrapper takes its read fast-path instead of
+  // the ownership check (this route has no siteId/organizationId path param to own). Reusing
+  // CAP_ORG_READ_ALL lets an S2S consumer pass this wrapper, but getByAccessMapSheet only
+  // calls hasAdminReadAccess() - no hasS2SCapability check - so S2S still gets 403 there;
+  // this route is intentionally admin-only end-to-end, unlike its by-product-code sibling.
+  // See the INVARIANT comment on getByAccessMapSheet in organizations.js: do not add a
+  // hasS2SCapability(CAP_ORG_READ_ALL) fallback there - this mapping's only purpose is the
+  // readOnlyAdminWrapper read fast-path, not S2S opt-in.
+  'GET /organizations/by-access-map-sheet/:productCode': CAP_ORG_READ_ALL,
   'POST /organizations': 'organization:write',
   'GET /organizations/:organizationId': 'organization:read',
   'GET /organizations/by-ims-org-id/:imsOrgId': 'organization:read',
@@ -282,6 +299,7 @@ const routeRequiredCapabilities = {
   'GET /organizations/:organizationId/brands': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/markets': 'organization:read',
   'GET /v2/orgs/:spaceCatId/categories': 'organization:read',
   'POST /v2/orgs/:spaceCatId/categories': 'organization:write',
   'PATCH /v2/orgs/:spaceCatId/categories/:categoryId': 'organization:write',
@@ -304,28 +322,43 @@ const routeRequiredCapabilities = {
   'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/delete': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/check': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/jobs/:jobId': 'organization:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'organization:write',
+  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/bulk-tags': 'organization:write',
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/:semrushPromptId': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/bulk-delete': 'organization:write',
+  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/finalize': 'organization:write',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': 'organization:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets': 'organization:write',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/:geoTargetId/:languageCode': 'organization:read',
   'DELETE /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/:geoTargetId/:languageCode': 'organization:write',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId': 'organization:read',
+  'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/markets/generation/jobs/:jobId/reauth': 'organization:write',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/search': 'organization:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags': 'organization:write',
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId': 'organization:write',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId/impact': 'organization:read',
+  'DELETE /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId': 'organization:write',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'organization:read',
   'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'organization:write',
   // Org-level Semrush catalogue lookups (brand-independent): read-only, org
   // access enforced in the controller (listOrgModels / listOrgLanguages).
   'GET /v2/orgs/:spaceCatId/serenity/models': 'organization:read',
   'GET /v2/orgs/:spaceCatId/serenity/languages': 'organization:read',
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': 'organization:read',
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/weeks': 'organization:read',
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/access': 'organization:read',
-  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompts': 'organization:read',
+  // Elements/brand-presence routes - all are :brandId-scoped, so S2S consumers need
+  // brand:read (matching the entity:action convention), scoped in the controller
+  // (authorizeOrgAccess) to the consumer's own registered IMS org, not readAll.
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/weeks': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/access': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompts': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/cited-domains': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/sentiment-overview': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/subreddits': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/reddit-threads': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/youtube-videos': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/topics': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/topics/:topicId/prompts': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/owned-urls': 'brand:read',
@@ -338,7 +371,6 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/prompts/count': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/competitor-summary': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/kpi-headlines': 'brand:read',
-  // eslint-disable-next-line max-len
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/source-visibility-headline': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate': 'organization:write',
@@ -390,7 +422,9 @@ const routeRequiredCapabilities = {
   'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/domain-urls': 'brand:read',
   'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/url-prompts': 'brand:read',
   'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/url-prompts': 'brand:read',
-  'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/prompts-by-url': 'brand:read',
+  // The 'all' variant returns org-wide (cross-brand) data, so it's gated on organization:read
+  // rather than brand:read, unlike its :brandId-scoped sibling below.
+  'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/prompts-by-url': 'organization:read',
   'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/prompts-by-url': 'brand:read',
   'GET /org/:spaceCatId/brands/all/brand-presence/url-inspector/filter-dimensions': 'brand:read',
   'GET /org/:spaceCatId/brands/:brandId/brand-presence/url-inspector/filter-dimensions': 'brand:read',
@@ -417,6 +451,9 @@ const routeRequiredCapabilities = {
   // preflight jobs (legacy)
   'POST /preflight/jobs': 'site:write',
   'GET /preflight/jobs/:jobId': 'site:read',
+  // OAE validation jobs
+  'POST /sites/:siteId/llmo/oae-validation/jobs': 'site:write',
+  'GET /sites/:siteId/llmo/oae-validation/jobs/:jobId': 'site:read',
   // Preflight checks - proxies user's Bearer token to AEM Author; end-user UI only
   'POST /sites/:siteId/autofix-checks': 'site:read',
 
@@ -516,6 +553,7 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/geo-experiments/:geoExperimentId/results': 'site:read', // impact-measurement insights
   'GET /sites/:siteId/metrics/:metric/:source': 'site:read',
   'GET /sites/:siteId/metrics/:metric/:source/by-url/:base64PageUrl': 'site:read',
+  'GET /sites/:siteId/keyword-cpc': 'site:read',
   'GET /sites/:siteId/latest-metrics': 'site:read',
   'GET /sites/by-base-url/:baseURL': 'site:read',
   'GET /sites/by-delivery-type/:deliveryType': 'site:read',
@@ -527,6 +565,8 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/opportunities/top-paid': 'opportunity:read',
   'GET /sites/:siteId/opportunities/by-status/:status': 'opportunity:read',
   'GET /sites/:siteId/opportunities/:opportunityId': 'opportunity:read',
+  'POST /sites/:siteId/opportunities/by-urls': 'opportunity:read',
+  'POST /sites/:siteId/suggestions/by-urls': 'suggestion:read',
   'POST /sites/:siteId/opportunities': 'opportunity:write',
   'PATCH /sites/:siteId/opportunities/:opportunityId': 'opportunity:write',
   'DELETE /sites/:siteId/opportunities/:opportunityId': 'opportunity:write',
@@ -539,7 +579,9 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/opportunities/:opportunityId/suggestions/by-status/:status/paged/:limit/:cursor': 'suggestion:read',
   'GET /sites/:siteId/opportunities/:opportunityId/suggestions/by-status/:status/paged/:limit': 'suggestion:read',
   'GET /sites/:siteId/opportunities/:opportunityId/suggestions/:suggestionId': 'suggestion:read',
+  'GET /sites/:siteId/opportunities/:opportunityId/suggestions/:suggestionId/guidance-csv/:refKey': 'suggestion:read',
   'GET /sites/:siteId/opportunities/:opportunityId/suggestions/:suggestionId/fixes': 'fixEntity:read',
+  'GET /sites/:siteId/edge-deployed-urls': 'suggestion:read',
   'POST /sites/:siteId/opportunities/:opportunityId/suggestions': CAP_SUGGESTION_WRITE,
   'POST /sites/:siteId/opportunities/:opportunityId/suggestions/:suggestionId/backoffice-reviews': CAP_SUGGESTION_WRITE,
   'PATCH /sites/:siteId/opportunities/:opportunityId/suggestions/status': CAP_SUGGESTION_WRITE,
@@ -662,6 +704,7 @@ const routeRequiredCapabilities = {
 
   // Fixes
   'GET /sites/:siteId/fixes': 'fixEntity:read',
+  'GET /sites/:siteId/deployed-opportunities': 'fixEntity:read',
   'GET /sites/:siteId/opportunities/:opportunityId/fixes': 'fixEntity:read',
   'GET /sites/:siteId/opportunities/:opportunityId/fixes/by-status/:status': 'fixEntity:read',
   'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId': 'fixEntity:read',
@@ -710,6 +753,9 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/llmo/edge-optimize-status': 'site:read',
   'GET /sites/:siteId/llmo/probes/edge-optimize': 'site:read',
   'GET /sites/:siteId/llmo/brand-claims': 'site:read',
+  'GET /sites/:siteId/llmo/brand-claims/weeks': 'site:read',
+  'POST /sites/:siteId/llmo/brand-claims/request': 'site:write',
+  'POST /sites/:siteId/llmo/brand-claims/feedback': 'site:read',
   'GET /sites/:siteId/llmo/strategy/demo/brand-presence': 'site:read',
   'GET /sites/:siteId/llmo/strategy/demo/recommendations': 'site:read',
   'GET /llmo/agentic-traffic/global': 'report:read',
@@ -787,12 +833,20 @@ const routeRequiredCapabilities = {
 
   // Site Enrollments
   'GET /sites/:siteId/site-enrollments': 'siteEnrollment:read',
+  // PLG site-enrollment provisioning: admin-or-S2S under entitlement:create (it links a
+  // site to an existing org entitlement, part of the onboarding entitlement flow).
+  'POST /sites/:siteId/site-enrollments': CAP_ENTITLEMENT_CREATE,
 
   // Trial Users
   'GET /organizations/:organizationId/trial-users': CAP_TRIAL_USER_READ,
 
   // Entitlements
   'GET /organizations/:organizationId/entitlements': 'entitlement:read',
+  // Entitlement create/ensure: admin-or-S2S under entitlement:create so the Mystique S2S
+  // consumer can provision org- and site-level entitlements on the unified onboarding
+  // path (SITES-50526). The tier PATCH stays S2S-admin-only (see INTERNAL_ROUTES).
+  'POST /organizations/:organizationId/entitlements': CAP_ENTITLEMENT_CREATE,
+  'POST /sites/:siteId/entitlements': CAP_ENTITLEMENT_CREATE,
   'GET /organizations/:organizationId/feature-flags': 'organization:read',
 
   // Sandbox

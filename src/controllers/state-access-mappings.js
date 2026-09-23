@@ -57,6 +57,16 @@ const MAX_AUTHORITY_PAGES = 50;
 // crafted cursor producing a misleading empty page far past the data.
 const MAX_CURSOR_OFFSET = 1_000_000;
 
+// Site-level capabilities are stored under a dedicated, non-opportunity
+// qualifier so they occupy their OWN active row — never sharing the
+// (opportunity,'all') row with opportunity caps. This keeps the two tiers
+// independently editable (editing opportunity caps never re-sends a site cap
+// the caller can't grant) and makes a site-level grant invisible to
+// opportunity-type resolution (the resolver only matches values 'all'|<type>).
+// Reserved: no opportunity type may equal these values.
+export const SITE_SCOPE_TYPE = 'scope';
+export const SITE_SCOPE_VALUE = 'site';
+
 /**
  * Returns the catalog of capability strings declared for a given product
  * in `PRODUCTS_CAPABILITIES`. The catalog is the single source of truth
@@ -85,6 +95,151 @@ function getProductCapabilityCatalog(product) {
 function getProductResourceTypes(product) {
   const resourceMap = routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES[product] || {};
   return Object.keys(resourceMap);
+}
+
+/**
+ * Resolve + validate the composite-key SLOT(S) for a create request. Slot types
+ * are anchored per product in PRODUCTS_FACS_COMPOSITE_RESOURCE.compositeKeySlots
+ * (ordered; index i → DB columns composite_key_type_<i+1>/value_<i+1>). A slot's
+ * TYPE is not client-chosen: a supplied `compositeKeyType1` must equal the
+ * product's configured slot-1 dimension (ASO → 'opportunity'), else it is
+ * rejected; a product that declares no slots (e.g. LLMO) rejects any composite
+ * key. Type is filled from config; value defaults to 'all' (wildcard). Anchoring
+ * the type here keeps slot _1 permanently bound to its entity, so a future slot
+ * _2 (a different entity) can never be cross-wired.
+ *
+ * @returns {{ compositeKeyType1: string, compositeKeyValue1: string }
+ *   | { error: Response }}
+ */
+function resolveCompositeKeys(product, compositeKeyType1, compositeKeyValue1) {
+  const slots = routeFacsCapabilities
+    .PRODUCTS_FACS_COMPOSITE_RESOURCE?.[product]?.compositeKeySlots ?? [];
+  if (slots.length === 0) {
+    // No-slot products carry the ('all','all') sentinel = "no scoping". Accept an
+    // explicit 'all'/'all' as a no-op so a DTO round-trip (GET a binding, then
+    // POST the same body back) does not 400; reject only a real (non-'all')
+    // qualifier, which genuinely isn't supported for this product.
+    const typeOk = compositeKeyType1 === undefined || compositeKeyType1 === 'all';
+    const valueOk = compositeKeyValue1 === undefined || compositeKeyValue1 === 'all';
+    if (!typeOk || !valueOk) {
+      return { error: badRequest(`Product ${product} does not support composite keys`) };
+    }
+    return { compositeKeyType1: 'all', compositeKeyValue1: 'all' };
+  }
+  // Site-level caps live on a dedicated non-opportunity qualifier
+  // (scope,'site'), so they get their own active row instead of sharing the
+  // opportunity 'all' row. Recognized alongside the opportunity slot.
+  if (compositeKeyType1 === SITE_SCOPE_TYPE) {
+    // Trim to match the opportunity path's normalization, so a padded DTO
+    // round-trip (`' site '`) doesn't 400 where an opportunity value wouldn't.
+    const siteValue = hasText(compositeKeyValue1)
+      ? compositeKeyValue1.trim()
+      : SITE_SCOPE_VALUE;
+    if (siteValue !== SITE_SCOPE_VALUE) {
+      return {
+        error: badRequest(
+          `compositeKeyType1 '${SITE_SCOPE_TYPE}' requires compositeKeyValue1 '${SITE_SCOPE_VALUE}'`,
+        ),
+      };
+    }
+    return { compositeKeyType1: SITE_SCOPE_TYPE, compositeKeyValue1: SITE_SCOPE_VALUE };
+  }
+  const [slot1Type] = slots;
+  if (compositeKeyType1 !== undefined && compositeKeyType1 !== slot1Type) {
+    return { error: badRequest(`compositeKeyType1 for ${product} must be '${slot1Type}'`) };
+  }
+  if (compositeKeyValue1 !== undefined && !hasText(compositeKeyValue1)) {
+    return { error: badRequest('compositeKeyValue1, when provided, must be a non-empty string') };
+  }
+  // Trim so trailing/leading whitespace can't produce a stored qualifier that
+  // silently matches no live Opportunity.type (enforcement is exact-match).
+  const value = hasText(compositeKeyValue1) ? compositeKeyValue1.trim() : 'all';
+  // Reserve the site-scope sentinel so it can never masquerade as an opportunity
+  // type (which would put site-level access on an opportunity row).
+  if (value === SITE_SCOPE_VALUE) {
+    return {
+      error: badRequest(
+        `compositeKeyValue1 '${SITE_SCOPE_VALUE}' is reserved for site-level access; use compositeKeyType1 '${SITE_SCOPE_TYPE}'`,
+      ),
+    };
+  }
+  return { compositeKeyType1: slot1Type, compositeKeyValue1: value };
+}
+
+/**
+ * Capabilities whose enforcement is inherently resource(site)-level: the
+ * composite resolver's "non-opportunity route" branch grants them iff ANY active
+ * binding on the resource carries the capability, REGARDLESS of the row's
+ * composite qualifier (see support/facs-composite-resolvers.js). Scoping them to
+ * an opportunity type is therefore meaningless AND misleading — they live on the
+ * dedicated site-wide `(scope,'site')` row (see SITE_SCOPE_TYPE/_VALUE), never on
+ * an opportunity row. Currently `can_configure` (site config/settings) and
+ * `can_manage_users` (state-layer management).
+ *
+ * @param {string} product - Uppercase product code.
+ * @returns {Set<string>}
+ */
+export function siteLevelCapabilities(product) {
+  const p = product.toLowerCase();
+  return new Set([`${p}/can_configure`, `${p}/can_manage_users`]);
+}
+
+/**
+ * True when the product scopes grants with a composite qualifier (e.g. ASO's
+ * opportunity type). For non-composite products every row is the ('all','all')
+ * sentinel, so site-level-scope validation is a no-op and can be skipped.
+ *
+ * @param {string} product - Uppercase product code.
+ * @returns {boolean}
+ */
+export function productHasCompositeSlots(product) {
+  const slots = routeFacsCapabilities
+    .PRODUCTS_FACS_COMPOSITE_RESOURCE?.[product]?.compositeKeySlots ?? [];
+  return slots.length > 0;
+}
+
+/**
+ * Enforces the two-tier storage invariant:
+ *  - Site-level caps (configure/manage_users) may ONLY live on the dedicated
+ *    site-wide row (scope,'site'); reject them on any opportunity row.
+ *  - The (scope,'site') row may ONLY carry site-level caps; reject opportunity
+ *    caps (view/edit/deploy) there.
+ * Returns an error message string, or null when the (key, capabilities) pair is
+ * valid. A no-op for opportunity caps on an opportunity row.
+ *
+ * @param {string} product
+ * @param {string} compositeKeyType1  - Resolved qualifier type ('opportunity' or 'scope').
+ * @param {string} compositeKeyValue1 - Resolved qualifier value ('all' | a type | 'site').
+ * @param {string[]} capabilities
+ * @returns {string|null}
+ */
+function validateSiteLevelCapabilityScope(
+  product,
+  compositeKeyType1,
+  compositeKeyValue1,
+  capabilities,
+) {
+  // Non-composite products keep every capability on the single ('all','all')
+  // row — there is no opportunity/site tiering to enforce.
+  if (!productHasCompositeSlots(product)) {
+    return null;
+  }
+  const siteCaps = siteLevelCapabilities(product);
+  const isSiteRow = compositeKeyType1 === SITE_SCOPE_TYPE
+    && compositeKeyValue1 === SITE_SCOPE_VALUE;
+  if (isSiteRow) {
+    // The site-wide row carries only site-level caps (no opportunity tier).
+    const offending = capabilities.filter((c) => !siteCaps.has(c));
+    if (offending.length === 0) {
+      return null;
+    }
+    return `The site-level row (${SITE_SCOPE_TYPE}/${SITE_SCOPE_VALUE}) may only carry site-level capabilities; [${offending.join(', ')}] are opportunity-scoped and must be granted on an opportunity row`;
+  }
+  const offending = capabilities.filter((c) => siteCaps.has(c));
+  if (offending.length === 0) {
+    return null;
+  }
+  return `Site-level capabilities [${offending.join(', ')}] cannot be scoped to an opportunity qualifier ('${compositeKeyValue1}'); grant them on the '${SITE_SCOPE_TYPE}/${SITE_SCOPE_VALUE}' (site-wide) row instead`;
 }
 
 function encodeCursor(offset) {
@@ -158,6 +313,10 @@ function toMappingDto(row) {
     subjectId: row.subject_id,
     resourceType: row.resource_type,
     resourceId: row.resource_id,
+    // Columns are NOT NULL DEFAULT 'all'; surface the 'all' sentinel (not null)
+    // so the DTO round-trips cleanly back through create.
+    compositeKeyType1: row.composite_key_type_1 ?? 'all',
+    compositeKeyValue1: row.composite_key_value_1 ?? 'all',
     imsOrgId: row.ims_org_id,
     product: row.product,
     grantedCapabilities: row.granted_capabilities ?? [],
@@ -297,7 +456,21 @@ function StateAccessMappingsController(context) {
     // Case-sensitive match is safe: validateGrantedCapabilities already rejects
     // any capability whose prefix is not the lowercase product code, so every
     // entry here is lowercase.
-    return capabilities.includes(canView) ? capabilities : [...capabilities, canView];
+    if (capabilities.includes(canView)) {
+      return capabilities;
+    }
+    // For a COMPOSITE product, a grant of ONLY site-level caps
+    // (configure/manage_users) lands on the dedicated site-wide row
+    // (scope,'site'); can_view is an opportunity-tier cap that doesn't belong
+    // there, so don't force it on. Non-composite products keep everything on the
+    // single ('all','all') row, so view is still injected there.
+    const siteCaps = siteLevelCapabilities(product);
+    if (productHasCompositeSlots(product)
+      && capabilities.length > 0
+      && capabilities.every((c) => siteCaps.has(c))) {
+      return capabilities;
+    }
+    return [...capabilities, canView];
   }
 
   function buildListFilters(ctx, imsOrgId, product) {
@@ -309,6 +482,8 @@ function StateAccessMappingsController(context) {
       subjectId: queryParams.subjectId,
       resourceType: queryParams.resourceType,
       resourceId: queryParams.resourceId,
+      compositeKeyType1: queryParams.compositeKeyType1,
+      compositeKeyValue1: queryParams.compositeKeyValue1,
       limit: queryParams.limit,
     };
   }
@@ -335,6 +510,67 @@ function StateAccessMappingsController(context) {
       return { error: forbidden('Caller has no IMS org') };
     }
     return { product, imsOrgId, imsOrgIdentBare };
+  }
+
+  /**
+   * Admin-only tenant-scope override for read endpoints.
+   *
+   * FACS reads are scoped to the caller's own IMS org (`preamble` resolves it
+   * from the JWT tenant claim), so an internal admin previewing the customer
+   * ASO UI with `?organizationId=<uuid>` would otherwise query their OWN org's
+   * bindings and see nothing — unlike every other resource-addressed endpoint,
+   * which honours the preview org. This lets an admin (and only an admin) point
+   * the scope at the previewed org, mirroring the org-resolution already used by
+   * `adminCreateMapping` (org from input) and `getAuditLogs` (org from param).
+   *
+   * Non-admins always stay caller-scoped: the `organizationId` param is ignored
+   * for them, preserving tenant isolation.
+   *
+   * @param {object} ctx
+   * @param {string} callerImsOrgId Canonical caller org id from `preamble`.
+   * @returns {Promise<{ imsOrgId: string } | { error: Response }>}
+   */
+  async function resolveScopeImsOrgId(ctx, callerImsOrgId) {
+    if (!ctx.attributes?.authInfo?.isAdmin?.()) {
+      return { imsOrgId: callerImsOrgId };
+    }
+    const { organizationId } = getQueryParams(ctx);
+    if (!hasText(organizationId)) {
+      return { imsOrgId: callerImsOrgId };
+    }
+    if (!isValidUUID(organizationId)) {
+      return { error: badRequest('organizationId must be a valid UUID') };
+    }
+    try {
+      const org = await ctx.dataAccess.Organization.findById(organizationId);
+      if (!org) {
+        return { error: notFound('Organization not found') };
+      }
+      const orgImsOrgId = normalizeImsOrgId(org.getImsOrgId?.());
+      if (!orgImsOrgId) {
+        return { error: notFound('Organization has no IMS org') };
+      }
+      // Cross-tenant admin read: no emitAuditEvent equivalent exists for reads
+      // (only mutations are audited), so log it explicitly — otherwise an
+      // admin browsing another org's FACS bindings leaves no trace at all.
+      log.info(
+        {
+          tag: 'state-access-mappings',
+          actorId: resolveCallerUserIdent(ctx),
+          callerImsOrgId,
+          targetImsOrgId: orgImsOrgId,
+          organizationId,
+        },
+        'Admin cross-org scope override for FACS access-mapping read',
+      );
+      return { imsOrgId: orgImsOrgId };
+    } catch (error) {
+      log.error(
+        { tag: 'state-access-mappings', err: error.message, organizationId },
+        'Failed to resolve organization for scope override',
+      );
+      return { error: internalServerError('Failed to resolve organization') };
+    }
   }
 
   /**
@@ -524,21 +760,31 @@ function StateAccessMappingsController(context) {
 
   /**
    * Guards the *grant* of `can_manage_users`: only a FACS-layer manager (or
-   * admin) may include `<product>/can_manage_users` in `grantedCapabilities`
-   * (hybrid-model §8.3 — a state-layer manager assigns every other capability
-   * but cannot mint new managers). Returns a `forbidden` Response when the grant
-   * is disallowed, else null.
+   * admin) may NEWLY grant `<product>/can_manage_users` (hybrid-model §8.3 — a
+   * state-layer manager assigns every other capability but cannot mint new
+   * managers).
+   *
+   * Evaluates the TRANSITION, not the resulting state: the guard fires only when
+   * `can_manage_users` is being *added* — present in the request but not already
+   * on the row. This matters for a full-replace PATCH, where the client re-sends
+   * an existing `can_manage_users` to preserve it (a full-replace would otherwise
+   * drop it); re-sending an unchanged manager cap is not a new grant and must not
+   * 403 a state-layer manager editing the row's OTHER capabilities. On create,
+   * `existingCapabilities` defaults to `[]`, so any present manager cap counts as
+   * added — unchanged create-time behavior.
    *
    * @param {object} ctx
    * @param {string} product
-   * @param {string[]} grantedCapabilities
+   * @param {string[]} grantedCapabilities - The capabilities to be stored.
+   * @param {string[]} [existingCapabilities] - Caps already on the target row.
    * @returns {Response|null}
    */
-  function requireFacsManageToGrant(ctx, product, grantedCapabilities) {
+  function requireFacsManageToGrant(ctx, product, grantedCapabilities, existingCapabilities = []) {
     const manageCap = `${product.toLowerCase()}/can_manage_users`;
-    if (Array.isArray(grantedCapabilities)
+    const addingManage = Array.isArray(grantedCapabilities)
       && grantedCapabilities.includes(manageCap)
-      && !callerHasFacsManageUsers(ctx, product)) {
+      && !existingCapabilities.includes(manageCap);
+    if (addingManage && !callerHasFacsManageUsers(ctx, product)) {
       return forbidden(`Granting ${manageCap} requires FACS-layer ${manageCap}`);
     }
     return null;
@@ -604,7 +850,22 @@ function StateAccessMappingsController(context) {
     resourceId,
     capabilitiesToStore,
     createdBy,
+    compositeKeyType1,
+    compositeKeyValue1,
   }) {
+    // Site-level capabilities enforce site-wide regardless of the qualifier, so
+    // they may only be stored on the dedicated (scope,'site') row — reject an
+    // opportunity-scoped grant that carries them, and reject opportunity caps on
+    // the site row (keeps the persisted data honest about what enforces).
+    const scopeErr = validateSiteLevelCapabilityScope(
+      product,
+      compositeKeyType1,
+      compositeKeyValue1,
+      capabilitiesToStore,
+    );
+    if (scopeErr) {
+      return badRequest(scopeErr);
+    }
     try {
       const { postgrestClient } = ctx.dataAccess.services;
       const result = await createFacsAccessMappings(postgrestClient, {
@@ -615,6 +876,8 @@ function StateAccessMappingsController(context) {
         grantedCapabilities: capabilitiesToStore,
         subjects: [{ type: subjectType, id: subjectId }],
         createdBy,
+        compositeKeyType1,
+        compositeKeyValue1,
       });
       if (result.created.length === 0 && result.skipped.length > 0) {
         // Active duplicate already exists — upsert semantics: overwrite the
@@ -628,6 +891,11 @@ function StateAccessMappingsController(context) {
           subjectId,
           resourceType,
           resourceId,
+          // The active-row unique key now includes the qualifier, so the conflict
+          // re-lookup must match it too — otherwise the upsert could overwrite a
+          // different-qualifier binding for the same subject+resource.
+          compositeKeyType1,
+          compositeKeyValue1,
           limit: 1,
         });
         const conflictId = existing[0]?.id ?? null;
@@ -713,7 +981,12 @@ function StateAccessMappingsController(context) {
     if (pre.error) {
       return pre.error;
     }
-    const { product, imsOrgId } = pre;
+    const { product } = pre;
+    const scoped = await resolveScopeImsOrgId(ctx, pre.imsOrgId);
+    if (scoped.error) {
+      return scoped.error;
+    }
+    const { imsOrgId } = scoped;
     const { error: gateErr, authority } = await gateManager(ctx, product, imsOrgId);
     if (gateErr) {
       return gateErr;
@@ -769,7 +1042,12 @@ function StateAccessMappingsController(context) {
     if (pre.error) {
       return pre.error;
     }
-    const { product, imsOrgId } = pre;
+    const { product } = pre;
+    const scoped = await resolveScopeImsOrgId(ctx, pre.imsOrgId);
+    if (scoped.error) {
+      return scoped.error;
+    }
+    const { imsOrgId } = scoped;
     const { error: gateErr, authority } = await gateManager(ctx, product, imsOrgId);
     if (gateErr) {
       return gateErr;
@@ -839,6 +1117,7 @@ function StateAccessMappingsController(context) {
     }
     const {
       subjectType, subjectId, resourceType, resourceId, grantedCapabilities,
+      compositeKeyType1, compositeKeyValue1,
     } = data;
 
     if (!ALLOWED_SUBJECT_TYPES.has(subjectType)) {
@@ -892,6 +1171,14 @@ function StateAccessMappingsController(context) {
       product,
     );
 
+    // Composite-key slot(s): the TYPE is anchored + validated per product+slot
+    // (ASO slot 1 = 'opportunity'), not client-chosen; the VALUE is matched against
+    // the live resource at enforcement (per D5). See resolveCompositeKeys.
+    const composite = resolveCompositeKeys(product, compositeKeyType1, compositeKeyValue1);
+    if (composite.error) {
+      return composite.error;
+    }
+
     return persistMappingBinding(ctx, {
       imsOrgId,
       product,
@@ -901,6 +1188,8 @@ function StateAccessMappingsController(context) {
       resourceId,
       capabilitiesToStore,
       createdBy,
+      compositeKeyType1: composite.compositeKeyType1,
+      compositeKeyValue1: composite.compositeKeyValue1,
     });
   }
 
@@ -949,6 +1238,8 @@ function StateAccessMappingsController(context) {
       resourceType,
       resourceId,
       grantedCapabilities,
+      compositeKeyType1,
+      compositeKeyValue1,
     } = data;
 
     // Product comes from the body (NOT the x-product header). Must reference a
@@ -1021,6 +1312,14 @@ function StateAccessMappingsController(context) {
       product,
     );
 
+    // Composite-key slot(s): TYPE anchored + validated per product+slot (ASO slot 1
+    // = 'opportunity'), not client-chosen; value defaults to 'all'. See
+    // resolveCompositeKeys.
+    const composite = resolveCompositeKeys(product, compositeKeyType1, compositeKeyValue1);
+    if (composite.error) {
+      return composite.error;
+    }
+
     return persistMappingBinding(ctx, {
       imsOrgId,
       product,
@@ -1032,6 +1331,8 @@ function StateAccessMappingsController(context) {
       // Audit trail only: record the real admin/service caller. No mapping
       // access-scope data is derived from authInfo.
       createdBy: resolveCallerUserIdent(ctx),
+      compositeKeyType1: composite.compositeKeyType1,
+      compositeKeyValue1: composite.compositeKeyValue1,
     });
   }
 
@@ -1068,30 +1369,61 @@ function StateAccessMappingsController(context) {
     if (capErr) {
       return badRequest(capErr);
     }
-    const grantGuard = requireFacsManageToGrant(ctx, product, grantedCapabilities);
-    if (grantGuard) {
-      return grantGuard;
-    }
     // De-dupe, then guarantee the baseline `<product>/can_view` (see create).
     const capabilitiesToStore = ensureBaselineCanView(
       [...new Set(grantedCapabilities)],
       product,
     );
+    const requestHasManageCap = capabilitiesToStore.includes(
+      `${product.toLowerCase()}/can_manage_users`,
+    );
 
     try {
       const { postgrestClient } = ctx.dataAccess.services;
-      // A state-layer manager may only edit bindings on resources they manage
-      // (hybrid-model §8.3). Authorize against the target row's resource before
-      // mutating; org-wide managers skip this fetch.
-      if (!authority.orgWide) {
+      // Fetch the target row only when a check needs its CURRENT state:
+      //  - per-resource authorization (non-org-wide managers, hybrid-model §8.3),
+      //  - the two-tier scope invariant (composite products), or
+      //  - the FACS-manage grant guard when the request carries
+      //    can_manage_users (gated on the DELTA — see below).
+      const needsExisting = productHasCompositeSlots(product)
+        || !authority.orgWide
+        || requestHasManageCap;
+      if (needsExisting) {
         const existing = await getFacsAccessMappingById(postgrestClient, { id, imsOrgId, product });
         if (!existing) {
           return notFound('Mapping not found');
         }
-        if (!canActOnResource(authority, existing.resource_id)) {
+        // Grant guard on the DELTA: only a NEWLY added can_manage_users (present
+        // in the request but not already on the row) needs FACS-manage authority.
+        // A full-replace PATCH re-sends an existing one to preserve it — that is
+        // not a new grant, so a state-layer manager editing the row's OTHER caps
+        // is not blocked.
+        if (requestHasManageCap) {
+          const grantGuard = requireFacsManageToGrant(
+            ctx,
+            product,
+            capabilitiesToStore,
+            existing.granted_capabilities ?? [],
+          );
+          if (grantGuard) {
+            return grantGuard;
+          }
+        }
+        if (!authority.orgWide && !canActOnResource(authority, existing.resource_id)) {
           return forbidden(
             `Caller may only manage resources where they hold ${product.toLowerCase()}/can_manage_users`,
           );
+        }
+        if (productHasCompositeSlots(product)) {
+          const scopeErr = validateSiteLevelCapabilityScope(
+            product,
+            existing.composite_key_type_1 ?? 'all',
+            existing.composite_key_value_1 ?? 'all',
+            capabilitiesToStore,
+          );
+          if (scopeErr) {
+            return badRequest(scopeErr);
+          }
         }
       }
       // The table grants no UPDATE to any REST role (mutation is RPC-only by
@@ -1255,6 +1587,12 @@ function StateAccessMappingsController(context) {
    *
    * Provenance is reported per capability with tags from
    * {`jwt`, `state:user`, `state:org`}.
+   *
+   * No `?organizationId` admin-preview override here (unlike `listMappings` /
+   * `listHistory`): this endpoint reports the CALLER's own effective grants,
+   * not a preview of someone else's. An admin's real identity holds no
+   * personal state binding on a customer's resource regardless of preview
+   * context, so there is nothing to override.
    */
   async function getUserCapabilities(ctx) {
     const guard = requirePostgrestForFacsMappings(ctx);
@@ -1308,11 +1646,34 @@ function StateAccessMappingsController(context) {
       }
     }
 
+    // Two-tier view (alongside the flat provenance above): opportunity caps are
+    // resolved per composite qualifier value; site-level caps enforce site-wide
+    // regardless of qualifier, so they collapse into one bucket. Lets a caller
+    // answer "can I edit THIS opportunity type?" without the flat set's
+    // type-blindness. See rebac-composite-resource-key.md.
+    const siteCaps = siteLevelCapabilities(product);
+    const siteCapabilities = new Set();
+    const opportunityCapabilities = {};
+
+    function bucketCap(compositeValue, cap) {
+      if (siteCaps.has(cap)) {
+        siteCapabilities.add(cap);
+        return;
+      }
+      if (!opportunityCapabilities[compositeValue]) {
+        opportunityCapabilities[compositeValue] = new Set();
+      }
+      opportunityCapabilities[compositeValue].add(cap);
+    }
+
     // 1. JWT facs_permissions for the product.
     const jwtPermissions = ctx.attributes?.authInfo?.getFacsPermissions?.() ?? [];
     for (const perm of jwtPermissions) {
       if (typeof perm === 'string' && perm.startsWith(`${productLower}/`)) {
         addProvenance(perm, 'jwt');
+        // JWT grants carry no composite qualifier → treat as the 'all' wildcard
+        // (every opportunity type on the resource).
+        bucketCap('all', perm);
       }
     }
 
@@ -1344,8 +1705,10 @@ function StateAccessMappingsController(context) {
       const results = await Promise.all(queries);
       for (const { tag, rows } of results) {
         for (const row of rows) {
+          const compositeValue = row.composite_key_value_1 ?? 'all';
           for (const cap of row.granted_capabilities ?? []) {
             addProvenance(cap, tag);
+            bucketCap(compositeValue, cap);
           }
         }
       }
@@ -1363,6 +1726,19 @@ function StateAccessMappingsController(context) {
       resourceId,
       capabilities: Object.keys(provenance).sort(),
       provenance,
+      // Additive two-tier view — existing consumers keep reading `capabilities`.
+      // Only emitted for composite products (e.g. ASO): non-composite products
+      // have no opportunity-type qualifier, so the buckets would be misleading.
+      ...(productHasCompositeSlots(product)
+        ? {
+          siteCapabilities: [...siteCapabilities].sort(),
+          opportunityCapabilities: Object.fromEntries(
+            Object.entries(opportunityCapabilities).map(
+              ([value, caps]) => [value, [...caps].sort()],
+            ),
+          ),
+        }
+        : {}),
     });
   }
 

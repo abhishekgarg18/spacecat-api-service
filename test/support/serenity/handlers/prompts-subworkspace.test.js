@@ -25,6 +25,7 @@ import { SerenityTransportError } from '../../../../src/support/serenity/rest-tr
 import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 import { ERROR_CODES } from '../../../../src/support/serenity/errors.js';
 import { TAG_IDS, makeListProjectTagsStub } from '../fixtures/tag-tree.js';
+import { parseAuditLine } from './audit-log-test-utils.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -124,6 +125,7 @@ describe('prompts-subworkspace handlers', () => {
           name: 'Running Shoes',
           parentId: TAG_IDS.categoryRoot,
           path: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+          compatibility: { state: 'unverified', reason: 'taxonomyNotLoaded' },
         }],
         createdAt: null,
         createdBy: null,
@@ -239,6 +241,270 @@ describe('prompts-subworkspace handlers', () => {
   });
 
   describe('handleCreatePromptsSubworkspace', () => {
+    it('rejects an over-limit CREATE tag set before resolving projects or injecting tags', async () => {
+      const transport = makeTransport();
+
+      await expect(handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'over limit',
+          tagIds: Array.from({ length: 51 }, (_, index) => `tag-${index}`),
+          geoTargetId: 2840,
+          languageCode: 'en',
+        }],
+      }, log)).to.be.rejected.then((error) => {
+        expect(error.status).to.equal(409);
+        expect(error.code).to.equal(ERROR_CODES.TAG_LIMIT_EXCEEDED);
+        expect(error.details).to.deep.equal({
+          attemptedCount: 51,
+          maxPromptTagIds: 50,
+        });
+      });
+      expect(transport.listProjects).not.to.have.been.called;
+      expect(transport.createPromptsWithMetadata).not.to.have.been.called;
+    });
+
+    // Lockstep with the flat twin: an existing text must REPLACE its tags rather
+    // than go down the create path, where the upstream write folds the text into
+    // `existing_count` but still attaches the tag ids — the accumulation bug.
+    it('REPLACES tags for a text the project already holds, instead of creating again', async () => {
+      const transport = makeTransport({
+        listPromptsByTags: sinon.stub().resolves({
+          items: [{
+            id: 'sem-existing',
+            name: 'p',
+            tags: [{
+              id: 'source-ai',
+              name: 'ai',
+              parent_id: TAG_IDS.sourceRoot,
+              path: [{ id: TAG_IDS.sourceRoot, name: 'source' }],
+            }],
+          }],
+        }),
+        updatePromptTagsByIds: sinon.stub().resolves(),
+        patchPromptsMetadataBatch: sinon.stub().resolves(),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'p', tagIds: ['tag-new'], geoTargetId: 2840, languageCode: 'en',
+        }],
+      }, log);
+
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(result.created).to.be.an('array').that.is.empty;
+      expect(result.updated).to.have.length(1);
+      expect(result.updated[0].semrushPromptId).to.equal('sem-existing');
+
+      const [, , items] = transport.updatePromptTagsByIds.firstCall.args;
+      expect(items[0]).to.include({ id: 'sem-existing', replace: true });
+      expect(items[0].references).to.include('tag-new');
+      // `source` is a creation fact — carried over, never restamped as `config`.
+      expect(items[0].references).to.include('source-ai');
+      expect(items[0].references).to.not.include(TAG_IDS.sourceConfig);
+    });
+
+    // Lockstep with the flat twin: the DEFAULT targeted lookup issues one `search`
+    // per distinct input text (cost scales with input, not corpus) and matches the
+    // EXACT row only, never a substring over-match.
+    it('targeted lookup issues one search per distinct text and matches exactly', async () => {
+      const listPromptsByTags = sinon.stub().callsFake((_ws, _pid, { search }) => Promise.resolve({
+        items: search === 'p'
+          ? [{ id: 'sem-substr', name: 'p variant', tags: [] }, { id: 'sem-existing', name: 'p', tags: [] }]
+          : [],
+      }));
+      const transport = makeTransport({
+        listPromptsByTags,
+        updatePromptTagsByIds: sinon.stub().resolves(),
+        patchPromptsMetadataBatch: sinon.stub().resolves(),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [
+          {
+            text: 'p', tagIds: ['tag-a'], geoTargetId: 2840, languageCode: 'en',
+          },
+          {
+            text: 'brand new', tagIds: ['tag-b'], geoTargetId: 2840, languageCode: 'en',
+          },
+        ],
+      }, log);
+
+      expect(listPromptsByTags).to.have.callCount(2); // one search per distinct (projectId, text)
+      expect(listPromptsByTags.firstCall.args[2]).to.include({ page: 1, limit: 25 });
+      expect(listPromptsByTags.firstCall.args[2].tag_ids).to.deep.equal([]);
+      expect(result.updated).to.have.length(1);
+      expect(result.updated[0].semrushPromptId).to.equal('sem-existing'); // exact, not substring
+      expect(result.created).to.have.length(1);
+    });
+
+    it('targeted lookup matches case-insensitively (stored "Best Shoes" upserts for input "best shoes", never create-as-new)', async () => {
+      // Lockstep with the flat twin: case-insensitive match, mirroring the walk's byLower dedup.
+      const listPromptsByTags = sinon.stub().callsFake((_ws, _pid, { search }) => Promise.resolve({
+        items: search === 'best shoes'
+          ? [{ id: 'sem-existing', name: 'Best Shoes', tags: [] }]
+          : [],
+      }));
+      const transport = makeTransport({
+        listPromptsByTags,
+        updatePromptTagsByIds: sinon.stub().resolves(),
+        patchPromptsMetadataBatch: sinon.stub().resolves(),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [
+          {
+            text: 'best shoes', tagIds: ['tag-a'], geoTargetId: 2840, languageCode: 'en',
+          },
+        ],
+      }, log);
+
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(result.created).to.have.length(0);
+      expect(result.updated).to.have.length(1);
+      expect(result.updated[0].semrushPromptId).to.equal('sem-existing');
+    });
+
+    it('targeted lookup: a search failure degrades the whole project (inputs fail itemized, never treated as new)', async () => {
+      const transport = makeTransport({
+        listPromptsByTags: sinon.stub().rejects(Object.assign(new Error('upstream 502'), { status: 502 })),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'p', tagIds: ['tag-a'], geoTargetId: 2840, languageCode: 'en',
+        }],
+      }, log);
+
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(result.created).to.be.an('array').that.is.empty;
+      expect(result.failed).to.have.length(1);
+      expect(result.failed[0].status).to.equal(502);
+    });
+
+    // Lockstep with the flat twin's dangerous-path coverage — the subworkspace
+    // handler wires the same deadline/full-page/walk guards, and a copy-paste
+    // divergence in this twin would otherwise silently create-as-new.
+    it('targeted lookup: a full page with no exact hit degrades the project (never a false "new")', async () => {
+      const fullPage = Array.from({ length: 25 }, (_, i) => ({ id: `x${i}`, name: `other ${i}`, tags: [] }));
+      const transport = makeTransport({
+        listPromptsByTags: sinon.stub().resolves({ items: fullPage }),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'p', tagIds: ['tag-a'], geoTargetId: 2840, languageCode: 'en',
+        }],
+      }, log);
+
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(result.failed).to.have.length(1);
+      expect(result.failed[0].status).to.equal(502);
+      expect(result.failed[0].message).to.equal('existing-prompt lookup unavailable');
+    });
+
+    it('targeted lookup: an exact-name match with no usable id degrades the project (never a false "new")', async () => {
+      const transport = makeTransport({ listPromptsByTags: sinon.stub().resolves({ items: [{ name: 'p' }] }) });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'p', tagIds: ['tag-a'], geoTargetId: 2840, languageCode: 'en',
+        }],
+      }, log);
+
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(result.failed).to.have.length(1);
+      expect(result.failed[0].status).to.equal(502);
+    });
+
+    it('marks inputs failed (503) when the write budget is already exhausted (never a half-write)', async () => {
+      const transport = makeTransport();
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'p', tagIds: ['tag-a'], geoTargetId: 2840, languageCode: 'en',
+        }],
+      }, log, undefined, undefined, Date.now() - 1);
+
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(result.failed).to.have.length(1);
+      expect(result.failed[0].status).to.equal(503);
+    });
+
+    it('fixed walk (kill-switch off): recognises a prompt past page 1 (upsert, not tag-stack)', async () => {
+      const firstPage = Array.from({ length: 1000 }, (_, i) => ({ id: `p${i}`, name: `q${i}`, tags: [] }));
+      const pageItems = { 1: firstPage, 2: [{ id: 'sem-page2', name: 'on page two', tags: [] }] };
+      const transport = makeTransport({
+        listPromptsByTags: sinon.stub()
+          .callsFake((_ws, _pid, { page }) => Promise.resolve({ items: pageItems[page] ?? [] })),
+        updatePromptTagsByIds: sinon.stub().resolves(),
+        patchPromptsMetadataBatch: sinon.stub().resolves(),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'on page two', tagIds: ['tag-x'], geoTargetId: 2840, languageCode: 'en',
+        }],
+      }, log, undefined, { SERENITY_TARGETED_CREATE_LOOKUP: 'false' });
+
+      expect(result.updated).to.have.length(1);
+      expect(result.updated[0].semrushPromptId).to.equal('sem-page2');
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+    });
+
+    // Lockstep coverage for the flat twin's "moves updates into `failed` when the
+    // batched tag write throws". The twin resolves its workspace id differently
+    // (`workspaceId` vs `semrushWorkspaceId`), so a copy-paste divergence in this
+    // catch block would otherwise go undetected.
+    // Lockstep with the flat twin's collapse test.
+    it('collapses two rows with the same text into ONE replace item, last row winning', async () => {
+      const transport = makeTransport({
+        listPromptsByTags: sinon.stub().resolves({
+          items: [{ id: 'sem-existing', name: 'p', tags: [] }],
+        }),
+        updatePromptTagsByIds: sinon.stub().resolves(),
+        patchPromptsMetadataBatch: sinon.stub().resolves(),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [
+          {
+            text: 'p', tagIds: ['tag-first'], geoTargetId: 2840, languageCode: 'en',
+          },
+          {
+            text: 'p', tagIds: ['tag-last'], geoTargetId: 2840, languageCode: 'en',
+          },
+        ],
+      }, log);
+
+      expect(result.updated).to.have.length(1);
+      const [, , items] = transport.updatePromptTagsByIds.firstCall.args;
+      expect(items).to.have.length(1);
+      expect(items[0].references).to.include('tag-last');
+      expect(items[0].references).to.not.include('tag-first');
+    });
+
+    it('moves updates into `failed` when the batched tag write throws', async () => {
+      const transport = makeTransport({
+        listPromptsByTags: sinon.stub().resolves({
+          items: [{ id: 'sem-existing', name: 'p', tags: [] }],
+        }),
+        updatePromptTagsByIds: sinon.stub().rejects(new Error('upstream 500')),
+        patchPromptsMetadataBatch: sinon.stub().resolves(),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [{
+          text: 'p', tagIds: ['tag-new'], geoTargetId: 2840, languageCode: 'en',
+        }],
+      }, log);
+
+      // Never report an update that did not land.
+      expect(result.updated).to.be.an('array').that.is.empty;
+      expect(result.failed).to.have.length(1);
+      expect(result.failed[0]).to.include({
+        text: 'p', geoTargetId: 2840, languageCode: 'en', status: 500,
+      });
+    });
+
     it('creates prompts by id on the resolved project and publishes once', async () => {
       const transport = makeTransport();
       const result = await handleCreatePromptsSubworkspace(transport, WS, {
@@ -248,12 +514,18 @@ describe('prompts-subworkspace handlers', () => {
       }, log);
       expect(result.created).to.have.length(1);
       expect(result.created[0]).to.include({ semrushPromptId: 'new-prompt', geoTargetId: 2840 });
-      // A create is a user-authenticated write: the derived `origin` (`human`) and
-      // producing `source` (`config`) are stamped, and intent defaults to
-      // Informational (Azure unconfigured, serenity-docs#32), alongside the caller's
-      // tag (origin-dimension.md §3, source-dimension.md §1). The v3
-      // metadata-carrying write stamps created_*/updated_* (LLMO-6289).
-      expect(transport.createPromptsWithMetadata).to.have.been.calledOnceWithExactly(WS, 'p-us-en', [createItemMatch('p', undefined)], ['tag-1', TAG_IDS.originHuman, TAG_IDS.sourceConfig, TAG_IDS.intentInformational]);
+      // A create is a user-authenticated write: the producing `source`
+      // (`config`, derived from origin=`human` — tag-display-names.md §3,
+      // `origin` no longer gets its own tag) is stamped, and intent defaults
+      // to Informational (Azure unconfigured, serenity-docs#32), alongside
+      // the caller's tag. The v3 metadata-carrying write stamps
+      // created_*/updated_* (LLMO-6289).
+      expect(transport.createPromptsWithMetadata).to.have.been.calledOnceWithExactly(
+        WS,
+        'p-us-en',
+        [createItemMatch('p', undefined)],
+        ['tag-1', TAG_IDS.originHuman, TAG_IDS.sourceConfig, TAG_IDS.intentInformational],
+      );
       expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'p-us-en');
       expect(result.published).to.equal(true);
     });
@@ -288,10 +560,16 @@ describe('prompts-subworkspace handlers', () => {
           text: 'p', tagIds: ['tag-1'], geoTargetId: 2840, languageCode: 'en',
         }],
       }, log, undefined, undefined, undefined, 'caller-42');
-      // The create also injects the derived origin, producing-system source, and
-      // default intent alongside the caller's tag; the metadata carries the resolved
+      // The create also injects the derived producing-system source (`origin`
+      // no longer gets its own tag, tag-display-names.md §3) and default
+      // intent alongside the caller's tag; the metadata carries the resolved
       // caller id (LLMO-6289).
-      expect(transport.createPromptsWithMetadata).to.have.been.calledOnceWithExactly(WS, 'p-us-en', [createItemMatch('p', 'caller-42')], ['tag-1', TAG_IDS.originHuman, TAG_IDS.sourceConfig, TAG_IDS.intentInformational]);
+      expect(transport.createPromptsWithMetadata).to.have.been.calledOnceWithExactly(
+        WS,
+        'p-us-en',
+        [createItemMatch('p', 'caller-42')],
+        ['tag-1', TAG_IDS.originHuman, TAG_IDS.sourceConfig, TAG_IDS.intentInformational],
+      );
     });
 
     // A tag NAME cannot address a nested tag, so a `tags` key is rejected
@@ -374,6 +652,7 @@ describe('prompts-subworkspace handlers', () => {
       // the per-item failed.message must be redacted, never echoed to the client.
       const leak = 'Semrush POST https://gw.internal/workspaces/ws/projects/p/prompts failed: 500';
       const transport = makeTransport({
+        listPromptsByTags: sinon.stub().resolves({ items: [] }),
         createPromptsWithMetadata: sinon.stub().rejects(new SerenityTransportError(500, leak)),
       });
       const result = await handleCreatePromptsSubworkspace(transport, WS, {
@@ -390,6 +669,7 @@ describe('prompts-subworkspace handlers', () => {
 
     it('defaults a statusless create failure to status 500', async () => {
       const transport = makeTransport({
+        listPromptsByTags: sinon.stub().resolves({ items: [] }),
         createPromptsWithMetadata: sinon.stub().rejects(new Error('no status')),
       });
       const result = await handleCreatePromptsSubworkspace(transport, WS, {
@@ -460,9 +740,104 @@ describe('prompts-subworkspace handlers', () => {
       expect(result.failed[0].error).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
       expect(result.failed[0].text).to.equal('p');
     });
+
+    // LLMO-7533 / serenity-docs#472: lockstep with the flat twin's mixed-result
+    // containment coverage.
+    it('contains an existing-prompt index read failure to its own project — the other '
+      + "project's inputs still process (serenity-docs#472 §2)", async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({
+          items: [proj({ id: 'p-us-en', geo: 2840, lang: 'en' }),
+            proj({ id: 'p-de-de', geo: 2276, lang: 'de' })],
+        }),
+        listPromptsByTags: sinon.stub().callsFake(async (ws, projectId) => {
+          if (projectId === 'p-us-en') {
+            throw Object.assign(new Error('upstream 502'), { status: 502 });
+          }
+          return { items: [] };
+        }),
+        createPromptsWithMetadata: sinon.stub().callsFake(async (ws, pid, items) => {
+          const { name } = items[0];
+          return { page: 1, total: 1, items: [{ id: `new-${name}`, name }] };
+        }),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [
+          {
+            text: 'a-prompt', tagIds: ['tag-1'], geoTargetId: 2840, languageCode: 'en',
+          },
+          {
+            text: 'b-prompt', tagIds: ['tag-1'], geoTargetId: 2276, languageCode: 'de',
+          },
+        ],
+      }, log);
+
+      expect(result.failed).to.have.lengthOf(1);
+      expect(result.failed[0].text).to.equal('a-prompt');
+      expect(result.failed[0].status).to.equal(502);
+      expect(result.created).to.have.lengthOf(1);
+      expect(result.created[0].text).to.equal('b-prompt');
+    });
+
+    it('returns published:false when publishing one of the affected projects fails '
+      + '(serenity-docs#472 §6)', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({
+          items: [proj({ id: 'p-us-en', geo: 2840, lang: 'en' }),
+            proj({ id: 'p-de-de', geo: 2276, lang: 'de' })],
+        }),
+        createPromptsWithMetadata: sinon.stub().callsFake(async (ws, pid, items) => {
+          const { name } = items[0];
+          return { page: 1, total: 1, items: [{ id: `new-${name}`, name }] };
+        }),
+        publishProject: sinon.stub().callsFake(async (ws, projectId) => {
+          if (projectId === 'p-de-de') {
+            throw Object.assign(new Error('publish failed'), { status: 500 });
+          }
+        }),
+      });
+
+      const result = await handleCreatePromptsSubworkspace(transport, WS, {
+        prompts: [
+          {
+            text: 'a-prompt', tagIds: ['tag-1'], geoTargetId: 2840, languageCode: 'en',
+          },
+          {
+            text: 'b-prompt', tagIds: ['tag-1'], geoTargetId: 2276, languageCode: 'de',
+          },
+        ],
+      }, log);
+
+      expect(result.created).to.have.lengthOf(2);
+      expect(result.published).to.equal(false);
+    });
   });
 
   describe('handleUpdatePromptSubworkspace', () => {
+    it('returns 409 tagLimitExceeded before resolving the project for an over-limit tag set', async () => {
+      const transport = makeTransport();
+      const result = await handleUpdatePromptSubworkspace(
+        transport,
+        WS,
+        'old-id',
+        {
+          text: 'new',
+          tagIds: Array.from({ length: 51 }, (_, index) => `tag-${index}`),
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        log,
+      );
+
+      expect(result.status).to.equal(409);
+      expect(result.body).to.deep.include({
+        error: ERROR_CODES.TAG_LIMIT_EXCEEDED,
+        details: { attemptedCount: 51, maxPromptTagIds: 50 },
+      });
+      expect(transport.listProjects).not.to.have.been.called;
+    });
+
     it('edits the prompt in place (patchPrompt + tag write) and publishes', async () => {
       const transport = makeTransport();
       const result = await handleUpdatePromptSubworkspace(transport, WS, 'old-id', {
@@ -678,6 +1053,104 @@ describe('prompts-subworkspace handlers', () => {
       expect(result.failed).to.have.length(0);
     });
 
+    // SITES-50099: every deleted prompt gets one structured, requester-attributed
+    // audit log line — the only durable trail for "who deleted which prompt".
+    it('logs one structured "Serenity prompt delete" line per successfully deleted prompt', async () => {
+      const transport = makeTransport();
+      const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+
+      await handleBulkDeletePromptsSubworkspace(transport, WS, {
+        prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+      }, spyLog, { orgId: 'org-1', brandId: 'brand-1', callerId: 'caller@example.com' });
+
+      expect(spyLog.info).to.have.been.calledOnce;
+      const [line] = spyLog.info.firstCall.args;
+      expect(line).to.match(/^Serenity prompt delete /);
+      expect(parseAuditLine(line)).to.deep.equal({
+        organizationId: 'org-1',
+        brandId: 'brand-1',
+        semrushWorkspaceId: WS,
+        semrushPromptId: 'q1',
+        geoTargetId: 2840,
+        languageCode: 'en',
+        callerId: 'caller@example.com',
+        outcome: 'deleted',
+      });
+    });
+
+    it('defaults callerId to "unknown" when the caller is not threaded through', async () => {
+      const transport = makeTransport();
+      const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+
+      await handleBulkDeletePromptsSubworkspace(transport, WS, {
+        prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+      }, spyLog);
+
+      const [line] = spyLog.info.firstCall.args;
+      expect(parseAuditLine(line).callerId).to.equal('unknown');
+    });
+
+    // Important (MysticatBot review, PR #3108): the audit log must be able to
+    // distinguish a genuine delete from finding the prompt already gone upstream
+    // (idempotent 404) — otherwise the trail cannot answer "did we delete it, or
+    // was it already gone" for reconciliation against the upstream's own records.
+    it('logs outcome=deleted with alreadyGone=true for the idempotent upstream-404 case', async () => {
+      const transport = makeTransport({
+        deletePromptsByIds: sinon.stub().rejects(new SerenityTransportError(404, 'gone')),
+      });
+      const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+
+      await handleBulkDeletePromptsSubworkspace(transport, WS, {
+        prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+      }, spyLog, { callerId: 'caller@example.com' });
+
+      expect(spyLog.info).to.have.been.calledOnce;
+      const [line] = spyLog.info.firstCall.args;
+      const payload = parseAuditLine(line);
+      expect(payload.outcome).to.equal('deleted');
+      expect(payload.alreadyGone).to.equal(true);
+    });
+
+    it('logs a structured error-outcome line for a failed delete, without leaking the raw upstream error', async () => {
+      const transport = makeTransport({
+        deletePromptsByIds: sinon.stub().rejects(
+          new SerenityTransportError(500, 'boom, includes secret internal detail'),
+        ),
+      });
+      const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+
+      await handleBulkDeletePromptsSubworkspace(transport, WS, {
+        prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+      }, spyLog, { callerId: 'caller@example.com' });
+
+      expect(spyLog.error).to.have.been.calledOnce;
+      const [line] = spyLog.error.firstCall.args;
+      const payload = parseAuditLine(line);
+      expect(payload.outcome).to.equal('error');
+      expect(payload.status).to.equal(500);
+      expect(payload.callerId).to.equal('caller@example.com');
+      expect(payload.message).to.equal('Upstream request failed');
+    });
+
+    // Non-blocking (MysticatBot review, PR #3108): directly verifies per-prompt
+    // (not per-batch) log emission for the subworkspace path too.
+    it('logs one line per prompt for a multi-prompt batch in the same project', async () => {
+      const transport = makeTransport();
+      const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+
+      await handleBulkDeletePromptsSubworkspace(transport, WS, {
+        prompts: [
+          { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+          { semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en' },
+        ],
+      }, spyLog, { callerId: 'caller@example.com' });
+
+      expect(spyLog.info).to.have.callCount(2);
+      const loggedIds = spyLog.info.getCalls()
+        .map((c) => parseAuditLine(c.args[0]).semrushPromptId);
+      expect(loggedIds.sort()).to.deep.equal(['q1', 'q2']);
+    });
+
     it('400s on an empty prompts array', async () => {
       await expect(handleBulkDeletePromptsSubworkspace(makeTransport(), WS, { prompts: [] }, log))
         .to.be.rejectedWith(/non-empty/);
@@ -860,6 +1333,7 @@ describe('prompts-subworkspace — defensive branch coverage', () => {
   // degrades to '' rather than the literal string "undefined".
   it('handleCreatePromptsSubworkspace: semrushPromptId is empty string when createPromptsWithMetadata returns no items', async () => {
     const transport = makeTransport({
+      listPromptsByTags: sinon.stub().resolves({ items: [] }),
       createPromptsWithMetadata: sinon.stub().resolves({}),
     });
     const result = await handleCreatePromptsSubworkspace(transport, WS, {

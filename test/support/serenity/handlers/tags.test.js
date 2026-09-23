@@ -17,8 +17,14 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 
 import { TAG_IDS, dimensionTreeLevels, makeListProjectTagsStub } from '../fixtures/tag-tree.js';
-import { INTENT_ROOT_NAME } from '../../../../src/support/serenity/prompt-tags.js';
+import {
+  INTENT_ROOT_NAME,
+  normalizeTagName,
+} from '../../../../src/support/serenity/prompt-tags.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
+import { ERROR_CODES } from '../../../../src/support/serenity/errors.js';
+import { clearTagCache } from '../../../../src/support/serenity/handlers/markets.js';
+import * as tagTreeModule from '../../../../src/support/serenity/tag-tree.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -32,20 +38,85 @@ function fakeLog() {
   };
 }
 
-// The default transport serves the full dimension-root tree, so the four roots
+// The default transport serves the full dimension-root tree, so the six roots
 // already exist and an open-dimension create hangs its value under the
 // `category` root without provisioning anything.
 function makeTransport(overrides = {}) {
+  const levels = dimensionTreeLevels();
+  const listProjectTags = overrides.listProjectTags ?? makeListProjectTagsStub(levels);
+  const createOverride = overrides.createProjectTags;
+  const createProjectTags = sinon.stub().callsFake(async (
+    workspaceId,
+    projectId,
+    names,
+    options = {},
+  ) => {
+    const result = createOverride
+      ? await createOverride(workspaceId, projectId, names, options)
+      : names.map((name, index) => ({
+        id: `tag-${index + 1}`,
+        name,
+        parent_id: options.parentId,
+      }));
+    const servedLevels = listProjectTags.levels;
+    if (servedLevels && Array.isArray(result)) {
+      const parentId = options.parentId ?? '';
+      servedLevels[parentId] ??= [];
+      for (const node of result) {
+        if (node?.id && node?.name && !servedLevels[parentId].some((item) => item.id === node.id)) {
+          servedLevels[parentId].push({
+            ...node,
+            children_count: node.children_count ?? 0,
+            prompts_count: node.prompts_count ?? 0,
+            path: node.path ?? [],
+          });
+        }
+      }
+      if (parentId) {
+        const parent = Object.values(servedLevels)
+          .flat()
+          .find((item) => item.id === parentId);
+        if (parent) {
+          parent.children_count = servedLevels[parentId].length;
+        }
+      }
+    }
+    return result;
+  });
+  const updateProjectTag = sinon.stub().callsFake(
+    (workspaceId, projectId, id, { name, parentId }) => {
+      const servedLevels = listProjectTags.levels ?? levels;
+      for (const items of Object.values(servedLevels)) {
+        const node = items.find((item) => item.id === id);
+        if (node) {
+          node.name = name;
+          node.parent_id = parentId;
+          const parent = Object.values(servedLevels)
+            .flat()
+            .find((item) => item.id === parentId);
+          if (parent) {
+            node.path = [
+              ...(Array.isArray(parent.path) ? parent.path : []),
+              { id: parent.id, name: parent.name },
+            ];
+          }
+          break;
+        }
+      }
+      return Promise.resolve({ id, name, parent_id: parentId });
+    },
+  );
   return {
-    createProjectTags: sinon.stub().resolves([
-      { id: 'tag-1', name: 'Footwear', parent_id: TAG_IDS.categoryRoot },
-    ]),
-    updateProjectTag: sinon.stub().resolves({
-      id: TAG_IDS.categoryRunningShoes, name: 'Footwear', parent_id: TAG_IDS.categoryRoot,
-    }),
-    listProjectTags: makeListProjectTagsStub(),
+    createProjectTags,
+    updateProjectTag,
+    deleteProjectTags: sinon.stub().resolves(null),
+    listProjectTags,
     publishProject: sinon.stub().resolves({}),
-    ...overrides,
+    ...Object.fromEntries(
+      Object.entries(overrides).filter(([key]) => ![
+        'createProjectTags', 'listProjectTags',
+      ].includes(key)),
+    ),
   };
 }
 
@@ -87,12 +158,67 @@ function makeDataAccess(findBySliceResult) {
   };
 }
 
+function updateTagSnapshot({
+  targetName = 'Running Shoes',
+  targetParentId = TAG_IDS.categoryRoot,
+} = {}) {
+  const root = {
+    id: TAG_IDS.categoryRoot,
+    name: 'category',
+    parentId: null,
+    childrenCount: 1,
+    promptsCount: 0,
+    rootName: 'category',
+    rootId: TAG_IDS.categoryRoot,
+    depth: 1,
+    fullPath: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+    compatibility: { state: 'canonical', reason: null },
+  };
+  const target = {
+    id: TAG_IDS.categoryRunningShoes,
+    name: targetName,
+    parentId: targetParentId,
+    childrenCount: 0,
+    promptsCount: 0,
+    rootName: 'category',
+    rootId: TAG_IDS.categoryRoot,
+    depth: 2,
+    fullPath: [
+      { id: TAG_IDS.categoryRoot, name: 'category' },
+      { id: TAG_IDS.categoryRunningShoes, name: targetName },
+    ],
+    compatibility: { state: 'canonical', reason: null },
+  };
+  const items = [root, target];
+  return { items, byId: new Map(items.map((item) => [item.id, item])) };
+}
+
 const validBody = {
   type: 'category', name: 'Footwear', geoTargetId: 2840, languageCode: 'en',
 };
 
+describe('normalizeTagName', () => {
+  it('implements the canonical Semrush character and whitespace policy', () => {
+    expect(normalizeTagName('Young/New Drivers')).to.equal('Young New Drivers');
+    expect(normalizeTagName('  bad!@😀   symbols///here  ')).to.equal('bad symbols here');
+    expect(normalizeTagName('A❤️B')).to.equal('A B');
+    expect(normalizeTagName("A.B & C-D $5 + Tax's #1, Maybe?"))
+      .to.equal("A.B & C-D $5 + Tax's #1, Maybe?");
+    expect(normalizeTagName('Crème 東京 العربية')).to.equal('Crème 東京 العربية');
+    expect(normalizeTagName('one\t two\n\u00a0three')).to.equal('one two three');
+    expect(normalizeTagName('category:Footwear')).to.equal('category Footwear');
+    expect(normalizeTagName('!😀@❤️')).to.equal('');
+    expect(normalizeTagName('Cafe\u0301')).to.equal('Café');
+    expect(normalizeTagName('क्')).to.equal('क्');
+  });
+});
+
 describe('serenity tags handler (POST /serenity/tags)', () => {
-  afterEach(() => sinon.restore());
+  beforeEach(() => clearTagCache());
+  afterEach(() => {
+    clearTagCache();
+    sinon.restore();
+  });
 
   describe('handleCreateTag (flat mode)', () => {
     let handler;
@@ -121,7 +247,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         parentId: TAG_IDS.categoryRoot,
       });
       // An omitted parentId means "directly under the dimension root", never
-      // "at the root level" — the root level is reserved for the four roots.
+      // "at the root level" — the root level is reserved for the six roots.
       expect(transport.createProjectTags)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1', ['Footwear'], { parentId: TAG_IDS.categoryRoot });
       // A create leaves the project in `live_with_unpublished_updates`; the
@@ -129,9 +255,136 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1');
     });
 
-    it('still returns 201 when the post-create republish 405s on quota (left as draft)', async () => {
+    it('normalizes to an existing sibling without creating or publishing', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        {
+          type: 'category',
+          name: 'Running/Shoes',
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        fakeLog(),
+      );
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({
+        id: TAG_IDS.categoryRunningShoes,
+        name: 'Running Shoes',
+        created: false,
+      });
+      expect(transport.createProjectTags).to.not.have.been.called;
+      expect(transport.publishProject).to.not.have.been.called;
+    });
+
+    it('reuses a legacy sibling whose stored name canonicalizes to the request', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot][0] = {
+        ...levels[TAG_IDS.categoryRoot][0],
+        name: 'Young/New Drivers',
+      };
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Young New Drivers' },
+        fakeLog(),
+      );
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({
+        id: TAG_IDS.categoryRunningShoes,
+        name: 'Young/New Drivers',
+        created: false,
+      });
+      expect(transport.createProjectTags).to.not.have.been.called;
+      expect(transport.publishProject).to.not.have.been.called;
+    });
+
+    it('409s when multiple legacy siblings normalize to the requested name', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot] = [
+        {
+          ...levels[TAG_IDS.categoryRoot][0],
+          id: 'legacy-slash',
+          name: 'Young/Drivers',
+        },
+        {
+          ...levels[TAG_IDS.categoryRoot][0],
+          id: 'legacy-pipe',
+          name: 'Young|Drivers',
+        },
+      ];
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Young Drivers' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(409);
+      expect(err.message).to.include('multiple sibling tags normalize');
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('reuses one upstream id when multiple stored spellings normalize to the request', async () => {
+      const indexLevelByName = sinon.stub().resolves(new Map([
+        ['Young/Drivers', 'shared-young-drivers'],
+        ['Young|Drivers', 'shared-young-drivers'],
+      ]));
+      const duplicateHandler = await esmock(
+        '../../../../src/support/serenity/handlers/tags.js',
+        {
+          '../../../../src/support/serenity/tag-tree.js': {
+            ...tagTreeModule,
+            indexLevelByName,
+          },
+        },
+      );
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot][0] = {
+        ...levels[TAG_IDS.categoryRoot][0],
+        id: 'shared-young-drivers',
+        name: 'Young/Drivers',
+      };
       const transport = makeTransport({
-        publishProject: sinon.stub().rejects(new SerenityTransportError(405, 'quota')),
+        listProjectTags: makeListProjectTagsStub(levels),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await duplicateHandler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Young Drivers' },
+        fakeLog(),
+      );
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({
+        id: 'shared-young-drivers',
+        name: 'Young/Drivers',
+        created: false,
+      });
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('resolves decomposed Unicode to a precomposed existing sibling', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot][0] = {
+        ...levels[TAG_IDS.categoryRoot][0],
+        name: 'Café',
+      };
+      const transport = makeTransport({
+        listProjectTags: makeListProjectTagsStub(levels),
       });
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const res = await handler.handleCreateTag(
@@ -139,12 +392,89 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         dataAccess,
         BRAND,
         WORKSPACE,
-        validBody,
+        { ...validBody, name: 'Cafe\u0301' },
         fakeLog(),
       );
-      // The quota-405 disguise is swallowed by republishBestEffort — the create
-      // itself must not fail just because the follow-up publish was rejected.
-      expect(res.status).to.equal(201);
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({
+        id: TAG_IDS.categoryRunningShoes,
+        name: 'Café',
+        created: false,
+      });
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('prefers an exact stored sibling over another canonical-equivalent legacy sibling', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot] = [
+        {
+          ...levels[TAG_IDS.categoryRoot][0],
+          id: 'exact-young-drivers',
+          name: 'Young Drivers',
+        },
+        {
+          ...levels[TAG_IDS.categoryRoot][0],
+          id: 'legacy-young-drivers',
+          name: 'Young/Drivers',
+        },
+      ];
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Young Drivers' },
+        fakeLog(),
+      );
+      expect(res.status).to.equal(200);
+      expect(res.body.id).to.equal('exact-young-drivers');
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('normalizes invalid runs, including the former Elements separator', async () => {
+      const transport = makeTransport({
+        createProjectTags: sinon.stub().resolves([
+          { id: 'campaign-q1', name: 'Campaign Q1', parent_id: TAG_IDS.categoryRoot },
+        ]),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Campaign__😀///Q1' },
+        fakeLog(),
+      );
+      expect(res.body.name).to.equal('Campaign Q1');
+      expect(transport.createProjectTags.firstCall.args[2]).to.deep.equal(['Campaign Q1']);
+    });
+
+    it('propagates a quotaExceeded 409 when the post-create republish 405s on quota (SITES-49206)', async () => {
+      // Pinned disguised-405 shape (LLMO-6190, live-verified): a bare string/HTML body, never
+      // JSON — isMeteredQuota keys on this SHAPE, not the bare status.
+      const transport = makeTransport({
+        publishProject: sinon.stub().rejects(
+          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        ),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      // SITES-49206: `republish` (brand-urls.js) no longer swallows a quota 405 — Semrush no
+      // longer enforces AI limits, so a 405 here means it's enforcing again and must surface as
+      // the stable quotaExceeded 409 token, matching every other publish call site.
+      const err = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err).to.not.equal(null);
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
       expect(transport.publishProject).to.have.been.calledOnce;
     });
 
@@ -163,10 +493,11 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       )).to.be.rejectedWith('boom');
     });
 
-    it('provisions the five dimension roots on a project that predates the taxonomy', async () => {
+    it('provisions the registered dimension roots on a project that predates the taxonomy', async () => {
       const createProjectTags = sinon.stub();
       createProjectTags.onFirstCall().resolves([
         { id: 'r-category', name: 'category' },
+        { id: 'r-tag', name: 'tag' },
         { id: 'r-intent', name: INTENT_ROOT_NAME },
         { id: 'r-origin', name: 'origin' },
         { id: 'r-type', name: 'type' },
@@ -189,7 +520,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
 
       expect(res.status).to.equal(201);
       expect(createProjectTags.firstCall.args[2])
-        .to.deep.equal(['category', INTENT_ROOT_NAME, 'origin', 'type', 'source']);
+        .to.deep.equal(['category', 'tag', INTENT_ROOT_NAME, 'origin', 'type', 'source']);
       expect(createProjectTags.secondCall.args[2]).to.deep.equal(['Footwear']);
       expect(createProjectTags.secondCall.args[3]).to.deep.equal({ parentId: 'r-category' });
       expect(res.body).to.include({ id: 'new-cat', parentId: 'r-category' });
@@ -213,11 +544,11 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
 
       expect(err, 'the handler must reject').to.not.equal(null);
       expect(err.status).to.equal(502);
-      expect(err.message).to.match(/did not persist the tag\(s\)/);
+      expect(err.message).to.match(/upstream created the tag but echoed no id/);
       // The roots were attempted; the category itself never was.
       expect(transport.createProjectTags).to.have.been.calledOnce;
       expect(transport.createProjectTags.firstCall.args[2])
-        .to.deep.equal(['category', INTENT_ROOT_NAME, 'origin', 'type', 'source']);
+        .to.deep.equal(['category', 'tag', INTENT_ROOT_NAME, 'origin', 'type', 'source']);
     });
 
     it('502s when the upstream create response carries no usable id', async () => {
@@ -235,7 +566,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     });
 
     // `topic` was a dimension under the prefix model; the dimension-root model
-    // has exactly four roots and `topic` is not one of them.
+    // has exactly six roots and `topic` is not one of them.
     it('400s the retired topic dimension', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
@@ -298,16 +629,14 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.createProjectTags).to.not.have.been.called;
     });
 
-    it('400s when name is missing, too long, contains a colon, or has control characters', async () => {
+    it('validates non-empty and maximum length after normalization', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const bad = [
         { ...validBody, name: undefined },
         { ...validBody, name: '   ' },
         { ...validBody, name: 'x'.repeat(101) },
-        { ...validBody, name: 'category:smuggled' },
-        { ...validBody, name: 'bad\u0000name' },
-        { ...validBody, name: 'tab\there' },
+        { ...validBody, name: '!😀@' },
       ];
       for (const body of bad) {
         // eslint-disable-next-line no-await-in-loop
@@ -316,6 +645,80 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         ).to.be.rejected.then((err) => expect(err.status).to.equal(400));
       }
       expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('rejects raw input beyond the defensive pre-normalization bound', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: `${'!'.repeat(1001)}short` },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(400);
+      expect(err.message).to.include('raw input');
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('accepts a raw overlength value when normalization reduces it to 100 code points', async () => {
+      const name = `${'x'.repeat(100)}!`;
+      const transport = makeTransport({
+        createProjectTags: sinon.stub().resolves([{ id: 'tag-100', name: 'x'.repeat(100) }]),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name },
+        fakeLog(),
+      );
+      expect(res.body.name).to.equal('x'.repeat(100));
+    });
+
+    it('uses the same normalization with limited and unbounded tag authoring', async () => {
+      for (const allowUnbounded of [false, true]) {
+        const transport = makeTransport({
+          createProjectTags: sinon.stub().resolves([
+            { id: `tag-${allowUnbounded}`, name: 'Young New Drivers', parent_id: TAG_IDS.tagRoot },
+          ]),
+        });
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        // eslint-disable-next-line no-await-in-loop
+        const res = await handler.handleCreateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          { ...validBody, type: 'tag', name: 'Young/New Drivers' },
+          fakeLog(),
+          allowUnbounded,
+        );
+        expect(res.body.name).to.equal('Young New Drivers');
+      }
+    });
+
+    it('fails closed when upstream unexpectedly rewrites a canonical name', async () => {
+      const transport = makeTransport({
+        createProjectTags: sinon.stub().resolves([
+          { id: 'rewritten', name: 'YoungNew Drivers', parent_id: TAG_IDS.categoryRoot },
+        ]),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name: 'Young/New Drivers' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(502);
+      expect(err.message).to.include('upstream did not persist');
     });
 
     it('400s on a non-positive geoTargetId or malformed languageCode', async () => {
@@ -430,6 +833,41 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.createProjectTags).to.not.have.been.called;
     });
 
+    it('does not normalize an invalid closed value into the fixed vocabulary', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      await expect(handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        {
+          type: 'type', name: 'branded!', geoTargetId: 2840, languageCode: 'en',
+        },
+        fakeLog(),
+      )).to.be.rejectedWith('name is not a valid type value');
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
+    it('preserves baseline trim-before-exact-validation for closed values', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        {
+          type: 'type', name: '  branded  ', geoTargetId: 2840, languageCode: 'en',
+        },
+        fakeLog(),
+      );
+      expect(res.body).to.include({
+        name: 'branded', id: TAG_IDS.typeBranded, created: false,
+      });
+      expect(transport.createProjectTags).to.not.have.been.called;
+    });
+
     it('400s a closed-dimension create that carries a parentId', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
@@ -503,6 +941,92 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       // A source value is a direct child of the `source` root.
       expect(transport.createProjectTags)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1', ['drs'], { parentId: TAG_IDS.sourceRoot });
+    });
+
+    it('preserves source/system-owned names instead of applying customer normalization', async () => {
+      const transport = makeTransport({
+        createProjectTags: sinon.stub().resolves([
+          { id: 'tag-source-system', name: 'system/value', parent_id: TAG_IDS.sourceRoot },
+        ]),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        {
+          type: 'source', name: 'system/value', geoTargetId: 2840, languageCode: 'en',
+        },
+        fakeLog(),
+      );
+      expect(res.body.name).to.equal('system/value');
+      expect(transport.createProjectTags.firstCall.args[2]).to.deep.equal(['system/value']);
+    });
+
+    it('measures the server-owned 100-character limit in Unicode code points', async () => {
+      const name = '😀'.repeat(100);
+      const transport = makeTransport({
+        createProjectTags: sinon.stub().resolves([
+          { id: 'source-non-bmp', name, parent_id: TAG_IDS.sourceRoot },
+        ]),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        {
+          type: 'source', name, geoTargetId: 2840, languageCode: 'en',
+        },
+        fakeLog(),
+      );
+      expect(res.body.name).to.equal(name);
+    });
+
+    it('applies the server-owned 100-character limit after baseline-compatible trimming', async () => {
+      const name = 'a'.repeat(100);
+      const transport = makeTransport({
+        createProjectTags: sinon.stub().resolves([
+          { id: 'source-padded', name, parent_id: TAG_IDS.sourceRoot },
+        ]),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        {
+          type: 'source',
+          name: `${name} `,
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        fakeLog(),
+      );
+      expect(res.body.name).to.equal(name);
+      expect(transport.createProjectTags.firstCall.args[2]).to.deep.equal([name]);
+    });
+
+    it('400s server-owned names containing a colon, control character, or double underscore', async () => {
+      for (const name of ['system:value', 'system\tvalue', 'system__value']) {
+        const transport = makeTransport();
+        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+        // eslint-disable-next-line no-await-in-loop
+        await expect(handler.handleCreateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          {
+            type: 'source', name, geoTargetId: 2840, languageCode: 'en',
+          },
+          fakeLog(),
+        )).to.be.rejected.then((err) => expect(err.status).to.equal(400));
+        expect(transport.createProjectTags).to.not.have.been.called;
+      }
     });
 
     it('400s a source create that carries a parentId (server-owned: values hang off the root)', async () => {
@@ -883,6 +1407,142 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     });
   });
 
+  describe('update tag snapshot freshness', () => {
+    async function loadHandler(readTagTreeSnapshot, resolveProject = sinon.stub()) {
+      return esmock('../../../../src/support/serenity/handlers/tags.js', {
+        '../../../../src/support/serenity/tag-tree.js': {
+          ...tagTreeModule,
+          readTagTreeSnapshot,
+        },
+        '../../../../src/support/serenity/subworkspace-projects.js': {
+          resolveProject,
+        },
+      });
+    }
+
+    it('force-refreshes the flat taxonomy snapshot for a re-parent', async () => {
+      const readTagTreeSnapshot = sinon.stub().resolves(updateTagSnapshot());
+      const handler = await loadHandler(readTagTreeSnapshot);
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const log = fakeLog();
+
+      await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.categoryRunningShoes,
+        {
+          name: 'Running Shoes',
+          parentId: TAG_IDS.categoryRoot,
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        log,
+      );
+
+      expect(readTagTreeSnapshot).to.have.been.calledTwice;
+      readTagTreeSnapshot.getCalls().forEach((call) => {
+        expect(call.args).to.deep.equal([
+          transport, WORKSPACE, 'proj-1', log, { forceRefresh: true },
+        ]);
+      });
+    });
+
+    it('force-refreshes the flat taxonomy snapshot for a name-only update', async () => {
+      const readTagTreeSnapshot = sinon.stub();
+      readTagTreeSnapshot.onFirstCall().resolves(updateTagSnapshot({
+        targetParentId: 'fresh-parent',
+      }));
+      readTagTreeSnapshot.onSecondCall().resolves(updateTagSnapshot({
+        targetName: 'Renamed',
+        targetParentId: 'fresh-parent',
+      }));
+      const handler = await loadHandler(readTagTreeSnapshot);
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const log = fakeLog();
+
+      await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.categoryRunningShoes,
+        { name: 'Renamed', geoTargetId: 2840, languageCode: 'en' },
+        log,
+      );
+
+      expect(readTagTreeSnapshot).to.have.been.calledTwice;
+      readTagTreeSnapshot.getCalls().forEach((call) => {
+        expect(call.args).to.deep.equal([
+          transport, WORKSPACE, 'proj-1', log, { forceRefresh: true },
+        ]);
+      });
+      expect(transport.updateProjectTag.firstCall.args[3].parentId).to.equal('fresh-parent');
+    });
+
+    it('force-refreshes the subworkspace taxonomy snapshot for a re-parent', async () => {
+      const readTagTreeSnapshot = sinon.stub().resolves(updateTagSnapshot());
+      const resolveProject = sinon.stub().resolves({ id: 'proj-sub-1' });
+      const handler = await loadHandler(readTagTreeSnapshot, resolveProject);
+      const transport = makeTransport();
+      const log = fakeLog();
+
+      await handler.handleUpdateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.categoryRunningShoes,
+        {
+          name: 'Running Shoes',
+          parentId: TAG_IDS.categoryRoot,
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        log,
+      );
+
+      expect(readTagTreeSnapshot).to.have.been.calledTwice;
+      readTagTreeSnapshot.getCalls().forEach((call) => {
+        expect(call.args).to.deep.equal([
+          transport, WORKSPACE, 'proj-sub-1', log, { forceRefresh: true },
+        ]);
+      });
+    });
+
+    it('force-refreshes the subworkspace taxonomy snapshot for a name-only update', async () => {
+      const readTagTreeSnapshot = sinon.stub();
+      readTagTreeSnapshot.onFirstCall().resolves(updateTagSnapshot({
+        targetParentId: 'fresh-parent',
+      }));
+      readTagTreeSnapshot.onSecondCall().resolves(updateTagSnapshot({
+        targetName: 'Renamed',
+        targetParentId: 'fresh-parent',
+      }));
+      const resolveProject = sinon.stub().resolves({ id: 'proj-sub-1' });
+      const handler = await loadHandler(readTagTreeSnapshot, resolveProject);
+      const transport = makeTransport();
+      const log = fakeLog();
+
+      await handler.handleUpdateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.categoryRunningShoes,
+        { name: 'Renamed', geoTargetId: 2840, languageCode: 'en' },
+        log,
+      );
+
+      expect(readTagTreeSnapshot).to.have.been.calledTwice;
+      readTagTreeSnapshot.getCalls().forEach((call) => {
+        expect(call.args).to.deep.equal([
+          transport, WORKSPACE, 'proj-sub-1', log, { forceRefresh: true },
+        ]);
+      });
+      expect(transport.updateProjectTag.firstCall.args[3].parentId).to.equal('fresh-parent');
+    });
+  });
+
   describe('handleUpdateTag (flat mode) — PATCH /serenity/tags/:tagId', () => {
     let handler;
     beforeEach(async () => {
@@ -960,10 +1620,10 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.updateProjectTag).to.not.have.been.called;
     });
 
-    it('400s on a name carrying a colon — names are bare, the dimension is the root', async () => {
+    it('normalizes a colon to whitespace before updating', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
-      await expect(handler.handleUpdateTag(
+      const res = await handler.handleUpdateTag(
         transport,
         dataAccess,
         BRAND,
@@ -971,8 +1631,9 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         TARGET,
         { ...updateBody, name: 'category:Footwear' },
         fakeLog(),
-      )).to.be.rejected.then((err) => expect(err.status).to.equal(400));
-      expect(transport.updateProjectTag).to.not.have.been.called;
+      );
+      expect(res.body.name).to.equal('category Footwear');
+      expect(transport.updateProjectTag.firstCall.args[3].name).to.equal('category Footwear');
     });
 
     it('400s on a rename to a reserved dimension root name', async () => {
@@ -993,12 +1654,13 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.updateProjectTag).to.not.have.been.called;
     });
 
-    it('400s on a name that is too long or carries control characters', async () => {
+    it('400s on a normalized name that is too long or empty', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const bad = [
         { ...updateBody, name: 'x'.repeat(101) },
-        { ...updateBody, name: 'bad\u0000name' },
+        { ...updateBody, name: `${'!'.repeat(1001)}short` },
+        { ...updateBody, name: '!😀@' },
       ];
       for (const body of bad) {
         // eslint-disable-next-line no-await-in-loop
@@ -1007,6 +1669,119 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         ).to.be.rejected.then((err) => expect(err.status).to.equal(400));
       }
       expect(transport.updateProjectTag).to.not.have.been.called;
+    });
+
+    it('enforces the raw PATCH bound before the unchanged-name exemption', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TARGET,
+        {
+          ...updateBody,
+          name: `${' '.repeat(1001)}Running Shoes`,
+        },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(400);
+      expect(err.message).to.include('raw input');
+      expect(transport.updateProjectTag).to.not.have.been.called;
+    });
+
+    it('409s when normalization would rename to an existing sibling', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot].push({
+        id: 'category-young-drivers',
+        name: 'Young/New Drivers',
+        parent_id: TAG_IDS.categoryRoot,
+        children_count: 0,
+        prompts_count: 0,
+        path: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+      });
+      levels[''] = levels[''].map((root) => (
+        root.id === TAG_IDS.categoryRoot
+          ? { ...root, children_count: levels[TAG_IDS.categoryRoot].length }
+          : root
+      ));
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TARGET,
+        { ...updateBody, name: 'Young/New Drivers' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(409);
+      expect(err.message).to.include('already exists');
+      expect(transport.updateProjectTag).to.not.have.been.called;
+    });
+
+    it('permits a true no-op PATCH on a legacy name beside a canonical equivalent', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot][0] = {
+        ...levels[TAG_IDS.categoryRoot][0],
+        name: 'Young/Drivers',
+      };
+      levels[TAG_IDS.categoryRoot].push({
+        id: 'canonical-young-drivers',
+        name: 'Young Drivers',
+        parent_id: TAG_IDS.categoryRoot,
+        children_count: 0,
+        prompts_count: 0,
+        path: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+      });
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TARGET,
+        {
+          name: 'Young/Drivers',
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        fakeLog(),
+      );
+      expect(res.status).to.equal(200);
+      expect(res.body.name).to.equal('Young/Drivers');
+    });
+
+    it('502s when the upstream persists a different name after canonicalization', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot][0] = {
+        ...levels[TAG_IDS.categoryRoot][0],
+        name: 'YoungNew Drivers',
+      };
+      const transport = makeTransport({
+        listProjectTags: makeListProjectTagsStub(levels),
+        updateProjectTag: sinon.stub().resolves({
+          id: TARGET,
+          name: 'Young New Drivers',
+          parent_id: TAG_IDS.categoryRoot,
+        }),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TARGET,
+        { ...updateBody, name: 'Young/New Drivers' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(502);
+      expect(err.message).to.include('requested tag name/parent');
+      expect(transport.publishProject).to.not.have.been.called;
     });
 
     it('400s on a non-positive geoTargetId or malformed languageCode', async () => {
@@ -1040,7 +1815,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     });
 
     // Promote-to-root is never a legal request: the root level is reserved for
-    // the four dimension roots, so a promoted tag would have no dimension.
+    // the six dimension roots, so a promoted tag would have no dimension.
     it('400s an explicit null parentId rather than promoting the tag to a root', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
@@ -1130,11 +1905,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     it('resolves a DEPTH-3 sub-category and re-sends its category parent, not the dimension root', async () => {
       // `subCategoryHuman` sits two levels below the root, so a single
       // children-of-root lookup would never find it.
-      const transport = makeTransport({
-        updateProjectTag: sinon.stub().resolves({
-          id: TAG_IDS.subCategoryHuman, name: 'Renamed', parent_id: TAG_IDS.categoryRunningShoes,
-        }),
-      });
+      const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const res = await handler.handleUpdateTag(
         transport,
@@ -1170,8 +1941,13 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       }];
       const transport = makeTransport({
         listProjectTags: makeListProjectTagsStub(levels),
-        updateProjectTag: sinon.stub().resolves({
-          id: 'child-1', name: 'SneakersRenamed', parent_id: TAG_IDS.categoryRunningShoes,
+        updateProjectTag: sinon.stub().callsFake((workspaceId, projectId, id, update) => {
+          levels[TAG_IDS.categoryRunningShoes][0].name = update.name;
+          return Promise.resolve({
+            id: 'child-1',
+            name: update.name,
+            parent_id: TAG_IDS.categoryRunningShoes,
+          });
         }),
       });
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
@@ -1194,11 +1970,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     });
 
     it('uses the CALLER-supplied parentId (not the current one) when explicitly re-parenting', async () => {
-      const transport = makeTransport({
-        updateProjectTag: sinon.stub().resolves({
-          id: TAG_IDS.subCategoryHuman, name: 'human', parent_id: TAG_IDS.categoryRoot,
-        }),
-      });
+      const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       await handler.handleUpdateTag(
         transport,
@@ -1217,6 +1989,68 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         TAG_IDS.subCategoryHuman,
         { name: 'human', parentId: TAG_IDS.categoryRoot },
       );
+    });
+
+    it('409s when re-parenting an unchanged legacy name beside its canonical equivalent', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRunningShoes][0] = {
+        ...levels[TAG_IDS.categoryRunningShoes][0],
+        name: 'Young/Drivers',
+      };
+      levels[TAG_IDS.categoryRoot].push({
+        id: 'canonical-young-drivers',
+        name: 'Young Drivers',
+        parent_id: TAG_IDS.categoryRoot,
+        children_count: 0,
+        prompts_count: 0,
+        path: [{ id: TAG_IDS.categoryRoot, name: 'category' }],
+      });
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        {
+          name: 'Young/Drivers',
+          parentId: TAG_IDS.categoryRoot,
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(409);
+      expect(transport.updateProjectTag).to.not.have.been.called;
+    });
+
+    it('502s when an explicit re-parent gets only a stale upstream echo', async () => {
+      const transport = makeTransport({
+        updateProjectTag: sinon.stub().resolves({
+          id: TAG_IDS.subCategoryHuman,
+          name: 'human',
+          parent_id: TAG_IDS.categoryRunningShoes,
+        }),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        {
+          name: 'human',
+          parentId: TAG_IDS.categoryRoot,
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+
+      expect(err.status).to.equal(502);
+      expect(transport.publishProject).to.not.have.been.called;
     });
 
     // A server-owned value is a descendant too, so it is renameable through
@@ -1243,33 +2077,61 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.updateProjectTag).to.not.have.been.called;
     });
 
-    // LLMO-6984 regression. The guard reads the target's DIMENSION, so it must keep
-    // holding whichever name the project's intent root carries. Were the raw upstream
-    // name to reach it, `$abv_tags$intent` would not be in SERVER_OWNED_DIMENSIONS and
-    // the guard would fail OPEN on exactly the projects the rename has reached — the
-    // client could then rename `Informational`, and the next server write would mint a
-    // second one beside it.
-    [
-      { label: 'renamed', levels: dimensionTreeLevels() },
-      { label: 'pre-rename', levels: dimensionTreeLevels({}, { legacyIntentRoot: true }) },
-    ].forEach(({ label, levels }) => {
-      it(`400s a rename of an intent value on a ${label} project`, async () => {
-        const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
-        const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
-        const err = await handler.handleUpdateTag(
-          transport,
-          dataAccess,
-          BRAND,
-          WORKSPACE,
-          TAG_IDS.intentCommercial,
-          { name: 'Shopping', geoTargetId: 2840, languageCode: 'en' },
-          fakeLog(),
-        ).then(() => null, (e) => e);
-
-        expect(err.status).to.equal(400);
-        expect(err.message).to.match(/server-owned "intent" dimension cannot be renamed or re-parented/);
-        expect(transport.updateProjectTag).to.not.have.been.called;
+    // The guard reads the target's DIMENSION, not the raw upstream root name. Were
+    // the raw name to reach it, `$abv_tags$intent` would not be in
+    // SERVER_OWNED_DIMENSIONS and the guard would fail OPEN — the client could then
+    // rename `Informational`, and the next server write would mint a second one
+    // beside it.
+    it('400s a rename of an intent value', async () => {
+      const transport = makeTransport({
+        listProjectTags: makeListProjectTagsStub(dimensionTreeLevels()),
       });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.intentCommercial,
+        { name: 'Shopping', geoTargetId: 2840, languageCode: 'en' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+
+      expect(err.status).to.equal(400);
+      expect(err.message).to.match(/server-owned "intent" dimension cannot be renamed or re-parented/);
+      expect(transport.updateProjectTag).to.not.have.been.called;
+    });
+
+    // The same guard on a project the intent rename never reached, whose root is
+    // still named `intent`. `dimensionOfRootName` is identity for that name, so the
+    // fold still yields the intent dimension and the guard still holds. This is why
+    // the bare spelling stays in RESERVED_ROOT_NAMES, and it is what keeps an
+    // un-swept project safe rather than merely degraded — so it is asserted, not
+    // assumed, for as long as such a project can exist.
+    it('400s a rename of a value under a pre-rename `intent` root', async () => {
+      const levels = dimensionTreeLevels();
+      levels[''] = levels[''].map(
+        (t) => (t.name === INTENT_ROOT_NAME ? { ...t, name: 'intent' } : t),
+      );
+      levels[TAG_IDS.intentRoot] = levels[TAG_IDS.intentRoot].map((t) => ({
+        ...t,
+        path: [{ id: TAG_IDS.intentRoot, name: 'intent' }],
+      }));
+      const transport = makeTransport({ listProjectTags: makeListProjectTagsStub(levels) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.intentCommercial,
+        { name: 'Shopping', geoTargetId: 2840, languageCode: 'en' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+
+      expect(err.status).to.equal(400);
+      expect(err.message).to.match(/server-owned "intent" dimension cannot be renamed or re-parented/);
+      expect(transport.updateProjectTag).to.not.have.been.called;
     });
 
     // LLMO-6665 regression. `source` is server-owned but OPEN, so it is
@@ -1395,10 +2257,9 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.updateProjectTag).to.not.have.been.called;
     });
 
-    // The target and the prospective parent are placed by ONE traversal, against
-    // one snapshot. Two walks would double the sequential upstream reads and could
-    // observe the parent at two different positions.
-    it('resolves the target and the new parent in a single tree walk', async () => {
+    // Placement is resolved in one pre-write traversal. A second forced walk
+    // verifies what the upstream actually persisted after PATCH.
+    it('resolves placement once, then force-rereads once for persistence', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       await handler.handleUpdateTag(
@@ -1415,17 +2276,23 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         },
         fakeLog(),
       );
-      // One root-level read (which places the `category` root) plus one read of
-      // that root's children (which places the target). Never a second walk.
-      expect(transport.listProjectTags).to.have.been.calledTwice;
+      const parentIds = transport.listProjectTags.getCalls()
+        .map((call) => call.args[2].parentId);
+      expect(parentIds).to.have.lengthOf(12);
+      [
+        '',
+        TAG_IDS.categoryRoot,
+        TAG_IDS.categoryRunningShoes,
+        TAG_IDS.intentRoot,
+        TAG_IDS.originRoot,
+        TAG_IDS.typeRoot,
+      ].forEach((parentId) => {
+        expect(parentIds.filter((value) => value === parentId)).to.have.lengthOf(2);
+      });
     });
 
     it('re-parents a sub-category onto another category within the dimension', async () => {
-      const transport = makeTransport({
-        updateProjectTag: sinon.stub().resolves({
-          id: TAG_IDS.subCategoryHuman, name: 'human', parent_id: TAG_IDS.categoryRoot,
-        }),
-      });
+      const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const res = await handler.handleUpdateTag(
         transport,
@@ -1535,6 +2402,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     // existing tag as absent. The walk visits every node instead, and is bounded
     // by total reads.
     function makeWideTreeTransport(rootCount, targetUnderRootIndex) {
+      let deepName = 'Deep';
       const roots = Array.from({ length: rootCount }, (unused, i) => ({
         id: `root-${i}`, name: `R${i}`, children_count: 1,
       }));
@@ -1552,7 +2420,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
             total: 1,
             items: [{
               id: 'deep-tag',
-              name: 'Deep',
+              name: deepName,
               parent_id: `root-${targetUnderRootIndex}`,
               children_count: 0,
               path: [{ id: `root-${targetUnderRootIndex}`, name: `R${targetUnderRootIndex}` }],
@@ -1563,8 +2431,13 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       });
       return makeTransport({
         listProjectTags,
-        updateProjectTag: sinon.stub().resolves({
-          id: 'deep-tag', name: 'Renamed', parent_id: `root-${targetUnderRootIndex}`,
+        updateProjectTag: sinon.stub().callsFake((workspaceId, projectId, id, update) => {
+          deepName = update.name;
+          return Promise.resolve({
+            id: 'deep-tag',
+            name: update.name,
+            parent_id: `root-${targetUnderRootIndex}`,
+          });
         }),
       });
     }
@@ -1590,7 +2463,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       );
     });
 
-    it('502s rather than walk a tree past the read budget', async () => {
+    it('fails explicitly rather than walk a tree past the read budget', async () => {
       const transport = makeWideTreeTransport(250, 249);
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const err = await handler.handleUpdateTag(
@@ -1603,8 +2476,8 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         fakeLog(),
       ).then(() => null, (e) => e);
 
-      expect(err.status).to.equal(502);
-      expect(err.message).to.match(/tag tree too large to resolve/);
+      expect(err.status).to.equal(503);
+      expect(err.code).to.equal('tagTreeLimitExceeded');
     });
   });
 
@@ -1636,9 +2509,63 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(res.body).to.include({
         tagId: TARGET, name: 'Footwear', parentId: TAG_IDS.categoryRoot,
       });
+
       expect(res.body).to.not.have.property('brandId');
       expect(transport.updateProjectTag)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-sub-1', TARGET, { name: 'Footwear', parentId: TAG_IDS.categoryRoot });
+    });
+
+    it('502s when the upstream persists a different canonical name', async () => {
+      const levels = dimensionTreeLevels();
+      levels[TAG_IDS.categoryRoot][0] = {
+        ...levels[TAG_IDS.categoryRoot][0],
+        name: 'YoungNew Drivers',
+      };
+      const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+      const transport = makeTransport({
+        listProjectTags: makeListProjectTagsStub(levels),
+        updateProjectTag: sinon.stub().resolves({
+          id: TARGET,
+          name: 'Young New Drivers',
+          parent_id: TAG_IDS.categoryRoot,
+        }),
+      });
+      const err = await handler.handleUpdateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TARGET,
+        { ...updateBody, name: 'Young/New Drivers' },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(502);
+      expect(err.message).to.include('requested tag name/parent');
+      expect(transport.publishProject).to.not.have.been.called;
+    });
+
+    it('502s when an explicit re-parent gets only a stale upstream echo', async () => {
+      const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+      const transport = makeTransport({
+        updateProjectTag: sinon.stub().resolves({
+          id: TAG_IDS.subCategoryHuman,
+          name: 'human',
+          parent_id: TAG_IDS.categoryRunningShoes,
+        }),
+      });
+      const err = await handler.handleUpdateTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        {
+          name: 'human',
+          parentId: TAG_IDS.categoryRoot,
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+        fakeLog(),
+      ).then(() => null, (e) => e);
+
+      expect(err.status).to.equal(502);
+      expect(transport.publishProject).to.not.have.been.called;
     });
 
     // The subworkspace twin shares buildUpdatePayload and the placement guard, so
@@ -1725,11 +2652,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
 
     it('re-sends the current parent on a rename-only PATCH (twin of the flat-mode fix)', async () => {
       const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
-      const transport = makeTransport({
-        updateProjectTag: sinon.stub().resolves({
-          id: TAG_IDS.subCategoryHuman, name: 'Renamed', parent_id: TAG_IDS.categoryRunningShoes,
-        }),
-      });
+      const transport = makeTransport();
       const res = await handler.handleUpdateTagSubworkspace(
         transport,
         WORKSPACE,
@@ -1782,6 +2705,487 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
           expect(err.code).to.equal('tagNotFound');
         });
       expect(transport.updateProjectTag).to.not.have.been.called;
+    });
+  });
+
+  describe('buildTagImpact / handleTagImpact / If-Match delete guard', () => {
+    let handler;
+    const query = { geoTargetId: 2840, languageCode: 'en' };
+
+    beforeEach(async () => {
+      handler = await import('../../../../src/support/serenity/handlers/tags.js');
+    });
+
+    function impactTransport(overrides = {}) {
+      return makeTransport({
+        listPromptsByTags: sinon.stub().resolves({ items: [] }),
+        ...overrides,
+      });
+    }
+
+    it('returns tagNotFound for an impact target absent from the tree', async () => {
+      const transport = impactTransport();
+
+      await expect(handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        'missing',
+        fakeLog(),
+      )).to.be.rejected.then((error) => {
+        expect(error.status).to.equal(404);
+        expect(error.code).to.equal(ERROR_CODES.TAG_NOT_FOUND);
+      });
+      expect(transport.listPromptsByTags).not.to.have.been.called;
+    });
+
+    it('refuses a dimension root impact target', async () => {
+      const transport = impactTransport();
+
+      await expect(handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        TAG_IDS.categoryRoot,
+        fakeLog(),
+      )).to.be.rejected.then((error) => {
+        expect(error.status).to.equal(400);
+        expect(error.message).to.match(/dimension root/);
+      });
+      expect(transport.listPromptsByTags).not.to.have.been.called;
+    });
+
+    it('refuses a server-owned impact target', async () => {
+      const transport = impactTransport();
+
+      await expect(handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        TAG_IDS.intentTask,
+        fakeLog(),
+      )).to.be.rejected.then((error) => {
+        expect(error.status).to.equal(400);
+        expect(error.message).to.match(/server-owned "intent"/);
+      });
+      expect(transport.listPromptsByTags).not.to.have.been.called;
+    });
+
+    it('refuses a read-only impact target', async () => {
+      const levels = dimensionTreeLevels();
+      levels[''] = levels[''].map((root) => (
+        root.id === TAG_IDS.tagRoot ? { ...root, children_count: 1 } : root
+      ));
+      levels[TAG_IDS.tagRoot] = [{
+        id: 'read-only-tag',
+        name: 'Bad__Name',
+        parent_id: TAG_IDS.tagRoot,
+        children_count: 0,
+        path: [{ id: TAG_IDS.tagRoot, name: 'tag' }],
+      }];
+      const transport = impactTransport({
+        listProjectTags: makeListProjectTagsStub(levels),
+      });
+
+      await expect(handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        'read-only-tag',
+        fakeLog(),
+      )).to.be.rejected.then((error) => {
+        expect(error.status).to.equal(409);
+        expect(error.code).to.equal(ERROR_CODES.INCOMPATIBLE_TAG_TAXONOMY);
+      });
+      expect(transport.listPromptsByTags).not.to.have.been.called;
+    });
+
+    it('returns stable impact revisions for a canonical leaf with zero affected prompts', async () => {
+      const transport = impactTransport();
+      const first = await handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        TAG_IDS.subCategoryHuman,
+        fakeLog(),
+      );
+      clearTagCache();
+      const second = await handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        TAG_IDS.subCategoryHuman,
+        fakeLog(),
+      );
+
+      expect(first).to.include({
+        tagId: TAG_IDS.subCategoryHuman,
+        descendantCount: 0,
+        affectedPromptCount: 0,
+        complete: true,
+      });
+      expect(first.deletedIds).to.deep.equal([TAG_IDS.subCategoryHuman]);
+      expect(first.revision).to.match(/^"[A-Za-z0-9_-]+"$/);
+      expect(second.revision).to.equal(first.revision);
+    });
+
+    it('routes flat impact through the persisted project and hides delete bookkeeping', async () => {
+      const transport = impactTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+
+      const result = await handler.handleTagImpact(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      );
+
+      expect(result.status).to.equal(200);
+      expect(result.body).to.include({
+        tagId: TAG_IDS.subCategoryHuman,
+        affectedPromptCount: 0,
+      });
+      expect(result.body).not.to.have.property('deletedIds');
+    });
+
+    it('routes subworkspace impact through the live project and hides delete bookkeeping', async () => {
+      const resolveProject = sinon.stub().resolves({ id: 'proj-sub-1' });
+      const subworkspaceHandler = await esmock(
+        '../../../../src/support/serenity/handlers/tags.js',
+        {
+          '../../../../src/support/serenity/subworkspace-projects.js': {
+            resolveProject,
+          },
+        },
+      );
+      const transport = impactTransport();
+
+      const result = await subworkspaceHandler.handleTagImpactSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      );
+
+      expect(resolveProject).to.have.been.calledOnce;
+      expect(result.status).to.equal(200);
+      expect(result.body).not.to.have.property('deletedIds');
+    });
+
+    it('proceeds with deletion when If-Match equals the current impact revision', async () => {
+      const transport = impactTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const impact = await handler.buildTagImpact(
+        transport,
+        WORKSPACE,
+        'proj-1',
+        TAG_IDS.subCategoryHuman,
+        fakeLog(),
+      );
+
+      const result = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+        impact.revision,
+      );
+
+      expect(result.status).to.equal(204);
+      expect(transport.deleteProjectTags).to.have.been.calledOnceWithExactly(
+        WORKSPACE,
+        'proj-1',
+        [TAG_IDS.subCategoryHuman],
+      );
+      expect(transport.publishProject).to.have.been.calledOnceWithExactly(
+        WORKSPACE,
+        'proj-1',
+      );
+    });
+
+    it('throws impactStale and does not delete when If-Match differs', async () => {
+      const transport = impactTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+
+      await expect(handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+        '"stale-impact"',
+      )).to.be.rejected.then((error) => {
+        expect(error.status).to.equal(412);
+        expect(error.code).to.equal(ERROR_CODES.IMPACT_STALE);
+      });
+      expect(transport.deleteProjectTags).not.to.have.been.called;
+      expect(transport.publishProject).not.to.have.been.called;
+    });
+  });
+
+  describe('handleDeleteTag (flat mode) — DELETE /serenity/tags/:tagId', () => {
+    let handler;
+    beforeEach(async () => {
+      handler = await import('../../../../src/support/serenity/handlers/tags.js');
+    });
+
+    const query = { geoTargetId: 2840, languageCode: 'en' };
+
+    it('deletes a prompt-less leaf category and republishes (204)', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      );
+      expect(res.status).to.equal(204);
+      expect(transport.deleteProjectTags)
+        .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1', [TAG_IDS.subCategoryHuman]);
+      expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1');
+    });
+
+    // The whole subtree is composed and deleted in ONE upstream batch call —
+    // never left to whatever upstream does with a parent-with-children delete.
+    it('deletes a parent category and its whole subtree in one batch call', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const res = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.categoryRunningShoes,
+        query,
+        fakeLog(),
+      );
+      expect(res.status).to.equal(204);
+      expect(transport.deleteProjectTags).to.have.been.calledOnceWithExactly(
+        WORKSPACE,
+        'proj-1',
+        [TAG_IDS.categoryRunningShoes, TAG_IDS.subCategoryHuman],
+      );
+    });
+
+    it('400s a delete targeting a dimension root', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      for (const rootId of [TAG_IDS.categoryRoot, TAG_IDS.intentRoot]) {
+        // eslint-disable-next-line no-await-in-loop
+        await expect(handler.handleDeleteTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          rootId,
+          query,
+          fakeLog(),
+        )).to.be.rejected.then((err) => expect(err.status).to.equal(400));
+      }
+      expect(transport.deleteProjectTags).to.not.have.been.called;
+    });
+
+    it('400s a delete targeting a server-owned dimension value', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.intentTask,
+        query,
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err.status).to.equal(400);
+      expect(err.message).to.match(/server-owned "intent" dimension cannot be deleted/);
+      expect(transport.deleteProjectTags).to.not.have.been.called;
+    });
+
+    it('404s tagNotFound for an id absent from the tree, without calling upstream', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      await expect(handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        'ghost',
+        query,
+        fakeLog(),
+      )).to.be.rejected.then((err) => {
+        expect(err.status).to.equal(404);
+        expect(err.code).to.equal('tagNotFound');
+      });
+      expect(transport.deleteProjectTags).to.not.have.been.called;
+    });
+
+    it('404s (marketNotFound) when no project backs the slice', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess(null);
+      await expect(handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      )).to.be.rejected.then((err) => {
+        expect(err.status).to.equal(404);
+        expect(err.code).to.equal('marketNotFound');
+      });
+    });
+
+    it('400s on a missing tagId', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      await expect(handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        '',
+        query,
+        fakeLog(),
+      )).to.be.rejected.then((err) => expect(err.status).to.equal(400));
+      expect(transport.deleteProjectTags).to.not.have.been.called;
+    });
+
+    it('400s on a non-positive geoTargetId or malformed languageCode', async () => {
+      const transport = makeTransport();
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const bad = [
+        { geoTargetId: 0, languageCode: 'en' },
+        { geoTargetId: 2840, languageCode: 'EN_US!' },
+      ];
+      for (const q of bad) {
+        // eslint-disable-next-line no-await-in-loop
+        await expect(handler.handleDeleteTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          TAG_IDS.subCategoryHuman,
+          q,
+          fakeLog(),
+        )).to.be.rejected.then((err) => expect(err.status).to.equal(400));
+      }
+    });
+
+    it('propagates an upstream failure from the delete call', async () => {
+      const boom = Object.assign(new Error('upstream 502'), { status: 502 });
+      const transport = makeTransport({ deleteProjectTags: sinon.stub().rejects(boom) });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      await expect(handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      )).to.be.rejectedWith('upstream 502');
+    });
+
+    it('propagates a quotaExceeded 409 when the post-delete republish 405s on quota (SITES-49206)', async () => {
+      const transport = makeTransport({
+        publishProject: sinon.stub().rejects(
+          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        ),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const err = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      ).then(() => null, (e) => e);
+      expect(err).to.not.equal(null);
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
+      expect(transport.deleteProjectTags).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+  });
+
+  describe('handleDeleteTagSubworkspace', () => {
+    const query = { geoTargetId: 2840, languageCode: 'en' };
+
+    async function loadHandler(resolveProjectStub) {
+      return esmock('../../../../src/support/serenity/handlers/tags.js', {
+        '../../../../src/support/serenity/subworkspace-projects.js': {
+          resolveProject: resolveProjectStub,
+        },
+      });
+    }
+
+    it('resolves the project live and deletes the tag (204)', async () => {
+      const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+      const transport = makeTransport();
+      const res = await handler.handleDeleteTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      );
+      expect(res.status).to.equal(204);
+      expect(transport.deleteProjectTags)
+        .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-sub-1', [TAG_IDS.subCategoryHuman]);
+    });
+
+    it('400s a delete targeting a dimension root', async () => {
+      const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+      const transport = makeTransport();
+      await expect(handler.handleDeleteTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.categoryRoot,
+        query,
+        fakeLog(),
+      )).to.be.rejected.then((err) => expect(err.status).to.equal(400));
+      expect(transport.deleteProjectTags).to.not.have.been.called;
+    });
+
+    it('404s (marketNotFound) when the slice has no live project', async () => {
+      const handler = await loadHandler(sinon.stub().resolves(null));
+      const transport = makeTransport();
+      await expect(handler.handleDeleteTagSubworkspace(
+        transport,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      )).to.be.rejected.then((err) => {
+        expect(err.status).to.equal(404);
+        expect(err.code).to.equal('marketNotFound');
+      });
+    });
+
+    it('404s tagNotFound for an id absent from the tree', async () => {
+      const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
+      const transport = makeTransport();
+      await expect(handler.handleDeleteTagSubworkspace(transport, WORKSPACE, 'ghost', query, fakeLog())).to.be.rejected.then((err) => {
+        expect(err.status).to.equal(404);
+        expect(err.code).to.equal('tagNotFound');
+      });
     });
   });
 });

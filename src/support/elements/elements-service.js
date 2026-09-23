@@ -12,13 +12,14 @@
 
 import { hasText } from '@adobe/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
+import { ElementsTransportError } from './errors.js';
 import { SEP } from './constants.js';
 import { mapWithConcurrency } from './concurrency.js';
 import { splitDateRangeIntoWeeksBackward } from './week-utils.js';
 import {
+  DIMENSION,
   INTENT_VALUE,
   INTENT_ROOT_NAME,
-  LEGACY_INTENT_ROOT_NAME,
 } from '../serenity/prompt-tags.js';
 import {
   buildBrandsPayload,
@@ -41,6 +42,15 @@ import {
   buildCitedDomainsPayload,
   transformCitedDomainsResponse,
   transformCitedDomainsResponses,
+  buildBrandClaimsResponsesPayload,
+  transformBrandClaimsResponsesResponse,
+  DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
+  buildSubredditsPayload,
+  transformSubredditsResponse,
+  buildRedditThreadsPayload,
+  transformRedditThreadsResponse,
+  buildYoutubeVideosPayload,
+  transformYoutubeVideosResponse,
   buildTopicPromptsPayload,
   transformTopicPromptsResponse,
   aggregateTopicsFromPrompts,
@@ -87,6 +97,14 @@ const SOURCE_VISIBILITY_CALL_MAX_RETRIES = 1;
 // TRENDS_MAX_WEEKS=8 weeks x 4 element calls each) so a wide date range can't
 // spawn an unbounded number of parallel Semrush requests.
 const STATS_TRENDS_WEEK_CONCURRENCY = 4;
+const BRAND_CLAIMS_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
+// One-model/500-row live probes completed in 4.6-7.3s under concurrency 4; the prior measured
+// maximum was 10.9s. A 20s end-to-end upstream budget leaves material headroom while still
+// expiring before API Gateway's ~29-30s integration ceiling. Disable transport-level 429 retries
+// for this synchronous route: a retry plus Retry-After can outlive the client request, and Mystique
+// retries the failed page as a separate bounded request.
+const BRAND_CLAIMS_TIMEOUT_MS = 20_000;
+const BRAND_CLAIMS_MAX_RETRIES = 0;
 
 /**
  * Creates the Elements service that composes transport calls with per-element
@@ -131,16 +149,6 @@ export function createElementsService(transport, log) {
         origins: transformOriginsToFilterDimensions(rawTopics),
         content_types: transformContentTypesToFilterDimensions(rawContentTypes),
       };
-      // The dual-prefix intent read is the one rename tolerance that would otherwise
-      // fire silently forever — the write-path alias and the `getPrompts` retry both
-      // log. Report it too, so LLMO-6986 can be gated on all three going quiet rather
-      // than on a judgement call about which projects the sweep reached.
-      if (result.page_intents.some((i) => i.id.startsWith(`${LEGACY_INTENT_ROOT_NAME}${SEP}`))) {
-        log?.info?.(
-          'serenity filter dimensions: workspace still carries pre-rename `intent__` tags',
-          { event: 'intent-rename-legacy-tags-present', workspaceId },
-        );
-      }
       // Merge any tag types not covered above (e.g. `type:branded`) under their own
       // prefix key, and plain prefix-less tags under `tags` — see
       // transformOtherTagsForFilterDimensions. The reserved-key list is derived
@@ -150,8 +158,17 @@ export function createElementsService(transport, log) {
       // below would repoint result's prototype instead of adding a property for
       // those (rather than dropping such tags, routing them as "reserved" sends
       // them into the generic `tags` array, same as any other collision).
+      //
+      // `intent` is reserved explicitly because it is NOT one of `result`'s keys —
+      // the intent dimension surfaces as `page_intents`. Without it, a project the
+      // intent rename has not reached would have its pre-rename `intent__` tags
+      // caught by the catch-all and published as a dynamic, customer-visible
+      // `intent` filter group — the exposure the `$abv_tags$` marker exists to
+      // prevent. Reserving it routes them to the generic `tags` array instead.
+      // This is a blast-radius bound on an un-swept project, not a tolerance: the
+      // tags are still not read as intents.
       const reservedResultKeys = [
-        ...Object.keys(result), 'tags', '__proto__', 'constructor', 'prototype',
+        ...Object.keys(result), DIMENSION.INTENT, 'tags', '__proto__', 'constructor', 'prototype',
       ];
       const { tags, ...otherGroups } = transformOtherTagsForFilterDimensions(
         rawTopics,
@@ -191,21 +208,14 @@ export function createElementsService(transport, log) {
      * derived with one `<intentRoot>__<value>`-filtered call per Semrush intent, run
      * in parallel and joined back to the base rows.
      *
-     * The intent root is being renamed to `$abv_tags$intent` project by project
-     * (LLMO-6984), and an Elements tag filter is the `__`-joined tag PATH — so the
-     * root's name IS the prefix, and a filter carrying the wrong one matches nothing
-     * and answers 200 with an empty `userIntent` on every row. The current spelling
-     * is therefore tried first and the pre-rename `intent` only as a RETRY, fired
-     * when all five calls came back empty: that is the signature of a project the
-     * rename has not reached. A renamed project stays at five calls, and the retry
-     * stops firing on its own as the sweep progresses, so removing the legacy
-     * spelling (LLMO-6986) is a no-op rather than a behaviour change.
+     * An Elements tag filter is the `__`-joined tag PATH, so the intent root's name
+     * IS the prefix every one of those five filters carries: `$abv_tags$intent__`
+     * ({@link INTENT_ROOT_NAME}). A filter carrying any other spelling matches
+     * nothing and answers 200 with an empty `userIntent` on every row, so the
+     * prefix is taken from the constant rather than written out here.
      *
      * Enrichment is non-fatal per intent value: each call catches its own failure
      * and contributes nothing, so one failing intent drops only that intent's rows.
-     * A failed call is NOT read as the empty-result signature, though — when any of
-     * the five failed, the legacy retry is skipped rather than doubling the call
-     * volume against a struggling upstream for an answer that would be a guess.
      * The base call still propagates on failure. Without the flag, response shape
      * and upstream call count are unchanged.
      *
@@ -234,13 +244,17 @@ export function createElementsService(transport, log) {
       }
 
       // `(prompt, prompt_topic)` join key — unique within the single requested slice.
-      const rowKey = (row) => `${row?.prompt ?? ''} ${row?.prompt_topic ?? ''}`;
+      // `\0` is the separator because prompt text is free-form and may contain any
+      // printable character, including whatever would otherwise read as a delimiter.
+      // Only a NUL cannot occur in either field, so only a NUL keeps the composite
+      // key collision-free. Keep it escaped — a literal byte makes whole-file
+      // scanners treat this file as binary and silently skip it.
+      const rowKey = (row) => `${row?.prompt ?? ''}\0${row?.prompt_topic ?? ''}`;
 
-      // One intent-filtered call per intent value under one root spelling, in
-      // parallel (~one extra round-trip). Each call degrades independently and
-      // reports whether it failed, so an empty round can be told apart from a
-      // broken one.
-      const fetchIntentRound = (intentRoot) => mapWithConcurrency(
+      // One intent-filtered call per intent value, in parallel (~one extra
+      // round-trip). Each call degrades independently. Started here rather than at
+      // the join below so it runs alongside the base call, not after it.
+      const intentRound = mapWithConcurrency(
         Object.values(INTENT_VALUE),
         INTENT_ENRICH_CONCURRENCY,
         async (value) => {
@@ -251,34 +265,25 @@ export function createElementsService(transport, log) {
               ELEMENT_IDS.PROMPTS,
               buildPromptsPayload({
                 ...promptParams,
-                tags: [...(promptParams.tags ?? []), `${intentRoot}${SEP}${value}`],
+                tags: [...(promptParams.tags ?? []), `${INTENT_ROOT_NAME}${SEP}${value}`],
               }),
             );
-            return { key, rows: transformPromptsResponse(raw).prompts, failed: false };
+            return { key, rows: transformPromptsResponse(raw).prompts };
           } catch (e) {
-            log?.warn?.(`serenity userIntent enrichment: intent-filtered PROMPTS call failed for '${value}' under '${intentRoot}'`, { workspaceId, error: e?.message });
-            return { key, rows: [], failed: true };
+            // A failed call contributes an empty round, so it reaches the caller as a
+            // blank `userIntent` — indistinguishable in the response from a prompt that
+            // genuinely carries no intent tag. This warn is the only thing that tells
+            // the two apart, so it carries an `event` key to stay queryable.
+            log?.warn?.(
+              `serenity userIntent enrichment: intent-filtered PROMPTS call failed for '${value}'`,
+              { workspaceId, error: e?.message, event: 'intent-enrichment-call-failed' },
+            );
+            return { key, rows: [] };
           }
         },
       );
 
-      // Current spelling first; the pre-rename one only when all five answered
-      // successfully AND empty (see the doc above).
-      const resolveIntentRows = async () => {
-        const current = await fetchIntentRound(INTENT_ROOT_NAME);
-        const unreached = current.every(({ rows, failed }) => rows.length === 0 && !failed);
-        if (!unreached) {
-          return current;
-        }
-        log?.info?.(
-          'serenity userIntent enrichment: no rows under the renamed intent root, retrying the pre-rename one',
-          { event: 'intent-rename-legacy-retry', workspaceId },
-        );
-        return fetchIntentRound(LEGACY_INTENT_ROOT_NAME);
-      };
-
-      // Base call runs alongside the intent rounds rather than after them.
-      const [base, intentResults] = await Promise.all([basePromise, resolveIntentRows()]);
+      const [base, intentResults] = await Promise.all([basePromise, intentRound]);
 
       // (prompt, prompt_topic) → own intent. A prompt carries exactly one intent
       // tag, so within a single slice it appears in at most one filtered result.
@@ -297,6 +302,66 @@ export function createElementsService(transport, log) {
       return { count: base.count, prompts };
     },
 
+    /**
+     * Fetches one page of one owned market's Brand Claims executions for one Monday.
+     * The controller resolves ownership; this layer makes exactly one combined-element call,
+     * validates the returned slice, and derives pagination from explicit upstream rowCount.
+     *
+     * @param {string} workspaceId - Server-resolved Semrush sub-workspace UUID.
+     * @param {object} params
+     * @param {string} params.projectId - Server-resolved Semrush project UUID.
+     * @param {string} params.date - Exact selected Monday (YYYY-MM-DD).
+     * @param {number} params.offset - Non-negative row offset.
+     * @param {number} params.pageSize - Page size in 1..500.
+     * @returns {Promise<{data: object[], page: object}>}
+     */
+    async getResponseFeed(workspaceId, {
+      projectId,
+      date,
+      offset = 0,
+      pageSize = DEFAULT_BRAND_CLAIMS_PAGE_SIZE,
+      maxUpstreamBytes = BRAND_CLAIMS_UPSTREAM_MAX_BYTES,
+    }) {
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.BRAND_CLAIMS_RESPONSES,
+        buildBrandClaimsResponsesPayload({
+          projectId, date, offset, pageSize,
+        }),
+        {
+          timeoutMs: BRAND_CLAIMS_TIMEOUT_MS,
+          maxRetries: BRAND_CLAIMS_MAX_RETRIES,
+          maxResponseBytes: maxUpstreamBytes,
+          redactWorkspaceInErrors: true,
+        },
+      );
+      const { data, rowCount } = transformBrandClaimsResponsesResponse(raw);
+      const returned = data.length;
+
+      if (returned > pageSize || offset + returned > rowCount) {
+        throw new ElementsTransportError(502, 'Malformed Brand Claims pagination metadata');
+      }
+      if (returned === 0 && rowCount > 0) {
+        throw new ElementsTransportError(502, 'Brand Claims returned an empty nonterminal page');
+      }
+      for (const row of data) {
+        if (row.projectId !== projectId || row.date !== date || row.model !== 'search-gpt') {
+          throw new ElementsTransportError(502, 'Brand Claims row is outside the requested slice');
+        }
+      }
+
+      const consumed = offset + returned;
+      return {
+        data,
+        page: {
+          offset,
+          pageSize,
+          returned,
+          rowCount,
+          nextOffset: consumed < rowCount ? consumed : null,
+        },
+      };
+    },
     /**
      * Fetches domains most frequently cited alongside owned URLs (URL Inspector
      * Cited Domains panel), backed by element 98b91d00 ("Stats per Domain").
@@ -341,6 +406,84 @@ export function createElementsService(transport, log) {
     },
 
     /**
+     * Fetches per-subreddit Reddit stats from the Subreddits element (faf56e29),
+     * normalized into `{ subreddits: [...], totalCount }`. (Inside the surrounding
+     * c8-ignore region — same POC coverage treatment as the sibling methods here.)
+     *
+     * Single call (no per-project fan-out): the element aggregates across ALL of the
+     * workspace's projects when no `project_id` is supplied (verified live). A
+     * caller-supplied project id scopes to that one project. `projectIds` (a CSV the
+     * controller already parsed + ownership-checked) is narrowed to its first id here.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {object} params - Query params (model/platform, startDate, endDate,
+     *   projectIds, page, pageSize).
+     * @returns {Promise<{ subreddits: object[], totalCount: number }>}
+     */
+    async getSubreddits(workspaceId, params) {
+      const { projectIds, ...rest } = params;
+      const projectId = Array.isArray(projectIds) ? projectIds.find(hasText) : undefined;
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.SUBREDDITS,
+        buildSubredditsPayload({ ...rest, projectId }),
+      );
+      return transformSubredditsResponse(raw, rest);
+    },
+
+    /**
+     * Fetches top Reddit threads by response count from the Reddit Threads element
+     * (5af96fd9), normalized into `{ threads: [...], totalCount }`. (Inside the
+     * surrounding c8-ignore region — same POC coverage treatment as the sibling
+     * methods here.)
+     *
+     * Single call (no per-project fan-out), mirroring `getSubreddits`. A
+     * caller-supplied project id scopes to that one project; `projectIds` (a CSV the
+     * controller already parsed + ownership-checked) is narrowed to its first id here.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {object} params - Query params (model/platform, startDate, endDate,
+     *   projectIds, page, pageSize).
+     * @returns {Promise<{ threads: object[], totalCount: number }>}
+     */
+    async getRedditThreads(workspaceId, params) {
+      const { projectIds, ...rest } = params;
+      const projectId = Array.isArray(projectIds) ? projectIds.find(hasText) : undefined;
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.REDDIT_THREADS,
+        buildRedditThreadsPayload({ ...rest, projectId }),
+      );
+      return transformRedditThreadsResponse(raw, rest);
+    },
+
+    /**
+     * Fetches top YouTube videos by citation count from the YouTube Videos element
+     * (05e624db), normalized into `{ videos: [...], totalCount }`. (Inside the
+     * surrounding c8-ignore region — same POC coverage treatment as the sibling
+     * methods here.)
+     *
+     * Single call (no per-project fan-out), mirroring `getRedditThreads`. A
+     * caller-supplied project id scopes to that one project; `projectIds` (a CSV the
+     * controller already parsed + ownership-checked) is narrowed to its first id here.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {object} params - Query params (model/platform, startDate, endDate,
+     *   projectIds, page, pageSize).
+     * @returns {Promise<{ videos: object[], totalCount: number }>}
+     */
+    async getYoutubeVideos(workspaceId, params) {
+      const { projectIds, ...rest } = params;
+      const projectId = Array.isArray(projectIds) ? projectIds.find(hasText) : undefined;
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.YOUTUBE_VIDEOS,
+        buildYoutubeVideosPayload({ ...rest, projectId }),
+      );
+      return transformYoutubeVideosResponse(raw, rest);
+    },
+
+    /**
      * Fetches per-week brand sentiment (positive/neutral/negative) from the Sentiment
      * element (f4153af8…), transformed into the legacy Brand Presence
      * `sentiment-overview` contract `{ weeklyTrends: [...] }`.
@@ -352,10 +495,18 @@ export function createElementsService(transport, log) {
      * filter built from the caller-supplied `projectId`/`projectIds`; absent → the brand's
      * whole sub-workspace.
      *
+     * Brand scoping is a `CBF_brand` filter on `params.brandName`. The sub-workspace alone
+     * does NOT scope to the brand — it also holds the brand's tracked competitors — so
+     * omitting the name blends them into the sentiment counts (LLMO-7456).
+     *
      * @param {string} workspaceId - Semrush workspace UUID.
      * @param {object} params - Query params (model/platform, startDate, endDate, category,
-     *   projectId, projectIds).
-     * @returns {Promise<{ weeklyTrends: object[] }>} Legacy contract.
+     *   projectId, projectIds, brandName, metric).
+     * @param {'prompts'|'mentions'} [params.metric] - Which per-legend count drives the
+     *   sentiment percentages. Defaults to `prompts` (the original behaviour); `mentions`
+     *   matches the Semrush MFE. Does NOT affect the request payload — the element returns
+     *   both counts on every row, so this only selects which one the transform reads.
+     * @returns {Promise<{ metric: string, weeklyTrends: object[] }>} Legacy contract.
      */
     async getSentimentOverview(workspaceId, params) {
       const raw = await transport.fetchElement(
@@ -363,7 +514,7 @@ export function createElementsService(transport, log) {
         ELEMENT_IDS.SENTIMENT,
         buildSentimentOverviewPayload(params),
       );
-      return transformSentimentOverviewResponse(raw);
+      return transformSentimentOverviewResponse(raw, { metric: params?.metric });
     },
 
     /**
@@ -373,7 +524,9 @@ export function createElementsService(transport, log) {
      * is applied client-side by the controller (Semrush has no server-side paging).
      *
      * @param {string} workspaceId - Semrush sub-workspace UUID (projects/prompts live here).
-     * @param {object} params - Query params (topic, model/platform, startDate, endDate, projectId).
+     * @param {object} params - Query params (topic, model/platform, startDate, endDate,
+     *   projectId, brandName). `brandName` → `CBF_brand`; omit only to deliberately count
+     *   every tracked brand (see buildTopicPromptsPayload).
      * @returns {Promise<Array<object>>} Per-prompt rows (see transformTopicPromptsResponse).
      */
     /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
@@ -414,7 +567,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- LLMO-6620 POC endpoint; unit tests deferred (see url-prompts.js tests) */
     async getUrlPrompts(workspaceId, {
-      url, model, platform, startDate, endDate, category, projectIds = [],
+      url, model, platform, startDate, endDate, category, tagPaths, projectIds = [],
     }) {
       const ids = Array.isArray(projectIds)
         ? [...new Set(projectIds.filter(hasText))]
@@ -432,7 +585,7 @@ export function createElementsService(transport, log) {
             workspaceId,
             ELEMENT_IDS.URL_PROMPTS,
             buildUrlPromptsPayload({
-              url, model, platform, startDate, endDate, category, projectId,
+              url, model, platform, startDate, endDate, category, tagPaths, projectId,
             }),
           );
           return transformUrlPromptsResponse(raw);
@@ -455,7 +608,9 @@ export function createElementsService(transport, log) {
      * Single upstream call; no fan-out.
      *
      * @param {string} workspaceId - Semrush sub-workspace UUID.
-     * @param {object} params - Query params (model/platform, startDate, endDate, projectId).
+     * @param {object} params - Query params (model/platform, startDate, endDate, projectId,
+     *   brandName). `brandName` → `CBF_brand`, same brand-scoping contract as
+     *   {@link getTopicPrompts}.
      * @returns {Promise<Array<object>>} Per-topic aggregate rows.
      */
     /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
@@ -513,7 +668,7 @@ export function createElementsService(transport, log) {
      * @returns {Promise<object[]>} Full owned-URL list (no traffic, no slice).
      */
     async getOwnedUrls(workspaceId, {
-      projects = [], model, platform, startDate, endDate, category,
+      projects = [], model, platform, startDate, endDate, category, tagPaths,
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
       // Bound the per-project fan-out (2 element calls each) so a brand with many
@@ -528,7 +683,7 @@ export function createElementsService(transport, log) {
               workspaceId,
               ELEMENT_IDS.STATS_PER_URL,
               buildOwnedUrlsStatsPayload({
-                model, platform, startDate, endDate, category, projectId,
+                model, platform, startDate, endDate, category, tagPaths, projectId,
               }),
             ),
             transport.fetchElement(
@@ -537,7 +692,7 @@ export function createElementsService(transport, log) {
               // category applied here too (mirrors stats) so weekly sparklines and
               // aggregate totals share the same filter set.
               buildOwnedUrlsTrendPayload({
-                model, platform, startDate, endDate, category, projectId,
+                model, platform, startDate, endDate, category, tagPaths, projectId,
               }),
             ),
           ]);
@@ -574,7 +729,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- LLMO-6160 POC endpoint; unit tests intentionally deferred */
     async getDomainUrls(workspaceId, {
-      projects = [], hostname, channel, model, platform, startDate, endDate, category,
+      projects = [], hostname, channel, model, platform, startDate, endDate, category, tagPaths,
       page, pageSize,
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
@@ -589,7 +744,7 @@ export function createElementsService(transport, log) {
             workspaceId,
             ELEMENT_IDS.STATS_PER_URL,
             buildDomainUrlsPayload({
-              model, platform, startDate, endDate, category, projectId,
+              model, platform, startDate, endDate, category, tagPaths, projectId,
             }),
           );
           return { region, stats };
@@ -625,7 +780,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- market-tracking-trends POC endpoint; unit tests intentionally deferred */
     async getMarketTrackingTrends(workspaceId, {
-      model, platform, startDate, endDate, projectId, projectIds, brandName,
+      model, platform, startDate, endDate, projectId, projectIds, brandName, tagPaths, category,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [mentions, citations] = await Promise.all([
@@ -633,14 +788,14 @@ export function createElementsService(transport, log) {
           workspaceId,
           ELEMENT_IDS.TRENDS_MV,
           buildMarketMentionsTrendPayload({
-            model, platform, startDate, endDate, projectIds: resolvedProjectIds,
+            model, platform, startDate, endDate, projectIds: resolvedProjectIds, tagPaths, category,
           }),
         ),
         transport.fetchElement(
           workspaceId,
           ELEMENT_IDS.MARKET_CITATIONS_TREND,
           buildMarketCitationsTrendPayload({
-            model, platform, startDate, endDate, projectIds: resolvedProjectIds,
+            model, platform, startDate, endDate, projectIds: resolvedProjectIds, tagPaths, category,
           }),
         ),
       ]);
@@ -670,7 +825,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- competitor-summary POC endpoint; unit tests intentionally deferred */
     async getCompetitorSummary(workspaceId, {
-      model, platform, startDate, endDate, projectId, projectIds, brandName,
+      model, platform, startDate, endDate, projectId, projectIds, brandName, tagPaths, category,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [mentions, citations] = await Promise.all([
@@ -678,14 +833,26 @@ export function createElementsService(transport, log) {
           workspaceId,
           ELEMENT_IDS.TRENDS_MV,
           buildMarketMentionsTrendPayload({
-            model, platform, startDate, endDate, projectIds: resolvedProjectIds,
+            model,
+            platform,
+            startDate,
+            endDate,
+            projectIds: resolvedProjectIds,
+            tagPaths,
+            category,
           }),
         ),
         transport.fetchElement(
           workspaceId,
           ELEMENT_IDS.MARKET_CITATIONS_TREND,
           buildMarketCitationsTrendPayload({
-            model, platform, startDate, endDate, projectIds: resolvedProjectIds,
+            model,
+            platform,
+            startDate,
+            endDate,
+            projectIds: resolvedProjectIds,
+            tagPaths,
+            category,
           }),
         ),
       ]);
@@ -720,6 +887,7 @@ export function createElementsService(transport, log) {
      */
     async getBrandPresenceStats(workspaceId, {
       model, platform, startDate, endDate, projectId, projectIds, brandName, showTrends,
+      tagPaths, category,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : projectIds;
 
@@ -731,6 +899,8 @@ export function createElementsService(transport, log) {
           endDate: rangeEnd,
           projectIds: resolvedProjectIds,
           brandName,
+          tagPaths,
+          category,
         });
         const mentionsPayload = buildStatsMentionsPayload({
           model,
@@ -739,6 +909,8 @@ export function createElementsService(transport, log) {
           endDate: rangeEnd,
           projectIds: resolvedProjectIds,
           brandName,
+          tagPaths,
+          category,
         });
         const visibilityPayload = buildStatsVisibilityPayload({
           model,
@@ -747,6 +919,8 @@ export function createElementsService(transport, log) {
           endDate: rangeEnd,
           projectIds: resolvedProjectIds,
           brandName,
+          tagPaths,
+          category,
         });
         const citationsPayload = buildStatsCitationsPayload({
           model,
@@ -755,6 +929,8 @@ export function createElementsService(transport, log) {
           endDate: rangeEnd,
           projectIds: resolvedProjectIds,
           brandName,
+          tagPaths,
+          category,
         });
         const [totalExec, mentions, visibility, citations] = await Promise.all([
           transport.fetchElement(workspaceId, ELEMENT_IDS.TOTAL_EXECUTIONS, totalExecutionsPayload),
@@ -835,7 +1011,7 @@ export function createElementsService(transport, log) {
      *   still returned, computed from whichever scopes succeeded.
      */
     async getUrlInspectorStats(workspaceId, {
-      projects = [], model, platform, startDate, endDate, category,
+      projects = [], model, platform, startDate, endDate, category, tagPaths,
     }) {
       // Only fan out over scopes that actually resolved to a Semrush project
       // id. A `projects` entry without one (e.g. a mixed array where one
@@ -867,7 +1043,13 @@ export function createElementsService(transport, log) {
             workspaceId,
             ELEMENT_IDS.STATS_PER_URL,
             buildOwnedUrlsStatsPayload({
-              model, platform, startDate: rangeStart, endDate: rangeEnd, category, projectId,
+              model,
+              platform,
+              startDate: rangeStart,
+              endDate: rangeEnd,
+              category,
+              tagPaths,
+              projectId,
             }),
           );
           return { stats };
@@ -969,7 +1151,7 @@ export function createElementsService(transport, log) {
      * }>}
      */
     async getKpiHeadlines(workspaceId, {
-      brandName, model, platform, startDate, endDate, projectId, projectIds, category,
+      brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [sov, brandVis] = await Promise.all([
@@ -984,6 +1166,7 @@ export function createElementsService(transport, log) {
             endDate,
             projectIds: resolvedProjectIds,
             category,
+            tagPaths,
           }),
         ),
         transport.fetchElement(
@@ -997,6 +1180,7 @@ export function createElementsService(transport, log) {
             endDate,
             projectIds: resolvedProjectIds,
             category,
+            tagPaths,
           }),
         ),
       ]);
@@ -1038,7 +1222,7 @@ export function createElementsService(transport, log) {
      * @returns {Promise<{value: number, comparisonValue: number | null}>}
      */
     async getSourceVisibilityHeadline(workspaceId, {
-      brandName, model, platform, startDate, endDate, projectId, projectIds, category,
+      brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const callOpts = {
@@ -1059,7 +1243,14 @@ export function createElementsService(transport, log) {
         workspaceId,
         ELEMENT_IDS.KPI_SOURCE_VISIBILITY,
         buildSourceVisibilityPayload({
-          brandUrls, model, platform, startDate, endDate, projectIds: resolvedProjectIds, category,
+          brandUrls,
+          model,
+          platform,
+          startDate,
+          endDate,
+          projectIds: resolvedProjectIds,
+          category,
+          tagPaths,
         }),
         callOpts,
       );

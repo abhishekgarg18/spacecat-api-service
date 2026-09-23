@@ -10,8 +10,14 @@
  * governing permissions and limitations under the License.
  */
 
-import { fromJson, toJson } from '@bufbuild/protobuf';
-import { COUNTRY_ENUM, LLM_ENUM } from '@quazar/ai-seo-ts/common/types_pb.js';
+import {
+  fromJson,
+  toJson,
+} from '@bufbuild/protobuf';
+import {
+  COUNTRY_ENUM,
+  LLM_ENUM,
+} from '@quazar/ai-seo-ts/common/types_pb.js';
 import {
   TopBrandsByDomainRequestSchema,
   TopBrandsByDomainResponseSchema,
@@ -21,12 +27,14 @@ import {
   PROTO_FROM_JSON,
   PROTO_TO_JSON,
   resolveCountry,
+  resolveSearchType,
   responseFromGrpcError,
+  normalizeAiVisibilityTarget,
 } from '../../../grpc-utils.js';
 
 /* c8 ignore start */
 export async function handleTopBrands(sp, clients) {
-  const domain = sp.get('domain');
+  const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) {
     return {
       status: 400,
@@ -36,6 +44,7 @@ export async function handleTopBrands(sp, clients) {
   const country = resolveCountry(sp) || COUNTRY_ENUM.US;
   const llm = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
   const limit = sp.get('limit') || '10';
+  const searchType = resolveSearchType(domain);
 
   let request;
   try {
@@ -46,6 +55,7 @@ export async function handleTopBrands(sp, clients) {
         brand_domain: domain,
         llm,
         limit,
+        search_type: searchType,
       },
       PROTO_FROM_JSON,
     );

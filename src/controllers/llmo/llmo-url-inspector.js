@@ -13,6 +13,7 @@
 import {
   badRequest, forbidden, internalServerError,
 } from '@adobe/spacecat-shared-http-utils';
+import { isValidUUID } from '@adobe/spacecat-shared-utils';
 
 import {
   withBrandPresenceAuth,
@@ -31,6 +32,7 @@ import { createElementsTransport } from '../../support/elements/elements-transpo
 import { createElementsService } from '../../support/elements/elements-service.js';
 import { ALL_PLATFORMS } from '../../support/elements/constants.js';
 import { resolveSemrushImsToken } from '../../support/utils.js';
+import AccessControlUtil from '../../support/access-control-util.js';
 
 /**
  * URL Inspector handlers for org-based routes.
@@ -473,7 +475,25 @@ export function createUrlInspectorCitedDomainsHandler(getOrgAndValidateAccess) {
       const channel = q.channel || q.selectedChannel;
       const offset = pagination.page * pagination.pageSize;
 
-      const { data, error } = await client.rpc('rpc_url_inspector_cited_domains', {
+      // Optional: scope the aggregation to a specific set of tracked prompts (e.g. a cohort
+      // that survived across two comparison windows) instead of the brand's whole corpus.
+      // Omitted/empty means "no prompt filter" -- the RPC's unchanged default behavior.
+      const rawPromptIds = q.promptIds ?? q.prompt_ids;
+      let promptIds = [];
+      if (Array.isArray(rawPromptIds)) {
+        promptIds = rawPromptIds;
+      } else if (typeof rawPromptIds === 'string') {
+        promptIds = rawPromptIds.split(',').map((s) => s.trim());
+      } else if (rawPromptIds != null) {
+        promptIds = [String(rawPromptIds)];
+      }
+      const suppliedPromptIds = promptIds.length > 0;
+      promptIds = promptIds.filter((id) => id != null && isValidUUID(String(id)));
+      if (suppliedPromptIds && promptIds.length === 0) {
+        return badRequest('promptIds must contain at least one valid UUID');
+      }
+
+      const rpcParams = {
         p_site_id: params.siteId,
         p_start_date: params.startDate || defaults.startDate,
         p_end_date: params.endDate || defaults.endDate,
@@ -483,7 +503,16 @@ export function createUrlInspectorCitedDomainsHandler(getOrgAndValidateAccess) {
         p_platform: model,
         p_limit: pagination.pageSize,
         p_offset: offset,
-      });
+      };
+      // Only forward p_prompt_ids when actually filtering: PostgREST rejects the whole
+      // call with an unrecognized-argument error against the RPC's pre-migration
+      // signature, so always sending it (even as null) would break every caller of this
+      // endpoint until the DB migration adding p_prompt_ids has landed.
+      if (promptIds.length > 0) {
+        rpcParams.p_prompt_ids = promptIds;
+      }
+
+      const { data, error } = await client.rpc('rpc_url_inspector_cited_domains', rpcParams);
 
       if (error) {
         ctx.log.error(`URL Inspector cited domains RPC error: ${error.message}`);
@@ -823,9 +852,16 @@ export function createUrlInspectorPromptsByUrlHandler(
 
       if (eligible) {
         try {
-          const imsToken = await resolveSemrushImsToken(ctx, ctx.log, 'url-inspector-prompts-by-url');
+          // S2S consumers authenticate to the upstream Semrush gateway with an Apikey, not a
+          // forwarded IMS bearer token (see elements.js's ElementsController.buildService for
+          // the same pattern) - resolveSemrushImsToken's default fallback would otherwise
+          // reject the S2S JWT (authInfo.getType() === 'jwt', not 'ims').
+          const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
+          const imsToken = isS2SConsumer
+            ? undefined
+            : await resolveSemrushImsToken(ctx, ctx.log, 'url-inspector-prompts-by-url');
           const service = createElementsService(
-            createElementsTransport({ env: ctx.env, imsToken }),
+            createElementsTransport({ env: ctx.env, imsToken, isS2SConsumer }),
             ctx.log,
           );
           // Semrush and Mysticat use different model vocabularies (UI platform
@@ -838,9 +874,10 @@ export function createUrlInspectorPromptsByUrlHandler(
           });
           return cachedOk({ prompts });
         } catch (e) {
+          // Semrush failed (e.g. an S2S caller has no IMS token to forward) — fall
+          // back to the DRS/mysticat RPC below instead of failing the request.
           const statusPart = e?.status ? ` [status=${e.status}]` : '';
-          ctx.log.error(`URL Inspector prompts-by-url Semrush error: ${e?.message || e}${statusPart}`);
-          return internalServerError('Internal error processing URL Inspector prompts');
+          ctx.log.warn(`URL Inspector prompts-by-url Semrush error, falling back to DRS: ${e?.message || e}${statusPart}`);
         }
       }
 

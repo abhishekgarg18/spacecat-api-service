@@ -14,10 +14,12 @@ import {
   badRequest,
   createResponse,
   forbidden,
+  internalServerError,
   noContent,
   notFound,
   ok,
 } from '@adobe/spacecat-shared-http-utils';
+import { HeadObjectCommand } from '@aws-sdk/client-s3';
 import {
   hasText,
   isArray, isNonEmptyArray,
@@ -34,6 +36,8 @@ import {
   Audit,
   Suggestion as SuggestionModel,
   GeoExperiment as GeoExperimentModel,
+  Site as SiteModel,
+  Entitlement as EntitlementModel,
   REVIEW_SOURCES,
   REVIEW_VERDICTS,
   REJECTION_CATEGORIES,
@@ -42,10 +46,14 @@ import {
   toReviewView,
   isAllowedSuggestionTransition,
 } from '@adobe/spacecat-shared-data-access';
-import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
+import TierClient from '@adobe/spacecat-shared-tier-client';
+import TokowakaClient, { ROUTING_VALIDATOR_TYPE } from '@adobe/spacecat-shared-tokowaka-client';
+import DrsClient from '@adobe/spacecat-shared-drs-client';
 import { SuggestionDto, SUGGESTION_VIEWS, SUGGESTION_SKIP_REASONS } from '../dto/suggestion.js';
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
+import { lookupByUrl } from '../support/lookup-by-url.js';
+import { requirePostgrestClient } from '../support/postgrest-availability.js';
 import {
   getScheduleParams,
   buildExperimentMetadata,
@@ -65,12 +73,81 @@ import {
 } from '../support/utils.js';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../support/access-control-util.js';
 import { redactFeedbackContent } from '../support/feedback-redaction.js';
+import { filterOpportunitiesByFacsComposite } from '../support/facs-composite-resolvers.js';
 import { CAP_FIX_ENTITY_CREATE, CAP_SUGGESTION_WRITE } from '../routes/capability-constants.js';
-import { grantSuggestionsForOpportunity } from '../support/grant-suggestions-handler.js';
+import {
+  grantSuggestionsForOpportunity,
+  revokeGrantsForSuggestions,
+} from '../support/grant-suggestions-handler.js';
+import { getImsTokenFromPromiseToken } from '../support/edge-routing-auth.js';
+import { isImsGroupMember } from '../support/ims-group.js';
 import { postSlackMessage } from '../utils/slack/base.js';
 import { createAtomicStrategy, deleteAtomicStrategy } from '../support/atomic-strategy-helper.js';
+import OaeValidationController from './oae-validation.js';
+import { PLG_OPPORTUNITY_TYPES } from './plg/plg-onboarding/displacement.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
+
+// TODO: switch to GeoExperimentModel.METADATA_KEYS.OAE_VALIDATION_JOBS once the
+// spacecat-shared release containing that key is pulled in (@adobe/spacecat-shared-data-access
+// version bump) -- kept as a literal for now so this doesn't silently write to an `undefined`
+// metadata key against the currently-pinned dependency version.
+const OAE_VALIDATION_JOBS_METADATA_KEY = 'oaeValidationJobs';
+
+// Freemium (PLG / FREE_TRIAL) orgs cannot be assigned per-user product profiles,
+// so EDS auto-fix is gated behind membership of this IMS group instead. Members
+// of the group are allowed to trigger auto-fix; everyone else is blocked.
+const ASO_EDS_AUTOFIX_GROUP_NAME = 'ASO-EDS-Autofix-Users';
+
+/**
+ * Guidance CSV reference keys carried by `gads-placement-exclusions` suggestions.
+ * Each value is an object `{ uri, row_count, byte_size }` where `uri` is an
+ * `s3://bucket/key` pointer into the `spacecat-{env}-mystique-assets` bucket.
+ * @type {string[]}
+ */
+const GADS_GUIDANCE_REF_KEYS = [
+  'account_auto_ref',
+  'account_pmax_ref',
+  'site_auto_ref',
+  'site_pmax_ref',
+];
+
+// Click-time presigned guidance-CSV download URLs are short-lived (1 hour): the
+// URL is minted on the download request, so it only needs to outlive the click.
+const GADS_GUIDANCE_CSV_TTL_SECONDS = 60 * 60;
+
+// Server-side key prefix that binds a guidance CSV to its site. Mystique writes
+// these CSVs to
+// `gads-placement-exclusions/csv/{site_id}/{customer_id}/{obs_version}/{scope}.{source}.csv`
+// (contract: experience-platform/mystique `s3_bodies.write_csv_body`). Because
+// `data.guidance` is caller-writable, we presign only keys under the AUTHORIZED
+// site's prefix, so a tampered `uri` cannot read another tenant's object within
+// the shared mystique-assets bucket.
+const GADS_GUIDANCE_CSV_KEY_ROOT = 'gads-placement-exclusions/csv';
+
+/**
+ * Parses an `s3://bucket/key` URI into its bucket and key parts.
+ * @param {string} uri - The S3 URI to parse.
+ * @returns {{ bucket: string, key: string }|null} Parsed parts, or null when the
+ *   input is not a well-formed `s3://bucket/key` URI.
+ */
+const parseS3Uri = (uri) => {
+  if (!hasText(uri) || !uri.startsWith('s3://')) {
+    return null;
+  }
+  const withoutScheme = uri.slice('s3://'.length);
+  const slashIndex = withoutScheme.indexOf('/');
+  if (slashIndex <= 0) {
+    return null;
+  }
+  const bucket = withoutScheme.slice(0, slashIndex);
+  const key = withoutScheme.slice(slashIndex + 1);
+  // `slashIndex > 0` guarantees a non-empty bucket segment; only the key can be empty.
+  if (!hasText(key)) {
+    return null;
+  }
+  return { bucket, key };
+};
 
 // Allowed state_transition values on a backoffice review (SITES-43974). Validated
 // so the Learning Agent corpus never receives arbitrary free-text transitions.
@@ -104,6 +181,12 @@ const getExperimentName = (opportunityType) => EXPERIMENT_NAME_BY_OPPORTUNITY_TY
 const VALIDATION_MESSAGE_TYPE_BY_OPPORTUNITY_TYPE = {
   [Audit.AUDIT_TYPES.PRERENDER]: 'optimize-at-edge-enabled-marking',
 };
+
+// Lightweight default projection for the by-urls lookup (omits the heavy `data` blob;
+// callers opt in via `fields=...,data`). `opportunityId` is force-included alongside `id`
+// since results span opportunities. See the Lookup Service architecture doc ("Offsite
+// Intelligence - Funneling"), section 4.2, in the gambit-ai-toolkit knowledge base.
+const SUGGESTION_BY_URL_LIGHTWEIGHT_FIELDS = ['id', 'opportunityId', 'type', 'status', 'rank', 'updatedAt'];
 
 async function isSitePlgTier(site, log) {
   try {
@@ -162,13 +245,17 @@ async function postPlgSuggestionSkipAlert(site, opportunity, suggestion, context
   }
 
   try {
+    const opportunityType = opportunity.getType?.() ?? 'unknown';
+    if (!PLG_OPPORTUNITY_TYPES.includes(opportunityType)) {
+      return;
+    }
+
     const plg = isPlgTier !== undefined ? isPlgTier : await isSitePlgTier(site, log);
     if (!plg) {
       return;
     }
 
     const siteBaseURL = site.getBaseURL?.() ?? site.getId();
-    const opportunityType = opportunity.getType?.() ?? 'unknown';
     const opportunityId = opportunity.getId?.() ?? 'unknown';
     const suggestionId = suggestion.getId?.() ?? 'unknown';
     const skipReason = suggestion.getSkipReason?.() ?? null;
@@ -195,14 +282,9 @@ async function postPlgSuggestionSkipAlert(site, opportunity, suggestion, context
 
     message += `\n• *Opportunity Type:* \`${opportunityType}\`\n`
       + `• *Opportunity ID:* \`${opportunityId}\`\n`
-      + `• *Suggestion ID:* \`${suggestionId}\``;
-
-    if (skipReason) {
-      message += `\n• *Skip Reason:* \`${skipReason}\``;
-    }
-    if (skipDetail) {
-      message += `\n• *Skip Detail:* \`${skipDetail}\``;
-    }
+      + `• *Suggestion ID:* \`${suggestionId}\`\n`
+      + `• *Skip Reason:* \`${skipReason ?? ''}\`\n`
+      + `• *Skip Detail:* \`${skipDetail ?? ''}\``;
 
     if (organizationId) {
       const experienceUrl = env.EXPERIENCE_URL || 'https://experience.adobe.com';
@@ -423,10 +505,17 @@ function SuggestionsController(ctx, sqs, env) {
    * @param {Object} site - Site entity.
    * @param {Array} suggestions - Suggestion entities to filter.
    * @param {Object} context - Request context.
+   * @param {Object} [opts]
+   * @param {boolean} [opts.failClosed=false] - On a grant-status lookup error, return `[]`
+   *   instead of the pre-existing fail-open default (`suggestions` unfiltered). Opt-in only -
+   *   every existing caller keeps the fail-open default. Intended for a caller whose blast
+   *   radius on a false pass-through is wider than a single opportunity's suggestions (e.g.
+   *   the site-wide by-urls lookup), where failing open would leak ungranted content across
+   *   every opportunity matched in that one call.
    * @returns {Promise<Array>} Filtered suggestion entities.
    */
-  const filterByGrantStatus = async (site, suggestions, context) => {
-    if (!await getIsSummitPlgEnabled(site, ctx, context)) {
+  const filterByGrantStatus = async (site, suggestions, context, { failClosed = false } = {}) => {
+    if (!await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)) {
       return suggestions;
     }
     try {
@@ -435,7 +524,7 @@ function SuggestionsController(ctx, sqs, env) {
       return suggestions.filter((s) => grantedIds.includes(s.getId()));
     } catch (err) {
       ctx.log?.error?.('Failed to filter suggestions by grant status', err?.message ?? err);
-      return suggestions;
+      return failClosed ? [] : suggestions;
     }
   };
 
@@ -493,7 +582,7 @@ function SuggestionsController(ctx, sqs, env) {
         return notFound('Opportunity not found');
       }
     }
-    if (opportunity && await getIsSummitPlgEnabled(site, ctx, context)) {
+    if (opportunity && await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)) {
       try {
         await grantSuggestionsForOpportunity(dataAccess, site, opportunity);
       /* c8 ignore next 3 */
@@ -783,7 +872,7 @@ function SuggestionsController(ctx, sqs, env) {
     if (!opportunity || opportunity.getSiteId() !== siteId) {
       return notFound();
     }
-    if (await getIsSummitPlgEnabled(site, ctx, context)
+    if (await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)
       && !(await SuggestionGrant.isSuggestionGranted(suggestion.getId()))) {
       return notFound('Suggestion not found');
     }
@@ -803,6 +892,122 @@ function SuggestionsController(ctx, sqs, env) {
     }
 
     return ok(json);
+  };
+
+  /**
+   * Returns a short-lived presigned download URL for one of a
+   * `gads-placement-exclusions` suggestion's guidance CSV references.
+   *
+   * The browser cannot presign S3 keys, so the URL is minted on the download
+   * request (mirroring `llmo/brand-claims.js`): the CSV's `s3://` uri is resolved
+   * from the suggestion's stored `data.guidance[refKey]`. Because that stored data
+   * is caller-writable, authorization does not trust it: the bucket is pinned
+   * server-side to `S3_MYSTIQUE_BUCKET` (no cross-bucket reads) and the key must
+   * sit under the authorized site's prefix `gads-placement-exclusions/csv/{siteId}/`
+   * (no cross-object/cross-tenant reads). Existence is verified, then a 1-hour
+   * `GetObject` URL is signed. Minting per click needs no long TTL.
+   *
+   * @param {object} context of the request.
+   * @returns {Promise<Response>} `{ presignedUrl, expiresAt }`, or an error response.
+   */
+  const getPresignedGuidanceCsvUrl = async (context) => {
+    const siteId = context.params?.siteId;
+    const opptyId = context.params?.opportunityId || undefined;
+    const suggestionId = context.params?.suggestionId || undefined;
+    const refKey = context.params?.refKey;
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+    if (!isValidUUID(opptyId)) {
+      return badRequest('Opportunity ID required');
+    }
+    if (!isValidUUID(suggestionId)) {
+      return badRequest('Suggestion ID required');
+    }
+    if (!GADS_GUIDANCE_REF_KEYS.includes(refKey)) {
+      return badRequest('Invalid guidance CSV reference');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('User does not belong to the organization');
+    }
+
+    // S3 config is an environment-global signal, so this guard is placed after
+    // access control (consistent with the sibling handlers) rather than ahead of it.
+    const { s3 } = ctx;
+    const mystiqueBucket = env?.S3_MYSTIQUE_BUCKET;
+    if (!s3?.s3Client || !s3.getSignedUrl || !s3.GetObjectCommand || !hasText(mystiqueBucket)) {
+      return badRequest('S3 storage is not configured for this environment');
+    }
+
+    const suggestion = await Suggestion.findById(suggestionId);
+    if (!suggestion || suggestion.getOpportunityId() !== opptyId) {
+      return notFound('Suggestion not found');
+    }
+    const opportunity = await suggestion.getOpportunity();
+    if (!opportunity || opportunity.getSiteId() !== siteId) {
+      return notFound();
+    }
+    if (await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)
+      && !(await SuggestionGrant.isSuggestionGranted(suggestion.getId()))) {
+      return notFound('Suggestion not found');
+    }
+
+    const parsed = parseS3Uri(suggestion.getData()?.guidance?.[refKey]?.uri);
+    if (!parsed) {
+      return notFound('Guidance CSV not available');
+    }
+    // `data` is caller-writable (PATCH/POST persist it verbatim), so neither the
+    // ref's bucket nor its key is trusted for authorization. Bucket must be the
+    // pinned mystique-assets bucket (no cross-bucket reads)...
+    if (parsed.bucket !== mystiqueBucket) {
+      context.log.warn(`Refusing to presign guidance CSV for suggestion ${suggestionId}: ref ${refKey} names bucket ${parsed.bucket}, expected ${mystiqueBucket}`);
+      return notFound('Guidance CSV not available');
+    }
+    // ...and key must sit under the AUTHORIZED site's CSV prefix, binding the
+    // signed object to the site (closes cross-object/cross-tenant reads within
+    // the shared bucket). `siteId` is already access-checked above.
+    const expectedKeyPrefix = `${GADS_GUIDANCE_CSV_KEY_ROOT}/${siteId}/`;
+    if (!parsed.key.startsWith(expectedKeyPrefix)) {
+      context.log.warn(`Refusing to presign guidance CSV for suggestion ${suggestionId}: ref ${refKey} key is outside the site prefix ${expectedKeyPrefix}`);
+      return notFound('Guidance CSV not available');
+    }
+
+    try {
+      // Presigning never verifies existence; HeadObject yields a clean 404 when
+      // the object is missing (e.g. a ref written ahead of its CSV).
+      await s3.s3Client.send(new HeadObjectCommand({ Bucket: mystiqueBucket, Key: parsed.key }));
+      const command = new s3.GetObjectCommand({ Bucket: mystiqueBucket, Key: parsed.key });
+      const presignedUrl = await s3.getSignedUrl(
+        s3.s3Client,
+        command,
+        { expiresIn: GADS_GUIDANCE_CSV_TTL_SECONDS },
+      );
+      return ok({
+        presignedUrl,
+        expiresAt: new Date(Date.now() + GADS_GUIDANCE_CSV_TTL_SECONDS * 1000).toISOString(),
+      });
+    } catch (err) {
+      if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) {
+        context.log.warn(`Guidance CSV object missing for suggestion ${suggestionId} ref ${refKey}: ${parsed.key}`);
+        return notFound('Guidance CSV not available');
+      }
+      // A server-side S3 failure is not the client's fault: return 5xx (503 for
+      // throttling/transient so clients retry, 500 otherwise) with a generic
+      // message — the internal error text stays in the log, not the response.
+      context.log.error(`Failed to presign guidance CSV for suggestion ${suggestionId} ref ${refKey}: ${err.message}`);
+      const status = err.$metadata?.httpStatusCode;
+      const transient = status === 429 || status === 503
+        || ['ThrottlingException', 'TooManyRequestsException', 'SlowDown', 'RequestLimitExceeded', 'ServiceUnavailable'].includes(err.name);
+      return transient
+        ? createResponse({ message: 'Guidance CSV service temporarily unavailable' }, 503)
+        : internalServerError('Error retrieving guidance CSV');
+    }
   };
 
   /**
@@ -840,10 +1045,35 @@ function SuggestionsController(ctx, sqs, env) {
       return forbidden('User does not belong to the organization');
     }
 
+    // suggestionKey is a protected identity field (readOnly on the ORM schema,
+    // collision-checked only via the internal rekey_bbl_suggestion RPC used by
+    // Mystique's in-process projector). Setting it on create via this public API
+    // is restricted to callers with an explicit grant — either a scoped S2S
+    // suggestion:write capability or plain admin access Any caller without that grant has
+    // suggestionKey silently dropped rather than erroring, so ordinary suggestion
+    // creation (the overwhelmingly common case) is unaffected.
+    const suggKeyS2SResult = await accessControlUtil.hasS2SCapability(CAP_SUGGESTION_WRITE);
+    const canSetSuggestionKey = suggKeyS2SResult.allowed || accessControlUtil.hasAdminAccess();
+
     const suggestionPromises = context.data.map(async (suggData, index) => {
       try {
         // eslint-disable-next-line no-param-reassign
         suggData.opportunityId = opptyId;
+
+        if (hasText(suggData.suggestionKey)) {
+          if (!canSetSuggestionKey) {
+            // eslint-disable-next-line no-param-reassign
+            delete suggData.suggestionKey;
+          } else if (!suggData.suggestionKey.startsWith(`site:${siteId}:`)) {
+            // Check to make sure the suggestionKey is scoped to the correct site
+            return {
+              index,
+              message: `suggestionKey must be scoped to site ${siteId}`,
+              statusCode: 400,
+            };
+          }
+        }
+
         const suggestionEntity = await Suggestion.create(suggData);
         return {
           index,
@@ -1391,6 +1621,87 @@ function SuggestionsController(ctx, sqs, env) {
       return forbidden(accessControlUtil.llmoForbiddenMessage('Only LLMO administrators can trigger auto-fix'));
     }
 
+    if (site.getDeliveryType() === SiteModel.DELIVERY_TYPES.AEM_EDGE) {
+      try {
+        const asoProductCode = EntitlementModel.PRODUCT_CODES.ASO;
+        const tierClient = await TierClient.createForSite(context, site, asoProductCode);
+        const { entitlement, siteEnrollment } = await tierClient.checkValidEntitlement();
+        const blockedTiers = [EntitlementModel.TIERS.PLG, EntitlementModel.TIERS.FREE_TRIAL];
+        if (blockedTiers.includes(entitlement?.getTier()) && siteEnrollment) {
+          // Crosswalk and Dark Alley (da.live) EDS sites author with the caller's
+          // OWN IMS token, so their existing permissions govern the write and the
+          // IMS group is NOT required — they are exempt from the group gate. Only
+          // Google Drive / SharePoint sources are written via a service account
+          // disconnected from the caller and therefore need the group. Fail-closed:
+          // exempt ONLY known user-token sources (authoringType cs/crosswalk, or a
+          // `markup` content source resolved from the stored type or the source URL);
+          // an unknown/absent source is still gated.
+          //
+          // NOTE: authoringType `documentauthoring` is NOT a reliable user-token
+          // signal — it is the DEFAULT for EDS (getAuthoringType returns DA for every
+          // hlx-hosted site, and the UI flattens all non-crosswalk EDS sites to it on
+          // save), so Google Drive / SharePoint sites carry it too. Exempting on it
+          // would skip the group gate for exactly the service-account sources it
+          // protects. Dark Alley is instead identified by its `markup` source below.
+          const authoringType = site.getAuthoringType?.();
+          const contentSource = site.getHlxConfig?.()?.content?.source;
+          const contentSourceType = contentSource?.type;
+          const contentSourceUrl = contentSource?.url ?? '';
+          // da.live (Dark Alley) and the `/franklin.delivery/` bin path (crosswalk)
+          // are user-token `markup` sources even when the stored `type` is absent —
+          // resolve from the URL, mirroring the UI's detectContentSourceType.
+          const isMarkupSource = contentSourceType === 'markup'
+            || contentSourceUrl.includes('da.live')
+            || contentSourceUrl.includes('/franklin.delivery/');
+          const isUserTokenContentSource = authoringType === SiteModel.AUTHORING_TYPES.CS_CW
+            || isMarkupSource;
+
+          if (isUserTokenContentSource) {
+            context.log.info(`Auto-fix allowed for site ${siteId}: AEM Edge user-token content source (authoringType=${authoringType}, contentSourceType=${contentSourceType}); IMS group not required`);
+          } else {
+            // Freemium EDS auto-fix on a service-account source (Google Drive /
+            // SharePoint) applies changes via a service account disconnected from
+            // the caller, so authorize the caller only when they belong to the
+            // dedicated IMS group. Recover the caller's IMS identity by exchanging
+            // the forwarded promise token — safe to consume here because these EDS
+            // fixes run under service credentials (not this token), unlike
+            // promise-based CS authoring.
+            //
+            // Once the user is CONFIRMED freemium (blocked tier + active
+            // enrollment) on a service-account source, the gate is fail-closed: any
+            // error resolving the org, token, or group membership denies. This
+            // inner try/catch is separate from the outer one on purpose — the outer
+            // catch stays fail-open for the tier-determination phase (so a transient
+            // TierClient error never blocks paid users), but must not swallow errors
+            // here and let a confirmed freemium caller through ungated.
+            try {
+              const org = await site.getOrganization();
+              const imsOrgId = org?.getImsOrgId();
+              let imsUserToken;
+              try {
+                imsUserToken = await getImsTokenFromPromiseToken(context);
+              } catch (tokenErr) {
+                context.log?.warn(`Auto-fix group check: could not resolve IMS token for site ${siteId}: ${tokenErr.message}`);
+              }
+              const isGroupMember = await isImsGroupMember(context, {
+                imsOrgId, imsUserToken, groupName: ASO_EDS_AUTOFIX_GROUP_NAME,
+              }, context.log);
+              if (!isGroupMember) {
+                context.log.warn(`Auto-fix blocked for site ${siteId}: AEM Edge Freemium caller not in '${ASO_EDS_AUTOFIX_GROUP_NAME}' IMS group`);
+                return forbidden(`Deploying auto-fixes on this Edge Delivery site requires membership of the '${ASO_EDS_AUTOFIX_GROUP_NAME}' IMS group`);
+              }
+              context.log.info(`Auto-fix allowed for site ${siteId}: AEM Edge Freemium caller in '${ASO_EDS_AUTOFIX_GROUP_NAME}' IMS group`);
+            } catch (gateErr) {
+              context.log.warn(`Auto-fix blocked for site ${siteId}: freemium authorization gate error: ${gateErr.message}`);
+              return forbidden('Could not verify Edge Delivery auto-fix authorization; please try again');
+            }
+          }
+        }
+      } catch (e) {
+        context.log?.warn(`Failed to check entitlement tier for site ${siteId}: ${e.message}`);
+      }
+    }
+
     const opportunity = await Opportunity.findById(opportunityId);
     if (!opportunity || opportunity.getSiteId() !== siteId) {
       return notFound('Opportunity not found');
@@ -1457,7 +1768,7 @@ function SuggestionsController(ctx, sqs, env) {
     }
 
     // Block auto-deploy on non-granted suggestions for summit-plg users
-    if (await getIsSummitPlgEnabled(site, ctx, context)) {
+    if (await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)) {
       const { notGrantedIds } = await SuggestionGrant.splitSuggestionsByGrantStatus(suggestionIds);
       if (notGrantedIds.length > 0) {
         const trialSuffix = isViewAsTrialRequest(context)
@@ -1728,6 +2039,12 @@ function SuggestionsController(ctx, sqs, env) {
 
     if (!suggestion || suggestion.getOpportunityId() !== opportunityId) {
       return notFound('Suggestion not found');
+    }
+
+    try {
+      await revokeGrantsForSuggestions(SuggestionGrant, [suggestionId]);
+    } catch (revokeError) {
+      context.log.warn(`Failed to revoke grants for suggestion ${suggestionId}`, revokeError?.message ?? revokeError);
     }
 
     try {
@@ -2214,6 +2531,38 @@ function SuggestionsController(ctx, sqs, env) {
           ];
         }
 
+        // Best-effort: queue a routing-validation job for the high-impact measurement
+        // suggestions and record its jobId on the experiment so a future consumer can poll it.
+        // Only runs when highImpactSuggestionIds is actually present -- a plain (non-pattern)
+        // deploy has no discrete measurement target set to validate, so no job is created.
+        // A failure here must not block the deploy itself -- validation is an auxiliary check,
+        // not a gate.
+        // NOTE: this scoping is expected to change as the ROUTING_VALIDATION polling side
+        // (llmo-experimentation-engine) is finalized -- revisit together.
+        if (hasHighImpactIds) {
+          try {
+            const oaeValidationController = OaeValidationController(
+              { dataAccess, sqs },
+              context.log,
+              env,
+            );
+            const { jobId: oaeValidationJobId } = await oaeValidationController.createJob({
+              siteId,
+              opportunityId,
+              type: ROUTING_VALIDATOR_TYPE,
+              suggestionIds: metadataBase.highImpactSuggestionIds,
+            });
+            // Array (not a single id) so a future retry job (created by
+            // llmo-experimentation-engine's ROUTING_VALIDATION phase) can be appended, keeping a
+            // full history of every job run for this validation type rather than overwriting it.
+            metadataBase[OAE_VALIDATION_JOBS_METADATA_KEY] = {
+              [ROUTING_VALIDATOR_TYPE]: [oaeValidationJobId],
+            };
+          } catch (error) {
+            context.log.error(`[geo-experiment-failed] site: ${apexBaseUrl}, failed to queue OAE routing-validation job: ${error.message}`);
+          }
+        }
+
         const experimentName = context.data?.name || getExperimentName(opportunity.getType());
 
         geoExperiment = await GeoExperiment.create({
@@ -2436,6 +2785,101 @@ function SuggestionsController(ctx, sqs, env) {
     response.suggestions.sort((a, b) => a.index - b.index);
     context.log.info(`[edge-deploy] response: ${JSON.stringify(response)}`);
     return createResponse(response, 207);
+  };
+
+  /**
+   * Returns the URLs already deployed to the edge by the site's non-prerender ELMO
+   * ("Tokowaka") opportunities, as `[{ url, sources: [opportunityType] }]`.
+   *
+   * The ELMO Overview uses this to derive prerender / Content-Visibility gains: if a URL
+   * was edge-deployed by another Tokowaka opportunity, prerendering is effectively enabled
+   * for it. Previously the UI computed this by fanning out one `getSuggestions` call per
+   * opportunity (~N per site) and doing it twice; this endpoint collapses that to a single
+   * server-side read with a tiny payload.
+   *
+   * Implementation deliberately avoids a per-opportunity fan-out: it runs two queries —
+   * all of the site's opportunities, then all suggestions for the relevant ones via a
+   * single `opportunity_id IN (...)` filter. LaunchDarkly per-type gating stays client-side
+   * (the endpoint has no visibility into UI flags), which is why each entry carries its
+   * source opportunity `type`.
+   */
+  const getEdgeDeployedUrls = async (context) => {
+    const { siteId } = context.params;
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('User does not have access to this site');
+    }
+
+    // 1. All opportunities for the site (single query, auto-paginated). Keep the stable
+    //    Tokowaka set: non-prerender AND tagged `isElmo` — the same filter the UI applied
+    //    before per-opportunity type gating (which remains client-side).
+    // ReBAC composite scope (D4): narrow to the caller's permitted opportunity
+    // types before exposing edge-deployed URLs (which surface the opportunity
+    // type per URL), so a type-scoped caller cannot see other types. No-op for
+    // site-wide / non-FACS / admin callers.
+    const opportunities = filterOpportunitiesByFacsComposite(
+      context,
+      await Opportunity.allBySiteId(siteId),
+    );
+    const opptyTypeById = new Map();
+    for (const oppty of opportunities) {
+      if (oppty.getType() === 'prerender') {
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      const tags = oppty.getTags() ?? [];
+      if (!tags.includes('isElmo')) {
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      opptyTypeById.set(oppty.getId(), oppty.getType());
+    }
+
+    if (opptyTypeById.size === 0) {
+      return ok([]);
+    }
+
+    // 2. All suggestions across those opportunities in one query (no per-opportunity
+    //    fan-out) via an `opportunity_id IN (...)` filter; auto-paginated.
+    const suggestions = await Suggestion.all(
+      {},
+      { where: (attrs, op) => op.in(attrs.opportunityId, [...opptyTypeById.keys()]) },
+    );
+
+    // 3. Build [{ url, sources: [opportunityType] }] over edge-deployed suggestions,
+    //    deduping by raw url and aggregating the source opportunity types.
+    const byUrl = new Map();
+    for (const suggestion of suggestions) {
+      const data = suggestion.getData() ?? {};
+      if (!data.edgeDeployed || !hasText(data.url)) {
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      const type = opptyTypeById.get(suggestion.getOpportunityId());
+      if (!type) {
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      const existing = byUrl.get(data.url);
+      if (existing) {
+        if (!existing.sources.includes(type)) {
+          existing.sources.push(type);
+        }
+      } else {
+        byUrl.set(data.url, { url: data.url, sources: [type] });
+      }
+    }
+
+    return ok([...byUrl.values()]);
   };
 
   /**
@@ -2707,6 +3151,195 @@ function SuggestionsController(ctx, sqs, env) {
 
     await geoExperiment.remove();
     return noContent();
+  };
+
+  /**
+   * Cancels an in-progress GeoExperiment: rolls back any deployed suggestions from the edge,
+   * disables its DRS schedule(s), and marks the GeoExperiment CANCELLED (not removed — kept
+   * for audit/history; GeoExperiment.allActive(), the IME cron's active-experiment query, only
+   * matches GENERATING_BASELINE/IN_PROGRESS, so a CANCELLED experiment is naturally excluded).
+   * The experiment's atomic strategy entry is likewise retained (not deleted) for audit
+   * visibility. Terminal experiments (COMPLETED or FAILED) cannot be cancelled.
+   *
+   * DRS schedule disable and suggestion cleanup are best-effort: a failure to disable a schedule
+   * or unblock a suggestion is logged but does not prevent the experiment from being cancelled,
+   * matching the fail-open pattern used elsewhere in this file (e.g. the edge-geo-exp creation
+   * failure cleanup path).
+   *
+   * No test/it/ coverage: pre-existing, endpoint-family-wide gap across all geo-experiment
+   * routes, not specific to cancel -- covered instead by unit tests in suggestions.test.js.
+   */
+  const cancelGeoExperiment = async (context) => {
+    const { siteId, geoExperimentId } = context.params;
+    const { authInfo: { profile } } = context.attributes;
+    const updatedBy = profile?.email || 'geo-experiment-cancel';
+
+    context.log.info('[geo-experiment-cancel] request', {
+      siteId,
+      geoExperimentId,
+      userId: profile?.email,
+    });
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+    if (!isValidUUID(geoExperimentId)) {
+      return badRequest('GeoExperiment ID required');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    // Same three-layer gate as deploySuggestionToEdge: org membership, LLMO admin, and site
+    // ownership. Cancelling is the inverse of deploying, so it needs the same authority.
+    if (!await accessControlUtil.hasAccess(site)) {
+      context.log.warn(`[geo-experiment-cancel-failed] site: ${siteId}, user does not have access to the site`);
+      return forbidden('User does not belong to the organization');
+    }
+
+    if (!accessControlUtil.isLLMOAdministrator()) {
+      context.log.warn(`[geo-experiment-cancel-failed] site: ${siteId}, user is not an LLMO administrator`);
+      return forbidden('Only LLMO administrators can cancel geo experiments');
+    }
+
+    if (!await accessControlUtil.isOwnerOfSite(site)) {
+      context.log.warn(`[geo-experiment-cancel-failed] site: ${siteId}, user is not the owner of the site`);
+      return forbidden('User does not have access to cancel geo experiments for this site');
+    }
+
+    const geoExperiment = await GeoExperiment.findById(geoExperimentId);
+    if (!geoExperiment || geoExperiment.getSiteId() !== siteId) {
+      return notFound('GeoExperiment not found');
+    }
+
+    const status = geoExperiment.getStatus();
+    const cancellableStatuses = new Set([
+      GeoExperimentModel.STATUSES.GENERATING_BASELINE,
+      GeoExperimentModel.STATUSES.IN_PROGRESS,
+    ]);
+    if (!cancellableStatuses.has(status)) {
+      context.log.warn(`[geo-experiment-cancel-failed] site: ${siteId}, GeoExperiment ${geoExperimentId} is ${status} and cannot be cancelled`);
+      return badRequest(`GeoExperiment ${geoExperimentId} is ${status} and cannot be cancelled`);
+    }
+
+    // Keyed on status, not phase: the engine sets IN_PROGRESS exactly once, at deploy, so it
+    // already means "deployed" without tracking individual phases.
+    const isDeployed = status === GeoExperimentModel.STATUSES.IN_PROGRESS;
+
+    const opportunityId = geoExperiment.getOpportunityId();
+    const opportunity = opportunityId ? await Opportunity.findById(opportunityId) : null;
+    const allSuggestions = opportunity
+      ? await Suggestion.allByOpportunityId(opportunityId)
+      : [];
+    const experimentSuggestionIds = geoExperiment.getSuggestionIds() || [];
+    const experimentSuggestions = allSuggestions.filter(
+      (s) => experimentSuggestionIds.includes(s.getId()),
+    );
+
+    context.log.info(`[geo-experiment-cancel] site: ${siteId}, GeoExperiment ${geoExperimentId}, status: ${status}, isDeployed: ${isDeployed}, suggestions: ${experimentSuggestions.length}`);
+
+    let rolledBackSuggestionIds = [];
+    let failedRollbackSuggestionIds = [];
+    let freedUpSuggestionIds = [];
+    let nonFreedUpSuggestionIds = [];
+
+    // Clear the blocking flag BEFORE rollback (rollbackSuggestions doesn't touch
+    // edgeOptimizeStatus). freedUpSuggestionIds/nonFreedUpSuggestionIds are log-only, not part
+    // of the response: unlike a failed rollback, this has no visible effect on the caller's
+    // site, so it's fire-and-forget by design (see GeoExperimentCancelResponse).
+    if (isNonEmptyArray(experimentSuggestions)) {
+      experimentSuggestions.forEach((suggestion) => {
+        const { edgeOptimizeStatus: _, ...rest } = suggestion.getData();
+        suggestion.setData(rest);
+        suggestion.setUpdatedBy(updatedBy);
+      });
+      try {
+        await Suggestion.saveMany(experimentSuggestions);
+        freedUpSuggestionIds = experimentSuggestions.map((suggestion) => suggestion.getId());
+      } catch (error) {
+        context.log.error(`[geo-experiment-cancel-failed] site: ${siteId}, GeoExperiment ${geoExperimentId}, Failed to clear EXPERIMENT_IN_PROGRESS from suggestion(s) ${JSON.stringify(experimentSuggestions.map((suggestion) => suggestion.getId()))}: ${error.message}`, error);
+        nonFreedUpSuggestionIds = experimentSuggestions.map((suggestion) => suggestion.getId());
+      }
+    }
+
+    if (isDeployed && opportunity && isNonEmptyArray(experimentSuggestions)) {
+      try {
+        // Re-fetch rather than reusing experimentSuggestions/allSuggestions: they already went
+        // through one saveMany() above, and spacecat-shared-data-access's BaseCollection
+        // #_saveMany orphans a model's Patcher from its getters after a save, so a second
+        // setData() (rollbackSuggestions strips edgeDeployed/tokowakaDeployed) can silently
+        // fail to persist. rollbackSuggestions also reads allSuggestions[].getData() directly
+        // (covered-by-pattern cleanup), so re-fetch once and derive both lists from it.
+        const freshAllSuggestions = await Suggestion.allByOpportunityId(opportunityId);
+        const rollbackSuggestions = freshAllSuggestions
+          .filter((s) => experimentSuggestionIds.includes(s.getId()));
+        const tokowakaClient = TokowakaClient.createFrom(context);
+        const rollbackResult = await tokowakaClient.rollbackSuggestions(
+          site,
+          opportunity,
+          rollbackSuggestions,
+          { allSuggestions: freshAllSuggestions, updatedBy },
+        );
+        rolledBackSuggestionIds = (rollbackResult.succeededSuggestions || [])
+          .map((suggestion) => suggestion.getId());
+        failedRollbackSuggestionIds = (rollbackResult.failedSuggestions || [])
+          .map((item) => (item.suggestion || item).getId());
+        context.log.info(`[geo-experiment-cancel] site: ${siteId}, GeoExperiment ${geoExperimentId}, rolled back ${rolledBackSuggestionIds.length} suggestion(s), ${failedRollbackSuggestionIds.length} failed`);
+      } catch (error) {
+        context.log.error(`[geo-experiment-cancel-failed] site: ${siteId}, GeoExperiment ${geoExperimentId}, Error rolling back suggestions from edge: ${error.message}`, error);
+        failedRollbackSuggestionIds = experimentSuggestions.map((suggestion) => suggestion.getId());
+      }
+    }
+
+    // A thrown error here must not escape uncaught -- that would surface as an unhandled 500
+    // with schedules left active and no indication to the caller of what happened.
+    let drsClient;
+    try {
+      drsClient = DrsClient.createFrom(context);
+    } catch (error) {
+      context.log.error(`[geo-experiment-cancel-failed] site: ${siteId}, GeoExperiment ${geoExperimentId}, Failed to create DRS client: ${error.message}`, error);
+    }
+    if (drsClient) {
+      const scheduleIds = [geoExperiment.getPostScheduleId(), geoExperiment.getPreScheduleId()]
+        .filter(Boolean);
+      await Promise.allSettled(scheduleIds.map(async (scheduleId) => {
+        try {
+          await drsClient.disableSchedule(siteId, scheduleId);
+        } catch (error) {
+          context.log.error(`[geo-experiment-cancel-failed] site: ${siteId}, GeoExperiment ${geoExperimentId}, Failed to disable DRS schedule ${scheduleId}: ${error.message}`, error);
+        }
+      }));
+    }
+
+    // Purely observational -- does not gate the write below. An explicit user cancel always
+    // wins over a concurrent IME cron completion by design, so this isn't a guard; it's here so
+    // the case is visible in logs (rather than a silent, untraceable overwrite) if it happens.
+    const raceStatus = (await GeoExperiment.findById(geoExperimentId))?.getStatus();
+    if (raceStatus && raceStatus !== status) {
+      context.log.info(`[geo-experiment-cancel] site: ${siteId}, GeoExperiment ${geoExperimentId} was ${raceStatus} (changed from ${status}, likely the IME cron) when the cancel was applied -- user cancel takes priority by design`);
+    }
+
+    // Marked CANCELLED, not removed: GeoExperiment.allActive() (the IME cron's active-experiment
+    // query) only matches GENERATING_BASELINE/IN_PROGRESS, so a cancelled experiment naturally
+    // stops being picked up — while the record itself stays queryable for audit/history.
+    geoExperiment.setStatus(GeoExperimentModel.STATUSES.CANCELLED);
+    geoExperiment.setUpdatedBy(updatedBy);
+    try {
+      await geoExperiment.save();
+    } catch (error) {
+      context.log.error(`[geo-experiment-cancel-failed] site: ${siteId}, GeoExperiment ${geoExperimentId}, status: ${status}, isDeployed: ${isDeployed}, rolledBackSuggestionIds: ${JSON.stringify(rolledBackSuggestionIds)}, failedRollbackSuggestionIds: ${JSON.stringify(failedRollbackSuggestionIds)}, freedUpSuggestionIds: ${JSON.stringify(freedUpSuggestionIds)}, nonFreedUpSuggestionIds: ${JSON.stringify(nonFreedUpSuggestionIds)}, Failed to persist CANCELLED status: ${error.message}`, error);
+      return internalServerError('Failed to cancel geo experiment');
+    }
+
+    context.log.info(`[geo-experiment-cancel] Successfully cancelled GeoExperiment ${geoExperimentId} for site ${siteId} by ${updatedBy}, freedUpSuggestionIds: ${JSON.stringify(freedUpSuggestionIds)}, nonFreedUpSuggestionIds: ${JSON.stringify(nonFreedUpSuggestionIds)}`);
+
+    return ok({
+      status: GeoExperimentModel.STATUSES.CANCELLED,
+      rolledBackSuggestionIds,
+      failedRollbackSuggestionIds,
+    });
   };
 
   /**
@@ -3022,6 +3655,8 @@ function SuggestionsController(ctx, sqs, env) {
     const siteId = context.params?.siteId;
     const opportunityId = context.params?.opportunityId;
 
+    context.log.info(`[edge-live-preview] Received request siteId=${siteId} opportunityId=${opportunityId}`);
+
     if (!isValidUUID(siteId)) {
       return badRequest('Site ID required');
     }
@@ -3066,23 +3701,29 @@ function SuggestionsController(ctx, sqs, env) {
       return notFound('Opportunity not found');
     }
 
+    const fetchStartedAt = Date.now();
     try {
-      context.log.info(`Fetching content from URL: ${url}`);
+      context.log.info(`[edge-live-preview] Fetching content siteId=${siteId} opportunityId=${opportunityId} url=${url}`);
 
       // Make fetch request with Tokowaka-AI User-Agent
       const response = await fetch(url, {
         method: 'GET',
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Tokowaka-AI Tokowaka/1.0 AdobeEdgeOptimize-AI AdobeEdgeOptimize/1.0',
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Spacecat/1.0 Tokowaka-AI AdobeEdgeOptimize-AI',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         },
       });
 
+      const elapsedMs = Date.now() - fetchStartedAt;
+
       if (!response.ok) {
-        const requestId = response.headers.get('x-tokowaka-request-id');
+        const tokowakaRequestId = response.headers.get('x-tokowaka-request-id');
+        const edgeOptimizeRequestId = response.headers.get('x-edgeoptimize-request-id');
+        const requestId = tokowakaRequestId || edgeOptimizeRequestId;
+        const requestIdHeader = tokowakaRequestId ? 'x-tokowaka-request-id' : 'x-edgeoptimize-request-id';
         const logMessage = requestId
-          ? `Failed to fetch URL. Status: ${response.status}, x-tokowaka-request-id: ${requestId}`
-          : `Failed to fetch URL. Status: ${response.status}`;
+          ? `[edge-live-preview] Failed to fetch URL siteId=${siteId} opportunityId=${opportunityId} url=${url} status=${response.status} elapsedMs=${elapsedMs} ${requestIdHeader}=${requestId}`
+          : `[edge-live-preview] Failed to fetch URL siteId=${siteId} opportunityId=${opportunityId} url=${url} status=${response.status} elapsedMs=${elapsedMs}`;
         context.log.warn(logMessage);
         return ok({
           status: 'error',
@@ -3097,7 +3738,7 @@ function SuggestionsController(ctx, sqs, env) {
 
       const content = await response.text();
 
-      context.log.info(`Successfully fetched content from URL: ${url}`);
+      context.log.info(`[edge-live-preview] Successfully fetched content siteId=${siteId} opportunityId=${opportunityId} url=${url} elapsedMs=${elapsedMs}`);
 
       return ok({
         status: 'success',
@@ -3108,7 +3749,8 @@ function SuggestionsController(ctx, sqs, env) {
         },
       });
     } catch (error) {
-      context.log.error(`Error fetching from URL ${url}: ${error.message}`, error);
+      const elapsedMs = Date.now() - fetchStartedAt;
+      context.log.error(`[edge-live-preview] Error fetching URL siteId=${siteId} opportunityId=${opportunityId} url=${url} elapsedMs=${elapsedMs}: ${error.message}`, error);
       return ok({
         status: 'error',
         statusCode: 500,
@@ -3331,16 +3973,113 @@ function SuggestionsController(ctx, sqs, env) {
     return createResponse(toReviewView(data), 201);
   };
 
+  /**
+   * Looks up suggestions backed by any of the supplied source URLs, across ALL of the site's
+   * opportunities in one call. POST body: `{ urls: [...], fields?, status?, limit?, cursor?,
+   * locale? }` (all parameters travel in the body, not as query params - this middleware stack
+   * only ever exposes `request.json()` as `context.data` for a JSON POST). Keyset-paginated
+   * over the immutable `(opportunityId, id)`.
+   * @param {Object} context of the request
+   * @returns {Promise<Response>} Normalized results + suggestions map + unmatchedUrls + pagination.
+   */
+  const getByUrl = async (context) => {
+    const siteId = context.params?.siteId;
+    const locale = context.data?.locale ?? null;
+
+    if (!isValidLocale(locale)) {
+      return badRequest('Invalid locale format');
+    }
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('User does not belong to the organization');
+    }
+
+    // requirePostgrestClient (not requirePostgrest) because this controller closes over
+    // `dataAccess` once per request rather than reading it off the per-call `context` argument.
+    const postgrestClient = dataAccess.services?.postgrestClient;
+    const guard = requirePostgrestClient(postgrestClient, {
+      errorMessage: 'URL lookup requires Postgres (DATA_SERVICE_PROVIDER=postgres)',
+    });
+    if (guard) {
+      return guard;
+    }
+
+    const { response, error } = await lookupByUrl(postgrestClient, {
+      table: 'suggestion_urls',
+      siteId,
+      rawUrls: context.data?.urls,
+      params: context.data ?? {},
+      log: ctx.log,
+      validStatuses: Object.values(SuggestionModel.STATUSES),
+      defaultExcludedStatuses: [
+        SuggestionModel.STATUSES.SKIPPED,
+        SuggestionModel.STATUSES.REJECTED,
+        SuggestionModel.STATUSES.OUTDATED,
+      ],
+      fetchEntities: async (ids) => {
+        const { data } = await Suggestion.batchGetByKeys(ids.map((id) => ({ suggestionId: id })));
+        return data ?? [];
+      },
+      // Narrow to suggestions whose opportunity the caller may see. Fetches only the
+      // opportunities actually referenced by the hydrated suggestions (not every opportunity
+      // on the site) - the same siteId re-check opportunities.getByUrl does explicitly, then
+      // the D4 composite gate, then the same Summit-PLG grant gating every other suggestion
+      // read path applies (getAllForOpportunity*, getByStatus*, getByID), so this endpoint
+      // cannot return ungranted suggestion content those endpoints deliberately withhold.
+      // failClosed: true because a false pass-through here would leak ungranted content across
+      // every opportunity matched in this one call, not just a single opportunity as elsewhere.
+      filterEntities: async (suggestions) => {
+        const opptyIds = [...new Set(suggestions.map((s) => s.getOpportunityId()))];
+        const { data: candidateOpptys } = await Opportunity.batchGetByKeys(
+          opptyIds.map((id) => ({ opportunityId: id })),
+        );
+        const owned = (candidateOpptys ?? []).filter((o) => o.getSiteId() === siteId);
+        if (owned.length !== (candidateOpptys ?? []).length) {
+          ctx.log?.warn?.(`[suggestions.getByUrl] dropped ${(candidateOpptys ?? []).length - owned.length} `
+            + `opportunity(ies) whose siteId did not match the requested site ${siteId} - the suggestion_urls index may be stale`);
+        }
+        const permitted = filterOpportunitiesByFacsComposite(context, owned);
+        const permittedOpptyIds = new Set(permitted.map((o) => o.getId()));
+        const scoped = suggestions.filter((s) => permittedOpptyIds.has(s.getOpportunityId()));
+        return filterByGrantStatus(site, scoped, context, { failClosed: true });
+      },
+      getId: (sugg) => sugg.getId(),
+      getStatus: (sugg) => sugg.getStatus(),
+      getSortKey: (sugg) => `${sugg.getOpportunityId()}|${sugg.getId()}`,
+      toFullDto: (sugg) => SuggestionDto.toJSON(sugg, 'full', null, locale),
+      lightweightFields: SUGGESTION_BY_URL_LIGHTWEIGHT_FIELDS,
+      forceFields: ['id', 'opportunityId'],
+      idListKey: 'suggestionIds',
+      mapKey: 'suggestions',
+      includeNoMatchInResults: false,
+    });
+    if (error) {
+      return badRequest(error);
+    }
+    return ok(response);
+  };
+
   return {
     createBackofficeReview,
+    getByUrl,
     autofixSuggestions,
     createSuggestions,
     deploySuggestionToEdge,
+    getEdgeDeployedUrls,
     listGeoExperiments,
     getGeoExperiment,
     getGeoExperimentResults,
     patchGeoExperiment,
     deleteGeoExperiment,
+    cancelGeoExperiment,
     triggerImpactMeasurement,
     triggerGeoExperimentValidation,
     rollbackSuggestionFromEdge,
@@ -3349,6 +4088,7 @@ function SuggestionsController(ctx, sqs, env) {
     getAllForOpportunity,
     getAllForOpportunityPaged,
     getByID,
+    getPresignedGuidanceCsvUrl,
     getByStatus,
     getByStatusPaged,
     getSuggestionFixes,

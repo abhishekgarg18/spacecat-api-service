@@ -14,8 +14,10 @@ import { expect } from 'chai';
 import {
   ORG_1_ID,
   BRAND_1_ID,
+  SITE_1_ID,
   SITE_2_ID,
   SITE_2_BASE_URL,
+  SITE_3_ID, // belongs to ORG_2, not ORG_1 (seed-data/sites.js) — used for cross-org tests
   MARKET_SITE_1_ID,
   MARKET_SITE_1_BASE_URL,
 } from '../seed-ids.js';
@@ -34,6 +36,9 @@ export default function brandsTests(getHttpClient, resetData) {
           brandContext: '  Context for claims extraction  ',
           mentionSentimentGuidance: '  Sentiment guidance text  ',
           region: ['US'],
+          // SITES-49202: active brands now require a base site (site_id); a
+          // URL-less create must be pending (matches the flat-mode idiom below).
+          status: 'pending',
         },
       );
       expect(createRes.status).to.equal(201);
@@ -102,6 +107,8 @@ export default function brandsTests(getHttpClient, resetData) {
       // the data layer without triggering the upstream Semrush re-sync.
       const createRes = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
         name: 'Aliases Roundtrip Brand',
+        // SITES-49202: URL-less create must be pending (active now needs site_id).
+        status: 'pending',
         region: ['us', 'de'],
         brandAliases: [
           { name: 'Acme', regions: [] },
@@ -237,6 +244,50 @@ export default function brandsTests(getHttpClient, resetData) {
     });
   });
 
+  describe('Brands v2 rejects a cross-org baseSiteId (serenity-docs#346)', () => {
+    before(() => resetData());
+
+    it('rejects a fresh create anchored to another org\'s site', async () => {
+      const http = getHttpClient();
+
+      // SITE_3_ID belongs to ORG_2 (seed-data/sites.js) — anchoring an ORG_1
+      // brand to it is exactly the org-ID mismatch signature the investigation
+      // traced (a brand silently pointing at a different org's site).
+      //
+      // status: 'pending' defers ALL Semrush provisioning (see createBrandForOrg),
+      // so this stays a plain flat-mode create regardless of ORG_1's serenity
+      // rollout flag — the guard fires on the baseSiteId anchor check itself,
+      // independent of that unrelated machinery.
+      const res = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Cross-Org Anchor Attempt', region: ['US'], status: 'pending', baseSiteId: SITE_3_ID,
+      });
+
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal('brand_site_org_mismatch');
+    });
+
+    it('rejects setting an existing pending brand\'s baseSiteId to another org\'s site', async () => {
+      const http = getHttpClient();
+
+      const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Pending Brand For Cross-Org Attempt', region: ['US'], status: 'pending',
+      });
+      expect(create.status).to.equal(201);
+      const { id: brandId } = create.body;
+
+      const res = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`, {
+        baseSiteId: SITE_3_ID,
+      });
+
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal('brand_site_org_mismatch');
+
+      // The brand must be untouched — no partial write.
+      const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(getRes.body.baseSiteId == null).to.equal(true);
+    });
+  });
+
   describe('Brands v2 delete frees the name for reuse (LLMO-6978)', () => {
     before(() => resetData());
 
@@ -248,7 +299,7 @@ export default function brandsTests(getHttpClient, resetData) {
       //    renaming the row to `${NAME}_deleted` (uq_brand_name_per_org spans
       //    deleted rows, so keeping the original name would block recreation).
       const createA = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
-        name: NAME, region: ['US'],
+        name: NAME, region: ['US'], status: 'pending',
       });
       expect(createA.status).to.equal(201);
       const brandAId = createA.body.id;
@@ -259,7 +310,7 @@ export default function brandsTests(getHttpClient, resetData) {
       // 2. Recreating a brand with the ORIGINAL name now succeeds (previously
       //    rejected by uq_brand_name_per_org) and yields a NEW brand id.
       const createB = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
-        name: NAME, region: ['US'],
+        name: NAME, region: ['US'], status: 'pending',
       });
       expect(createB.status).to.equal(201);
       expect(createB.body.id).to.not.equal(brandAId);
@@ -273,7 +324,7 @@ export default function brandsTests(getHttpClient, resetData) {
 
       // 4. The name is still free — a third create with the same name succeeds.
       const createC = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
-        name: NAME, region: ['US'],
+        name: NAME, region: ['US'], status: 'pending',
       });
       expect(createC.status).to.equal(201);
       expect(createC.body.id).to.not.equal(brandAId);
@@ -294,6 +345,155 @@ export default function brandsTests(getHttpClient, resetData) {
       const liveWithName = liveList.body.brands.filter((b) => b.name === NAME);
       expect(liveWithName).to.have.lengthOf(1);
       expect(liveWithName[0].id).to.equal(createC.body.id);
+    });
+  });
+
+  describe('Brands v2 primary-site re-point (serenity-docs#349)', () => {
+    // Per-test reset: test 1 moves BRAND_1 off SITE_1, which test 2 relies on
+    // still being BRAND_1's active primary.
+    beforeEach(() => resetData());
+
+    it('re-points an ACTIVE brand to a different free site (was immutable pre-#349)', async () => {
+      const http = getHttpClient();
+
+      // BRAND_1 is seeded ACTIVE, anchored to SITE_1. It carries only the legacy
+      // semrush_workspace_id (NOT a sub-workspace pointer), so this is a flat-mode
+      // re-point — no Semrush propagation, provable in the pure-PostgreSQL suite.
+      const before = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);
+      expect(before.status).to.equal(200);
+      expect(before.body.status).to.equal('active');
+      expect(before.body.baseSiteId).to.equal(SITE_1_ID);
+
+      // SITE_2 is a free ORG_1 site (no active brand's primary). Re-point onto it.
+      const repoint = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`, {
+        baseSiteId: SITE_2_ID,
+      });
+      expect(repoint.status).to.equal(200);
+      expect(repoint.body.baseSiteId).to.equal(SITE_2_ID);
+      expect(repoint.body.baseUrl).to.equal(SITE_2_BASE_URL);
+      expect(repoint.body.status).to.equal('active');
+    });
+
+    it('rejects re-pointing to a site already owned by another ACTIVE brand with 409 siteUrlTaken', async () => {
+      const http = getHttpClient();
+
+      // A fresh pending brand in ORG_1 that tries to claim SITE_1 — still the
+      // seeded ACTIVE BRAND_1's primary — must be refused with the typed code the
+      // frontend maps to a specific message.
+      const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Wants An Active Brand Site', region: ['US'], status: 'pending',
+      });
+      expect(create.status).to.equal(201);
+      const { id: brandId } = create.body;
+
+      const res = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`, {
+        baseSiteId: SITE_1_ID,
+      });
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal('siteUrlTaken');
+
+      // No partial write — the brand keeps its (absent) anchor.
+      const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(getRes.body.baseSiteId == null).to.equal(true);
+    });
+  });
+
+  // LLMO-7284 (AC13): a real end-to-end DB-backed check that promoting a pending brand
+  // to active is refused when its name normalizes to an already-active brand's name in
+  // the same org — over real HTTP against real PostgreSQL, not the mocked-postgrest
+  // unit tests in test/support/brands-storage.test.js. Deliberately scoped to the three
+  // promotion endpoints that do NOT provision a Semrush sub-workspace (update, status
+  // transition, activate) — the create endpoint's own active-status duplicate check
+  // ALSO exists (see brands-storage.test.js), but exercising it here in ORG_1 (a
+  // serenity-active org, per createBrandForOrg's Semrush-mode gate) would additionally
+  // provision a real Semrush workspace via the vendor mock, which is a materially
+  // different, unverified path this change does not attempt to cover.
+  //
+  // The colliding brand is created at RUNTIME (not static seed data): a static seed
+  // row permanently changes ORG_1's total site/brand counts, which broke this file's
+  // OWN and sites.js's fixed-count assertions the first time this was tried (every
+  // resetData() call reseeds from the static baseline, so a static addition is visible
+  // to every OTHER describe block too). A dynamic create/patch, scoped to this describe
+  // block's own before(resetData()), is invisible to every other block by the time it
+  // runs — each one calls resetData() itself first, truncating back to the same static
+  // baseline this block also started from. SITE_2 is safe to claim here for the same
+  // reason: any other describe (e.g. the LLMO-5870 primary-URL reuse block earlier in
+  // this file) starts from its own fresh reset and never observes what this block did.
+  describe('Brands v2 duplicate-active-brand guard on promotion (LLMO-7284 AC13)', () => {
+    let dupBrandId;
+
+    before(async () => {
+      await resetData();
+      const http = getHttpClient();
+      const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'test  brand', region: ['US'], status: 'pending',
+      });
+      expect(create.status).to.equal(201);
+      dupBrandId = create.body.id;
+      const anchor = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}`, {
+        baseSiteId: SITE_2_ID,
+      });
+      expect(anchor.status).to.equal(200);
+    });
+
+    it('PATCH /brands/:id/status refuses to promote a normalized-twin name to active', async () => {
+      const http = getHttpClient();
+
+      const res = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}/status`, {
+        status: 'active',
+      });
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal('brand_duplicate_active_name');
+
+      // No partial write — the brand stays pending against the already-active BRAND_1.
+      const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}`);
+      expect(getRes.body.status).to.equal('pending');
+    });
+
+    it('PATCH /brands/:id refuses to promote a normalized-twin name to active', async () => {
+      const http = getHttpClient();
+
+      const res = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}`, {
+        status: 'active',
+      });
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal('brand_duplicate_active_name');
+
+      const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}`);
+      expect(getRes.body.status).to.equal('pending');
+    });
+
+    it('POST /brands/:id/activate refuses to promote a normalized-twin name to active', async () => {
+      const http = getHttpClient();
+
+      const res = await http.admin.post(
+        `/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}/activate`,
+        { generatePrompts: false },
+      );
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal('brand_duplicate_active_name');
+
+      const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}`);
+      expect(getRes.body.status).to.equal('pending');
+    });
+
+    it('PATCH /brands/:id/status allows promotion once renamed to a unique name', async () => {
+      const http = getHttpClient();
+
+      // Rename first (still pending — a rename alone never triggers the promotion
+      // guard, only an ACTIVE rename or a status change does), then promote: the
+      // guard must not false-positive on a genuinely unique name.
+      const rename = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}`, {
+        name: 'Genuinely Unique Brand Name',
+      });
+      expect(rename.status).to.equal(200);
+      expect(rename.body.status).to.equal('pending');
+
+      const activate = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${dupBrandId}/status`, {
+        status: 'active',
+      });
+      expect(activate.status).to.equal(200);
+      expect(activate.body.status).to.equal('active');
     });
   });
 }

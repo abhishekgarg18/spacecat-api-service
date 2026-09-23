@@ -89,6 +89,56 @@ const PLATFORM_CODE_TO_DB = {
   mistral: 'mistral',
 };
 
+// A comma in the `platform` param signals a multi-select (Serenity). Returns the
+// trimmed non-empty tokens, or null when the value is a single value / absent —
+// which keeps the single-platform path byte-identical to before.
+function splitPlatformList(raw) {
+  if (typeof raw !== 'string' || !raw.includes(',')) {
+    return null;
+  }
+  return raw.split(',').map((t) => t.trim()).filter(Boolean);
+}
+
+// Prototype-safe UI-code → DB-value lookup: a raw like `toString`/`constructor` must not
+// resolve to an inherited Object.prototype member (which would leak a Function into the
+// RPC param). Own-property check only.
+function toDbPlatform(code) {
+  return Object.hasOwn(PLATFORM_CODE_TO_DB, code) ? PLATFORM_CODE_TO_DB[code] : null;
+}
+
+// Resolves the `platform` param into exactly one of two shapes:
+//   single  → { platform: <db value|null>, platforms: null }   (unchanged, fail-open)
+//   multi   → { platform: null, platforms: <db values[]|null> } (comma list; 'all' → no filter)
+// Unknown codes are silently dropped (matches the project-wide whitelist-filter
+// convention: silent-drop rather than 400 — see #2290). A result of 0 or 1 real tokens
+// collapses to the SINGLE path, so a trailing/bare comma, a dup, or an unknown-heavy list
+// (`openai,` / `openai,openai` / `openai,bogus`) stays byte-identical to `openai` — scalar
+// `p_platform`, not `p_platforms`. The scalar and array RPC params AND-intersect, so a real
+// multi selection nulls the scalar.
+function parsePlatforms(raw) {
+  const tokens = splitPlatformList(raw);
+  if (!tokens) {
+    return { platform: toDbPlatform(raw), platforms: null };
+  }
+  // An explicit 'all' anywhere in the list means "no platform filter".
+  if (tokens.includes('all')) {
+    return { platform: null, platforms: null };
+  }
+  const mapped = [...new Set(tokens.map(toDbPlatform).filter(Boolean))];
+  if (mapped.length >= 2) {
+    return { platform: null, platforms: mapped };
+  }
+  // 0 → fail-open (no filter); 1 → single path (byte-identical to a scalar request).
+  return { platform: mapped[0] ?? null, platforms: null };
+}
+
+// Spread into every referral RPC param set. Only present for a real multi-select, so a
+// single-platform request omits it entirely (byte-identical, and works against a
+// pre-migration RPC signature).
+function buildPlatformRpcParam(parsed) {
+  return parsed.platforms ? { p_platforms: parsed.platforms } : {};
+}
+
 function defaultDateRange() {
   const end = new Date();
   const start = new Date();
@@ -97,6 +147,46 @@ function defaultDateRange() {
     startDate: start.toISOString().slice(0, 10),
     endDate: end.toISOString().slice(0, 10),
   };
+}
+
+// Upper bound for a url-path-prefix filter value; longer input is treated as no
+// filter (defense-in-depth, mirrored by `maxLength` on the OpenAPI parameter).
+const MAX_URL_PATH_PREFIX_LENGTH = 512;
+
+/**
+ * Normalize the optional url-path-prefix filter (LLMO-7315).
+ *
+ * A prefix scopes a domain's referral data to a sub-path (e.g. '/knicks').
+ * Empty string, '/', or absent means NO filter (unchanged behavior).
+ * Otherwise the value is trimmed, forced to start with '/', and has all
+ * trailing '/' stripped so '/knicks', '/knicks/' and '/knicks///' resolve
+ * identically. A value that is only slashes (e.g. '/' or '//') collapses to
+ * empty and means "no filter".
+ *
+ * A repeated query param (parsed into an array) is ignored (treated as no
+ * filter) rather than coerced into a nonsense comma-joined value.
+ *
+ * @param {string|null|undefined} raw - Raw query value.
+ * @returns {string|null} Normalized prefix, or null when no filter applies.
+ */
+function normalizeUrlPathPrefix(raw) {
+  if (raw == null || Array.isArray(raw)) {
+    return null;
+  }
+  let prefix = String(raw).trim().replace(/\/+$/, '');
+  if (prefix === '') {
+    return null;
+  }
+  if (!prefix.startsWith('/')) {
+    prefix = `/${prefix}`;
+  }
+  // Defense-in-depth: ignore absurdly long values (not an injection risk — the value
+  // is only ever a bound RPC/PostgREST param — but caps memory abuse). A real path
+  // prefix is short; anything over the cap is treated as no filter.
+  if (prefix.length > MAX_URL_PATH_PREFIX_LENGTH) {
+    return null;
+  }
+  return prefix;
 }
 
 /**
@@ -108,15 +198,25 @@ function parseParams(context) {
   const defaults = defaultDateRange();
   const rawSource = q.source;
   const source = VALID_SOURCES.has(rawSource) ? rawSource : DEFAULT_SOURCE;
+  const { platform, platforms } = parsePlatforms(q.platform);
+  // Keep the silent-drop observable: a comma list that matched no known platform
+  // (and isn't the explicit 'all') falls open to all platforms — log it.
+  if (typeof q.platform === 'string' && q.platform.includes(',') && !platform && !platforms
+    && !q.platform.split(',').some((t) => t.trim() === 'all')) {
+    context.log?.debug?.(`referral-traffic: platform list "${q.platform}" matched no known platforms — no platform filter applied`);
+  }
   return {
     source,
     startDate: q.startDate || q.start_date || defaults.startDate,
     endDate: q.endDate || q.end_date || defaults.endDate,
-    platform: PLATFORM_CODE_TO_DB[q.platform] ?? null,
+    platform,
+    // Additive multi-select inclusion list (Serenity). null → single/absent.
+    platforms,
     region: q.region || null,
     pageIntent: q.pageIntent || q.page_intent || null,
     deviceType: q.deviceType || q.device_type || q.device || null,
     category: q.categoryName || q.category_name || null,
+    urlPathPrefix: normalizeUrlPathPrefix(q.urlPathPrefix || q.url_path_prefix || null),
   };
 }
 
@@ -134,6 +234,11 @@ function commonRpcParams(siteId, parsed) {
     p_device: parsed.deviceType,
     p_page_intent: parsed.pageIntent,
     p_category_name: parsed.category,
+    // LLMO-7315: optional url-path-prefix scope; null = no filter (unchanged).
+    p_url_path_prefix: parsed.urlPathPrefix,
+    // Additive multi-select platform inclusion list; only present for a real
+    // multi-select, so single/all/legacy requests stay byte-identical.
+    ...buildPlatformRpcParam(parsed),
   };
 }
 
@@ -208,6 +313,8 @@ export function createReferralTrafficFilterDimensionsHandler(getSiteAndValidateA
           p_source: parsed.source,
           p_start_date: parsed.startDate,
           p_end_date: parsed.endDate,
+          // LLMO-7315: optional url-path-prefix scope; null = no filter.
+          p_url_path_prefix: parsed.urlPathPrefix,
         });
 
         if (error) {
@@ -589,6 +696,11 @@ export function createReferralTrafficWeeksHandler(getSiteAndValidateAccess) {
         const source = VALID_SOURCES.has(rawSource) ? rawSource : DEFAULT_SOURCE;
         const tableName = SOURCE_TO_TABLE[source];
 
+        // LLMO-7315: /weeks is intentionally NOT url-path-prefix scoped. The week
+        // picker reflects the domain's data availability; the dashboard scopes it
+        // to a sub-path by querying the domain-root siteId (which owns the ingested
+        // rows), so a plain site_id read is correct here and avoids per-source
+        // PostgREST filter-string escaping.
         const rot = rotationCtx(siteId);
         if (rot.rotate) {
           // Rotation: the window is a pure function of now(); we only need to
@@ -705,8 +817,14 @@ export function createReferralTrafficUrlTrendHandler(getSiteAndValidateAccess) {
 
         const parsed = parseParams(ctx);
 
+        // LLMO-7315: rpc_referral_traffic_url_trend does an EXACT url_path match and is
+        // intentionally NOT given p_url_path_prefix. PostgREST resolves an RPC by its
+        // exact argument-name set, so passing an unknown p_url_path_prefix key would
+        // fail to match the function (PGRST202). Omit it via destructuring so the
+        // exclusion is visible at the call site.
+        const { p_url_path_prefix: _, ...urlTrendParams } = commonRpcParams(siteId, parsed);
         const { data, error } = await client.rpc('rpc_referral_traffic_url_trend', {
-          ...commonRpcParams(siteId, parsed),
+          ...urlTrendParams,
           p_url_path: urlPath,
         });
 
@@ -824,6 +942,10 @@ export function createReferralTrafficHasDataHandler(getSiteAndValidateAccess) {
           const lookback = new Date(Date.now() - HAS_DATA_LOOKBACK_DAYS * 86400000)
             .toISOString()
             .slice(0, 10);
+          // LLMO-7315: has-data is deliberately NOT scoped by urlPathPrefix. The
+          // UI calls has-data on the domain-ROOT siteId (no prefix) so a sub-path
+          // view inherits the domain's "configured" verdict; keying this probe on
+          // site_id only keeps that inheritance intact.
           results = await Promise.all(
             REFERRAL_HAS_DATA_TABLES.map((table) => client
               .from(table)

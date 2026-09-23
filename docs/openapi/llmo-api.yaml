@@ -1085,11 +1085,6 @@ llmo-onboard:
                 type: string
                 description: The brand name for the site
                 example: "Example Brand"
-              temp-onboarding:
-                type: boolean
-                description: |
-                  When true, skips updating helix-query.yaml in the project-elmo-ui-data GitHub repo
-                  (temporary onboarding; default is false).
               region:
                 type: string
                 pattern: '^[A-Z]{2}$'
@@ -1205,6 +1200,66 @@ llmo-onboard:
                     the request body; omitted when the DRS default ('US')
                     applies.
                   example: "IN"
+                brandActivation:
+                  type: object
+                  description: |
+                    Submission-level outcome of the brand activation / prompt-generation
+                    side-effects (LLMO-7218). "Submission" because Brandalf and prompt
+                    generation both complete asynchronously via a DRS-side callback this
+                    endpoint has no visibility into — this reports whether the required
+                    work was successfully HANDED OFF to DRS, not whether it eventually
+                    succeeded. Omitted for site-only onboarding, which never runs this step.
+                  properties:
+                    brandalfTriggered:
+                      type: boolean
+                      description: True if the Brandalf brand-identification job was
+                        successfully submitted (v2 onboarding mode only; always false in v1).
+                    brandalfError:
+                      type:
+                        - string
+                        - 'null'
+                      description: Reason the Brandalf submission failed or was skipped, if any.
+                    promptGenerationJobId:
+                      type:
+                        - string
+                        - 'null'
+                      description: The v1-mode direct prompt-generation DRS job id, if submitted.
+                    promptGenerationError:
+                      type:
+                        - string
+                        - 'null'
+                      description: Reason the v1-mode prompt-generation submission failed, if any.
+                    promptSuggestionSchedules:
+                      type:
+                        - array
+                        - 'null'
+                      description: Per-pipeline registration result (v2 mode only); null when
+                        registration timed out rather than completed.
+                      items:
+                        type: object
+                        properties:
+                          providerId:
+                            type: string
+                            description: The prompt-suggestion pipeline's provider id.
+                          status:
+                            type: string
+                            enum: ["created", "already-existed", "submitted", "failed"]
+                            description: |
+                              "created"/"already-existed" for a paying site's recurring schedule;
+                              "submitted" for a trial site's one-shot run; "failed" if
+                              registration/submission itself failed.
+                          error:
+                            type: string
+                            description: Present only when status is "failed".
+                    promptSuggestionSchedulesTimedOut:
+                      type: boolean
+                      description: True if prompt-suggestion schedule registration timed out
+                        before completing (v2 mode only).
+                    requiredWorkFailed:
+                      type: boolean
+                      description: True if any required submission for the resolved onboarding
+                        mode failed. When true, `message` reports a degraded outcome instead of
+                        unconditional success.
               required:
                 - message
                 - domain
@@ -1843,17 +1898,45 @@ llmo-brand-claims:
       schema:
         type: string
         example: 'gpt-4.1'
+    - name: week
+      in: query
+      required: false
+      description: >
+        ISO week (`YYYY-Www`) of the run to retrieve (e.g. `2026-W17`), as
+        returned by `GET /sites/{siteId}/llmo/brand-claims/weeks`. If omitted,
+        the latest available run is returned. Takes precedence over `date` when
+        both are set; `model` takes precedence over both.
+      schema:
+        type: string
+        pattern: '^\d{4}-W\d{2}$'
+        example: '2026-W17'
     - name: date
       in: query
       required: false
       description: >
         Any date (YYYY-MM-DD) within the ISO week of the run to retrieve (e.g.
         `2026-04-22`). If omitted, the latest available run is returned. If
-        `model` is also set, `model` takes precedence for key selection.
+        `week` is also set, `week` takes precedence; `model` takes precedence
+        over both.
       schema:
         type: string
         format: date
         example: '2026-04-22'
+    - name: locale
+      in: query
+      required: false
+      description: >
+        Locale of the report to retrieve (`xx_yy`, e.g. `ja_jp`). Selects the
+        localized sibling of the default `data.json.gz` (`data.<locale>.json.gz`)
+        in the same folder as the resolved run, falling back to the English
+        `data.json.gz` when that sibling does not exist. Applies only to the
+        default `data` family and is ignored when `model` is set. The response
+        `servedLocale` reports which locale was actually served, so callers can
+        detect a fallback.
+      schema:
+        type: string
+        pattern: '^[a-z]{2}_[a-z]{2}$'
+        example: 'ja_jp'
   get:
     tags:
       - llmo
@@ -1863,9 +1946,11 @@ llmo-brand-claims:
       The data files are `.json.gz` compressed and can be very large (100MB+ uncompressed),
       so this endpoint returns a presigned URL rather than the data directly.
 
-      Runs are stored per ISO week. With no `date`, the latest available run is
-      returned; with `date`, the run for that date's ISO week is returned. The
-      optional `model` query parameter selects a legacy model-specific file.
+      Runs are stored per ISO week. With no selector, the latest available run is
+      returned. A `week` (`YYYY-Www`, as returned by `.../brand-claims/weeks`)
+      selects that week directly; a `date` resolves to its ISO week (`week` wins
+      if both are set). The optional `model` query parameter selects a legacy
+      model-specific file and takes precedence over both.
 
       S3 key convention:
       - Latest run: newest `brand_claims/llmo/{siteId}/{YYYY-Www}/data.json.gz` (falls back to the legacy `brand_claims/llmo/{siteId}/data.json.gz` before migration)
@@ -1889,6 +1974,19 @@ llmo-brand-claims:
                   type: string
                   description: The AI model name, or 'default' if no model was specified
                   example: 'gpt-4.1'
+                requestedLocale:
+                  type: [string, 'null']
+                  description: >
+                    The locale requested by the caller (`xx_yy`), or null when no
+                    locale was applied (absent, or ignored because `model` was set).
+                  example: 'ja_jp'
+                servedLocale:
+                  type: string
+                  description: >
+                    The locale actually served: the requested locale when its file
+                    exists, or 'default' when the English file was served (no locale
+                    requested, or a fallback because the localized file was missing).
+                  example: 'ja_jp'
                 presignedUrl:
                   type: string
                   format: uri
@@ -1901,6 +1999,8 @@ llmo-brand-claims:
               required:
                 - siteId
                 - model
+                - requestedLocale
+                - servedLocale
                 - presignedUrl
                 - expiresAt
       '400':
@@ -1929,6 +2029,234 @@ llmo-brand-claims:
         $ref: './responses.yaml#/500'
     security:
       - api_key: [ ]
+
+llmo-brand-claims-weeks:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - name: limit
+      in: query
+      required: false
+      description: >
+        Maximum number of weeks to return, newest first. Defaults to 15 and is
+        clamped to the range 1–52. Invalid/non-numeric values fall back to the
+        default.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 52
+        default: 15
+        example: 15
+  get:
+    tags:
+      - llmo
+    summary: List available brand claims weeks
+    description: |
+      Lists the ISO weeks (`YYYY-Www`) for which a brand claims run exists for
+      the site, newest first, so the UI can offer a week picker instead of only
+      showing the latest run. A returned week is fetched directly via
+      `GET /sites/{siteId}/llmo/brand-claims?week=<YYYY-Www>` (passing the
+      listing output straight back), or via the
+      `?date=<any-date-in-that-week>` alternative.
+
+      Weeks are derived from the run folders under
+      `brand_claims/llmo/{siteId}/{YYYY-Www}/`. Returns an empty list (HTTP 200)
+      when no week-partitioned runs exist yet.
+    operationId: getBrandClaimsWeeks
+    responses:
+      '200':
+        description: Available brand claims weeks listed successfully
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                siteId:
+                  type: string
+                  format: uuid
+                  description: The site ID
+                  example: '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3'
+                weeks:
+                  type: array
+                  description: ISO week identifiers (`YYYY-Www`), newest first.
+                  items:
+                    type: string
+                    example: '2026-W17'
+                  example:
+                    - '2026-W17'
+                    - '2026-W16'
+                    - '2026-W15'
+                count:
+                  type: integer
+                  description: Number of weeks returned.
+                  example: 3
+              required:
+                - siteId
+                - weeks
+                - count
+      '400':
+        description: Bad request - S3 not configured or other error
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                error:
+                  type: string
+                  example: 'S3 bucket is not configured for this environment'
+      '401':
+        $ref: './responses.yaml#/401'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - api_key: [ ]
+
+llmo-brand-claims-request:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  post:
+    tags:
+      - llmo
+    summary: Request an on-demand Brand Claims run
+    description: |
+      Triggers a single, on-demand Brand Claims pipeline run for the site
+      (LLMO-7263), bypassing the persistent weekly cadence. Intended for trial
+      customers who have no Brand Claims data yet and want to generate it once.
+
+      The request enqueues a `brand-claims` audit (which republishes the DRS
+      brand-presence ready-signal with `onDemand: true`); results appear once the
+      downstream claims pipeline completes.
+
+      Rate limited to **once per 7 days per site**: the last `brand-claims` audit's
+      timestamp is the cooldown anchor. A request inside the window returns `429`
+      with the `availableAt` timestamp and a `Retry-After` header. The request body
+      is empty.
+    operationId: requestBrandClaims
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            type: object
+            description: No body is required; any payload is ignored.
+    responses:
+      '202':
+        description: Brand Claims run accepted and enqueued
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                siteId:
+                  type: string
+                  format: uuid
+                  description: The site the run was requested for
+                  example: '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3'
+                message:
+                  type: string
+                  example: 'Brand Claims run requested; results appear once the pipeline completes.'
+              required:
+                - siteId
+                - message
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '429':
+        description: >
+          Cooldown active — a Brand Claims run was requested for this site within
+          the last 7 days.
+        headers:
+          Retry-After:
+            description: Seconds until a new run can be requested.
+            required: true
+            schema:
+              type: integer
+              example: 432000
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                siteId:
+                  type: string
+                  format: uuid
+                  example: '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3'
+                availableAt:
+                  type: string
+                  format: date-time
+                  description: ISO 8601 timestamp when a new run can be requested
+                  example: '2026-09-09T12:00:00.000Z'
+                message:
+                  type: string
+                  example: 'A Brand Claims run was requested recently; a new run can be requested once per 7 days.'
+              required:
+                - siteId
+                - availableAt
+                - message
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - api_key: [ ]
+
+llmo-brand-claims-feedback:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  post:
+    tags:
+      - llmo
+    summary: Submit Brand Claims product feedback
+    description: |
+      Stores an authenticated user's rating and optional comment for the currently
+      selected Brand Claims report or visible claim cluster in the shared ABV
+      learning-data store. Claim-cluster submissions include an immutable snapshot
+      of the representative claim text and optional model/source-file context.
+
+      Organization, site, brand, entitlement tier, and pseudonymous user context
+      are derived by the service. The client-supplied `eventId` is used as an
+      idempotency key, so retrying the same submission does not create a duplicate.
+      Existing clients may omit `feedbackScope`; the service treats it as `report`.
+      Existing clients may also omit `entryPoint`; the service infers
+      `report_overview` for report feedback and `claim_details` for claim feedback.
+    operationId: submitBrandClaimsFeedback
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/BrandClaimsFeedbackRequest'
+          examples:
+            report:
+              $ref: './examples.yaml#/BrandClaimsReportFeedbackRequest'
+            claim-cluster:
+              $ref: './examples.yaml#/BrandClaimsClaimFeedbackRequest'
+            claim-inline:
+              $ref: './examples.yaml#/BrandClaimsInlineFeedbackRequest'
+    responses:
+      '202':
+        description: Feedback accepted and stored
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandClaimsFeedbackResponse'
+            examples:
+              accepted:
+                $ref: './examples.yaml#/BrandClaimsFeedbackResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '413':
+        description: Feedback comment exceeds the supported length
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - session_token: [ ]
 
 llmo-opportunity-workspace-demo-brand-presence:
   parameters:
@@ -3508,6 +3836,39 @@ site-llmo-cloudfront-permissions:
     security:
       - api_key: [ ]
 
+site-llmo-cloudfront-template:
+  get:
+    tags:
+      - llmo
+    summary: Download the CloudFront connector role CloudFormation template
+    description: |
+      Returns the raw CloudFormation connector-role template as a YAML file download. It is the
+      same template the AWS quick-create link uses, for customers who create the stack manually
+      (expired quick-create presign, or no AWS console admin access). Read-only — no cross-account
+      customer AWS calls.
+    operationId: getLlmoCloudFrontTemplate
+    parameters:
+      - $ref: './parameters.yaml#/siteId'
+    responses:
+      '200':
+        description: The CloudFront connector role CloudFormation template YAML.
+        content:
+          text/yaml:
+            schema:
+              type: string
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - api_key: [ ]
+
 site-llmo-cloudfront-log-delivery:
   post:
     tags:
@@ -4856,6 +5217,13 @@ url-inspector-cited-domains:
         required: false
         schema:
           type: string
+      - name: promptIds
+        in: query
+        required: false
+        description: Optional comma-separated list of prompt UUIDs to scope the aggregation to (defaults to the brand's whole corpus)
+        schema:
+          type: string
+          example: 'aaaaaaaa-0000-7000-8000-000000000001,bbbbbbbb-0000-7000-8000-000000000002'
       - name: page
         in: query
         required: false
@@ -5284,6 +5652,7 @@ llmo-referral-traffic-filter-dimensions:
       range. Queries `rpc_referral_traffic_filter_dimensions`.
     operationId: getReferralTrafficFilterDimensions
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
@@ -5319,12 +5688,13 @@ llmo-referral-traffic-kpis:
       sources; meaningful for `optel` / `ga4`.
     operationId: getReferralTrafficKpis
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
       - { name: startDate, in: query, schema: { type: string, format: date } }
       - { name: endDate, in: query, schema: { type: string, format: date } }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5359,12 +5729,13 @@ llmo-referral-traffic-trend:
       `cja` sources; null for `optel` / `cdn`.
     operationId: getReferralTrafficTrend
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
       - { name: startDate, in: query, schema: { type: string, format: date } }
       - { name: endDate, in: query, schema: { type: string, format: date } }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5398,12 +5769,13 @@ llmo-referral-traffic-by-platform:
       and `orders` are null for `optel` / `cdn` sources.
     operationId: getReferralTrafficByPlatform
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
       - { name: startDate, in: query, schema: { type: string, format: date } }
       - { name: endDate, in: query, schema: { type: string, format: date } }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5434,12 +5806,13 @@ llmo-referral-traffic-by-region:
     description: Queries `rpc_referral_traffic_by_region`. Returns rows ordered by pageviews descending.
     operationId: getReferralTrafficByRegion
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
       - { name: startDate, in: query, schema: { type: string, format: date } }
       - { name: endDate, in: query, schema: { type: string, format: date } }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5470,12 +5843,13 @@ llmo-referral-traffic-by-page-intent:
     description: Queries `rpc_referral_traffic_by_page_intent`. Returns rows ordered by pageviews descending.
     operationId: getReferralTrafficByPageIntent
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
       - { name: startDate, in: query, schema: { type: string, format: date } }
       - { name: endDate, in: query, schema: { type: string, format: date } }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5514,6 +5888,7 @@ llmo-referral-traffic-by-url:
       28-day window.
     operationId: getReferralTrafficByUrl
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
@@ -5525,7 +5900,7 @@ llmo-referral-traffic-by-url:
         in: query
         description: Range end (`YYYY-MM-DD`). Required if `startDate` is set; span with `startDate` must be <= 62 days.
         schema: { type: string, format: date }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5601,7 +5976,7 @@ llmo-referral-traffic-by-url-trend:
         in: query
         description: Range end (`YYYY-MM-DD`). Required if `startDate` is set; span with `startDate` must be <= 62 days.
         schema: { type: string, format: date }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5640,12 +6015,13 @@ llmo-referral-traffic-by-device:
       sources.
     operationId: getReferralTrafficByDevice
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficSource' }
       - { name: startDate, in: query, schema: { type: string, format: date } }
       - { name: endDate, in: query, schema: { type: string, format: date } }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -5686,6 +6062,7 @@ llmo-referral-traffic-business-impact:
       28-day window.
     operationId: getReferralTrafficBusinessImpact
     parameters:
+      - $ref: './parameters.yaml#/referralUrlPathPrefix'
       - name: source
         in: query
         schema: { $ref: './schemas.yaml#/ReferralTrafficBusinessImpactSource' }
@@ -5697,7 +6074,7 @@ llmo-referral-traffic-business-impact:
         in: query
         description: Range end (`YYYY-MM-DD`). Required if `startDate` is set; span with `startDate` must be <= 62 days.
         schema: { type: string, format: date }
-      - { name: platform, in: query, schema: { type: string } }
+      - $ref: './parameters.yaml#/referralPlatform'
       - { name: region, in: query, schema: { type: string } }
       - { name: pageIntent, in: query, description: 'Snake alias: page_intent', schema: { type: string } }
       - { name: deviceType, in: query, description: 'Aliases: device_type, device', schema: { type: string } }
@@ -6044,6 +6421,10 @@ site-llmo-cloudflare-routes:
       name is not client-supplied. `zoneId` is a Cloudflare identifier (not a SpaceCat entity),
       so it is supplied in the request body.
 
+      The caller supplies the route `pattern` verbatim once it passes the in-domain check below —
+      the service does not re-derive or normalize the host, so the caller can confirm or correct
+      the apex/`www` choice itself.
+
       Before creating the route the service fetches the zone's existing routes and protects the
       customer's current routing using wildcard-aware host-overlap detection (not just exact
       pattern-string matching): if any existing route **bound to a different worker** shares a
@@ -6074,9 +6455,10 @@ site-llmo-cloudflare-routes:
               pattern:
                 type: string
                 description: >-
-                  Cloudflare route pattern. Its host must belong to the site's domain — the
-                  host portion (after stripping any leading wildcard) has to equal the site's
-                  canonical host (base URL host minus a leading `www.`) or be a subdomain of it.
+                  Cloudflare route pattern, used exactly as supplied. Its host must belong to the
+                  site's domain — the host portion (after stripping any leading wildcard) has to
+                  equal the site's canonical host (base URL host minus a leading `www.`) or be a
+                  subdomain of it.
                 example: 'www.example.com/*'
     responses:
       '200':
@@ -6249,6 +6631,86 @@ site-llmo-akamai-properties:
     security:
       - session_token: [ ]
 
+site-llmo-akamai-versions:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - $ref: './parameters.yaml#/akamaiHost'
+    - $ref: './parameters.yaml#/akamaiClientToken'
+    - $ref: './parameters.yaml#/akamaiClientSecret'
+    - $ref: './parameters.yaml#/akamaiAccessToken'
+    - $ref: './parameters.yaml#/akamaiAccountSwitchKey'
+    - name: propertyId
+      in: query
+      required: true
+      description: Akamai property ID (e.g. `prp_1253269`).
+      schema:
+        type: string
+        pattern: '^prp_[A-Za-z0-9]+$'
+    - name: contractId
+      in: query
+      required: true
+      description: Akamai contract ID (e.g. `ctr_1-ABC123`).
+      schema:
+        type: string
+        pattern: '^ctr_[A-Za-z0-9-]+$'
+    - name: groupId
+      in: query
+      required: true
+      description: Akamai group ID (e.g. `grp_18385`).
+      schema:
+        type: string
+        pattern: '^grp_[A-Za-z0-9]+$'
+  get:
+    operationId: getLlmoAkamaiVersions
+    summary: Get the latest and active Akamai property versions
+    description: |
+      Returns the property's latest (highest-numbered) version plus the version currently ACTIVE on
+      each network (STAGING/PRODUCTION), so the onboarding UI can offer a base version to onboard
+      from (default: latest) and show what is live on each network. Read-only.
+
+      **Note:** This endpoint requires LLMO administrator access for the site.
+    tags:
+      - llmo
+    responses:
+      '200':
+        description: The latest and active versions for the property
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                propertyId:
+                  type: string
+                  example: 'prp_1253269'
+                latestVersion:
+                  type: integer
+                  description: The highest-numbered (newest-created) property version.
+                  example: 5
+                active:
+                  type: object
+                  description: >-
+                    The PAPI activation record currently ACTIVE on each network, keyed by network
+                    name. A network with no active version is absent.
+                  properties:
+                    STAGING:
+                      $ref: '#/akamai-active-activation'
+                    PRODUCTION:
+                      $ref: '#/akamai-active-activation'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '429':
+        $ref: './responses.yaml#/429'
+      '502':
+        $ref: './responses.yaml#/502'
+    security:
+      - session_token: [ ]
+
 site-llmo-akamai-plan:
   parameters:
     - $ref: './parameters.yaml#/siteId'
@@ -6288,6 +6750,12 @@ site-llmo-akamai-plan:
                   type: string
                 latestVersion:
                   type: integer
+                  description: The property's latest (highest-numbered) version.
+                baseVersion:
+                  type: integer
+                  description: >-
+                    The version the plan was built against: the chosen `baseVersion`, else the
+                    property's latest.
                 ruleFormat:
                   type: string
                   description: The property's PAPI rule format (e.g. `v2024-01-01`).
@@ -6803,8 +7271,9 @@ akamai-property-ref:
       type: integer
       minimum: 1
       description: >-
-        (deploy only) Optional property version to copy the new version from. Defaults to the
-        property's latest version.
+        (plan and deploy) Optional property version to operate on. On deploy, the new version is
+        copied from it; on plan, the dry-run preview is built against it. Defaults to the property's
+        latest version.
     retryVersion:
       type: integer
       minimum: 1
@@ -6812,6 +7281,24 @@ akamai-property-ref:
         (deploy only) A version a PRIOR attempt already created but failed to write rules into.
         When supplied, deploy RESUMES into it (writes directly, skipping createVersion) instead of
         minting a fresh version — the guard against piling up empty versions on repeated retries.
+
+akamai-active-activation:
+  type: object
+  additionalProperties: false
+  description: The version currently ACTIVE on a network (projected from the PAPI activation record).
+  properties:
+    activationId:
+      type: string
+      example: 'atv_20135679'
+    propertyVersion:
+      type: integer
+      example: 5
+    network:
+      type: string
+      enum: [STAGING, PRODUCTION]
+    status:
+      type: string
+      example: 'ACTIVE'
 
 akamai-property:
   type: object

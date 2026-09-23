@@ -36,7 +36,7 @@ const PARENT_WS = 'bb0f4e1c-8bb1-402e-88f2-f68618ea7397';
 // Strict mode: rest-transport now requires SEMRUSH_PROJECTS_BASE_URL to be
 // supplied via env (Vault-backed in dev/stage/prod). Tests inject a
 // deterministic value so the URL-based assertions below stay stable.
-const TEST_ENV = { SEMRUSH_PROJECTS_BASE_URL: 'https://adobe-hackathon.semrush.com' };
+const TEST_ENV = { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' };
 
 // All transport methods now route through the typed Semrush clients (Project
 // Engine + User Manager, both openapi-fetch), which call the injected fetch with
@@ -130,7 +130,7 @@ describe('Semrush REST transport', () => {
       await transport.publishProject(WORKSPACE_ID, PROJECT_ID);
 
       const call = await callOf(fetchStub);
-      expect(call.url).to.match(/^https:\/\/adobe-hackathon\.semrush\.com\//);
+      expect(call.url).to.match(/^https:\/\/www\.semrush\.com\//);
     });
 
     it('throws if SEMRUSH_PROJECTS_BASE_URL is missing (no source default)', () => {
@@ -346,7 +346,7 @@ describe('Semrush REST transport', () => {
         // before the transport's timeout setTimeout is registered, so the clock
         // must interleave microtasks to let that timer be scheduled before it
         // fires. A synchronous tick would fire against a not-yet-registered timer.
-        await clock.tickAsync(20_000); // safely past the 15s default timeout
+        await clock.tickAsync(30_000); // safely past the 28s publishProject timeout
         const err = await promise.catch((e) => e);
         // PE path: createTimeoutFetch's 504 SerenityTransportError is the facade's `.cause`.
         expect(err).to.be.instanceOf(ProjectEngineApiError);
@@ -606,7 +606,7 @@ describe('Semrush REST transport', () => {
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       const promise = transport.publishProject(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
-      await clock.tickAsync(20_000); // past the 15s per-attempt timeout, once
+      await clock.tickAsync(30_000); // past the 28s publishProject per-attempt timeout, once
       const err = await promise;
 
       // PE path: the 504 SerenityTransportError is carried as the facade error's `.cause`.
@@ -1141,7 +1141,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('DELETE');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}`,
+        `https://www.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}`,
       );
       expect(call.body).to.equal(undefined);
     });
@@ -1173,7 +1173,7 @@ describe('Semrush REST transport', () => {
       // V2: identical schema to v1, drop-in (createBenchmarks precedent). The
       // sibling list/delete ai_models routes have no v2 variant and stay on v1.
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/ai_models`,
+        `https://www.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/ai_models`,
       );
       expect(JSON.parse(call.body)).to.deep.equal({ model_id: 'cat-gpt-4o' });
       expect(result.id).to.equal('new-assignment-uuid');
@@ -1190,7 +1190,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('DELETE');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/ai_models`,
+        `https://www.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/ai_models`,
       );
       expect(JSON.parse(call.body)).to.deep.equal({ ids: ['assign-1', 'assign-2'] });
     });
@@ -1206,7 +1206,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.equal(
-        'https://adobe-hackathon.semrush.com/enterprise/projects/api/v1/ai_models?page=1&limit=100',
+        'https://www.semrush.com/enterprise/projects/api/v1/ai_models?page=1&limit=100',
       );
       expect(result.items[0].id).to.equal('cat-gpt');
     });
@@ -1223,7 +1223,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('POST');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/tags`,
+        `https://www.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/tags`,
       );
       expect(JSON.parse(call.body)).to.deep.equal({ names });
     });
@@ -1277,6 +1277,95 @@ describe('Semrush REST transport', () => {
       expect(call.url).to.contain('parent_id=parent-1');
       expect(call.url).to.contain('draft=true');
     });
+
+    it('forwards a caller-supplied signal into the actual fetch call (combined, not '
+      + 'replaced)', async () => {
+      // The combined signal createTimeoutFetch builds and hands to `fetch` (its
+      // own AbortSignal.any(...) result, or a bare passthrough) is what proves
+      // items 2/3's wiring reached the real call — regardless of the caller's
+      // own controller ever firing.
+      const callerSignal = new AbortController().signal;
+      let capturedSignal;
+      fetchStub.callsFake((_input, init) => {
+        capturedSignal = init.signal;
+        return Promise.resolve(fetchOk({ items: [], page: 1, total: 0 }));
+      });
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      await transport.listProjectTags(WORKSPACE_ID, PROJECT_ID, { signal: callerSignal });
+
+      expect(capturedSignal).to.exist;
+      expect(capturedSignal).to.be.an.instanceOf(AbortSignal);
+      // Never the caller's own bare signal outright — createTimeoutFetch always
+      // combines it with its own timeout ceiling via AbortSignal.any, so the
+      // object reaching fetch is a distinct, composite signal.
+      expect(capturedSignal).to.not.equal(callerSignal);
+    });
+
+    it("does not map a caller-triggered abort to the transport's own 504 timeout "
+      + '(only its OWN ceiling firing maps to 504)', async () => {
+      // createTimeoutFetch's own internal `controller` never fires here (no
+      // fake-timer advance) — so this simulates an abort NOT caused by its own
+      // 15s ceiling (e.g. a caller's upstream deadline combined in via
+      // AbortSignal.any) while still exercising the REAL catch/mapping logic.
+      fetchStub.callsFake(() => {
+        const e = new Error('The operation was aborted');
+        e.name = 'AbortError';
+        return Promise.reject(e);
+      });
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      const err = await transport.listProjectTags(
+        WORKSPACE_ID,
+        PROJECT_ID,
+        { signal: new AbortController().signal },
+      ).catch((e) => e);
+
+      // Facade error wrapping is unconditional (LLMO-6386): every thrown error
+      // becomes a status-undefined ProjectEngineApiError carrying the original
+      // as `.cause` — this is what distinguishes it from the OWN-timeout path
+      // below, which instead carries a SerenityTransportError(504) `.cause`.
+      expect(err).to.be.instanceOf(ProjectEngineApiError);
+      expect(err.status).to.equal(undefined);
+      expect(err.cause).to.not.be.instanceOf(SerenityTransportError);
+      expect(err.cause.name).to.equal('AbortError');
+    });
+
+    it("maps an abort to the transport's own 504 timeout only when its OWN "
+      + 'ceiling actually fires', async () => {
+      // Mirrors the existing PE "aborts with a 504…" test's own-timeout pattern
+      // (fake-timer-driven internal `setTimeout`), but through listProjectTags —
+      // proving createTimeoutFetch's own-vs-caller distinction the RIGHT way
+      // round: this IS the transport's own ceiling, so it DOES map to 504.
+      fetchStub.callsFake((_input, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const e = new Error('aborted');
+          e.name = 'AbortError';
+          reject(e);
+        });
+      }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      const clock = sinon.useFakeTimers({
+        now: 1_700_000_000_000,
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const promise = transport.listProjectTags(WORKSPACE_ID, PROJECT_ID);
+        // listProjectTags is a GET (idempotent), so a per-attempt timeout is
+        // retried under the library's retry budget (3 attempts total, plus
+        // jittered backoff up to MAX_RETRY_DELAY_MS=20s between them) before
+        // the last attempt's error is finally rethrown — unlike the POST case
+        // above, which never retries and settles after a single 15s wait.
+        await clock.tickAsync(100_000);
+        const err = await promise.catch((e) => e);
+        expect(err).to.be.instanceOf(ProjectEngineApiError);
+        expect(err.status).to.equal(undefined);
+        expect(err.cause).to.be.instanceOf(SerenityTransportError);
+        expect(err.cause.status).to.equal(504);
+      } finally {
+        clock.restore();
+      }
+    });
   });
 
   describe('updateProjectTag', () => {
@@ -1291,7 +1380,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('PATCH');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/tags/tag-1`,
+        `https://www.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/tags/tag-1`,
       );
       expect(JSON.parse(call.body)).to.deep.equal({ name: 'category:Renamed', parent_id: 'parent-1' });
       expect(result).to.deep.equal({ id: 'tag-1', name: 'category:Renamed', parent_id: 'parent-1' });
@@ -1348,6 +1437,38 @@ describe('Semrush REST transport', () => {
     });
   });
 
+  describe('deleteProjectTags', () => {
+    it('DELETEs /aio/tags with a batch { ids } body and no prompt_id query', async () => {
+      fetchStub.resolves(fetchOk(null));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      const result = await transport.deleteProjectTags(WORKSPACE_ID, PROJECT_ID, ['tag-1', 'tag-2']);
+
+      const call = await callOf(fetchStub);
+      expect(call.method).to.equal('DELETE');
+      expect(call.url).to.equal(
+        `https://www.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/tags`,
+      );
+      expect(JSON.parse(call.body)).to.deep.equal({ ids: ['tag-1', 'tag-2'] });
+      expect(result).to.equal(null);
+    });
+
+    // Routed through the raw client (see the facade-gap note on
+    // deleteProjectTags), so an upstream failure surfaces via the local
+    // `unwrap` as a SerenityTransportError, not a ProjectEngineApiError — the
+    // shared `isUpstreamError` guard (errors.js) recognizes both.
+    it('surfaces an upstream failure as a SerenityTransportError', async () => {
+      fetchStub.resolves(fetchFail(502, { message: 'upstream down' }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      await expect(transport.deleteProjectTags(WORKSPACE_ID, PROJECT_ID, ['tag-1']))
+        .to.be.rejected.then((err) => {
+          expect(err).to.be.instanceOf(SerenityTransportError);
+          expect(err.status).to.equal(502);
+        });
+    });
+  });
+
   describe('getBrandTopics', () => {
     it('GETs /v1/workspaces/{ws}/brand-topics with domain + country query', async () => {
       fetchStub.resolves(fetchOk([
@@ -1360,7 +1481,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/brand-topics?domain=example.com&country=US`,
+        `https://www.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/brand-topics?domain=example.com&country=US`,
       );
       expect(result[0].topic).to.equal('Running');
     });
@@ -1377,7 +1498,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('POST');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/users/api/v2/workspaces/${PARENT_WS}/child`,
+        `https://www.semrush.com/enterprise/users/api/v2/workspaces/${PARENT_WS}/child`,
       );
       // `resources` is REQUIRED by createWorkspaceV2Form; `{}` is the schema-valid "no
       // allocation" body. Omitting the key is contract-violating even though live tolerates it.
@@ -1397,7 +1518,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}/status`,
+        `https://www.semrush.com/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}/status`,
       );
       expect(result.status).to.equal('created');
     });
@@ -1415,7 +1536,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}/resources`,
+        `https://www.semrush.com/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}/resources`,
       );
       expect(result.product_resources.ai.resources.projects.total).to.equal(13);
     });
@@ -1431,28 +1552,9 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/users/api/v1/workspaces/${PARENT_WS}/family`,
+        `https://www.semrush.com/enterprise/users/api/v1/workspaces/${PARENT_WS}/family`,
       );
       expect(result.items[0].id).to.equal('subworkspace-ws-1');
-    });
-  });
-
-  describe('transferWorkspaceResources', () => {
-    it('POSTs the payload wrapped under `resources` to /v2/workspaces/{ws}/resources/transfer', async () => {
-      fetchStub.resolves(fetchOk(null));
-      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
-
-      const payload = { ai: { projects: 3, prompts: 1500 } };
-      await transport.transferWorkspaceResources(WORKSPACE_ID, payload);
-
-      const call = await callOf(fetchStub);
-      expect(call.method).to.equal('POST');
-      // V2: same aiProductResources `ai` shape proven live via createSubworkspace,
-      // wrapped under `resources` (WorkspaceResourcesTransferV2Form).
-      expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/users/api/v2/workspaces/${WORKSPACE_ID}/resources/transfer`,
-      );
-      expect(JSON.parse(call.body)).to.deep.equal({ resources: payload });
     });
   });
 
@@ -1468,7 +1570,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('DELETE');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}`,
+        `https://www.semrush.com/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}`,
       );
       expect(call.body).to.equal(undefined);
     });
@@ -1505,7 +1607,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects?type=ai`,
+        `https://www.semrush.com/enterprise/projects/api/v1/workspaces/${WORKSPACE_ID}/projects?type=ai`,
       );
       expect(result.items[0].id).to.equal(PROJECT_ID);
     });
@@ -1523,7 +1625,7 @@ describe('Semrush REST transport', () => {
       // v2 (not v1): project-engine-client 1.2.0 moved init_status to /v2 and
       // dropped the /v1 route.
       expect(call.url).to.equal(
-        `https://adobe-hackathon.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/init_status`,
+        `https://www.semrush.com/enterprise/projects/api/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/init_status`,
       );
       expect(result.initialized).to.equal(false);
     });
@@ -1554,10 +1656,33 @@ describe('Semrush REST transport', () => {
         expect(err).to.be.instanceOf(SerenityTransportError);
         expect(err.status).to.equal(503);
         expect(err.body).to.deep.equal({ code: 'unavailable' });
+        // SITES-49993: structured request descriptor for the upstream-error log.
+        expect(err.method).to.equal('GET');
         expect(fetchStub.callCount).to.equal(3);
       } finally {
         clock.restore();
       }
+    });
+
+    // SITES-49993: unwrap attaches the upstream URL path as `endpoint` so the
+    // controller's log line carries it as a queryable field. A hand-built
+    // Response has an empty `url`, so pin one via defineProperty.
+    it('attaches the upstream URL path as endpoint on SerenityTransportError (SITES-49993)', async () => {
+      const resp = fetchFail(422, { code: 'bad_request' });
+      Object.defineProperty(resp, 'url', {
+        value: `https://www.semrush.com/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}/status`,
+      });
+      fetchStub.resolves(resp);
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      let err;
+      try {
+        await transport.getWorkspaceStatus(WORKSPACE_ID);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).to.be.instanceOf(SerenityTransportError);
+      expect(err.method).to.equal('GET');
+      expect(err.endpoint).to.equal(`/enterprise/users/api/v1/workspaces/${WORKSPACE_ID}/status`);
     });
 
     it('falls back to raw text when the upstream body is not JSON (after exhausting GET retries)', async () => {

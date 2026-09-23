@@ -35,6 +35,8 @@ import {
   setBrandClaimsEnabled,
   readSerenityFlagScopes,
   withSerenityState,
+  normalizeBrandName,
+  assertNoDuplicateActiveBrandName,
 } from '../../src/support/brands-storage.js';
 
 use(sinonChai);
@@ -361,26 +363,6 @@ describe('brands-storage', () => {
       expect(acme).to.exist;
       expect(acme.onboarded).to.equal(true);
       expect(acme.siteId).to.equal('shared-site');
-    });
-
-    it('maps semrush_workspace_id to semrushWorkspaceId (deprecated BC mirror), null when absent', async () => {
-      const subWsRow = makeBrandRow({ semrush_workspace_id: 'ws-sub-123' });
-      const subWsQuery = createChainableQuery({ data: subWsRow, error: null });
-      const subWsResult = await getBrandById(
-        ORG_ID,
-        BRAND_ID,
-        { from: sinon.stub().returns(subWsQuery) },
-      );
-      expect(subWsResult.semrushWorkspaceId).to.equal('ws-sub-123');
-
-      // Flat-mode brand: no sub-workspace column → null.
-      const flatQuery = createChainableQuery({ data: makeBrandRow(), error: null });
-      const flatResult = await getBrandById(
-        ORG_ID,
-        BRAND_ID,
-        { from: sinon.stub().returns(flatQuery) },
-      );
-      expect(flatResult.semrushWorkspaceId).to.equal(null);
     });
 
     it('maps semrush_sub_workspace_id to semrushSubWorkspaceId (write-of-record), null when absent', async () => {
@@ -998,7 +980,7 @@ describe('brands-storage', () => {
   // so tests can verify which filters were applied to queries.
   function createCapturingClient(tableMap) {
     const calls = {
-      upsert: [], update: [], delete: [], or: [], neq: [],
+      upsert: [], update: [], delete: [], or: [], neq: [], eq: [],
     };
     const callCounts = {};
     const makeQuery = (table) => {
@@ -1043,6 +1025,12 @@ describe('brands-storage', () => {
               return new Proxy({}, handler);
             };
           }
+          if (prop === 'eq') {
+            return (col, val) => {
+              calls.eq.push({ table, col, val });
+              return new Proxy({}, handler);
+            };
+          }
           return sinon.stub().returns(new Proxy({}, handler));
         },
       };
@@ -1050,6 +1038,110 @@ describe('brands-storage', () => {
     };
     return { from: sinon.stub().callsFake((t) => makeQuery(t)), capturedCalls: calls };
   }
+
+  describe('normalizeBrandName (LLMO-7284)', () => {
+    it('collapses whitespace and case-folds', () => {
+      expect(normalizeBrandName('Acme  Inc')).to.equal('acme inc');
+      expect(normalizeBrandName('  ACME\tInc\n')).to.equal('acme inc');
+      expect(normalizeBrandName('acme inc')).to.equal('acme inc');
+    });
+
+    it('treats nullish as empty string', () => {
+      expect(normalizeBrandName(null)).to.equal('');
+      expect(normalizeBrandName(undefined)).to.equal('');
+    });
+  });
+
+  describe('assertNoDuplicateActiveBrandName (LLMO-7284 AC13)', () => {
+    // A postgrest client whose brands query resolves to `result`, capturing the
+    // filters applied so we can assert the query is scoped to active brands.
+    function clientReturning(result) {
+      const eqCalls = [];
+      const neqCalls = [];
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().callsFake((col, val) => {
+          eqCalls.push([col, val]);
+          return query;
+        }),
+        neq: sinon.stub().callsFake((col, val) => {
+          neqCalls.push([col, val]);
+          return query;
+        }),
+        limit: sinon.stub().returnsThis(),
+        then: (resolve) => resolve(result),
+      };
+      return {
+        from: sinon.stub().returns(query),
+        capturedEq: eqCalls,
+        capturedNeq: neqCalls,
+      };
+    }
+
+    it('passes when no active brand shares the normalized name', async () => {
+      const client = clientReturning({ data: [{ id: 'b1', name: 'Other Brand' }], error: null });
+      await assertNoDuplicateActiveBrandName({
+        postgrestClient: client, organizationId: ORG_ID, name: 'Acme Inc',
+      });
+      // scoped to the org's ACTIVE brands
+      expect(client.capturedEq).to.deep.include(['organization_id', ORG_ID]);
+      expect(client.capturedEq).to.deep.include(['status', 'active']);
+    });
+
+    it('throws 409 brand_duplicate_active_name on a whitespace/case variant', async () => {
+      const client = clientReturning({ data: [{ id: 'b1', name: 'acme  inc' }], error: null });
+      const err = await assertNoDuplicateActiveBrandName({
+        postgrestClient: client, organizationId: ORG_ID, name: 'Acme Inc',
+      }).catch((e) => e);
+      expect(err).to.be.an('error');
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_duplicate_active_name');
+      expect(err.message).to.contain('acme  inc');
+    });
+
+    it('excludes the brand being written from its own duplicate check', async () => {
+      const client = clientReturning({ data: [], error: null });
+      await assertNoDuplicateActiveBrandName({
+        postgrestClient: client, organizationId: ORG_ID, name: 'Acme Inc', excludeBrandId: BRAND_ID,
+      });
+      expect(client.capturedNeq).to.deep.include(['id', BRAND_ID]);
+    });
+
+    it('skips the check for an empty/whitespace-only name (never queries)', async () => {
+      const client = clientReturning({ data: [], error: null });
+      await assertNoDuplicateActiveBrandName({
+        postgrestClient: client, organizationId: ORG_ID, name: '   ',
+      });
+      expect(client.from).to.have.callCount(0);
+    });
+
+    it('fails closed on a lookup error', async () => {
+      const client = clientReturning({ data: null, error: { message: 'boom' } });
+      await expect(assertNoDuplicateActiveBrandName({
+        postgrestClient: client, organizationId: ORG_ID, name: 'Acme Inc',
+      })).to.be.rejectedWith('Failed to check for a duplicate active brand named "Acme Inc": boom');
+    });
+
+    it('fails closed when the scan returns a full page (possible truncation)', async () => {
+      // A full 1000-row page (none of which collide) means the scan may be truncated,
+      // so uniqueness cannot be proven — the guard must reject rather than fail open.
+      const fullPage = Array.from({ length: 1000 }, (_, i) => ({ id: `b${i}`, name: `Brand ${i}` }));
+      const client = clientReturning({ data: fullPage, error: null });
+      await expect(assertNoDuplicateActiveBrandName({
+        postgrestClient: client, organizationId: ORG_ID, name: 'Acme Inc',
+      })).to.be.rejectedWith(/returned the full 1000-row cap.*uniqueness cannot be verified/);
+    });
+
+    it('logs a warning when it blocks a duplicate', async () => {
+      const client = clientReturning({ data: [{ id: 'b1', name: 'acme  inc' }], error: null });
+      const log = { warn: sinon.stub() };
+      await assertNoDuplicateActiveBrandName({
+        postgrestClient: client, organizationId: ORG_ID, name: 'Acme Inc', log,
+      }).catch(() => {});
+      expect(log.warn).to.have.been.calledOnce;
+      expect(log.warn.firstCall.args[0]).to.contain('blocked a duplicate active brand');
+    });
+  });
 
   describe('upsertBrand', () => {
     it('throws when postgrestClient is missing', async () => {
@@ -1093,8 +1185,10 @@ describe('brands-storage', () => {
       const postgrestClient = createTableMockClient({
         brands: [
           { data: null, error: null }, // existing lookup OK (no brand)
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: null, error: { code: '23505', message: 'brands_base_site_unique' } }, // upsert 409
         ],
+        sites: { data: { id: 'some-site-id' }, error: null }, // site belongs to org
       });
 
       const err = await upsertBrand({
@@ -1107,6 +1201,48 @@ describe('brands-storage', () => {
       expect(err.status).to.equal(409);
     });
 
+    it('rejects an active create colliding with an existing active brand normalized name (LLMO-7284 AC13)', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: null, error: null }, // existing exact-name lookup: none
+          { data: [{ id: 'other-brand', name: 'acme  inc' }], error: null }, // active-duplicate scan -> match
+        ],
+        sites: { data: { id: 'site-1' }, error: null },
+      });
+
+      const err = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Acme Inc', status: 'active', baseSiteId: 'site-1' },
+        postgrestClient,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_duplicate_active_name');
+    });
+
+    it('does NOT re-check an already-active brand re-saved by its own exact name, even in an org with a normalized twin (LLMO-7284 AC13)', async () => {
+      // No active-duplicate scan slot is provided on purpose: the guard MUST be
+      // skipped for an already-active re-save (name is the upsert key and cannot
+      // change here, so no NET-NEW active identity is introduced). This prevents a
+      // verbatim re-onboard from 409ing in an org that already holds a pre-existing
+      // normalized twin (the dirty data the reconcile report surfaces).
+      const client = createCapturingClient({
+        brands: [
+          { data: { id: BRAND_ID, site_id: 'site-1', status: 'active' }, error: null }, // existing (active)
+          { data: { id: BRAND_ID, name: 'Acme Inc' }, error: null }, // upsert result
+          { data: makeBrandRow({ name: 'Acme Inc', status: 'active', site_id: 'site-1' }), error: null }, // getBrandById
+        ],
+      });
+
+      const result = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Acme Inc', status: 'active' },
+        postgrestClient: client,
+      });
+
+      expect(result).to.not.be.null;
+    });
+
     it('does not downgrade active brand to pending when re-upserting without baseSiteId', async () => {
       const fullBrandRow = makeBrandRow({ name: 'Test', status: 'active', site_id: 'existing-site-id' });
 
@@ -1114,6 +1250,7 @@ describe('brands-storage', () => {
         brands: [
           // existing brand lookup — row already has site_id
           { data: { site_id: 'existing-site-id' }, error: null },
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           // upsert result
           { data: { id: BRAND_ID, name: 'Test' }, error: null },
           // getBrandById result
@@ -1136,8 +1273,10 @@ describe('brands-storage', () => {
       const postgrestClient = createTableMockClient({
         brands: [
           { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: fullBrandRow, error: null },
         ],
+        sites: { data: { id: 'site-uuid' }, error: null }, // site belongs to org
       });
 
       const result = await upsertBrand({
@@ -1153,9 +1292,11 @@ describe('brands-storage', () => {
       const client = createCapturingClient({
         brands: [
           { data: null, error: null }, // no existing brand
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: { id: BRAND_ID, name: 'Test' }, error: null }, // upsert result
           { data: makeBrandRow({ name: 'Test', site_id: 'new-site' }), error: null },
         ],
+        sites: { data: { id: 'new-site' }, error: null }, // site belongs to org
       });
 
       await upsertBrand({
@@ -1210,7 +1351,7 @@ describe('brands-storage', () => {
       expect(brandsUpsert.row).to.not.have.property('semrush_sub_workspace_id');
     });
 
-    it('keeps the brand active with a null site_id when only a semrush_sub_workspace_id anchors it (no baseSiteId)', async () => {
+    it('downgrades to pending with a null site_id when only a semrush_sub_workspace_id is supplied (SITES-49449, no baseSiteId)', async () => {
       const client = createCapturingClient({
         brands: [
           { data: null, error: null },
@@ -1227,10 +1368,10 @@ describe('brands-storage', () => {
       });
 
       const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.status).to.equal('active');
+      // SITES-49449: semrush_sub_workspace_id is no longer a substitute anchor —
+      // site_id is required for 'active', so this downgrades to 'pending' instead.
+      expect(brandsUpsert.row.status).to.equal('pending');
       expect(brandsUpsert.row.semrush_sub_workspace_id).to.equal('ws-1');
-      // A fresh create always writes an explicit site_id — null when no baseSiteId
-      // is supplied. The sub-workspace is what keeps it active (LLMO-6405).
       expect(brandsUpsert.row.site_id).to.equal(null);
     });
 
@@ -1238,9 +1379,11 @@ describe('brands-storage', () => {
       const client = createCapturingClient({
         brands: [
           { data: null, error: null }, // no existing brand
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: { id: BRAND_ID, name: 'Test' }, error: null },
           { data: makeBrandRow({ name: 'Test' }), error: null },
         ],
+        sites: { data: { id: 'primary-site-id' }, error: null }, // site belongs to org
       });
 
       await upsertBrand({
@@ -1277,234 +1420,6 @@ describe('brands-storage', () => {
 
       const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.status).to.equal('pending');
-    });
-
-    it('persists pending_semrush_provisioning (primaryUrl + markets) for a pending draft', async () => {
-      const client = createCapturingClient({
-        brands: [
-          { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
-          { data: makeBrandRow({ name: 'Test' }), error: null },
-        ],
-      });
-
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: {
-          name: 'Test',
-          status: 'pending',
-          pendingSemrushProvisioning: {
-            primaryUrl: 'https://acme.com',
-            markets: [{ market: 'US', languageCode: 'en' }],
-          },
-        },
-        postgrestClient: client,
-      });
-
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.status).to.equal('pending');
-      expect(brandsUpsert.row.pending_semrush_provisioning).to.deep.equal({
-        primaryUrl: 'https://acme.com',
-        markets: [{ market: 'US', languageCode: 'en' }],
-      });
-    });
-
-    it('preserves per-market modelIds (trimmed, non-empty) and omits the key when empty', async () => {
-      const client = createCapturingClient({
-        brands: [
-          { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
-          { data: makeBrandRow({ name: 'Test' }), error: null },
-        ],
-      });
-
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: {
-          name: 'Test',
-          status: 'pending',
-          pendingSemrushProvisioning: {
-            primaryUrl: 'https://acme.com',
-            markets: [
-              { market: 'US', languageCode: 'en', modelIds: [' chatgpt ', '', 'perplexity'] },
-              { market: 'DE', languageCode: 'de', modelIds: ['  '] },
-              { market: 'FR', languageCode: 'fr' },
-            ],
-          },
-        },
-        postgrestClient: client,
-      });
-
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.pending_semrush_provisioning).to.deep.equal({
-        primaryUrl: 'https://acme.com',
-        markets: [
-          { market: 'US', languageCode: 'en', modelIds: ['chatgpt', 'perplexity'] },
-          { market: 'DE', languageCode: 'de' },
-          { market: 'FR', languageCode: 'fr' },
-        ],
-      });
-    });
-
-    it('preserves an explicit generatePrompts flag, keeping a bare stash (no URL, no market) alive', async () => {
-      const client = createCapturingClient({
-        brands: [
-          { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
-          { data: makeBrandRow({ name: 'Test' }), error: null },
-        ],
-      });
-
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: {
-          name: 'Test',
-          status: 'pending',
-          // A bare no-prompt draft: no primary URL, no market — yet the explicit
-          // generatePrompts flag must keep the stash from collapsing to null so
-          // activation knows to provision a sub-workspace-only brand.
-          pendingSemrushProvisioning: { generatePrompts: false, markets: [] },
-        },
-        postgrestClient: client,
-      });
-
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.pending_semrush_provisioning).to.deep.equal({
-        primaryUrl: null,
-        markets: [],
-        generatePrompts: false,
-      });
-    });
-
-    it('drops invalid markets and a blank primaryUrl from pending_semrush_provisioning, nulling it when empty', async () => {
-      const client = createCapturingClient({
-        brands: [
-          { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
-          { data: makeBrandRow({ name: 'Test' }), error: null },
-        ],
-      });
-
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: {
-          name: 'Test',
-          status: 'pending',
-          pendingSemrushProvisioning: {
-            primaryUrl: '   ',
-            markets: [{ market: '', languageCode: 'en' }, { market: 'US' }],
-          },
-        },
-        postgrestClient: client,
-      });
-
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.pending_semrush_provisioning).to.equal(null);
-    });
-
-    it('treats a non-array markets value as an empty market list (keeps primaryUrl)', async () => {
-      // `value.markets` is a non-array (a string here): the normalizer must coerce
-      // it to [] rather than iterating it, and the surviving primaryUrl keeps the
-      // stash from collapsing to null.
-      const client = createCapturingClient({
-        brands: [
-          { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
-          { data: makeBrandRow({ name: 'Test' }), error: null },
-        ],
-      });
-
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: {
-          name: 'Test',
-          status: 'pending',
-          pendingSemrushProvisioning: {
-            primaryUrl: 'https://acme.com',
-            markets: 'not-an-array',
-          },
-        },
-        postgrestClient: client,
-      });
-
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.pending_semrush_provisioning).to.deep.equal({
-        primaryUrl: 'https://acme.com',
-        markets: [],
-      });
-    });
-
-    it('coerces non-string market/languageCode and non-string modelIds to empty strings', async () => {
-      // Per-market `market`/`languageCode` that are not strings normalize to '' (then
-      // get dropped by the hasText filter), and non-string modelIds normalize to ''
-      // (dropped by the hasText filter), leaving only the valid entries.
-      const client = createCapturingClient({
-        brands: [
-          { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
-          { data: makeBrandRow({ name: 'Test' }), error: null },
-        ],
-      });
-
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: {
-          name: 'Test',
-          status: 'pending',
-          pendingSemrushProvisioning: {
-            primaryUrl: 'https://acme.com',
-            markets: [
-              // non-string market and languageCode -> '' -> dropped by hasText filter
-              { market: 123, languageCode: 456 },
-              // valid market with a mix of string and non-string modelIds
-              { market: 'US', languageCode: 'en', modelIds: ['chatgpt', 42, null] },
-            ],
-          },
-        },
-        postgrestClient: client,
-      });
-
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.pending_semrush_provisioning).to.deep.equal({
-        primaryUrl: 'https://acme.com',
-        markets: [
-          { market: 'US', languageCode: 'en', modelIds: ['chatgpt'] },
-        ],
-      });
-    });
-
-    it('omits pending_semrush_provisioning from the row when not supplied', async () => {
-      const client = createCapturingClient({
-        brands: [
-          { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
-          { data: makeBrandRow({ name: 'Test' }), error: null },
-        ],
-      });
-
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: { name: 'Test', baseSiteId: 'site-1' },
-        postgrestClient: client,
-      });
-
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row).to.not.have.property('pending_semrush_provisioning');
-    });
-
-    it('throws 400 when pendingSemrushProvisioning is not an object', async () => {
-      const client = createCapturingClient({
-        brands: [{ data: null, error: null }],
-      });
-
-      const err = await upsertBrand({
-        organizationId: ORG_ID,
-        brand: { name: 'Test', pendingSemrushProvisioning: ['not', 'an', 'object'] },
-        postgrestClient: client,
-      }).catch((e) => e);
-
-      expect(err).to.be.an('error');
-      expect(err.status).to.equal(400);
     });
 
     it('normalizes brand guidance fields in upsert row', async () => {
@@ -1544,6 +1459,7 @@ describe('brands-storage', () => {
       const client = createCapturingClient({
         brands: [
           { data: { site_id: 'existing-site' }, error: null },
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: { id: BRAND_ID, name: 'Test' }, error: null },
           { data: makeBrandRow({ name: 'Test' }), error: null },
         ],
@@ -1581,11 +1497,59 @@ describe('brands-storage', () => {
       expect(caught.status).to.equal(400);
     });
 
+    it('strips control/invisible/bidi chars from brand guidance while keeping printable text', async () => {
+      // Good{U+202E bidi override}{U+200B zero-width}{NUL}{U+2028 line sep}text 🚀
+      const dirty = `Good${String.fromCharCode(0x202E)}${String.fromCharCode(0x200B)}`
+        + `${String.fromCharCode(0)}${String.fromCharCode(0x2028)}text 🚀`;
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          {
+            data: makeBrandRow({ name: 'Test', brand_context: 'Goodtext 🚀' }),
+            error: null,
+          },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', brandContext: dirty },
+        postgrestClient: client,
+      });
+
+      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      // Bidi/zero-width/control/line-separator removed; letters, space and emoji preserved.
+      expect(brandsUpsert.row.brand_context).to.equal('Goodtext 🚀');
+    });
+
+    it('rejects brand guidance longer than 4000 chars with a 400-tagged error', async () => {
+      const client = createCapturingClient({
+        brands: [{ data: null, error: null }],
+      });
+
+      let caught;
+      try {
+        await upsertBrand({
+          organizationId: ORG_ID,
+          brand: { name: 'Test', mentionSentimentGuidance: 'a'.repeat(4001) },
+          postgrestClient: client,
+        });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).to.be.an('error');
+      expect(caught.message).to.equal('mentionSentimentGuidance must be at most 4000 characters');
+      expect(caught.status).to.equal(400);
+    });
+
     it('does NOT overwrite an existing brand site_id and warns (LLMO-5556)', async () => {
       const log = { warn: sinon.stub(), info: sinon.stub(), error: sinon.stub() };
       const client = createCapturingClient({
         brands: [
           { data: { site_id: 'original-site' }, error: null }, // existing lookup
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: { id: BRAND_ID, name: 'Test' }, error: null }, // upsert result
           { data: makeBrandRow({ name: 'Test', site_id: 'original-site' }), error: null },
         ],
@@ -1599,8 +1563,119 @@ describe('brands-storage', () => {
       });
 
       const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row).to.not.have.property('site_id');
+      // The attempted change to 'different-site' is rejected (warns, doesn't
+      // apply), but site_id must still be carried forward as the EXISTING
+      // value rather than omitted from the row entirely — an omitted column
+      // is not preserved by the upsert and would trip
+      // chk_active_brand_has_site_id on write (see the fix above this branch).
+      expect(brandsUpsert.row.site_id).to.equal('original-site');
       expect(log.warn).to.have.been.calledWithMatch('immutable');
+    });
+
+    it('carries forward site_id when re-upserting an already-anchored brand with the SAME baseSiteId', async () => {
+      // The exact case that was silently broken: a caller (e.g. a migration
+      // script) reads a brand back and re-submits its own already-correct
+      // baseSiteId verbatim. None of the three original branches matched this
+      // (existing !== null, existing.site_id already set, and the "changed"
+      // branch's inequality check is false), so site_id was omitted from the
+      // upsert row entirely — silently clearing an already-anchored brand and
+      // tripping chk_active_brand_has_site_id with a 400 on a request that
+      // never intended to touch the anchor.
+      const client = createCapturingClient({
+        brands: [
+          { data: { site_id: 'same-site' }, error: null }, // existing lookup
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
+          { data: { id: BRAND_ID, name: 'Test' }, error: null }, // upsert result
+          { data: makeBrandRow({ name: 'Test', site_id: 'same-site' }), error: null },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', baseSiteId: 'same-site' },
+        postgrestClient: client,
+      });
+
+      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      expect(brandsUpsert.row.site_id).to.equal('same-site');
+    });
+
+    it('carries forward site_id when re-upserting an already-anchored brand with NO baseSiteId in the body', async () => {
+      // Same underlying gap, different trigger: a partial upsert that omits
+      // baseSiteId altogether on an already-anchored brand also hit none of
+      // the three original branches (all three require hasText(baseSiteId)
+      // except the existing===null branch), dropping site_id the same way.
+      const client = createCapturingClient({
+        brands: [
+          { data: { site_id: 'existing-site' }, error: null },
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow({ name: 'Test', site_id: 'existing-site' }), error: null },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test' },
+        postgrestClient: client,
+      });
+
+      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      expect(brandsUpsert.row.site_id).to.equal('existing-site');
+    });
+
+    it('rejects a fresh create whose baseSiteId belongs to a different org (serenity-docs#346)', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null }, // no existing brand
+        ],
+        sites: { data: null, error: null }, // site not found under this org
+      });
+
+      const err = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', baseSiteId: 'other-orgs-site' },
+        postgrestClient: client,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_site_org_mismatch');
+      expect(err.message).to.contain('other-orgs-site');
+      expect(client.capturedCalls.upsert).to.have.lengthOf(0);
+
+      // Verify the guard queried with the RIGHT siteId/organizationId pair,
+      // not just that a `sites` lookup happened at all — a swapped or
+      // mismatched pair here would still 409 in this test's fake, but would
+      // be a real cross-tenant hole against a real database.
+      const sitesEq = client.capturedCalls.eq.filter((c) => c.table === 'sites');
+      expect(sitesEq).to.deep.include({ table: 'sites', col: 'id', val: 'other-orgs-site' });
+      expect(sitesEq).to.deep.include({ table: 'sites', col: 'organization_id', val: ORG_ID });
+    });
+
+    it('fails closed with an untyped error when the sites org-membership lookup errors (serenity-docs#346)', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null }, // no existing brand
+        ],
+        sites: { data: null, error: { message: 'connection reset' } }, // PostgREST failure
+      });
+
+      const err = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', baseSiteId: 'some-site' },
+        postgrestClient: client,
+      }).catch((e) => e);
+
+      expect(err.message).to.equal(
+        'Failed to verify primary site org for brand "Test": connection reset',
+      );
+      // Deliberately untyped: a DB-read failure is not the same class of
+      // problem as a genuine org mismatch, so it must NOT carry the 409
+      // brand_site_org_mismatch status/code — it surfaces as a plain 500
+      // via the controller's generic error path instead.
+      expect(err.status).to.be.undefined;
+      expect(err.code).to.be.undefined;
+      expect(client.capturedCalls.upsert).to.have.lengthOf(0);
     });
 
     it('does not warn when re-upserting with the same site_id', async () => {
@@ -1608,6 +1683,7 @@ describe('brands-storage', () => {
       const client = createCapturingClient({
         brands: [
           { data: { site_id: 'same-site' }, error: null },
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: { id: BRAND_ID, name: 'Test' }, error: null },
           { data: makeBrandRow({ name: 'Test', site_id: 'same-site' }), error: null },
         ],
@@ -1630,9 +1706,11 @@ describe('brands-storage', () => {
       const client = createCapturingClient({
         brands: [
           { data: null, error: null }, // existing lookup: null (soft-deleted brand excluded)
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: { id: BRAND_ID, name: 'Test' }, error: null }, // upsert result
           { data: makeBrandRow({ name: 'Test', site_id: 'new-site' }), error: null },
         ],
+        sites: { data: { id: 'new-site' }, error: null }, // site belongs to org
       });
 
       await upsertBrand({
@@ -2447,6 +2525,118 @@ describe('brands-storage', () => {
       expect(result.region).to.deep.equal(['42']);
     });
 
+    it('normalizes GL to US on create, case-insensitively and whitespace-trimmed (#3168)', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null }, // no existing brand
+          { data: { id: BRAND_ID, name: 'Test' }, error: null }, // upsert result
+          { data: makeBrandRow({ regions: ['US', 'DE'] }), error: null },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', region: ['GL', ' gl ', 'DE'] },
+        postgrestClient: client,
+      });
+
+      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      expect(brandsUpsert.row.regions).to.deep.equal(['US', 'DE']);
+    });
+
+    it('leaves non-GL region values untouched on create', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow({ regions: ['FR'] }), error: null },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', region: ['FR'] },
+        postgrestClient: client,
+      });
+
+      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      expect(brandsUpsert.row.regions).to.deep.equal(['FR']);
+    });
+
+    it('normalizes GL to US in aliases, competitors, social accounts, and earned '
+      + 'content on create (#3168)', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow({ name: 'Test' }), error: null },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: {
+          name: 'Test',
+          brandAliases: [{ name: 'Alias', regions: ['GL'] }],
+          competitors: [{ name: 'Rival', url: 'https://rival.com', regions: ['GL'] }],
+          socialAccounts: [{ url: 'https://x.com/test', regions: ['GL'] }],
+          earnedContent: [{ name: 'Blog', url: 'https://blog.com', regions: ['GL'] }],
+        },
+        postgrestClient: client,
+      });
+
+      const aliasesUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brand_aliases');
+      expect(aliasesUpsert.row[0].regions).to.deep.equal(['US']);
+
+      const competitorsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'competitors');
+      expect(competitorsUpsert.row[0].regions).to.deep.equal(['US']);
+
+      const socialUpsert = client.capturedCalls.upsert
+        .find((c) => c.table === 'brand_social_accounts');
+      expect(socialUpsert.row[0].regions).to.deep.equal(['US']);
+
+      const earnedUpsert = client.capturedCalls.upsert
+        .find((c) => c.table === 'brand_earned_sources');
+      expect(earnedUpsert.row[0].regions).to.deep.equal(['US']);
+    });
+
+    it('dedupes GL alongside an explicit US in aliases, competitors, social '
+      + 'accounts, and earned content on create', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow({ name: 'Test' }), error: null },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: {
+          name: 'Test',
+          brandAliases: [{ name: 'Alias', regions: ['GL', 'US'] }],
+          competitors: [{ name: 'Rival', url: 'https://rival.com', regions: ['GL', 'US'] }],
+          socialAccounts: [{ url: 'https://x.com/test', regions: ['GL', 'US'] }],
+          earnedContent: [{ name: 'Blog', url: 'https://blog.com', regions: ['GL', 'US'] }],
+        },
+        postgrestClient: client,
+      });
+
+      const aliasesUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brand_aliases');
+      expect(aliasesUpsert.row[0].regions).to.deep.equal(['US']);
+
+      const competitorsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'competitors');
+      expect(competitorsUpsert.row[0].regions).to.deep.equal(['US']);
+
+      const socialUpsert = client.capturedCalls.upsert
+        .find((c) => c.table === 'brand_social_accounts');
+      expect(socialUpsert.row[0].regions).to.deep.equal(['US']);
+
+      const earnedUpsert = client.capturedCalls.upsert
+        .find((c) => c.table === 'brand_earned_sources');
+      expect(earnedUpsert.row[0].regions).to.deep.equal(['US']);
+    });
+
     it('accepts string aliases (not objects) in brandAliases', async () => {
       const fullBrandRow = makeBrandRow({
         brand_aliases: [{ alias: 'StringAlias', regions: [] }],
@@ -2604,6 +2794,8 @@ describe('brands-storage', () => {
   });
 
   describe('setBrandClaimsEnabled', () => {
+    const SITE_ID = '55555555-5555-4555-8555-555555555555';
+
     it('throws when postgrestClient is missing', async () => {
       await expect(setBrandClaimsEnabled({
         brandId: BRAND_ID, enabled: true, postgrestClient: null,
@@ -2624,7 +2816,7 @@ describe('brands-storage', () => {
 
     it('writes brand_claims_enabled, excludes deleted brands, and returns the updated brand', async () => {
       const client = createCapturingClient({
-        brands: [{ data: { id: BRAND_ID, name: 'Acme' }, error: null }],
+        brands: [{ data: { id: BRAND_ID, name: 'Acme', site_id: SITE_ID }, error: null }],
       });
 
       const result = await setBrandClaimsEnabled({
@@ -2636,7 +2828,9 @@ describe('brands-storage', () => {
       expect(brandsUpdate.row.updated_by).to.equal('slack:U1');
       const neqFilter = client.capturedCalls.neq.find((c) => c.table === 'brands' && c.col === 'status');
       expect(neqFilter?.val).to.equal('deleted');
-      expect(result).to.deep.equal({ id: BRAND_ID, name: 'Acme' });
+      // site_id (the brand's primary site) is returned so callers can toggle the
+      // per-site brand-claims audit in lock-step with the flag.
+      expect(result).to.deep.equal({ id: BRAND_ID, name: 'Acme', site_id: SITE_ID });
     });
 
     it('returns null when no brand matches the id', async () => {
@@ -2690,7 +2884,11 @@ describe('brands-storage', () => {
 
     it('throws when update query fails', async () => {
       const postgrestClient = createTableMockClient({
-        brands: { data: null, error: { message: 'update failed' } },
+        brands: [
+          // LLMO-7284: a rename now reads the current row first (pending → no dup scan)
+          { data: { name: 'OldName', status: 'pending', site_id: null }, error: null },
+          { data: null, error: { message: 'update failed' } }, // update fails
+        ],
       });
 
       await expect(updateBrand({
@@ -2709,6 +2907,7 @@ describe('brands-storage', () => {
           // 2nd call: update fails with unique constraint
           { data: null, error: { code: '23505', message: 'brands_base_site_unique' } },
         ],
+        sites: { data: { id: 'some-site-id' }, error: null }, // site belongs to org
       });
 
       const err = await updateBrand({
@@ -2720,6 +2919,59 @@ describe('brands-storage', () => {
 
       expect(err.message).to.equal('This site is already the primary URL for another brand');
       expect(err.status).to.equal(409);
+    });
+
+    it('rejects setting baseSiteId to a site owned by a different org (serenity-docs#346)', async () => {
+      const postgrestClient = createCapturingClient({
+        brands: [
+          // 1st call: select current site_id (null → allow setting)
+          { data: { site_id: null }, error: null },
+        ],
+        sites: { data: null, error: null }, // site not found under this org
+      });
+
+      const err = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { baseSiteId: 'other-orgs-site' },
+        postgrestClient,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_site_org_mismatch');
+      expect(postgrestClient.capturedCalls.update).to.have.lengthOf(0);
+
+      // Same query-argument check as upsertBrand's guard test — proves the
+      // guard used THIS brand's org and THIS candidate site, not just that
+      // some sites lookup happened.
+      const sitesEq = postgrestClient.capturedCalls.eq.filter((c) => c.table === 'sites');
+      expect(sitesEq).to.deep.include({ table: 'sites', col: 'id', val: 'other-orgs-site' });
+      expect(sitesEq).to.deep.include({ table: 'sites', col: 'organization_id', val: ORG_ID });
+    });
+
+    it('rejects re-pointing a pending brand to a cross-org site (serenity-docs#346)', async () => {
+      // Distinct code path from the "first set" test above: this brand already
+      // HAS a site_id, so the guard only fires via the isPending re-point
+      // sub-condition, not the !existing?.site_id one.
+      const client = createCapturingClient({
+        brands: [
+          { data: { name: 'Pending Re-pointer', site_id: 'old-site', status: 'pending' }, error: null },
+        ],
+        sites: { data: null, error: null }, // site not found under this org
+      });
+
+      const err = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { baseSiteId: 'other-orgs-site' },
+        postgrestClient: client,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_site_org_mismatch');
+      // Uses the fetched brand's name, not the raw brandId, in the message.
+      expect(err.message).to.contain('Pending Re-pointer');
+      expect(client.capturedCalls.update).to.have.lengthOf(0);
     });
 
     it('sets baseSiteId when brand has no site_id yet', async () => {
@@ -2734,6 +2986,7 @@ describe('brands-storage', () => {
           // 3rd call: getBrandById re-fetch
           { data: fullBrandRow, error: null },
         ],
+        sites: { data: { id: 'new-site-id' }, error: null }, // site belongs to org
       });
 
       const result = await updateBrand({
@@ -2746,28 +2999,115 @@ describe('brands-storage', () => {
       expect(result).to.not.be.null;
     });
 
-    it('ignores baseSiteId when brand already has a site_id (immutable)', async () => {
-      const fullBrandRow = makeBrandRow({ site_id: 'existing-site-id' });
-
-      const postgrestClient = createTableMockClient({
+    it('re-points baseSiteId on an already-anchored brand — the deliberate #349 path (was immutable)', async () => {
+      // serenity-docs#349: an explicit updateBrand re-point now MOVES an existing
+      // primary site (the controller validates eligibility + drives Semrush first).
+      // The SILENT-overwrite guard stays in upsertBrand, not here.
+      const client = createCapturingClient({
         brands: [
-          // 1st call: select current site_id (already set → ignore)
-          { data: { site_id: 'existing-site-id' }, error: null },
-          // 2nd call: update succeeds (without site_id in patch)
+          // 1st call: select current row — brand already anchored to a different site
+          { data: { site_id: 'existing-site-id', status: 'active' }, error: null },
+          // 2nd call: update succeeds (site_id now in the patch)
           { data: { id: BRAND_ID }, error: null },
           // 3rd call: getBrandById re-fetch
-          { data: fullBrandRow, error: null },
+          { data: makeBrandRow({ site_id: 'different-site-id' }), error: null },
         ],
+        sites: { data: { id: 'different-site-id' }, error: null }, // target belongs to org
       });
 
       const result = await updateBrand({
         organizationId: ORG_ID,
         brandId: BRAND_ID,
         updates: { baseSiteId: 'different-site-id' },
-        postgrestClient,
+        postgrestClient: client,
       });
 
       expect(result).to.not.be.null;
+      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpdate.row.site_id).to.equal('different-site-id');
+    });
+
+    it('re-points baseSiteId to a site that is already one of the brand\'s OWN '
+      + 'secondary siteIds (serenity-docs#349 live-testing regression: this must NOT '
+      + 'be treated as a no-op)', async () => {
+      // Live e2e testing on a real org found that re-pointing a brand's primary site
+      // onto a site that was already listed among the brand's own secondary siteIds
+      // (via brand_sites) came back as a silent no-op: 200, but baseSiteId/updatedAt
+      // unchanged. This function has no code path that even reads brand_sites when
+      // deciding whether to write site_id (updateBrand's own pre-write `existing`
+      // read is a plain `site_id` column read, not a brand_sites join), so a target
+      // already known to the brand must be re-pointed exactly like any other target.
+      const client = createCapturingClient({
+        brands: [
+          // 1st call: select current row — brand anchored to OLD_SITE.
+          { data: { site_id: 'old-primary-site-id', status: 'active' }, error: null },
+          // 2nd call: the UPDATE's own RETURNING (BRAND_SELECT embed) — what a real
+          // PostgREST `Prefer: return=representation` response looks like on this
+          // UPDATE. site_id now NEW_SITE, and brand_sites still lists OLD_SITE +
+          // NEW_SITE + a third secondary (mirrors the live bug report: the target
+          // was already a secondary URL before the re-point). This call is
+          // guaranteed to land on the writer (see updateBrand's comment), so — per
+          // the fix — updateBrand builds its result directly from THIS row when
+          // (as here) no child-table collection was touched by the same PATCH.
+          {
+            data: makeBrandRow({
+              site_id: 'new-secondary-site-id',
+              base_site: { id: 'new-secondary-site-id', base_url: 'https://example.com' },
+              status: 'active',
+              updated_at: '2026-01-02T00:00:00Z',
+              brand_sites: [
+                { site_id: 'old-primary-site-id', paths: [], sites: { base_url: 'https://haha.com' } },
+                { site_id: 'new-secondary-site-id', paths: [], sites: { base_url: 'https://example.com' } },
+                { site_id: 'third-site-id', paths: [], sites: { base_url: 'https://you.com' } },
+              ],
+            }),
+            error: null,
+          },
+          // 3rd call: getBrandById re-fetch. Deliberately modeled as STALE — still
+          // shows the OLD site_id/updatedAt — to simulate the CONFIRMED production
+          // mechanism (serenity-docs#349 follow-up): this env's postgrestClient
+          // points at `data-svc-balanced.internal`, where a bare GET can be served
+          // by a lagging Aurora reader replica even though the write already
+          // committed on the writer. Because this PATCH touches no child-table
+          // collection, the fix never issues this call at all. If a future change
+          // reintroduced the old unconditional getBrandById() re-fetch, this stale
+          // fixture would make the assertions below fail — proving this test
+          // actually exercises the race, not just a mock that was never stale.
+          {
+            data: makeBrandRow({
+              site_id: 'old-primary-site-id',
+              base_site: { id: 'old-primary-site-id', base_url: 'https://haha.com' },
+              status: 'active',
+              updated_at: '2026-01-01T00:00:00Z',
+              brand_sites: [
+                { site_id: 'old-primary-site-id', paths: [], sites: { base_url: 'https://haha.com' } },
+                { site_id: 'new-secondary-site-id', paths: [], sites: { base_url: 'https://example.com' } },
+                { site_id: 'third-site-id', paths: [], sites: { base_url: 'https://you.com' } },
+              ],
+            }),
+            error: null,
+          },
+        ],
+        sites: { data: { id: 'new-secondary-site-id' }, error: null }, // target belongs to org
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { baseSiteId: 'new-secondary-site-id' },
+        postgrestClient: client,
+      });
+
+      expect(result).to.not.be.null;
+      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
+      // The write itself must carry the NEW site_id — never silently dropped or
+      // reverted because the target was already a known secondary.
+      expect(brandsUpdate.row.site_id).to.equal('new-secondary-site-id');
+      expect(result.baseSiteId).to.equal('new-secondary-site-id');
+      expect(result.updatedAt).to.equal('2026-01-02T00:00:00Z');
+      expect(result.siteIds).to.include.members([
+        'old-primary-site-id', 'new-secondary-site-id', 'third-site-id',
+      ]);
     });
 
     it('clears site_id when a pending brand passes baseSiteId: null (LLMO-5870)', async () => {
@@ -2826,6 +3166,7 @@ describe('brands-storage', () => {
           // 3rd call: getBrandById re-fetch
           { data: makeBrandRow({ site_id: 'different-site-id', status: 'pending' }), error: null },
         ],
+        sites: { data: { id: 'different-site-id' }, error: null }, // site belongs to org
       });
 
       await updateBrand({
@@ -2847,6 +3188,7 @@ describe('brands-storage', () => {
           // 2nd call: update fails with unique constraint
           { data: null, error: { code: '23505', message: 'brands_base_site_unique' } },
         ],
+        sites: { data: { id: 'taken-site-id' }, error: null }, // site belongs to org
       });
 
       const err = await updateBrand({
@@ -2893,7 +3235,7 @@ describe('brands-storage', () => {
 
       const postgrestClient = createTableMockClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null },
+          { data: fullBrandRow, error: null },
           { data: fullBrandRow, error: null },
         ],
       });
@@ -2914,29 +3256,14 @@ describe('brands-storage', () => {
       expect(result).to.include({ name: 'NewName', status: 'pending' });
     });
 
-    it('clears pending_semrush_provisioning when updates pass pendingSemrushProvisioning: null', async () => {
-      const client = createCapturingClient({
-        brands: [
-          { data: { id: BRAND_ID }, error: null },
-          { data: makeBrandRow({ status: 'active' }), error: null },
-        ],
-      });
-
-      await updateBrand({
-        organizationId: ORG_ID,
-        brandId: BRAND_ID,
-        updates: { pendingSemrushProvisioning: null },
-        postgrestClient: client,
-      });
-
-      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
-      expect(brandsUpdate.row.pending_semrush_provisioning).to.equal(null);
-    });
-
     it('normalizes brand guidance fields in update patch', async () => {
+      // No baseSiteId/status/expectedUpdatedAt here, so there is no pre-read: the
+      // 1st brands call IS the UPDATE's own RETURNING. Since this PATCH touches no
+      // child-table collection, updateBrand returns straight off this row (no
+      // follow-up read at all) — so it must already carry the applied values, the
+      // same way a real `Prefer: return=representation` response would.
       const client = createCapturingClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null },
           {
             data: makeBrandRow({
               brand_context: null,
@@ -2999,7 +3326,7 @@ describe('brands-storage', () => {
 
       const postgrestClient = createTableMockClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null },
+          { data: fullBrandRow, error: null },
           { data: fullBrandRow, error: null },
         ],
         sites: { data: [{ id: 'new-site-uuid', base_url: 'https://new.com' }], error: null },
@@ -3076,7 +3403,7 @@ describe('brands-storage', () => {
     it('replaces all aliases when updated (deleted aliases are removed)', async () => {
       // Only 'NewAlias' is in the update — 'OldAlias' should be gone
       const fullBrandRow = makeBrandRow({
-        brand_aliases: [{ alias: 'NewAlias', regions: [] }],
+        brand_aliases: [{ alias: 'OldAlias', regions: [] }],
       });
 
       const postgrestClient = createTableMockClient({
@@ -3094,7 +3421,7 @@ describe('brands-storage', () => {
         postgrestClient,
       });
 
-      // The result reflects only the aliases returned by getBrandById (the mock row)
+      // The canonical replacement wins even while the reader still has OldAlias.
       expect(result.brandAliases).to.deep.equal([{ name: 'NewAlias', regions: [] }]);
     });
 
@@ -3139,11 +3466,13 @@ describe('brands-storage', () => {
     });
 
     it('handles non-string region values in updates', async () => {
+      // region-only patch: no child-table collection touched, so updateBrand
+      // returns straight off the UPDATE's own RETURNING row (1st/only brands call)
+      // — no follow-up read.
       const fullBrandRow = makeBrandRow({ regions: ['42'] });
 
       const postgrestClient = createTableMockClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null },
           { data: fullBrandRow, error: null },
         ],
       });
@@ -3157,15 +3486,465 @@ describe('brands-storage', () => {
       expect(result.region).to.deep.equal(['42']);
     });
 
-    it('handles null values for array update fields', async () => {
-      const fullBrandRow = makeBrandRow();
-
-      const postgrestClient = createTableMockClient({
+    it('normalizes GL to US on update, case-insensitively and whitespace-trimmed (#3168)', async () => {
+      const client = createCapturingClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null },
+          { data: makeBrandRow({ regions: ['US', 'DE'] }), error: null },
+        ],
+      });
+
+      await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { region: ['GL', ' gl ', 'DE'] },
+        postgrestClient: client,
+      });
+
+      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpdate.row.regions).to.deep.equal(['US', 'DE']);
+    });
+
+    it('leaves non-GL region values untouched on update', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: makeBrandRow({ regions: ['FR'] }), error: null },
+        ],
+      });
+
+      await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { region: ['FR'] },
+        postgrestClient: client,
+      });
+
+      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpdate.row.regions).to.deep.equal(['FR']);
+    });
+
+    const successfulChildWrites = (sites = []) => ({
+      brand_aliases: [
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+      competitors: [
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+      brand_social_accounts: [
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+      brand_earned_sources: [
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+      brand_sites: [
+        { data: [], error: null },
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+      brand_urls: [
+        { data: null, error: null },
+        { data: null, error: null },
+      ],
+      sites: { data: sites, error: null },
+    });
+
+    it('overlays all canonical child collections when the post-write read is stale empty', async () => {
+      const staleReaderRow = makeBrandRow();
+      const client = createCapturingClient({
+        ...successfulChildWrites([{ id: 'site-new', base_url: 'https://new.example' }]),
+        brands: [
+          // Pre-read (LLMO-7284: a rename needs the current name+status). Status
+          // 'pending' keeps this out of the AC13 active-rename duplicate-check path,
+          // which is exercised separately.
+          { data: makeBrandRow({ status: 'pending' }), error: null },
+          {
+            data: makeBrandRow({
+              name: 'Updated Brand',
+              updated_at: '2026-01-02T00:00:00Z',
+              updated_by: 'editor@example.com',
+            }),
+            error: null,
+          },
+          { data: staleReaderRow, error: null },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: {
+          name: 'Updated Brand',
+          brandAliases: [{ name: 'New Alias', regions: ['US'] }],
+          competitors: [{
+            name: 'New Rival',
+            url: 'https://rival.example',
+            aliases: ['Rival'],
+            regions: ['DE'],
+          }],
+          socialAccounts: [{ url: 'https://social.example/new', regions: ['US'] }],
+          earnedContent: [{
+            name: 'New Source',
+            url: 'https://earned.example/new',
+            regions: ['DE'],
+          }],
+          urls: [
+            { value: 'https://new.example', type: 'owned' },
+            { value: 'https://unresolved.example/path' },
+          ],
+        },
+        postgrestClient: client,
+        updatedBy: 'editor@example.com',
+      });
+
+      expect(result.name).to.equal('Updated Brand');
+      expect(result.updatedAt).to.equal('2026-01-02T00:00:00Z');
+      expect(result.updatedBy).to.equal('editor@example.com');
+      expect(result.brandAliases).to.deep.equal([
+        { name: 'New Alias', regions: ['US'] },
+      ]);
+      expect(result.competitors).to.deep.equal([{
+        name: 'New Rival',
+        url: 'https://rival.example',
+        aliases: ['Rival'],
+        regions: ['DE'],
+      }]);
+      expect(result.socialAccounts).to.deep.equal([
+        { url: 'https://social.example/new', regions: ['US'] },
+      ]);
+      expect(result.earnedContent).to.deep.equal([{
+        name: 'New Source',
+        url: 'https://earned.example/new',
+        regions: ['DE'],
+      }]);
+      expect(result.urls).to.deep.equal([
+        {
+          value: 'https://new.example',
+          onboarded: true,
+          siteId: 'site-new',
+          type: 'owned',
+        },
+        { value: 'https://unresolved.example/path', onboarded: false },
+      ]);
+      expect(result.siteIds).to.deep.equal(['site-new']);
+      // Pre-read (rename) + the UPDATE's own return + the stale-child-collection
+      // follow-up GET.
+      expect(client.from.withArgs('brands').callCount).to.equal(3);
+
+      const upserts = Object.fromEntries(
+        client.capturedCalls.upsert.map(({ table, row }) => [table, row]),
+      );
+      expect(upserts.brand_aliases.map(({ alias, regions }) => ({ name: alias, regions })))
+        .to.deep.equal(result.brandAliases);
+      expect(upserts.competitors.map(({
+        name, url, aliases, regions,
+      }) => ({
+        name, url, aliases, regions,
+      }))).to.deep.equal(result.competitors);
+      expect(upserts.brand_social_accounts.map(({ url, regions }) => ({ url, regions })))
+        .to.deep.equal(result.socialAccounts);
+      expect(upserts.brand_earned_sources.map(({ name, url, regions }) => ({
+        name, url, regions,
+      }))).to.deep.equal(result.earnedContent);
+      expect(upserts.brand_urls.map(({ url }) => url))
+        .to.deep.equal(result.urls.map(({ value }) => value));
+      expect(upserts.brand_sites.map(({ site_id: siteId }) => siteId))
+        .to.deep.equal(result.siteIds);
+    });
+
+    it('keeps writer base-site fields when a child-touched update reads a stale parent row', async () => {
+      const oldSiteId = 'site-old';
+      const newSiteId = 'site-new';
+      const oldBaseUrl = 'https://old.example';
+      const newBaseUrl = 'https://new.example';
+      const client = createCapturingClient({
+        brands: [
+          { data: { site_id: oldSiteId, status: 'active' }, error: null },
+          {
+            data: makeBrandRow({
+              site_id: newSiteId,
+              base_site: { id: newSiteId, base_url: newBaseUrl },
+              updated_at: '2026-01-02T00:00:00Z',
+            }),
+            error: null,
+          },
+          {
+            data: makeBrandRow({
+              site_id: oldSiteId,
+              base_site: { id: oldSiteId, base_url: oldBaseUrl },
+              updated_at: '2026-01-01T00:00:00Z',
+            }),
+            error: null,
+          },
+        ],
+        sites: [
+          { data: { id: newSiteId }, error: null },
+          { data: [{ id: newSiteId, base_url: newBaseUrl }], error: null },
+        ],
+        brand_sites: [
+          { data: [], error: null },
+          { data: null, error: null },
+          { data: null, error: null },
+        ],
+        brand_urls: [
+          { data: null, error: null },
+          { data: null, error: null },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: {
+          baseSiteId: newSiteId,
+          urls: [{ value: newBaseUrl }],
+        },
+        postgrestClient: client,
+      });
+
+      expect(result.baseSiteId).to.equal(newSiteId);
+      expect(result.baseUrl).to.equal(newBaseUrl);
+      expect(result.updatedAt).to.equal('2026-01-02T00:00:00Z');
+      expect(result.urls).to.deep.equal([{
+        value: newBaseUrl,
+        onboarded: true,
+        siteId: newSiteId,
+      }]);
+    });
+
+    it('uses the normal read model for child collections left untouched by the update', async () => {
+      const writerCompetitors = [{
+        name: 'Writer Rival',
+        url: 'https://writer-rival.example',
+        aliases: [],
+        regions: ['US'],
+      }];
+      const readerCompetitors = [{
+        name: 'Reader Rival',
+        url: 'https://reader-rival.example',
+        aliases: [],
+        regions: ['DE'],
+      }];
+      const client = createCapturingClient({
+        brands: [
+          { data: makeBrandRow({ competitors: writerCompetitors }), error: null },
+          { data: makeBrandRow({ competitors: readerCompetitors }), error: null },
+        ],
+        brand_aliases: [
+          { data: null, error: null },
+          { data: null, error: null },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { brandAliases: [{ name: 'New Alias', regions: [] }] },
+        postgrestClient: client,
+      });
+
+      expect(result.brandAliases).to.deep.equal([{ name: 'New Alias', regions: [] }]);
+      expect(result.competitors).to.deep.equal(readerCompetitors);
+    });
+
+    it('overlays canonical replacements when the post-write read still has previous rows', async () => {
+      const staleReaderRow = makeBrandRow({
+        brand_aliases: [{ alias: 'Previous Alias', regions: ['US'] }],
+        competitors: [{
+          name: 'Previous Rival',
+          url: 'https://previous-rival.example',
+          aliases: [],
+          regions: ['US'],
+        }],
+        brand_social_accounts: [{ url: 'https://x.com/previous', regions: ['US'] }],
+        brand_earned_sources: [{
+          name: 'Previous Source',
+          url: 'https://earned.example/previous',
+          regions: ['US'],
+        }],
+        brand_sites: [{
+          site_id: 'site-previous',
+          paths: ['/'],
+          type: 'owned',
+          sites: { base_url: 'https://previous.example' },
+        }],
+        brand_urls: [{ url: 'https://previous.example' }],
+      });
+      const client = createCapturingClient({
+        ...successfulChildWrites(),
+        brands: [
+          { data: staleReaderRow, error: null },
+          { data: staleReaderRow, error: null },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: {
+          brandAliases: [{ name: 'Replacement Alias', regions: ['DE'] }],
+          competitors: [{
+            name: 'Replacement Rival',
+            url: 'https://replacement-rival.example',
+            aliases: ['Replacement'],
+            regions: ['DE'],
+          }],
+          socialAccounts: [{ url: 'https://x.com/replacement', regions: ['DE'] }],
+          earnedContent: [{
+            name: 'Replacement Source',
+            url: 'https://earned.example/replacement',
+            regions: ['DE'],
+          }],
+          urls: [{ value: 'https://replacement.example' }],
+        },
+        postgrestClient: client,
+        updatedBy: 'editor@example.com',
+      });
+
+      expect(result.brandAliases).to.deep.equal([
+        { name: 'Replacement Alias', regions: ['DE'] },
+      ]);
+      expect(result.competitors).to.deep.equal([{
+        name: 'Replacement Rival',
+        url: 'https://replacement-rival.example',
+        aliases: ['Replacement'],
+        regions: ['DE'],
+      }]);
+      expect(result.socialAccounts).to.deep.equal([
+        { url: 'https://x.com/replacement', regions: ['DE'] },
+      ]);
+      expect(result.earnedContent).to.deep.equal([{
+        name: 'Replacement Source',
+        url: 'https://earned.example/replacement',
+        regions: ['DE'],
+      }]);
+      expect(result.urls).to.deep.equal([
+        { value: 'https://replacement.example', onboarded: false },
+      ]);
+      expect(result.siteIds).to.deep.equal([]);
+    });
+
+    it('overlays authoritative clears when the post-write read still has previous rows', async () => {
+      const staleReaderRow = makeBrandRow({
+        brand_aliases: [{ alias: 'Previous Alias', regions: ['US'] }],
+        competitors: [{
+          name: 'Previous Rival',
+          url: 'https://previous-rival.example',
+          aliases: [],
+          regions: ['US'],
+        }],
+        brand_social_accounts: [{ url: 'https://social.example/previous', regions: ['US'] }],
+        brand_earned_sources: [{
+          name: 'Previous Source',
+          url: 'https://earned.example/previous',
+          regions: ['US'],
+        }],
+        brand_sites: [{
+          site_id: 'site-previous',
+          paths: ['/'],
+          type: 'owned',
+          sites: { base_url: 'https://previous.example' },
+        }],
+        brand_urls: [{ url: 'https://previous.example' }],
+      });
+      const client = createCapturingClient({
+        ...successfulChildWrites(),
+        brands: [
+          { data: staleReaderRow, error: null },
+          { data: staleReaderRow, error: null },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: {
+          brandAliases: [],
+          competitors: [],
+          socialAccounts: [],
+          earnedContent: [],
+          urls: [],
+        },
+        postgrestClient: client,
+        updatedBy: 'editor@example.com',
+      });
+
+      expect(result.brandAliases).to.deep.equal([]);
+      expect(result.competitors).to.deep.equal([]);
+      expect(result.socialAccounts).to.deep.equal([]);
+      expect(result.earnedContent).to.deep.equal([]);
+      expect(result.urls).to.deep.equal([]);
+      expect(result.siteIds).to.deep.equal([]);
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.delete.map(({ table }) => table)).to.have.members([
+        'brand_aliases',
+        'competitors',
+        'brand_social_accounts',
+        'brand_earned_sources',
+        'brand_sites',
+        'brand_urls',
+      ]);
+    });
+
+    it('falls back to the writer row when the post-write reader has no brand yet', async () => {
+      const client = createCapturingClient({
+        brands: [
+          {
+            data: makeBrandRow({
+              name: 'Updated Brand',
+              updated_at: '2026-01-02T00:00:00Z',
+            }),
+            error: null,
+          },
+          { data: null, error: null },
+        ],
+        brand_aliases: [
+          { data: null, error: null },
+          { data: null, error: null },
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { brandAliases: [{ name: 'New Alias', regions: [] }] },
+        postgrestClient: client,
+      });
+
+      expect(result.name).to.equal('Updated Brand');
+      expect(result.updatedAt).to.equal('2026-01-02T00:00:00Z');
+      expect(result.brandAliases).to.deep.equal([{ name: 'New Alias', regions: [] }]);
+    });
+
+    it('preserves nullable collections while urls: null explicitly clears URLs', async () => {
+      const fullBrandRow = makeBrandRow({
+        brand_aliases: [{ alias: 'Preserved Alias', regions: ['US'] }],
+        competitors: [{
+          name: 'Preserved Rival',
+          url: 'https://rival.example',
+          aliases: [],
+          regions: ['US'],
+        }],
+        brand_social_accounts: [{ url: 'https://x.com/preserved', regions: ['US'] }],
+        brand_earned_sources: [{
+          name: 'Preserved Source',
+          url: 'https://earned.example/preserved',
+          regions: ['US'],
+        }],
+        brand_urls: [{ url: 'https://previous.example' }],
+      });
+
+      const postgrestClient = createCapturingClient({
+        brands: [
+          { data: fullBrandRow, error: null },
           { data: fullBrandRow, error: null },
         ],
-        brand_sites: { data: null, error: null },
+        brand_sites: [
+          { data: [], error: null },
+          { data: null, error: null },
+        ],
         brand_urls: { data: null, error: null },
       });
 
@@ -3182,9 +3961,29 @@ describe('brands-storage', () => {
         postgrestClient,
       });
 
-      expect(result.brandAliases).to.deep.equal([]);
-      expect(result.competitors).to.deep.equal([]);
+      expect(result.brandAliases).to.deep.equal([
+        { name: 'Preserved Alias', regions: ['US'] },
+      ]);
+      expect(result.competitors).to.deep.equal([{
+        name: 'Preserved Rival',
+        url: 'https://rival.example',
+        aliases: [],
+        regions: ['US'],
+      }]);
+      expect(result.socialAccounts).to.deep.equal([
+        { url: 'https://x.com/preserved', regions: ['US'] },
+      ]);
+      expect(result.earnedContent).to.deep.equal([{
+        name: 'Preserved Source',
+        url: 'https://earned.example/preserved',
+        regions: ['US'],
+      }]);
       expect(result.urls).to.deep.equal([]);
+      expect(result.siteIds).to.deep.equal([]);
+      expect(postgrestClient.capturedCalls.delete.map(({ table }) => table)).to.have.members([
+        'brand_sites',
+        'brand_urls',
+      ]);
     });
   });
 
@@ -3373,8 +4172,11 @@ describe('brands-storage', () => {
     it('updateBrand does not false-positive on a routine edit that omits status', async () => {
       const postgrestClient = createTableMockClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null }, // update (no existing fetch — status absent)
-          { data: makeBrandRow({ name: 'Renamed', status: 'active' }), error: null }, // getBrandById
+          // LLMO-7284: a rename now always pre-reads the current row. Status
+          // 'pending' keeps the AC13 promotion/rename guard from firing (this
+          // test's own point — the guard only reacts to `status`, not a bare rename).
+          { data: { id: BRAND_ID, status: 'pending' }, error: null },
+          { data: makeBrandRow({ name: 'Renamed', status: 'active' }), error: null }, // update
         ],
       });
 
@@ -3384,6 +4186,92 @@ describe('brands-storage', () => {
 
       expect(result).to.not.be.null;
       expect(result.status).to.equal('active');
+    });
+
+    it('updateBrand rejects a pending->active promotion colliding with an active brand name (LLMO-7284 AC13)', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { name: 'Acme Inc', site_id: 'site-1', status: 'pending' }, error: null }, // existing fetch
+          { data: [{ id: 'other-brand', name: 'acme  inc' }], error: null }, // active-duplicate scan -> match
+        ],
+      });
+
+      const err = await updateBrand({
+        organizationId: ORG_ID, brandId: BRAND_ID, updates: { status: 'active' }, postgrestClient,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_duplicate_active_name');
+    });
+
+    it('updateBrand allows a pending->active promotion when the name is unique among active brands (LLMO-7284 AC13)', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { name: 'Acme Inc', site_id: 'site-1', status: 'pending' }, error: null }, // existing fetch
+          { data: [], error: null }, // active-duplicate scan -> none
+          { data: { id: BRAND_ID }, error: null }, // update
+          { data: makeBrandRow({ status: 'active', site_id: 'site-1' }), error: null }, // getBrandById
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID, brandId: BRAND_ID, updates: { status: 'active' }, postgrestClient,
+      });
+
+      expect(result.status).to.equal('active');
+    });
+
+    it('updateBrand rejects renaming an ACTIVE brand to a normalized variant of another active brand (LLMO-7284 AC13)', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { name: 'Foo', site_id: 'site-1', status: 'active' }, error: null }, // existing fetch
+          { data: [{ id: 'other-brand', name: 'acme  inc' }], error: null }, // duplicate scan -> match
+        ],
+      });
+
+      const err = await updateBrand({
+        organizationId: ORG_ID, brandId: BRAND_ID, updates: { name: 'Acme Inc' }, postgrestClient,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_duplicate_active_name');
+    });
+
+    it('updateBrand allows renaming an ACTIVE brand to a unique name', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { name: 'Foo', site_id: 'site-1', status: 'active' }, error: null }, // existing fetch
+          { data: [], error: null }, // duplicate scan -> none
+          { data: { id: BRAND_ID }, error: null }, // update
+          { data: makeBrandRow({ name: 'Bar', status: 'active', site_id: 'site-1' }), error: null }, // getBrandById
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID, brandId: BRAND_ID, updates: { name: 'Bar' }, postgrestClient,
+      });
+
+      expect(result).to.not.be.null;
+    });
+
+    it('updateBrand SKIPS the duplicate scan when an active brand is renamed to its own normalized name (LLMO-7284 AC13)', async () => {
+      // Renaming "Acme Inc" -> "acme  inc" is the SAME normalized identity, so isActiveRename
+      // is false and the scan MUST NOT run. No duplicate-scan slot is provided: if the guard
+      // wrongly fired it would consume the update slot (an object, not an array) and throw,
+      // and it would 409 a cosmetic rename in an org that already holds a normalized twin.
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { name: 'Acme Inc', site_id: 'site-1', status: 'active' }, error: null }, // existing fetch
+          { data: { id: BRAND_ID }, error: null }, // update (NO scan slot before it)
+          { data: makeBrandRow({ name: 'acme  inc', status: 'active', site_id: 'site-1' }), error: null }, // getBrandById
+        ],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID, brandId: BRAND_ID, updates: { name: 'acme  inc' }, postgrestClient,
+      });
+
+      expect(result).to.not.be.null;
     });
 
     it('updateBrand rejects a promote-to-active without a site_id with a 400 (re-land of #2504)', async () => {
@@ -3440,6 +4328,7 @@ describe('brands-storage', () => {
       const postgrestClient = createTableMockClient({
         brands: [
           { data: null, error: null }, // existing fetch (new brand)
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           {
             data: null,
             error: {
@@ -3448,6 +4337,7 @@ describe('brands-storage', () => {
             },
           },
         ],
+        sites: { data: { id: 'site-1' }, error: null }, // site belongs to org
       });
 
       const err = await upsertBrand({
@@ -3506,8 +4396,9 @@ describe('brands-storage', () => {
     it('updateBrand does not touch child tables when a collection field is omitted', async () => {
       const postgrestClient = createCapturingClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null }, // update
-          { data: makeBrandRow({ name: 'Renamed' }), error: null }, // getBrandById
+          // LLMO-7284: a rename now always pre-reads the current row first.
+          { data: { id: BRAND_ID, status: 'pending' }, error: null },
+          { data: makeBrandRow({ name: 'Renamed' }), error: null }, // update
         ],
       });
 
@@ -3594,8 +4485,9 @@ describe('brands-storage', () => {
     it('updateBrand succeeds when expectedUpdatedAt is omitted (backward compatible)', async () => {
       const postgrestClient = createTableMockClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null }, // update (no existing fetch needed)
-          { data: makeBrandRow({ name: 'Renamed' }), error: null }, // getBrandById
+          // LLMO-7284: a rename now always pre-reads the current row first.
+          { data: { id: BRAND_ID, status: 'pending' }, error: null },
+          { data: makeBrandRow({ name: 'Renamed' }), error: null }, // update
         ],
       });
 
@@ -3634,7 +4526,10 @@ describe('brands-storage', () => {
     it('updateBrand returns null (404 path) when the brand truly does not exist and no concurrency token was supplied', async () => {
       const postgrestClient = createTableMockClient({
         brands: [
-          { data: null, error: null }, // UPDATE matched nothing, no prior existence check was made
+          // LLMO-7284: a rename now always pre-reads the current row first — the
+          // brand doesn't exist, so this comes back null too (no dup-scan follows).
+          { data: null, error: null }, // pre-read: brand not found
+          { data: null, error: null }, // UPDATE matched nothing (same reason)
         ],
       });
 
@@ -3653,8 +4548,9 @@ describe('brands-storage', () => {
     it('updateBrand does not touch child tables when a collection field is explicitly null', async () => {
       const postgrestClient = createCapturingClient({
         brands: [
-          { data: { id: BRAND_ID }, error: null }, // update
-          { data: makeBrandRow({ name: 'Renamed' }), error: null }, // getBrandById
+          // LLMO-7284: a rename now always pre-reads the current row first.
+          { data: { id: BRAND_ID, status: 'pending' }, error: null },
+          { data: makeBrandRow({ name: 'Renamed' }), error: null }, // update
         ],
       });
 
@@ -3746,13 +4642,17 @@ describe('brands-storage', () => {
 
     it('maps chk_active_brand_has_site_id violation to a 400 (lifted from #2504)', async () => {
       const postgrestClient = createTableMockClient({
-        brands: [{
-          data: null,
-          error: {
-            code: '23514',
-            message: 'new row violates check constraint "chk_active_brand_has_site_id"',
+        brands: [
+          { data: { name: 'Test', status: 'pending' }, error: null }, // LLMO-7284: pre-transition read
+          { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
+          {
+            data: null,
+            error: {
+              code: '23514',
+              message: 'new row violates check constraint "chk_active_brand_has_site_id"',
+            },
           },
-        }],
+        ],
       });
 
       const err = await setBrandStatus({
@@ -3761,6 +4661,56 @@ describe('brands-storage', () => {
 
       expect(err.message).to.equal('Cannot activate a brand without a base site URL');
       expect(err.status).to.equal(400);
+    });
+
+    it('rejects a status transition to active that collides with an active brand name (LLMO-7284 AC13)', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { name: 'Acme Inc', status: 'pending' }, error: null }, // pre-transition read
+          { data: [{ id: 'other-brand', name: 'ACME  inc' }], error: null }, // duplicate scan -> match
+        ],
+      });
+
+      const err = await setBrandStatus({
+        organizationId: ORG_ID, brandId: BRAND_ID, status: 'active', postgrestClient,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_duplicate_active_name');
+    });
+
+    it('fails closed when the pre-transition read errors (LLMO-7284 AC13)', async () => {
+      // The read that determines whether the promotion guard should run must fail
+      // CLOSED: a swallowed read error must NOT let a brand be promoted unchecked.
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: null, error: { message: 'boom' } }, // pre-transition read errors
+        ],
+      });
+
+      await expect(setBrandStatus({
+        organizationId: ORG_ID, brandId: BRAND_ID, status: 'active', postgrestClient,
+      })).to.be.rejectedWith('Failed to read brand before status transition: boom');
+    });
+
+    it('setBrandStatus SKIPS the duplicate scan for a no-op re-approval of an already-active brand (LLMO-7284 AC13)', async () => {
+      // The pre-transition read shows the brand is ALREADY active, so the promotion guard is
+      // skipped (current.status !== 'active' is false). No duplicate-scan slot is provided: a
+      // scan here would 409 a harmless re-approval in an org that already holds a normalized
+      // twin (the dirty data the reconcile report surfaces).
+      const postgrestClient = createTableMockClient({
+        brands: [
+          { data: { name: 'Acme Inc', status: 'active' }, error: null }, // pre-transition read (already active)
+          { data: { id: BRAND_ID }, error: null }, // update (NO scan slot before it)
+          { data: makeBrandRow({ name: 'Acme Inc', status: 'active', site_id: 'site-1' }), error: null }, // getBrandById
+        ],
+      });
+
+      const result = await setBrandStatus({
+        organizationId: ORG_ID, brandId: BRAND_ID, status: 'active', postgrestClient,
+      });
+
+      expect(result.status).to.equal('active');
     });
 
     it('throws a generic error on other database failures', async () => {

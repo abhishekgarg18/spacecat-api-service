@@ -38,21 +38,25 @@ const DEFAULT_ORIGIN = 'human';
  * §3). `origin` records who authored the prompt's text and is read-only wherever a
  * user can reach it:
  *
- *   - a USER-authenticated principal (IMS / JWT) always writes `human`; any
- *     `origin` in the body is IGNORED (never rejected — the derived value is
- *     authoritative, so the caller loses nothing);
- *   - a SERVICE principal (e.g. DRS via admin `x-api-key`) is believed: its body
- *     value is honoured, validated against {@link V2_PROMPT_ORIGINS}, defaulting
- *     to `human` only when absent or out-of-vocabulary. This is the DRS contract
- *     (`origin: 'ai'`); dropping it would relabel every generated prompt `human`
- *     on its next upsert (origin-dimension.md §3 consequence 1).
+ *   - a USER-authenticated principal (an end-user IMS / JWT session) always writes
+ *     `human`; any `origin` in the body is IGNORED (never rejected — the derived
+ *     value is authoritative, so the caller loses nothing);
+ *   - a SERVICE principal (an S2S consumer/admin, or a scoped/legacy API key) is
+ *     believed: its body value is honoured, validated against
+ *     {@link V2_PROMPT_ORIGINS}, defaulting to `human` only when absent or
+ *     out-of-vocabulary. This is the DRS contract (`origin: 'ai'`); dropping it
+ *     would relabel every generated prompt `human` on its next upsert
+ *     (origin-dimension.md §3 consequence 1). NOTE: an S2S caller authenticates
+ *     with a JWT, so `isUserPrincipal` CANNOT be decided by auth type alone — the
+ *     caller (`createPromptsByBrand`) consults the token's S2S claims first.
  *
  * This governs CREATE only — `origin` is never patched on update (it is fixed by
  * the writer that created the row), which the update path enforces by not writing
  * the column at all.
  *
  * @param {unknown} bodyOrigin - the caller-supplied `origin`, or undefined.
- * @param {boolean} isUserPrincipal - true for an IMS/JWT user request.
+ * @param {boolean} isUserPrincipal - false for a service principal (S2S
+ *   consumer/admin or scoped/legacy API key); true for an end-user IMS/JWT session.
  * @returns {string} the origin to store (`ai` or `human`).
  */
 export function deriveV2PromptOrigin(bodyOrigin, isUserPrincipal) {
@@ -62,6 +66,38 @@ export function deriveV2PromptOrigin(bodyOrigin, isUserPrincipal) {
   return V2_PROMPT_ORIGINS.includes(/** @type {string} */ (bodyOrigin))
     ? /** @type {string} */ (bodyOrigin)
     : DEFAULT_ORIGIN;
+}
+
+/**
+ * Classifies a request PRINCIPAL as a SERVICE principal (vs. an end user), for the
+ * purpose of the {@link deriveV2PromptOrigin} decision. A service principal is:
+ *
+ *   - an S2S consumer or admin — these authenticate with a JWT, so `getType()` is
+ *     `'jwt'`, indistinguishable BY TYPE from an end-user session; they are
+ *     identified only by the signature-validated `is_s2s_consumer` /
+ *     `is_s2s_admin` claim (surfaced as `isS2SConsumer()` / `isS2SAdmin()`), never
+ *     by caller-controlled body input; OR
+ *   - a non-jwt/ims auth type (a scoped/legacy API key).
+ *
+ * Fails SAFE to the least-privileged (USER) principal: an ABSENT or indeterminate
+ * auth type with no S2S signal, or a non-function `getType` / `isS2S*`, resolves to
+ * `false` (→ user) rather than throwing or silently gaining service privilege. This
+ * is why a future unwrapped caller (an internal queue consumer, re-ordered
+ * middleware) cannot slip into the service path.
+ *
+ * @param {*} authInfo - the request's AuthInfo (`context.attributes.authInfo`).
+ * @returns {boolean} true for a service principal (its body `origin` is honoured).
+ */
+export function isServicePrincipal(authInfo) {
+  const isS2SConsumer = typeof authInfo?.isS2SConsumer === 'function'
+    && !!authInfo.isS2SConsumer();
+  const isS2SAdmin = typeof authInfo?.isS2SAdmin === 'function'
+    && !!authInfo.isS2SAdmin();
+  if (isS2SConsumer || isS2SAdmin) {
+    return true;
+  }
+  const authType = typeof authInfo?.getType === 'function' ? authInfo.getType() : undefined;
+  return !!authType && authType !== 'jwt' && authType !== 'ims';
 }
 
 /**
@@ -148,6 +184,12 @@ async function withMissingIntentFallback(postgrestClient, run) {
 // stays well under proxy/header URL-length limits: a full page (pageSize caps at
 // 1000) of ~36-char UUIDs would be ~37KB and risk a 414. 100 ids ≈ 3.7KB.
 const INTENT_LOOKUP_CHUNK_SIZE = 100;
+// Chunk size for the set-based bulk delete. PostgREST caps any single response at
+// 1000 rows, so a `prompt_id=in.(...)` update over >1000 matching ids would delete
+// them all yet omit the excess from RETURNING, mis-reporting deleted ids as
+// not-found. Chunking under the cap keeps the returned-id diff exact for any input
+// size, independent of the caller's own cap. 500 stays comfortably under 1000.
+const PROMPT_DELETE_CHUNK_SIZE = 500;
 
 function chunkArray(arr, size) {
   const chunks = [];
@@ -824,15 +866,32 @@ export async function upsertPrompts({
       const cols = includeIntent
         ? 'id,prompt_id,text,regions,status,source,intent'
         : 'id,prompt_id,text,regions,status,source';
-      let q = postgrestClient
+      const baseQuery = () => postgrestClient
         .from('prompts')
         .select(cols)
         .eq('organization_id', organizationId)
         .eq('brand_id', brandUuid);
-      if (incomingIds.length > 0) {
-        q = q.in('prompt_id', incomingIds);
+      if (incomingIds.length === 0) {
+        return baseQuery();
       }
-      return q;
+      // Chunk the `prompt_id=in.(...)` filter the same way getIntentsByPromptIds
+      // does (INTENT_LOOKUP_CHUNK_SIZE) — PostgREST caps any single response at
+      // 1000 rows, so an unchunked IN-list over a brand with >1000 matching
+      // existing prompts silently drops the excess. Those dropped rows then look
+      // "new" below and get misrouted to INSERT, colliding with
+      // uq_prompt_text_region_source_per_brand (confirmed live, 2026-08-24: a
+      // 1000-id batch against a brand with ~1200 existing prompts came back
+      // missing ~200 of them, and the resulting INSERT 409'd).
+      return Promise.all(
+        chunkArray(incomingIds, INTENT_LOOKUP_CHUNK_SIZE)
+          .map((batch) => baseQuery().in('prompt_id', batch)),
+      ).then((results) => {
+        const firstError = results.find((r) => r.error)?.error || null;
+        if (firstError) {
+          return { data: null, error: firstError };
+        }
+        return { data: results.flatMap((r) => r.data || []), error: null };
+      });
     }),
     buildLookupMaps(organizationId, postgrestClient),
   ]);
@@ -1343,30 +1402,61 @@ export async function bulkDeletePrompts({
   }
 
   const total = promptIds.length;
-  let success = 0;
-  const failures = [];
+  if (total === 0) {
+    return { metadata: { total: 0, success: 0, failure: 0 }, failures: [] };
+  }
 
-  for (const promptId of promptIds) {
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      const { data, error } = await postgrestClient
+  // Soft-delete the whole batch in ONE round-trip. The loop this replaced issued
+  // one PostgREST UPDATE per id, so a full batch stacked that many serial
+  // request round-trips and — on a large brand's library — pushed
+  // time-to-first-byte past the ~15s Fastly edge timeout, surfacing as a 503 to
+  // the caller (#3279). A single `prompt_id=in.(...)` update is one round-trip:
+  // each id still resolves through uq_prompt_per_brand (brand_id, prompt_id), and
+  // the returning rows tell us exactly which ids matched. Chunked under the
+  // PostgREST 1000-row response ceiling (PROMPT_DELETE_CHUNK_SIZE) so the
+  // returned-id diff stays exact for any input size, not just the caller's cap.
+  let rows;
+  try {
+    // One round-trip per chunk (a single chunk for the caller's 100-id cap); the
+    // chunking only matters if a future caller exceeds PROMPT_DELETE_CHUNK_SIZE.
+    const results = await Promise.all(
+      chunkArray(promptIds, PROMPT_DELETE_CHUNK_SIZE).map((chunk) => postgrestClient
         .from('prompts')
         .update({ status: 'deleted', updated_by: updatedBy })
         .eq('organization_id', organizationId)
         .eq('brand_id', brandUuid)
-        .eq('prompt_id', promptId)
-        .select('id')
-        .maybeSingle();
+        .in('prompt_id', chunk)
+        .select('prompt_id')),
+    );
+    const firstError = results.find((r) => r.error)?.error;
+    if (firstError) {
+      // A batch-level failure fails every id identically — fan it out per id
+      // so the caller's { metadata, failures } contract is unchanged from the loop.
+      return {
+        metadata: { total, success: 0, failure: total },
+        failures: promptIds.map((promptId) => ({ promptId, reason: firstError.message })),
+      };
+    }
+    rows = results.flatMap((r) => r.data ?? []);
+  } catch (err) {
+    return {
+      metadata: { total, success: 0, failure: total },
+      failures: promptIds.map((promptId) => ({ promptId, reason: err.message })),
+    };
+  }
 
-      if (error) {
-        failures.push({ promptId, reason: error.message });
-      } else if (!data) {
-        failures.push({ promptId, reason: 'Prompt not found' });
-      } else {
-        success += 1;
-      }
-    } catch (err) {
-      failures.push({ promptId, reason: err.message });
+  // Diff the returned ids against the input to classify each id. Membership (not
+  // the returned-row count) preserves the loop's semantics for a duplicate id in
+  // the input: an update is idempotent, so a repeated id that exists is still a
+  // success, and total === success + failure always holds.
+  const deleted = new Set(rows.map((row) => row.prompt_id));
+  let success = 0;
+  const failures = [];
+  for (const promptId of promptIds) {
+    if (deleted.has(promptId)) {
+      success += 1;
+    } else {
+      failures.push({ promptId, reason: 'Prompt not found' });
     }
   }
 

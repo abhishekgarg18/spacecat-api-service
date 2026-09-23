@@ -75,7 +75,14 @@ export async function isPayingLlmoSite(site, context) {
     }
     return entitlement.getTier() === EntitlementModel.TIERS.PAID;
   } catch (error) {
-    log.warn(`Failed to read LLMO tier for site ${site.getId()}; `
+    // log.error (not .warn): unlike the "no entitlement found" branch above (a normal,
+    // expected state for many orgs), a THROWN lookup failure is a real operational
+    // problem -- and since activateBrandForOrg also uses this result to decide the
+    // brand-presence schedule's tier param (LLMO-7366), a swallowed failure here can
+    // silently mis-tier a paying org's schedule with no other signal. .error surfaces
+    // it in normal log-based alerting without changing this function's boolean-only
+    // contract for any of its callers.
+    log.error(`Failed to read LLMO tier for site ${site.getId()}; `
       + `defaulting to one-time (trial) prompt-suggestion runs: ${error.message}`);
     return false;
   }
@@ -155,6 +162,11 @@ export async function registerPromptSuggestionSchedule({
     description: `${providerId} prompt-suggestion schedule (onboarding)`,
     enableBrandPresence: false,
     triggerImmediately: true,
+    // Mirrors the trial-path submitJob call above: the runner reads snake_case
+    // `site_id` from job.parameters (no camel fallback) and fails
+    // "site_id missing from job parameters" without it (LLMO-7065) — DRS does
+    // NOT derive this server-side from the schedule's own siteId.
+    providerParameters: { [providerId]: { site_id: siteId } },
   });
 
   log.info(`Registered DRS ${providerId} schedule ${result?.scheduleId ?? 'unknown'} `

@@ -52,6 +52,35 @@ describe('prompts definitions', () => {
       expect(clauseFor(payload, 'CBF_model').filters[0].val).to.equal('search-gpt');
     });
 
+    it('emits an N-member CBF_model OR for a comma-separated subset', () => {
+      const payload = buildPromptsPayload({ model: 'openai,gemini' });
+      expect(clauseFor(payload, 'CBF_model')).to.deep.equal({
+        op: 'or',
+        filters: [
+          { op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' },
+          { op: 'eq', val: 'gemini-2.5-flash', col: 'CBF_model' },
+        ],
+      });
+    });
+
+    it('dedupes a subset to a one-member OR (byte-identical to the single case)', () => {
+      const payload = buildPromptsPayload({ model: 'openai,openai' });
+      expect(clauseFor(payload, 'CBF_model')).to.deep.equal({
+        op: 'or', filters: [{ op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' }],
+      });
+    });
+
+    it('omits the CBF_model group for the `all` sentinel, keeping other filters', () => {
+      const payload = buildPromptsPayload({ model: 'all', projectIds: ['p1'] });
+      expect(clauseFor(payload, 'CBF_model')).to.be.undefined;
+      expect(clauseFor(payload, 'CBF_project')).to.not.be.undefined;
+    });
+
+    it('omits the advanced block entirely for all-models with no tags or projects', () => {
+      const payload = buildPromptsPayload({ model: 'all' });
+      expect(payload.filters).to.deep.equal({});
+    });
+
     it('omits any tag clause when no tags are provided', () => {
       const payload = buildPromptsPayload();
       const hasTagsClause = advancedFilters(payload).some((f) => f.col === 'tags');
@@ -70,6 +99,34 @@ describe('prompts definitions', () => {
       expect(tagClauses).to.deep.equal([
         { op: 'contains', val: 'type__branded', col: 'tags' },
         { op: 'contains', val: 'category__Brand', col: 'tags' },
+      ]);
+    });
+
+    it('ORs paths within one family and ANDs independent tag families', () => {
+      const payload = buildPromptsPayload({
+        tagPaths: [
+          'tag__Campaign__Q1',
+          'tag__Campaign__Q2',
+          'tag__Audience__Enterprise',
+        ],
+      });
+      const facets = advancedFilters(payload).filter(
+        (filter) => filter.filters?.some((clause) => clause.col === 'tags'),
+      );
+      expect(facets).to.deep.equal([
+        {
+          op: 'or',
+          filters: [
+            { op: 'contains', val: 'tag__Campaign__Q1', col: 'tags' },
+            { op: 'contains', val: 'tag__Campaign__Q2', col: 'tags' },
+          ],
+        },
+        {
+          op: 'or',
+          filters: [
+            { op: 'contains', val: 'tag__Audience__Enterprise', col: 'tags' },
+          ],
+        },
       ]);
     });
 

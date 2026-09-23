@@ -31,6 +31,7 @@ import {
   findPromptsBlockingRegionRemoval,
   getIntentsByPromptIds,
   deriveV2PromptOrigin,
+  isServicePrincipal,
 } from '../../src/support/prompts-storage.js';
 
 use(chaiAsPromised);
@@ -94,6 +95,50 @@ describe('prompts-storage', () => {
     it('defaults a SERVICE principal to `human` when the body value is out-of-vocabulary', () => {
       expect(deriveV2PromptOrigin('robot', false)).to.equal('human');
       expect(deriveV2PromptOrigin('', false)).to.equal('human');
+    });
+  });
+
+  describe('isServicePrincipal (origin-dimension.md §3)', () => {
+    it('classifies an S2S consumer (JWT) as a service principal', () => {
+      // authType is `jwt` (same as an end user) — recognised only by the claim.
+      expect(isServicePrincipal({
+        getType: () => 'jwt',
+        isS2SConsumer: () => true,
+        isS2SAdmin: () => false,
+      })).to.equal(true);
+    });
+
+    it('classifies an S2S admin (JWT) as a service principal', () => {
+      expect(isServicePrincipal({
+        getType: () => 'jwt',
+        isS2SConsumer: () => false,
+        isS2SAdmin: () => true,
+      })).to.equal(true);
+    });
+
+    it('classifies a scoped/legacy API key (non-jwt/ims authType) as a service principal', () => {
+      expect(isServicePrincipal({ getType: () => 'scopedApiKey' })).to.equal(true);
+      expect(isServicePrincipal({ getType: () => 'legacyApiKey' })).to.equal(true);
+    });
+
+    it('classifies an end-user JWT/IMS session (no S2S claim) as NOT a service principal', () => {
+      expect(isServicePrincipal({
+        getType: () => 'jwt',
+        isS2SConsumer: () => false,
+        isS2SAdmin: () => false,
+      })).to.equal(false);
+      expect(isServicePrincipal({ getType: () => 'ims' })).to.equal(false);
+    });
+
+    it('fails SAFE to a user principal for absent / indeterminate auth', () => {
+      // no authInfo at all
+      expect(isServicePrincipal(undefined)).to.equal(false);
+      expect(isServicePrincipal(null)).to.equal(false);
+      // authInfo present but non-function getType and no S2S signal
+      expect(isServicePrincipal({})).to.equal(false);
+      expect(isServicePrincipal({ getType: 'not-a-function' })).to.equal(false);
+      // absent authType (getType returns undefined) with no S2S signal
+      expect(isServicePrincipal({ getType: () => undefined })).to.equal(false);
     });
   });
 
@@ -2715,6 +2760,79 @@ describe('prompts-storage', () => {
       expect(result.created).to.equal(0);
       expect(result.updated).to.equal(1);
     });
+
+    // Confirmed live 2026-08-24: a brand with >1000 existing prompts matching the
+    // incoming batch's ids returned an unchunked `.in('prompt_id', incomingIds)`
+    // response silently truncated at PostgREST's 1000-row default cap, so ~200
+    // already-existing rows were absent from `existing` and got misrouted to
+    // INSERT, which then 409'd against uq_prompt_text_region_source_per_brand.
+    // The existing-rows fetch must chunk the id list (mirroring
+    // getIntentsByPromptIds' INTENT_LOOKUP_CHUNK_SIZE=100 pattern) and merge every
+    // chunk's rows before matching, so no existing row is ever silently dropped.
+    it('chunks the existing-rows lookup so no match is dropped above the id-batch chunk size (regression)', async () => {
+      const TOTAL = 150; // > INTENT_LOOKUP_CHUNK_SIZE (100) — forces 2 chunks (100 + 50)
+      const incoming = Array.from({ length: TOTAL }, (_, i) => ({
+        id: `p-${i}`,
+        prompt: `Prompt number ${i}`,
+        regions: ['us'],
+      }));
+      const existingRowsById = new Map(incoming.map((p) => [p.id, {
+        id: `row-${p.id}`,
+        prompt_id: p.id,
+        text: p.prompt,
+        regions: p.regions,
+        status: 'active',
+        source: 'config',
+      }]));
+
+      const inStub = sinon.stub().callsFake((column, ids) => thenable({
+        data: ids.map((id) => existingRowsById.get(id)).filter(Boolean),
+        error: null,
+      }));
+      const insertStub = sinon.stub().returns({
+        select: () => thenable({ data: [], error: null }),
+      });
+      const updateStub = sinon.stub().returns({ eq: () => thenable({ error: null }) });
+      const client = {
+        from: (table) => {
+          if (table === 'prompts') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    ...thenable({ data: [], error: null }),
+                    in: inStub,
+                  }),
+                }),
+              }),
+              insert: insertStub,
+              update: updateStub,
+            };
+          }
+          return makeChain({});
+        },
+      };
+
+      const result = await upsertPrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        prompts: incoming,
+        postgrestClient: client,
+      });
+
+      // Chunked into 2 `.in()` calls, not one unchunked call over all 150 ids.
+      expect(inStub.callCount).to.equal(2);
+      const batchSizes = inStub.getCalls().map((c) => c.args[1].length).sort((a, b) => b - a);
+      expect(batchSizes).to.deep.equal([100, 50]);
+
+      // Every one of the 150 already-existing rows must be found and routed to
+      // UPDATE — none silently dropped and misrouted to INSERT.
+      expect(result.updated).to.equal(TOTAL);
+      expect(result.created).to.equal(0);
+      expect(insertStub.called).to.equal(false);
+      // Updates are issued per-row (UPDATE_CONCURRENCY workers), not bulk.
+      expect(updateStub.callCount).to.equal(TOTAL);
+    });
   });
 
   describe('updatePromptById', () => {
@@ -3497,8 +3615,32 @@ describe('prompts-storage', () => {
       ).to.be.rejectedWith('PostgREST client is required');
     });
 
-    it('soft-deletes all prompts successfully', async () => {
-      const client = { from: () => makeChain({ data: { id: 'row-id' }, error: null }) };
+    it('returns a no-op result for an empty id list without querying', async () => {
+      let fromCalls = 0;
+      const client = {
+        from: () => {
+          fromCalls += 1;
+          return makeChain({ data: [], error: null });
+        },
+      };
+      const result = await bulkDeletePrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        promptIds: [],
+        postgrestClient: client,
+      });
+      expect(fromCalls).to.equal(0);
+      expect(result.metadata).to.deep.equal({ total: 0, success: 0, failure: 0 });
+      expect(result.failures).to.deep.equal([]);
+    });
+
+    it('soft-deletes the whole batch (ids echoed back count as success)', async () => {
+      const client = {
+        from: () => makeChain({
+          data: [{ prompt_id: 'p1' }, { prompt_id: 'p2' }, { prompt_id: 'p3' }],
+          error: null,
+        }),
+      };
       const result = await bulkDeletePrompts({
         organizationId: ORG_ID,
         brandUuid: BRAND_UUID,
@@ -3511,8 +3653,89 @@ describe('prompts-storage', () => {
       expect(result.failures).to.deep.equal([]);
     });
 
-    it('reports not found prompts as failures', async () => {
-      const client = { from: () => makeChain({ data: null, error: null }) };
+    it('issues a single UPDATE round-trip for the whole batch, not one per id', async () => {
+      let fromCalls = 0;
+      let updateCalls = 0;
+      const chain = {
+        eq: () => chain,
+        in: () => chain,
+        select: () => Promise.resolve({
+          data: [{ prompt_id: 'p1' }, { prompt_id: 'p2' }, { prompt_id: 'p3' }],
+          error: null,
+        }),
+      };
+      chain.update = () => {
+        updateCalls += 1;
+        return chain;
+      };
+      const client = {
+        from: () => {
+          fromCalls += 1;
+          return chain;
+        },
+      };
+      const result = await bulkDeletePrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        promptIds: ['p1', 'p2', 'p3'],
+        postgrestClient: client,
+      });
+      expect(fromCalls).to.equal(1);
+      expect(updateCalls).to.equal(1);
+      expect(result.metadata.success).to.equal(3);
+    });
+
+    it('chunks a batch larger than the PostgREST cap and still counts every id', async () => {
+      let fromCalls = 0;
+      const client = {
+        from: () => {
+          fromCalls += 1;
+          let inIds = [];
+          const chain = {
+            update: () => chain,
+            eq: () => chain,
+            in: (_col, ids) => {
+              inIds = ids;
+              return chain;
+            },
+            select: () => Promise.resolve({
+              data: inIds.map((id) => ({ prompt_id: id })),
+              error: null,
+            }),
+          };
+          return chain;
+        },
+      };
+      const promptIds = Array.from({ length: 1200 }, (_, i) => `p${i}`);
+      const result = await bulkDeletePrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        promptIds,
+        postgrestClient: client,
+      });
+      expect(result.metadata.total).to.equal(1200);
+      expect(result.metadata.success).to.equal(1200);
+      expect(result.metadata.failure).to.equal(0);
+      // 1200 ids chunked at 500 -> 3 round-trips (500 + 500 + 200).
+      expect(fromCalls).to.equal(3);
+    });
+
+    it('reports ids the update did not echo back as not-found failures', async () => {
+      const client = { from: () => makeChain({ data: [{ prompt_id: 'p1' }], error: null }) };
+      const result = await bulkDeletePrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        promptIds: ['p1', 'p2'],
+        postgrestClient: client,
+      });
+      expect(result.metadata.total).to.equal(2);
+      expect(result.metadata.success).to.equal(1);
+      expect(result.metadata.failure).to.equal(1);
+      expect(result.failures).to.deep.equal([{ promptId: 'p2', reason: 'Prompt not found' }]);
+    });
+
+    it('reports every id as not-found when the update matches nothing', async () => {
+      const client = { from: () => makeChain({ data: [], error: null }) };
       const result = await bulkDeletePrompts({
         organizationId: ORG_ID,
         brandUuid: BRAND_UUID,
@@ -3526,47 +3749,38 @@ describe('prompts-storage', () => {
       expect(result.failures[0].reason).to.equal('Prompt not found');
     });
 
-    it('reports DB errors as failures', async () => {
+    it('counts a duplicate existing id as success, keeping total = success + failure', async () => {
+      const client = { from: () => makeChain({ data: [{ prompt_id: 'p1' }], error: null }) };
+      const result = await bulkDeletePrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        promptIds: ['p1', 'p1'],
+        postgrestClient: client,
+      });
+      expect(result.metadata.total).to.equal(2);
+      expect(result.metadata.success).to.equal(2);
+      expect(result.metadata.failure).to.equal(0);
+      expect(result.failures).to.deep.equal([]);
+    });
+
+    it('fans a batch DB error out to every id', async () => {
       const client = { from: () => makeChain({ data: null, error: { message: 'DB error' } }) };
       const result = await bulkDeletePrompts({
         organizationId: ORG_ID,
         brandUuid: BRAND_UUID,
-        promptIds: ['p1'],
+        promptIds: ['p1', 'p2'],
         postgrestClient: client,
       });
-      expect(result.metadata.total).to.equal(1);
+      expect(result.metadata.total).to.equal(2);
       expect(result.metadata.success).to.equal(0);
-      expect(result.metadata.failure).to.equal(1);
-      expect(result.failures[0].reason).to.equal('DB error');
+      expect(result.metadata.failure).to.equal(2);
+      expect(result.failures.map((f) => f.reason)).to.deep.equal(['DB error', 'DB error']);
     });
 
-    it('catches thrown exceptions as failures', async () => {
+    it('fans a thrown exception out to every id', async () => {
       const client = {
         from: () => {
           throw new Error('Connection lost');
-        },
-      };
-      const result = await bulkDeletePrompts({
-        organizationId: ORG_ID,
-        brandUuid: BRAND_UUID,
-        promptIds: ['p1'],
-        postgrestClient: client,
-      });
-      expect(result.metadata.total).to.equal(1);
-      expect(result.metadata.success).to.equal(0);
-      expect(result.metadata.failure).to.equal(1);
-      expect(result.failures[0].reason).to.equal('Connection lost');
-    });
-
-    it('handles mix of success and failure', async () => {
-      let callCount = 0;
-      const client = {
-        from: () => {
-          callCount += 1;
-          if (callCount === 1) {
-            return makeChain({ data: { id: 'row-id' }, error: null });
-          }
-          return makeChain({ data: null, error: null });
         },
       };
       const result = await bulkDeletePrompts({
@@ -3576,8 +3790,9 @@ describe('prompts-storage', () => {
         postgrestClient: client,
       });
       expect(result.metadata.total).to.equal(2);
-      expect(result.metadata.success).to.equal(1);
-      expect(result.metadata.failure).to.equal(1);
+      expect(result.metadata.success).to.equal(0);
+      expect(result.metadata.failure).to.equal(2);
+      expect(result.failures[0].reason).to.equal('Connection lost');
     });
   });
 
@@ -3942,6 +4157,47 @@ describe('prompts-storage', () => {
       // First attempt carried intent; retry stripped it.
       expect(insertStub.firstCall.args[0][0]).to.have.property('intent', 'informational');
       expect(insertStub.secondCall.args[0][0]).to.not.have.property('intent');
+    });
+
+    it('upsertPrompts retries the chunked existing-rows select without intent when the column is missing', async () => {
+      // The existing-rows fetch (id-filtered branch) now runs as one or more
+      // chunked `.in()` calls merged into a single {data, error} result before
+      // withMissingIntentFallback inspects it — this pins that the missing-
+      // intent-column retry still fires correctly through that merge.
+      const inStub = sinon.stub();
+      inStub.onFirstCall().returns(thenable({ data: null, error: MISSING_INTENT_SELECT }));
+      inStub.onSecondCall().returns(thenable({ data: [], error: null }));
+      const insertStub = sinon.stub().returns({
+        select: () => thenable({ data: [{ prompt_id: 'new-1' }], error: null }),
+      });
+      const client = {
+        from: (table) => {
+          if (table === 'prompts') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    ...thenable({ data: [], error: null }),
+                    in: inStub,
+                  }),
+                }),
+              }),
+              insert: insertStub,
+              update: () => ({ eq: () => thenable({ error: null }) }),
+            };
+          }
+          return makeChain({});
+        },
+      };
+      const result = await upsertPrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        prompts: [{ id: 'a', prompt: 'hello', regions: [] }],
+        postgrestClient: client,
+      });
+      expect(result.created).to.equal(1);
+      // First select attempt (with intent col) errors; retry without intent succeeds.
+      expect(inStub.callCount).to.equal(2);
     });
 
     it('upsertPrompts skips intent up front on a second call with the same client', async () => {

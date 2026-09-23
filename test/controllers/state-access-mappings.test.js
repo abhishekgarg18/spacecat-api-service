@@ -14,6 +14,11 @@ import { expect, use } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import esmock from 'esmock';
+import {
+  siteLevelCapabilities,
+  productHasCompositeSlots,
+} from '../../src/controllers/state-access-mappings.js';
+import { PRODUCTS_CAPABILITIES } from '../../src/routes/facs-capabilities.js';
 
 use(chaiAsPromised);
 
@@ -345,6 +350,98 @@ describe('StateAccessMappingsController', () => {
     });
   });
 
+  describe('GET /state/access-mappings — admin org-scope override (preview)', () => {
+    const PREVIEW_ORG_BARE = 'PREVIEW-ORG-999';
+    const PREVIEW_ORG_CANONICAL = 'PREVIEW-ORG-999@AdobeOrg';
+    const previewOrg = { getImsOrgId: () => PREVIEW_ORG_BARE };
+    const listQuery = {
+      resourceType: 'brand', resourceId: VALID_UUID_RES, organizationId: VALID_UUID_RES,
+    };
+
+    it('admin: scopes the read to the previewed org from ?organizationId', async () => {
+      const listStub = sinon.stub().resolves([makeRow({ ims_org_id: PREVIEW_ORG_CANONICAL })]);
+      const { Controller } = await loadController({ listFacsAccessMappings: listStub });
+      const ctx = makeContext({ isAdmin: true, organization: previewOrg, queryParams: listQuery });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(200);
+      expect(listStub.firstCall.args[1].imsOrgId).to.equal(PREVIEW_ORG_CANONICAL);
+    });
+
+    it('non-admin: ignores ?organizationId and stays caller-scoped', async () => {
+      const listStub = sinon.stub().resolves([]);
+      const { Controller } = await loadController({ listFacsAccessMappings: listStub });
+      const ctx = makeContext({ isAdmin: false, organization: previewOrg, queryParams: listQuery });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(200);
+      expect(listStub.firstCall.args[1].imsOrgId).to.equal(CALLER_ORG_CANONICAL);
+    });
+
+    it('admin: without ?organizationId stays caller-scoped', async () => {
+      const listStub = sinon.stub().resolves([]);
+      const { Controller } = await loadController({ listFacsAccessMappings: listStub });
+      const ctx = makeContext({
+        isAdmin: true,
+        queryParams: { resourceType: 'brand', resourceId: VALID_UUID_RES },
+      });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(200);
+      expect(listStub.firstCall.args[1].imsOrgId).to.equal(CALLER_ORG_CANONICAL);
+    });
+
+    it('admin: returns 400 for an invalid organizationId', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({
+        isAdmin: true,
+        queryParams: { resourceType: 'brand', resourceId: VALID_UUID_RES, organizationId: 'not-a-uuid' },
+      });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it('admin: returns 404 when the previewed org is not found', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({ isAdmin: true, organization: null, queryParams: listQuery });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(404);
+    });
+
+    it('admin: returns 404 when the previewed org has no IMS org', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({
+        isAdmin: true, organization: { getImsOrgId: () => null }, queryParams: listQuery,
+      });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(404);
+    });
+
+    it('admin: returns 500 when the org lookup throws', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({ isAdmin: true, queryParams: listQuery });
+      ctx.dataAccess.Organization.findById = sinon.stub().rejects(new Error('db down'));
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(500);
+    });
+
+    it('listHistory honours the admin org-scope override too', async () => {
+      const histStub = sinon.stub().resolves([]);
+      const { Controller } = await loadController({ listFacsAccessMappingHistory: histStub });
+      const ctx = makeContext({ isAdmin: true, organization: previewOrg, queryParams: listQuery });
+      const res = await Controller(ctx).listHistory(ctx);
+      expect(res.status).to.equal(200);
+      expect(histStub.firstCall.args[1].imsOrgId).to.equal(PREVIEW_ORG_CANONICAL);
+    });
+
+    it('listHistory returns 400 for an invalid organizationId (error-guard wiring)', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({
+        isAdmin: true,
+        queryParams: { resourceType: 'brand', resourceId: VALID_UUID_RES, organizationId: 'not-a-uuid' },
+      });
+      const res = await Controller(ctx).listHistory(ctx);
+      expect(res.status).to.equal(400);
+    });
+  });
+
   describe('GET /state/access-mappings/history (listHistory)', () => {
     it('returns 400 when neither subject nor resource filter is supplied', async () => {
       const { Controller } = await loadController();
@@ -529,6 +626,304 @@ describe('StateAccessMappingsController', () => {
       expect(body.updatedAt).to.equal('2026-01-01T00:00:00Z');
     });
 
+    it('defaults the composite-key qualifier to \'all\' for a product with no composite dimension (LLMO)', async () => {
+      const createStub = sinon.stub().resolves({ created: [makeRow()], skipped: [] });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({ body: validBody });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'all', compositeKeyValue1: 'all',
+      });
+    });
+
+    it('defaults the composite-key TYPE to the product dimension for ASO (opportunity/all)', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ product: 'ASO', resource_type: 'site' })], skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: {
+          subjectType: 'user',
+          subjectId: 'someone@AdobeID',
+          resourceType: 'site',
+          resourceId: VALID_UUID_RES,
+          grantedCapabilities: ['aso/can_view'],
+        },
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      // ASO scopes by opportunity type: a plain create defaults to ('opportunity','all'),
+      // aligning with the #923 backfill so it dedups against existing rows.
+      expect(createStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'opportunity', compositeKeyValue1: 'all',
+      });
+    });
+
+    // Composite key is ASO-scoped: builds a valid ASO/site create body.
+    const asoBody = (overrides = {}) => ({
+      subjectType: 'user',
+      subjectId: 'someone@AdobeID',
+      resourceType: 'site',
+      resourceId: VALID_UUID_RES,
+      grantedCapabilities: ['aso/can_view'],
+      ...overrides,
+    });
+
+    it('passes the composite-key value through when provided (ASO)', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ product: 'ASO', resource_type: 'site' })], skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({ compositeKeyType1: 'opportunity', compositeKeyValue1: 'security' }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'opportunity', compositeKeyValue1: 'security',
+      });
+    });
+
+    it('anchors compositeKeyType1 from config even when the value alone is sent (ASO)', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ product: 'ASO', resource_type: 'site' })], skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({ product: 'ASO', body: asoBody({ compositeKeyValue1: 'security' }) });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'opportunity', compositeKeyValue1: 'security',
+      });
+    });
+
+    it('trims whitespace from the composite-key value before storing (ASO)', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ product: 'ASO', resource_type: 'site' })], skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({ product: 'ASO', body: asoBody({ compositeKeyValue1: '  security  ' }) });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'opportunity', compositeKeyValue1: 'security',
+      });
+    });
+
+    it('returns 400 when compositeKeyValue1 is provided empty (ASO)', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({ product: 'ASO', body: asoBody({ compositeKeyValue1: '' }) });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it('rejects a compositeKeyType1 that does not match the product slot (ASO)', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({ compositeKeyType1: 'brand', compositeKeyValue1: 'security' }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it('rejects a composite key for a product with no composite slots (LLMO)', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({
+        body: { ...validBody, compositeKeyType1: 'opportunity', compositeKeyValue1: 'security' },
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it('accepts an explicit all/all composite key as a no-op for a no-slot product (LLMO round-trip)', async () => {
+      const createStub = sinon.stub().resolves({ created: [makeRow()], skipped: [] });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        body: { ...validBody, compositeKeyType1: 'all', compositeKeyValue1: 'all' },
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'all', compositeKeyValue1: 'all',
+      });
+    });
+
+    it('rejects a site-level capability scoped to an opportunity type (ASO)', async () => {
+      const createStub = sinon.stub();
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_configure'],
+          compositeKeyType1: 'opportunity',
+          compositeKeyValue1: 'security',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+      // The scope guard fired (not some other validation) — assert on the message.
+      expect((await res.json()).message).to.contain('Site-level capabilities');
+      // Rejected before persistence — no row is written.
+      expect(createStub.called).to.be.false;
+    });
+
+    it('rejects can_manage_users scoped to an opportunity type (ASO)', async () => {
+      // Covers the OTHER site-level capability — a regression that dropped
+      // can_manage_users from the site-level set would otherwise go unnoticed.
+      const createStub = sinon.stub();
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_manage_users'],
+          compositeKeyType1: 'opportunity',
+          compositeKeyValue1: 'security',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+      expect((await res.json()).message).to.contain('Site-level capabilities');
+      expect(createStub.called).to.be.false;
+    });
+
+    it('allows a site-level capability on the dedicated site row (scope/site) (ASO)', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ product: 'ASO', resource_type: 'site' })], skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_configure'],
+          compositeKeyType1: 'scope',
+          compositeKeyValue1: 'site',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      // The site row carries only the site-level cap — no baseline can_view is
+      // injected there (view is an opportunity-tier capability).
+      expect(createStub.firstCall.args[1].grantedCapabilities)
+        .to.have.members(['aso/can_configure']);
+    });
+
+    it('rejects a site-level capability on an opportunity row (ASO)', async () => {
+      const { Controller } = await loadController({});
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_configure'],
+          compositeKeyType1: 'opportunity',
+          compositeKeyValue1: 'all',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it('rejects an opportunity capability on the site row (ASO)', async () => {
+      const { Controller } = await loadController({});
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_edit'],
+          compositeKeyType1: 'scope',
+          compositeKeyValue1: 'site',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it("rejects the reserved 'site' value on an opportunity row (ASO)", async () => {
+      const { Controller } = await loadController({});
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_view'],
+          compositeKeyType1: 'opportunity',
+          compositeKeyValue1: 'site',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+    });
+
+    it("rejects a scope-type key whose value is not 'site' (ASO)", async () => {
+      const { Controller } = await loadController({});
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_manage_users'],
+          compositeKeyType1: 'scope',
+          compositeKeyValue1: 'security',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(400);
+      const body = await res.json();
+      expect(body.message).to.contain("'site'");
+    });
+
+    it('injects the baseline can_view for a composite opportunity grant (ASO)', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ product: 'ASO', resource_type: 'site' })], skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({
+          grantedCapabilities: ['aso/can_edit'],
+          compositeKeyType1: 'opportunity',
+          compositeKeyValue1: 'all',
+        }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      // Opportunity-tier grant still gets the baseline can_view (unlike the site row).
+      expect(createStub.firstCall.args[1].grantedCapabilities)
+        .to.have.members(['aso/can_edit', 'aso/can_view']);
+    });
+
+    it('surfaces the composite-key qualifier in the created DTO (ASO)', async () => {
+      const row = makeRow({
+        product: 'ASO',
+        resource_type: 'site',
+        composite_key_type_1: 'opportunity',
+        composite_key_value_1: 'security',
+      });
+      const { Controller } = await loadController({
+        createFacsAccessMappings: sinon.stub().resolves({ created: [row], skipped: [] }),
+      });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({ compositeKeyType1: 'opportunity', compositeKeyValue1: 'security' }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      const body = await res.json();
+      expect(body.compositeKeyType1).to.equal('opportunity');
+      expect(body.compositeKeyValue1).to.equal('security');
+    });
+
+    it('surfaces the all sentinel (not null) in the DTO when a row has no qualifier', async () => {
+      // Columns are NOT NULL DEFAULT 'all'; a row without the fields must round-trip
+      // as 'all'/'all', not null, so a GET-then-POST does not 400.
+      const { Controller } = await loadController({
+        createFacsAccessMappings: sinon.stub().resolves({ created: [makeRow()], skipped: [] }),
+      });
+      const ctx = makeContext({ body: validBody });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      const body = await res.json();
+      expect(body.compositeKeyType1).to.equal('all');
+      expect(body.compositeKeyValue1).to.equal('all');
+    });
+
     it('injects the baseline can_view when the request omits it', async () => {
       const created = makeRow();
       const createStub = sinon.stub().resolves({ created: [created], skipped: [] });
@@ -632,6 +1027,37 @@ describe('StateAccessMappingsController', () => {
       expect(updateStub.firstCall.args[1].id).to.equal('pre-existing-id');
       expect(updateStub.firstCall.args[1].grantedCapabilities)
         .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+    });
+
+    it('re-looks-up the duplicate scoped by the composite qualifier on upsert (ASO)', async () => {
+      const existing = makeRow({
+        id: 'pre-existing-id',
+        product: 'ASO',
+        resource_type: 'site',
+        composite_key_type_1: 'opportunity',
+        composite_key_value_1: 'security',
+      });
+      const listStub = sinon.stub().resolves([existing]);
+      const { Controller } = await loadController({
+        createFacsAccessMappings: sinon.stub().resolves({
+          created: [],
+          skipped: [{ subject: { type: 'user', id: 'someone@AdobeID' }, reason: 'duplicate' }],
+        }),
+        listFacsAccessMappings: listStub,
+        updateFacsAccessMappingCapabilities: sinon.stub().resolves(existing),
+      });
+      const ctx = makeContext({
+        product: 'ASO',
+        body: asoBody({ compositeKeyType1: 'opportunity', compositeKeyValue1: 'security' }),
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(200);
+      // The conflict re-lookup MUST be scoped by the qualifier, else the upsert
+      // could overwrite a different-qualifier binding for the same subject+resource.
+      expect(listStub.calledOnce).to.be.true;
+      expect(listStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'opportunity', compositeKeyValue1: 'security',
+      });
     });
 
     it('audits an update_capabilities (allow) event on upsert', async () => {
@@ -814,6 +1240,39 @@ describe('StateAccessMappingsController', () => {
       });
       const res = await Controller(ctx).adminCreateMapping(ctx);
       expect(res.status).to.equal(201);
+    });
+
+    it('threads the composite qualifier into the admin create (ASO)', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ product: 'ASO', resource_type: 'site' })], skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        isAdmin: true,
+        body: {
+          ...adminBody,
+          product: 'ASO',
+          resourceType: 'site',
+          grantedCapabilities: ['aso/can_view'],
+          compositeKeyType1: 'opportunity',
+          compositeKeyValue1: 'security',
+        },
+      });
+      const res = await Controller(ctx).adminCreateMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1]).to.include({
+        compositeKeyType1: 'opportunity', compositeKeyValue1: 'security',
+      });
+    });
+
+    it('rejects a composite qualifier for a no-slot product on admin create (LLMO)', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({
+        isAdmin: true,
+        body: { ...adminBody, compositeKeyType1: 'opportunity', compositeKeyValue1: 'security' },
+      });
+      const res = await Controller(ctx).adminCreateMapping(ctx);
+      expect(res.status).to.equal(400);
     });
 
     it("normalizes a bare 'org' subjectId so a bare imsOrgId + bare subjectId match (201)", async () => {
@@ -1117,6 +1576,102 @@ describe('StateAccessMappingsController', () => {
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(200);
       expect(ctx.log.warn.called).to.be.true;
+    });
+
+    it('rejects adding a site-level capability to a type-scoped row (ASO)', async () => {
+      const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({
+            product: 'ASO',
+            resource_type: 'site',
+            composite_key_type_1: 'opportunity',
+            composite_key_value_1: 'security',
+          }),
+        ),
+      });
+      const ctx = makeContext({
+        product: 'ASO',
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: { grantedCapabilities: ['aso/can_configure'] },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(400);
+      expect((await res.json()).message).to.contain('Site-level capabilities');
+      expect(stubs.updateFacsAccessMappingCapabilities.called).to.be.false;
+    });
+
+    it('rejects adding can_manage_users to a type-scoped row (ASO)', async () => {
+      // The other site-level capability, on the PATCH path.
+      const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({
+            product: 'ASO',
+            resource_type: 'site',
+            composite_key_type_1: 'opportunity',
+            composite_key_value_1: 'security',
+          }),
+        ),
+      });
+      const ctx = makeContext({
+        product: 'ASO',
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: { grantedCapabilities: ['aso/can_manage_users'] },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(400);
+      expect((await res.json()).message).to.contain('Site-level capabilities');
+      expect(stubs.updateFacsAccessMappingCapabilities.called).to.be.false;
+    });
+
+    it('rejects adding an opportunity capability to the site row (ASO)', async () => {
+      // The mirror invariant on the PATCH path: the (scope,'site') row may only
+      // carry site-level caps.
+      const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({
+            product: 'ASO',
+            resource_type: 'site',
+            composite_key_type_1: 'scope',
+            composite_key_value_1: 'site',
+          }),
+        ),
+      });
+      const ctx = makeContext({
+        product: 'ASO',
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: { grantedCapabilities: ['aso/can_edit'] },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(400);
+      expect(stubs.updateFacsAccessMappingCapabilities.called).to.be.false;
+    });
+
+    it('allows a site-level capability when the target row is the site row (scope/site) (ASO)', async () => {
+      const updated = makeRow({
+        product: 'ASO',
+        resource_type: 'site',
+        composite_key_type_1: 'scope',
+        composite_key_value_1: 'site',
+        granted_capabilities: ['aso/can_configure'],
+      });
+      const { Controller } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({
+            product: 'ASO',
+            resource_type: 'site',
+            composite_key_type_1: 'scope',
+            composite_key_value_1: 'site',
+          }),
+        ),
+        updateFacsAccessMappingCapabilities: sinon.stub().resolves(updated),
+      });
+      const ctx = makeContext({
+        product: 'ASO',
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: { grantedCapabilities: ['aso/can_configure'] },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(200);
     });
 
     it('returns 404 when no active row matched', async () => {
@@ -1470,22 +2025,88 @@ describe('StateAccessMappingsController', () => {
       expect(res.status).to.equal(201);
     });
 
-    it('patchMapping 403s when a state-layer manager adds can_manage_users', async () => {
+    it('patchMapping 403s when a state-layer manager ADDS can_manage_users', async () => {
       const managerRow = makeRow({
         subject_type: 'user', subject_id: CALLER_USER, granted_capabilities: ['llmo/can_manage_users'],
       });
       const { Controller, stubs } = await loadController({
         listFacsAccessMappings: sinon.stub().resolves([managerRow]),
+        // Target row does NOT hold can_manage_users → the request adds it.
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({ granted_capabilities: ['llmo/can_view'] }),
+        ),
       });
       const ctx = makeContext({
         facsPermissions: [],
         isAdmin: false,
         pathParams: { id: VALID_UUID_MAPPING },
-        body: { grantedCapabilities: ['llmo/can_manage_users'] },
+        body: { grantedCapabilities: ['llmo/can_view', 'llmo/can_manage_users'] },
       });
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(403);
       expect(stubs.updateFacsAccessMappingCapabilities.called).to.be.false;
+    });
+
+    it('patchMapping lets a state-layer manager PRESERVE an unchanged can_manage_users', async () => {
+      // The delta guard evaluates the transition, not the resulting state: the
+      // target row already holds can_manage_users, so re-sending it (to preserve
+      // it on a full-replace PATCH) while editing another cap is not a new grant.
+      const managerRow = makeRow({
+        subject_type: 'user', subject_id: CALLER_USER, granted_capabilities: ['llmo/can_manage_users'],
+      });
+      const { Controller, stubs } = await loadController({
+        listFacsAccessMappings: sinon.stub().resolves([managerRow]),
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_manage_users'] }),
+        ),
+        updateFacsAccessMappingCapabilities: sinon.stub().resolves(
+          makeRow({
+            granted_capabilities: [
+              'llmo/can_view',
+              'llmo/can_manage_users',
+              'llmo/can_configure',
+            ],
+          }),
+        ),
+      });
+      const ctx = makeContext({
+        facsPermissions: [],
+        isAdmin: false,
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: {
+          grantedCapabilities: [
+            'llmo/can_view',
+            'llmo/can_manage_users',
+            'llmo/can_configure',
+          ],
+        },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(stubs.updateFacsAccessMappingCapabilities.calledOnce).to.be.true;
+    });
+
+    it('patchMapping lets a FACS-layer manager NEWLY add can_manage_users (200)', async () => {
+      // delta=true (existing row lacks the cap) but the caller HAS FACS-layer
+      // manage authority, so the add is permitted — the positive counterpart to
+      // the state-layer-manager 403.
+      const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({ granted_capabilities: ['llmo/can_view'] }),
+        ),
+        updateFacsAccessMappingCapabilities: sinon.stub().resolves(
+          makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_manage_users'] }),
+        ),
+      });
+      const ctx = makeContext({
+        facsPermissions: ['llmo/can_manage_users'],
+        isAdmin: false,
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: { grantedCapabilities: ['llmo/can_view', 'llmo/can_manage_users'] },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(stubs.updateFacsAccessMappingCapabilities.calledOnce).to.be.true;
     });
 
     it('a FACS-layer manager may grant can_manage_users', async () => {
@@ -1853,6 +2474,125 @@ describe('StateAccessMappingsController', () => {
       expect(res.status).to.equal(200);
       const body = await res.json();
       expect(body.capabilities).to.deep.equal([]);
+    });
+
+    it('groups ASO opportunity caps by type and separates site-level caps', async () => {
+      const allRow = makeRow({
+        product: 'ASO',
+        resource_type: 'site',
+        subject_type: 'user',
+        subject_id: CALLER_USER,
+        composite_key_value_1: 'all',
+        granted_capabilities: ['aso/can_view', 'aso/can_manage_users'],
+      });
+      const altRow = makeRow({
+        product: 'ASO',
+        resource_type: 'site',
+        subject_type: 'user',
+        subject_id: CALLER_USER,
+        composite_key_value_1: 'alt-text',
+        granted_capabilities: ['aso/can_view', 'aso/can_edit'],
+      });
+      const stub = sinon.stub();
+      stub.withArgs(sinon.match.any, sinon.match({ subjectType: 'user' })).resolves([allRow, altRow]);
+      stub.withArgs(sinon.match.any, sinon.match({ subjectType: 'org' })).resolves([]);
+      const { Controller } = await loadController({ listFacsAccessMappings: stub });
+      const ctx = makeContext({
+        product: 'ASO',
+        pathParams: { resourceId: VALID_UUID_RES },
+        queryParams: { resourceType: 'site' },
+        facsPermissions: [],
+      });
+      const res = await Controller(ctx).getUserCapabilities(ctx);
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      // Site-level cap pulled out of the opportunity buckets entirely.
+      expect(body.siteCapabilities).to.deep.equal(['aso/can_manage_users']);
+      expect(body.opportunityCapabilities.all).to.deep.equal(['aso/can_view']);
+      expect(body.opportunityCapabilities['alt-text']).to.deep.equal([
+        'aso/can_edit', 'aso/can_view',
+      ]);
+      // Flat view unchanged (back-compat).
+      expect(body.capabilities).to.include.members([
+        'aso/can_edit', 'aso/can_manage_users', 'aso/can_view',
+      ]);
+    });
+
+    it('routes a site-level cap on a type-scoped row into siteCapabilities (qualifier-agnostic)', async () => {
+      const legacyRow = makeRow({
+        product: 'ASO',
+        resource_type: 'site',
+        subject_type: 'user',
+        subject_id: CALLER_USER,
+        composite_key_value_1: 'alt-text',
+        granted_capabilities: ['aso/can_manage_users'],
+      });
+      const stub = sinon.stub();
+      stub.withArgs(sinon.match.any, sinon.match({ subjectType: 'user' })).resolves([legacyRow]);
+      stub.withArgs(sinon.match.any, sinon.match({ subjectType: 'org' })).resolves([]);
+      const { Controller } = await loadController({ listFacsAccessMappings: stub });
+      const ctx = makeContext({
+        product: 'ASO',
+        pathParams: { resourceId: VALID_UUID_RES },
+        queryParams: { resourceType: 'site' },
+        facsPermissions: [],
+      });
+      const res = await Controller(ctx).getUserCapabilities(ctx);
+      const body = await res.json();
+      expect(body.siteCapabilities).to.deep.equal(['aso/can_manage_users']);
+      // Not leaked into the type bucket it happened to be stored on.
+      expect(body.opportunityCapabilities['alt-text']).to.be.undefined;
+    });
+
+    it('folds JWT facs_permissions into the all bucket and site caps (ASO)', async () => {
+      const { Controller } = await loadController({
+        listFacsAccessMappings: sinon.stub().resolves([]),
+      });
+      const ctx = makeContext({
+        product: 'ASO',
+        pathParams: { resourceId: VALID_UUID_RES },
+        queryParams: { resourceType: 'site' },
+        facsPermissions: ['aso/can_edit', 'aso/can_manage_users'],
+      });
+      const res = await Controller(ctx).getUserCapabilities(ctx);
+      const body = await res.json();
+      expect(body.siteCapabilities).to.deep.equal(['aso/can_manage_users']);
+      expect(body.opportunityCapabilities.all).to.deep.equal(['aso/can_edit']);
+    });
+
+    it('omits the two-tier fields for a non-composite product (LLMO)', async () => {
+      // LLMO has no opportunity-type qualifier, so the bucketed fields would be
+      // misleading — only the flat `capabilities` is returned.
+      const { Controller } = await loadController({
+        listFacsAccessMappings: sinon.stub().resolves([]),
+      });
+      const ctx = makeContext({
+        pathParams: { resourceId: VALID_UUID_RES },
+        facsPermissions: ['llmo/can_manage_users'],
+      });
+      const res = await Controller(ctx).getUserCapabilities(ctx);
+      const body = await res.json();
+      expect(body.capabilities).to.include('llmo/can_manage_users');
+      expect(body.siteCapabilities).to.be.undefined;
+      expect(body.opportunityCapabilities).to.be.undefined;
+    });
+  });
+
+  describe('site-level capability set integrity', () => {
+    it('every site-level capability exists in the product catalog (composite products)', () => {
+      // Drift guard: if siteLevelCapabilities and the product catalog diverge, a
+      // site-level cap could reference a name the product does not actually grant.
+      const compositeProducts = Object.keys(PRODUCTS_CAPABILITIES).filter(
+        (product) => productHasCompositeSlots(product),
+      );
+      expect(compositeProducts).to.not.be.empty;
+      for (const product of compositeProducts) {
+        const catalog = new Set(PRODUCTS_CAPABILITIES[product]);
+        for (const cap of siteLevelCapabilities(product)) {
+          expect(catalog.has(cap), `${cap} missing from ${product} catalog`).to
+            .be.true;
+        }
+      }
     });
   });
 

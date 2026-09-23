@@ -47,6 +47,49 @@ export function isAllPlatforms(value) {
   return typeof value === 'string' && value.trim().toLowerCase() === ALL_PLATFORMS;
 }
 
+/**
+ * True when a `model`/`platform` value carries the {@link ALL_PLATFORMS} sentinel as ANY
+ * member of a comma-separated subset (e.g. `all`, `all,openai`, `openai,all`). Superset of
+ * {@link isAllPlatforms}: `'all'` anywhere in the list means "all models", so a caller that
+ * supports an all-models omit path treats the whole request as all-models rather than
+ * silently degrading the `all` token to {@link DEFAULT_ELEMENT_MODEL} and OR-ing it with the
+ * real members. Mirrors the agentic `parsePlatforms` convention (`tokens.includes('all')`
+ * short-circuits to no filter). LLMO-7553.
+ *
+ * @param {string} [value] - Raw `model`/`platform` value, optionally comma-separated.
+ * @returns {boolean}
+ */
+export function containsAllModelsToken(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  return value.split(',').some((token) => isAllPlatforms(token));
+}
+
+/**
+ * True when a brand-presence model/platform filter should aggregate across ALL of the
+ * brand's models rather than scope to a single one — i.e. the value is ABSENT (empty /
+ * non-string) OR the explicit {@link ALL_PLATFORMS} sentinel. When true, the affected
+ * brand-presence element payloads OMIT the `CBF_model` filter, so Semrush returns the
+ * deduped cross-model aggregate across whatever models produced data (the brand's enabled
+ * models) — LLMO-7093.
+ *
+ * Distinct from {@link isAllPlatforms}, which matches ONLY the literal `'all'` string: this
+ * ALSO treats the absent value as "all models". The Serenity "All Platforms" UI omits the
+ * `platform` query param entirely (project-elmo-ui#2888), so for these endpoints "no
+ * platform" means "all platforms" — NOT the {@link DEFAULT_ELEMENT_MODEL} single-model
+ * default that {@link resolveElementModel} would otherwise apply. (The url-prompts and
+ * url-inspector endpoints deliberately keep the `absent → default model` behaviour and gate
+ * their all-models omit on the explicit {@link containsAllModelsToken} sentinel instead; only
+ * the brand-presence family opts into `absent → aggregate` via this helper.)
+ *
+ * @param {string} [value] - Raw value from the `model` or `platform` query param.
+ * @returns {boolean}
+ */
+export function isAllModelsFilter(value) {
+  return typeof value !== 'string' || value.trim().length === 0 || isAllPlatforms(value);
+}
+
 export const ELEMENT_MODELS = Object.freeze([
   'google-ai-mode',
   'grok-3',
@@ -96,3 +139,155 @@ export function resolveElementModel(value) {
   return ELEMENT_MODELS.includes(mapped) ? mapped : DEFAULT_ELEMENT_MODEL;
 }
 /* c8 ignore stop */
+
+/**
+ * True when `value` is a recognized UI platform code / Semrush-model alias (a
+ * {@link PLATFORM_TO_ELEMENT_MODEL} key) or already a valid {@link ELEMENT_MODELS} member —
+ * i.e. {@link resolveElementModel} maps it to a real model rather than falling back to the
+ * default. Used by {@link resolveElementModels} to drop unrecognized members of a
+ * comma-separated list instead of coercing each to {@link DEFAULT_ELEMENT_MODEL}. Matching is
+ * case-sensitive: codes are a fixed lowercase vocabulary and the only caller (the UI) sends
+ * them canonical.
+ *
+ * @param {string} [value] - Trimmed raw `model`/`platform` member.
+ * @returns {boolean}
+ */
+export function isKnownModel(value) {
+  return typeof value === 'string'
+    && (Object.hasOwn(PLATFORM_TO_ELEMENT_MODEL, value) || ELEMENT_MODELS.includes(value));
+}
+
+/**
+ * Multi-model variant of {@link resolveElementModel}. Resolves a `model`/`platform`
+ * query value that MAY be a comma-separated subset list into an array of valid Semrush
+ * Elements models (LLMO-7553).
+ *
+ *  - A single value (no comma) → a 1-element array `[resolveElementModel(value)]`. This
+ *    is the BACKWARD-COMPATIBLE case: paired with {@link buildModelOrFilter} it yields
+ *    the exact one-member `CBF_model` OR the single-model path produced before subset
+ *    multi-model support.
+ *  - A comma value (e.g. `openai,gemini`) → split, trim, drop blanks, **drop members that
+ *    aren't a known code/alias**, resolve each survivor via {@link resolveElementModel}, then
+ *    dedupe (order-preserving). Duplicate entries and distinct UI codes that resolve to the
+ *    same Semrush model collapse to one member.
+ *
+ * **Unknown members are dropped, not coerced.** `resolveElementModel` maps an unrecognized
+ * value to {@link DEFAULT_ELEMENT_MODEL} (`search-gpt`); doing that per-member would let a
+ * typo in a multi-select list (`openai,gemnini`) silently inject `search-gpt` into the OR and
+ * widen the result to data the caller never picked. So members failing {@link isKnownModel}
+ * are dropped first. If nothing survives (a single unknown value, or an all-typo list) the
+ * result falls back to `[DEFAULT_ELEMENT_MODEL]` — preserving the `absent/unknown → default`
+ * contract for the single-value case and never emitting an empty `CBF_model` OR.
+ *
+ * Like {@link resolveElementModel} it does NOT understand the `'all'` sentinel — a caller
+ * that supports "all models" MUST check {@link isAllPlatforms}/{@link containsAllModelsToken}
+ * first. Always returns at least one member.
+ *
+ * @param {string} [value] - Raw `model`/`platform` value, optionally comma-separated.
+ * @returns {string[]} Non-empty array of {@link ELEMENT_MODELS} members.
+ */
+export function resolveElementModels(value) {
+  const split = typeof value === 'string' && value.includes(',')
+    ? value.split(',').map((v) => v.trim()).filter((v) => v.length > 0)
+    : [value];
+  const parts = split.length > 0 ? split : [value];
+  const known = parts.filter((p) => isKnownModel(p));
+  const resolved = [...new Set(known.map((p) => resolveElementModel(p)))];
+  return resolved.length > 0 ? resolved : [DEFAULT_ELEMENT_MODEL];
+}
+
+/**
+ * Builds the single-model `CBF_model` advanced filter for a brand-presence element, or
+ * returns `null` when the request is an all-models aggregate ({@link isAllModelsFilter} —
+ * param absent or the `'all'` sentinel), so the caller simply omits the filter and Semrush
+ * aggregates across every model the brand has data for (LLMO-7093). Centralises the
+ * `absent/'all' → omit, else resolve-and-scope` branch shared by the brand-presence family
+ * (stats, kpi-headlines, market-tracking-trends, sentiment-overview).
+ *
+ * ⚠️ Two DIFFERENT "absent platform" semantics coexist on this surface — pick deliberately:
+ *
+ *  - `buildModelFilter` (this one): absent/`'all'` → `null`, so the filter is OMITTED and
+ *    the result is an all-model aggregate, with **absent also meaning all-models**
+ *    ({@link isAllModelsFilter}). Use for the brand-presence family (stats, kpi-headlines,
+ *    market-tracking-trends, sentiment-overview).
+ *  - {@link containsAllModelsToken} + {@link resolveElementModels}/{@link buildModelOrFilter}:
+ *    the explicit `'all'` sentinel (anywhere in a CSV) → omit `CBF_model`, else a single-or-
+ *    subset OR; **absent → {@link DEFAULT_ELEMENT_MODEL}** (`search-gpt`), NOT all-models. Use
+ *    for url-prompts, topics, cited-domains, domain-urls, owned-urls and url-inspector/stats —
+ *    the URL-Inspector surfaces now expose an "All models" option via the `all` sentinel
+ *    (LLMO-7549), but a *missing* param still defaults to a single model rather than aggregating.
+ *
+ * The distinction is enforced only by which helper a definition file calls, so switching a
+ * caller from one to the other silently changes that endpoint's aggregation semantics. The
+ * split is `absent`: brand-presence treats absent as all-models; the URL-Inspector surfaces
+ * treat absent as the default single model and require an explicit `all` to aggregate.
+ *
+ * @param {string} [requestedModel] - Raw model/platform value (callers pass `model || platform`).
+ * @param {object} [opts]
+ * @param {boolean} [opts.wrap=true] - Wrap the `eq` in a one-member `or` block (the shape most
+ *   elements use); pass `false` for the bare-`eq` elements (stats mentions/citations).
+ * @returns {object|null} The `CBF_model` filter node, or `null` for the aggregate case.
+ */
+export function buildModelFilter(requestedModel, { wrap = true } = {}) {
+  if (isAllModelsFilter(requestedModel)) {
+    return null;
+  }
+  const eq = { op: 'eq', val: resolveElementModel(requestedModel), col: 'CBF_model' };
+  return wrap ? { op: 'or', filters: [eq] } : eq;
+}
+
+/**
+ * Builds an N-member `CBF_model` OR filter from an array of resolved Semrush models
+ * (see {@link resolveElementModels}), for the subset multi-model surfaces (LLMO-7553).
+ *
+ * A 1-element array yields the identical one-member
+ * `{ op: 'or', filters: [{ op: 'eq', val, col: 'CBF_model' }] }` the single-model wrap
+ * path (`resolveElementModel` + manual `or` wrap) produced before subset multi-model
+ * support — the backward-compatibility guarantee. ≥2 models emit one `eq` per model under
+ * the same `or`; Semrush dedupes such an OR server-side, so no caller-side dedup is needed.
+ *
+ * ⚠️ Only for the "single-or-subset, no all-models" surfaces (url-prompts, owned-urls). Do
+ * NOT use for the brand-presence family (stats, kpi-headlines, market-tracking-trends,
+ * sentiment-overview) — those need {@link buildModelFilter}, whose absent/`'all'` → `null`
+ * (omit) all-models aggregate semantics this helper does not have. `models` MUST be
+ * non-empty — {@link resolveElementModels} guarantees that (always ≥1 member), so an
+ * all-models request is handled by OMITTING this filter at the call site, never by passing
+ * `[]` here (an empty `or` would emit `{op:'or',filters:[]}`, which Semrush rejects).
+ *
+ * @param {string[]} models - Resolved Semrush model names (non-empty; see above).
+ * @returns {{op: 'or', filters: object[]}} The `CBF_model` OR node.
+ */
+export function buildModelOrFilter(models) {
+  return {
+    op: 'or',
+    filters: models.map((m) => ({ op: 'eq', val: m, col: 'CBF_model' })),
+  };
+}
+
+/**
+ * Builds the `filters.advanced` fragment of an Elements payload, OMITTING the key entirely
+ * when there is nothing to filter on. Spread into the `filters` object by the caller.
+ *
+ * Semrush REJECTS an empty AND block: `advanced: { op: 'and', filters: [] }` returns
+ * HTTP 422 `{"message":"request could not be processed"}` — it does NOT treat it as the
+ * vacuously-true "match all". Dropping the key instead returns the unfiltered result.
+ *
+ * Verified live 2026-09-02 (brand "Asian Paints", sub-workspace c8feffff-6e58-41db-b804-
+ * 5652033dd292, 2026-08-04→2026-09-02) against all three elements that can reach the
+ * empty case — SENTIMENT (f4153af8), TRENDS_MV (b5281393) and MARKET_CITATIONS_TREND
+ * (2e5a6f4e): empty AND → 422 on every one, key omitted → 200 on every one. The 422 is
+ * caused by the empty AND itself, not by a missing required filter — an `advanced` block
+ * carrying only `CBF_model` (no `CBF_project`) returns 200.
+ *
+ * This case is reachable in production: the Overview-SR sentiment card requests
+ * "all platforms" with no region and no category, which leaves every optional filter
+ * unset (LLMO-7093).
+ *
+ * @param {object[]} [filters] - Advanced filter nodes; empty/absent → `{}`.
+ * @returns {{ advanced?: object }} Fragment to spread into `filters`.
+ */
+export function buildAdvancedFilters(filters) {
+  return Array.isArray(filters) && filters.length > 0
+    ? { advanced: { op: 'and', filters } }
+    : {};
+}

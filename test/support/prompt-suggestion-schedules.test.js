@@ -72,6 +72,15 @@ describe('prompt-suggestion-schedules support module', () => {
       expect(drsClient.createSchedule).to.have.been.calledThrice;
       expect(drsClient.submitJob).to.not.have.been.called;
       expect(results.map((r) => r.status)).to.deep.equal(['created', 'created', 'created']);
+      // LLMO-7065: providerParameters MUST carry snake_case site_id per
+      // provider — the Fargate runner reads job.parameters.site_id only (no
+      // camel fallback, no server-side derivation from the schedule's siteId)
+      // and raises "site_id missing from job parameters" without it.
+      drsClient.createSchedule.getCalls().forEach((call) => {
+        const [{ providerIds, providerParameters }] = call.args;
+        const [providerId] = providerIds;
+        expect(providerParameters).to.deep.equal({ [providerId]: { site_id: SITE_ID } });
+      });
     });
 
     it('reports already-existed as success (idempotent)', async () => {
@@ -171,14 +180,17 @@ describe('prompt-suggestion-schedules support module', () => {
       expect(log.warn).to.have.been.calledWithMatch(/no entitlement found/);
     });
 
-    it('fails safe to false (with a warning) when the lookup throws', async () => {
+    it('fails safe to false (with an ERROR log, not a warning) when the lookup throws', async () => {
+      // .error, not .warn: a thrown lookup failure is a real operational problem (unlike
+      // the "no entitlement found" branch above, a normal state), and this result also
+      // decides a customer-visible schedule's tier param elsewhere -- must be alertable.
       tierClientStub = {
         checkValidEntitlement: sandbox.stub().rejects(new Error('tier service down')),
       };
       const log = buildLog();
       const result = await module.isPayingLlmoSite(buildSite(), { log });
       expect(result).to.equal(false);
-      expect(log.warn).to.have.been.calledWithMatch(/tier service down/);
+      expect(log.error).to.have.been.calledWithMatch(/tier service down/);
     });
   });
 });

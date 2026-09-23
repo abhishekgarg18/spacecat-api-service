@@ -20,12 +20,16 @@ import {
   regionApplies,
   collectBrandUrlEntries,
   primaryDomainSet,
+  primaryIdentitySet,
+  benchmarkTrackedUrl,
   normalizeBenchmarkDomain,
   ensureOwnBrandBenchmark,
+  assertMainBrandBenchmark,
   attachBrandUrlsToProject,
   syncBrandUrlsAcrossMarkets,
 } from '../../../src/support/serenity/brand-urls.js';
 import { SerenityTransportError } from '../../../src/support/serenity/rest-transport.js';
+import { MainBrandBenchmarkInvariantError, ERROR_CODES } from '../../../src/support/serenity/errors.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -145,6 +149,51 @@ describe('brand-urls helpers', () => {
       ]);
     });
 
+    it('KEEPS a subpath url on a primary host', () => {
+      // A project's `domain` cannot carry a path — the upstream folds it to the
+      // registrable domain — so `nba.com/kings` is not the string the benchmark
+      // already shows, and it is the part that says which brand this is. Matching
+      // on the host alone dropped a subpath brand's own url from brand_urls
+      // entirely (serenity-docs#348).
+      const sources = { urls: ['https://nba.com', 'https://nba.com/kings', 'https://www.nba.com/knicks'] };
+      const primaries = primaryDomainSet(['nba.com']);
+      expect(collectBrandUrlEntries(sources, 'us', primaries)).to.deep.equal([
+        { url: 'https://nba.com/kings', type: BRAND_URL_TYPE.WEBSITE },
+        { url: 'https://www.nba.com/knicks', type: BRAND_URL_TYPE.WEBSITE },
+      ]);
+    });
+
+    it('still skips a primary-host url whose only path is a bare slash', () => {
+      // `https://acme.com/` IS the string the benchmark shows; the identity
+      // normalizes the trailing slash away, so it stays skipped.
+      const sources = { urls: ['https://acme.com/'] };
+      expect(collectBrandUrlEntries(sources, 'us', primaryDomainSet(['acme.com']))).to.deep.equal([]);
+    });
+
+    it('skips a subpath url that IS a market tracked url', () => {
+      // Once the Lakers' main benchmark reads `nba.com/lakers`, a brand url of the
+      // same string is that entry listed twice (serenity-docs#25). The sibling
+      // page is a different string and stays.
+      const sources = {
+        urls: ['https://nba.com/lakers', 'https://nba.com/lakers/tickets'],
+      };
+      const entries = collectBrandUrlEntries(sources, 'us', primaryDomainSet(['nba.com']), primaryIdentitySet(['nba.com/lakers']));
+      expect(entries).to.deep.equal([
+        { url: 'https://nba.com/lakers/tickets', type: BRAND_URL_TYPE.WEBSITE },
+      ]);
+    });
+
+    it('skips ANOTHER market tracked url too (market-mirror brand)', () => {
+      const sources = { urls: ['https://chevrolet.ca/trucks'] };
+      const entries = collectBrandUrlEntries(
+        sources,
+        'us',
+        primaryDomainSet(['chevrolet.com']),
+        primaryIdentitySet(['chevrolet.ca/trucks']),
+      );
+      expect(entries).to.deep.equal([]);
+    });
+
     it('keeps all website urls when no primary domains are given', () => {
       const sources = { urls: ['https://acme.com', 'https://www.acme.com'] };
       // Empty skip set → nothing skipped (both kept; www vs apex are two rows).
@@ -171,6 +220,45 @@ describe('brand-urls helpers', () => {
 
     it('returns an empty set for a non-array', () => {
       expect(primaryDomainSet(null).size).to.equal(0);
+    });
+  });
+
+  describe('primaryIdentitySet', () => {
+    it('keeps the path and drops the unusable values', () => {
+      const set = primaryIdentitySet([
+        'nba.com/lakers',
+        'https://www.acme.ca/en',
+        null,
+        '',
+        '   ',
+        42,
+      ]);
+      expect([...set].sort()).to.deep.equal(['nba.com/lakers', 'www.acme.ca/en']);
+    });
+
+    it('returns an empty set for a non-array', () => {
+      expect(primaryIdentitySet(null).size).to.equal(0);
+    });
+  });
+
+  describe('benchmarkTrackedUrl', () => {
+    it('prefers primary_url, then domain, then root_domain', () => {
+      expect(benchmarkTrackedUrl({
+        primary_url: 'nba.com/lakers', domain: 'nba.com', root_domain: 'nba.com',
+      })).to.equal('nba.com/lakers');
+      expect(benchmarkTrackedUrl({ domain: 'us.kisqali.com', root_domain: 'kisqali.com' }))
+        .to.equal('us.kisqali.com');
+      expect(benchmarkTrackedUrl({ root_domain: 'kisqali.com' })).to.equal('kisqali.com');
+    });
+
+    it('returns null for a benchmark carrying no url', () => {
+      expect(benchmarkTrackedUrl({ id: 'b-1' })).to.equal(null);
+      expect(benchmarkTrackedUrl(null)).to.equal(null);
+    });
+
+    it('skips a value it cannot parse and falls through to the next', () => {
+      expect(benchmarkTrackedUrl({ domain: '   ', root_domain: 'kisqali.com' }))
+        .to.equal('kisqali.com');
     });
   });
 
@@ -207,7 +295,7 @@ describe('brand-urls helpers', () => {
       const id = await ensureOwnBrandBenchmark(transport, WS, PID, BRAND, { info });
       expect(id).to.equal('new-9');
       expect(info).to.have.been.calledWithMatch(
-        'brand-urls: created own-brand benchmark',
+        'brand-urls: created flagged own-brand benchmark',
         sinon.match({ benchmarkId: 'new-9' }),
       );
     });
@@ -226,26 +314,429 @@ describe('brand-urls helpers', () => {
       expect(transport.createBenchmarks).to.not.have.been.called;
     });
 
-    it('reuses an existing benchmark matched by the brand domain (idempotent)', async () => {
+    it('re-cases mixed-case aliases with two full-state updates', async () => {
+      const info = sandbox.stub();
+      const warn = sandbox.stub();
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{
+            id: 'main-1',
+            main_brand: true,
+            brand_name: 'Acme',
+            brand_aliases: ['Acme', 'ACME Corp', 'vendor-added'],
+            domain: 'acme.com',
+            primary_url: 'acme.com/products/widget',
+            color: '#123456',
+            favorite: true,
+          }],
+        }),
+        updateBenchmark: sandbox.stub().resolves(null),
+        createBenchmarks: sandbox.stub(),
+      };
+
+      expect(await ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        BRAND,
+        { info, warn },
+        { repairAliasCase: true },
+      )).to.equal('main-1');
+
+      expect(transport.updateBenchmark).to.have.been.calledTwice;
+      expect(transport.updateBenchmark.firstCall.args).to.deep.equal([
+        WS,
+        PID,
+        'main-1',
+        {
+          brand_name: 'Acme',
+          brand_aliases: ['vendor-added'],
+          domain: 'acme.com/products/widget',
+          primary_url: 'acme.com/products/widget',
+          color: '#123456',
+          favorite: true,
+        },
+      ]);
+      expect(transport.updateBenchmark.secondCall.args).to.deep.equal([
+        WS,
+        PID,
+        'main-1',
+        {
+          brand_name: 'Acme',
+          brand_aliases: ['acme', 'acme corp', 'vendor-added'],
+          domain: 'acme.com/products/widget',
+          primary_url: 'acme.com/products/widget',
+          color: '#123456',
+          favorite: true,
+        },
+      ]);
+      expect(transport.createBenchmarks).to.not.have.been.called;
+      expect(info).to.have.been.calledOnceWith(
+        'brand-urls: repaired benchmark alias casing',
+        {
+          workspaceId: WS,
+          projectId: PID,
+          benchmarkId: 'main-1',
+          count: 2,
+        },
+      );
+      expect(warn).to.not.have.been.called;
+    });
+
+    it('restores the original aliases when the lowercase re-add fails', async () => {
+      const info = sandbox.stub();
+      const warn = sandbox.stub();
+      const recaseError = new SerenityTransportError(500, 'recase failed');
+      const updateBenchmark = sandbox.stub();
+      updateBenchmark.onFirstCall().resolves(null);
+      updateBenchmark.onSecondCall().rejects(recaseError);
+      updateBenchmark.onThirdCall().resolves(null);
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{
+            id: 'main-1',
+            main_brand: true,
+            brand_name: 'Acme',
+            brand_aliases: ['Acme', 'ACME Corp', 'vendor-added'],
+            primary_url: 'acme.com/products/widget',
+          }],
+        }),
+        updateBenchmark,
+        createBenchmarks: sandbox.stub(),
+      };
+
+      await expect(ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        BRAND,
+        { info, warn },
+        { repairAliasCase: true },
+      )).to.be.rejectedWith(/recase failed/);
+
+      expect(updateBenchmark).to.have.been.calledThrice;
+      expect(updateBenchmark.thirdCall.args).to.deep.equal([
+        WS,
+        PID,
+        'main-1',
+        {
+          brand_name: 'Acme',
+          brand_aliases: ['Acme', 'ACME Corp', 'vendor-added'],
+          domain: 'acme.com/products/widget',
+          primary_url: 'acme.com/products/widget',
+        },
+      ]);
+      expect(info).to.not.have.been.called;
+      expect(warn).to.have.been.calledOnceWith(
+        'brand-urls: restored benchmark aliases after recase failure',
+        {
+          workspaceId: WS,
+          projectId: PID,
+          benchmarkId: 'main-1',
+          count: 2,
+          status: 500,
+        },
+      );
+    });
+
+    it('reports both the re-add and rollback failures', async () => {
+      const recaseError = new SerenityTransportError(500, 'recase failed');
+      const rollbackError = new SerenityTransportError(500, 'rollback failed');
+      const updateBenchmark = sandbox.stub();
+      updateBenchmark.onFirstCall().resolves(null);
+      updateBenchmark.onSecondCall().rejects(recaseError);
+      updateBenchmark.onThirdCall().rejects(rollbackError);
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{
+            id: 'main-1',
+            main_brand: true,
+            brand_name: 'Acme',
+            brand_aliases: ['Acme'],
+            domain: 'acme.com',
+          }],
+        }),
+        updateBenchmark,
+        createBenchmarks: sandbox.stub(),
+      };
+
+      let thrown;
+      try {
+        await ensureOwnBrandBenchmark(
+          transport,
+          WS,
+          PID,
+          BRAND,
+          undefined,
+          { repairAliasCase: true },
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).to.be.instanceOf(AggregateError);
+      expect(thrown.message).to.equal('Benchmark alias repair and rollback both failed');
+      expect(thrown.errors).to.deep.equal([recaseError, rollbackError]);
+    });
+
+    it('refuses to repair aliases without a tracked URL', async () => {
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{
+            id: 'main-1',
+            main_brand: true,
+            brand_name: 'Acme',
+            brand_aliases: ['Acme'],
+          }],
+        }),
+        updateBenchmark: sandbox.stub(),
+        createBenchmarks: sandbox.stub(),
+      };
+
+      await expect(ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        { name: 'Acme' },
+        undefined,
+        { repairAliasCase: true },
+      )).to.be.rejectedWith(/Cannot repair benchmark aliases without a tracked URL/);
+      expect(transport.updateBenchmark).to.not.have.been.called;
+    });
+
+    it('does not stage alias repair on callers that only need the benchmark id', async () => {
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{
+            id: 'main-1',
+            main_brand: true,
+            brand_name: 'Acme',
+            brand_aliases: ['Acme'],
+            domain: 'acme.com',
+          }],
+        }),
+        updateBenchmark: sandbox.stub(),
+        createBenchmarks: sandbox.stub(),
+      };
+
+      expect(await ensureOwnBrandBenchmark(transport, WS, PID, BRAND)).to.equal('main-1');
+      expect(transport.updateBenchmark).to.not.have.been.called;
+    });
+
+    it('does not update an existing benchmark whose aliases are lowercase', async () => {
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{
+            id: 'main-1',
+            main_brand: true,
+            brand_name: 'Acme',
+            brand_aliases: ['acme', 'acme corp'],
+            domain: 'acme.com',
+          }],
+        }),
+        updateBenchmark: sandbox.stub(),
+        createBenchmarks: sandbox.stub(),
+      };
+
+      expect(await ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        BRAND,
+        undefined,
+        { repairAliasCase: true },
+      )).to.equal('main-1');
+      expect(transport.updateBenchmark).to.not.have.been.called;
+      expect(transport.createBenchmarks).to.not.have.been.called;
+    });
+
+    it('reuses an unflagged own-domain benchmark as-is by default (edit-time scope boundary, LLMO-7421)', async () => {
+      // repairUnflagged defaults to false: the brand-URL edit-time re-sync
+      // callers (attachBrandUrlsToProject / syncBrandUrlsAcrossMarkets) must
+      // NOT delete/recreate an already-live project's benchmark as a side
+      // effect of an unrelated edit — that repair is scoped to the
+      // provisioning call sites only, which pass repairUnflagged explicitly.
       const transport = {
         listBenchmarks: sandbox.stub().resolves({
           aio_benchmarks: [{ id: 'own-1', main_brand: false, domain: 'https://www.acme.com/x' }],
         }),
+        deleteBenchmarks: sandbox.stub(),
         createBenchmarks: sandbox.stub(),
       };
-      expect(await ensureOwnBrandBenchmark(transport, WS, PID, BRAND, undefined)).to.equal('own-1');
+      expect(await ensureOwnBrandBenchmark(transport, WS, PID, BRAND, undefined))
+        .to.equal('own-1');
+      expect(transport.deleteBenchmarks).to.not.have.been.called;
       expect(transport.createBenchmarks).to.not.have.been.called;
     });
 
-    it('creates the own-brand benchmark when the project has none', async () => {
+    it('deletes and recreates an unflagged own-domain benchmark, flagged, when repairUnflagged is set (LLMO-7421)', async () => {
+      // main_brand can only be set at CREATE (live-verified) — an unflagged
+      // own-domain match from an earlier, pre-LLMO-7421 run must be deleted and
+      // recreated flagged, not reused as-is. Provisioning call sites opt in.
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{ id: 'own-1', main_brand: false, domain: 'https://www.acme.com/x' }],
+        }),
+        deleteBenchmarks: sandbox.stub().resolves(),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['own-1-flagged'], existing_count: 0 }),
+      };
+      expect(await ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        BRAND,
+        undefined,
+        { repairUnflagged: true },
+      )).to.equal('own-1-flagged');
+      expect(transport.deleteBenchmarks).to.have.been.calledOnceWith(WS, PID, ['own-1']);
+      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, PID, [
+        {
+          brand_name: 'Acme',
+          domain: 'https://acme.com',
+          main_brand: true,
+          primary_url: 'acme.com',
+          brand_aliases: ['acme inc', 'acme'],
+        },
+      ]);
+      expect(transport.deleteBenchmarks).to.have.been.calledBefore(transport.createBenchmarks);
+    });
+
+    it('still creates flagged when the delete of the unflagged benchmark fails (swallowed, logged)', async () => {
+      // The delete failure is non-fatal: falling through to create still
+      // establishes the flagged benchmark the invariant requires (it only
+      // counts main_brand:true). The old unflagged benchmark is left behind
+      // as data pollution (SERENITY_BENCHMARK_DELETE_DIVERGENCE), not a
+      // correctness problem.
+      const warn = sandbox.stub();
+      const deleteError = Object.assign(new Error('delete failed'), {
+        status: 404, name: 'ProjectEngineApiError',
+      });
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{ id: 'own-1', main_brand: false, domain: 'https://www.acme.com/x' }],
+        }),
+        deleteBenchmarks: sandbox.stub().rejects(deleteError),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['own-1-flagged'], existing_count: 0 }),
+      };
+      expect(await ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        BRAND,
+        { warn },
+        { repairUnflagged: true },
+      )).to.equal('own-1-flagged');
+      expect(transport.createBenchmarks).to.have.been.calledOnce;
+      expect(warn).to.have.been.calledWithMatch(
+        'brand-urls: SERENITY_BENCHMARK_DELETE_DIVERGENCE',
+        sinon.match({
+          benchmarkId: 'own-1', error: 'delete failed', status: 404, name: 'ProjectEngineApiError',
+        }),
+      );
+    });
+
+    it('logs and returns the unflagged id as-is when repairUnflagged is set but brand name is missing (MysticatBot review)', async () => {
+      // repairUnflagged can only recreate the benchmark with a brand_name — with
+      // none available, the create body would have nothing to flag with, so
+      // the function falls back to the still-unflagged domain match instead of
+      // attempting delete+recreate. That fallback must be logged
+      // (SERENITY_BENCHMARK_REPAIR_SKIPPED_INSUFFICIENT_METADATA), or it looks
+      // identical to a successful repair in production.
+      const warn = sandbox.stub();
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{ id: 'own-1', main_brand: false, domain: 'https://www.acme.com/x' }],
+        }),
+        deleteBenchmarks: sandbox.stub(),
+        createBenchmarks: sandbox.stub(),
+      };
+      expect(await ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        { name: '', domain: 'https://acme.com' },
+        { warn },
+        { repairUnflagged: true },
+      )).to.equal('own-1');
+      expect(transport.deleteBenchmarks).to.not.have.been.called;
+      expect(transport.createBenchmarks).to.not.have.been.called;
+      expect(warn).to.have.been.calledWithMatch(
+        'brand-urls: SERENITY_BENCHMARK_REPAIR_SKIPPED_INSUFFICIENT_METADATA',
+        sinon.match({ workspaceId: WS, projectId: PID, benchmarkId: 'own-1' }),
+      );
+    });
+
+    it('repairUnflagged wins over repairAliasCase on an unflagged domain match (the real production call shape)', async () => {
+      // handlers/markets-subworkspace.js passes BOTH options together. On this
+      // branch the two must NOT both fire: repairUnflagged's delete+recreate
+      // already writes correctly-cased aliases from `brand.name`/`brand.aliases`
+      // in the create body, so repairAliasCase's withhold/re-add PUT dance must
+      // be skipped — running it on a benchmark about to be deleted would be
+      // wasted work at best, and racing the delete at worst.
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [{
+            id: 'own-1',
+            main_brand: false,
+            domain: 'https://www.acme.com/x',
+            brand_aliases: ['Acme', 'ACME Corp'],
+          }],
+        }),
+        deleteBenchmarks: sandbox.stub().resolves(),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['own-1-flagged'], existing_count: 0 }),
+        updateBenchmark: sandbox.stub(),
+      };
+      expect(await ensureOwnBrandBenchmark(
+        transport,
+        WS,
+        PID,
+        BRAND,
+        undefined,
+        { repairUnflagged: true, repairAliasCase: true },
+      )).to.equal('own-1-flagged');
+      expect(transport.deleteBenchmarks).to.have.been.calledOnceWith(WS, PID, ['own-1']);
+      expect(transport.createBenchmarks).to.have.been.calledOnce;
+      expect(transport.updateBenchmark).to.not.have.been.called;
+    });
+
+    it('creates the own-brand benchmark, flagged, when the project has none', async () => {
       const transport = {
         listBenchmarks: sandbox.stub().resolves({ aio_benchmarks: [] }),
         createBenchmarks: sandbox.stub().resolves({ ids: ['new-1'], existing_count: 0 }),
       };
       expect(await ensureOwnBrandBenchmark(transport, WS, PID, BRAND, undefined)).to.equal('new-1');
-      // The create carries the lowercase forms Semrush's own resolution would add.
+      // The create carries the lowercase forms Semrush's own resolution would add,
+      // and main_brand: true — accepted and honoured at create (LLMO-7421).
       expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, PID, [
-        { brand_name: 'Acme', domain: 'https://acme.com', brand_aliases: ['acme inc', 'acme'] },
+        {
+          brand_name: 'Acme',
+          domain: 'https://acme.com',
+          main_brand: true,
+          primary_url: 'acme.com',
+          brand_aliases: ['acme inc', 'acme'],
+        },
+      ]);
+    });
+
+    it('creates the benchmark on the market TRACKED url, not its bare host', async () => {
+      // External parties read the benchmark's primary_url, and upstream domain and
+      // primary_url are one value — so a create sending only the host scores a
+      // subpath brand against its parent site from the moment it is provisioned.
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({ aio_benchmarks: [] }),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['new-1'], existing_count: 0 }),
+      };
+      const brand = { name: 'Lakers', domain: 'nba.com', primaryUrl: 'https://nba.com/lakers' };
+
+      expect(await ensureOwnBrandBenchmark(transport, WS, PID, brand, undefined)).to.equal('new-1');
+      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, PID, [
+        {
+          brand_name: 'Lakers',
+          domain: 'nba.com',
+          main_brand: true,
+          primary_url: 'nba.com/lakers',
+          brand_aliases: ['lakers'],
+        },
       ]);
     });
 
@@ -259,6 +750,25 @@ describe('brand-urls helpers', () => {
         aio_benchmarks: [{ id: 'own-2', domain: 'acme.com' }],
       });
       expect(await ensureOwnBrandBenchmark(transport, WS, PID, BRAND, undefined)).to.equal('own-2');
+    });
+
+    it('re-lists and prefers a FLAGGED match over a domain match when create returns no id (delayed visibility)', async () => {
+      // A concurrent creator flagged the own-brand benchmark between our own read
+      // and our create call — the re-list must prefer that flagged benchmark over
+      // any unflagged domain match, not just match by domain.
+      const transport = {
+        listBenchmarks: sandbox.stub(),
+        createBenchmarks: sandbox.stub().resolves({ ids: [], existing_count: 1 }),
+      };
+      transport.listBenchmarks.onFirstCall().resolves({ aio_benchmarks: [] });
+      transport.listBenchmarks.onSecondCall().resolves({
+        aio_benchmarks: [
+          { id: 'own-unflagged', domain: 'acme.com', main_brand: false },
+          { id: 'own-flagged', domain: 'other.example', main_brand: true },
+        ],
+      });
+      expect(await ensureOwnBrandBenchmark(transport, WS, PID, BRAND, undefined))
+        .to.equal('own-flagged');
     });
 
     it('recovers from a 409 (duplicate) by re-listing and matching by domain', async () => {
@@ -290,6 +800,57 @@ describe('brand-urls helpers', () => {
       };
       await expect(ensureOwnBrandBenchmark(transport, WS, PID, BRAND, undefined))
         .to.be.rejectedWith('boom');
+    });
+  });
+
+  describe('assertMainBrandBenchmark (LLMO-7421)', () => {
+    it('returns the single flagged benchmark id, always reading the DRAFT view', async () => {
+      // Always draft: publish is asynchronous, so a published-view read taken
+      // right after publish would race that transition rather than confirm
+      // anything (see MainBrandBenchmarkInvariantError's doc) — the published
+      // view is never read by this function.
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [
+            { id: 'comp-1', main_brand: false },
+            { id: 'main-1', main_brand: true },
+          ],
+        }),
+      };
+      const id = await assertMainBrandBenchmark(transport, WS, PID);
+      expect(id).to.equal('main-1');
+      expect(transport.listBenchmarks).to.have.been.calledOnceWith(WS, PID, { draft: true });
+    });
+
+    it('throws MainBrandBenchmarkInvariantError (a 502 with a stable code) when zero are flagged', async () => {
+      const transport = { listBenchmarks: sandbox.stub().resolves({ aio_benchmarks: [] }) };
+      const err = await assertMainBrandBenchmark(transport, WS, PID).then(() => null, (e) => e);
+      expect(err).to.be.instanceOf(MainBrandBenchmarkInvariantError);
+      expect(err.status).to.equal(502);
+      expect(err.code).to.equal('mainBrandBenchmarkInvariant');
+      expect(err.count).to.equal(0);
+      expect(err.workspaceId).to.equal(WS);
+      expect(err.projectId).to.equal(PID);
+    });
+
+    it('throws MainBrandBenchmarkInvariantError when more than one is flagged', async () => {
+      const transport = {
+        listBenchmarks: sandbox.stub().resolves({
+          aio_benchmarks: [
+            { id: 'main-1', main_brand: true },
+            { id: 'main-2', main_brand: true },
+          ],
+        }),
+      };
+      const err = await assertMainBrandBenchmark(transport, WS, PID).then(() => null, (e) => e);
+      expect(err).to.be.instanceOf(MainBrandBenchmarkInvariantError);
+      expect(err.count).to.equal(2);
+    });
+
+    it('treats a non-array listBenchmarks response as empty', async () => {
+      const transport = { listBenchmarks: sandbox.stub().resolves({}) };
+      await expect(assertMainBrandBenchmark(transport, WS, PID))
+        .to.be.rejectedWith(MainBrandBenchmarkInvariantError);
     });
   });
 
@@ -413,10 +974,10 @@ describe('brand-urls helpers', () => {
 
     it('diffs against the DRAFT view, so a removal still lands on an unpublished project', async () => {
       // A brand URL is written into the project's DRAFT; only a publish promotes it
-      // into the published view. `republishBestEffort` swallows a quota 405, which
-      // leaves the project unpublished — so the published view reports an EMPTY set
-      // while the draft holds the rows. Diffing the published view there would make
-      // `toDelete` empty and a user's removal would silently never reach Semrush.
+      // into the published view. Creates/deletes act on the draft before this sync's
+      // own republish runs, so the published view can legitimately lag the draft at
+      // read time — diffing the published view there would make `toDelete` empty and
+      // a user's removal would silently never reach Semrush.
       const sources = { urls: ['https://acme.com'] };
       const listBrandUrls = sandbox.stub();
       // Published view: stale/empty (the pending rows are invisible to it).
@@ -434,8 +995,7 @@ describe('brand-urls helpers', () => {
         listBrandUrls,
         createBrandUrls: sandbox.stub().resolves({}),
         deleteBrandUrls: sandbox.stub().resolves({}),
-        // The republish quota-405 that strands the project as a draft in the first place.
-        publishProject: sandbox.stub().rejects(new SerenityTransportError(405, 'quota')),
+        publishProject: sandbox.stub().resolves({}),
       };
 
       const result = await syncBrandUrlsAcrossMarkets(transport, sources, WS, undefined);
@@ -578,21 +1138,48 @@ describe('brand-urls helpers', () => {
       expect(result).to.deep.equal({ markets: 0, created: 0, deleted: 0 });
     });
 
-    it('tolerates a quota 405 on republish (best-effort)', async () => {
+    it('propagates a quotaExceeded 409 when republish 405s on quota (SITES-49206)', async () => {
+      // Pinned disguised-405 shape (LLMO-6190, live-verified): a bare string/HTML body, never
+      // JSON — isMeteredQuota keys on this SHAPE, not the bare status. Semrush no longer enforces
+      // AI limits, so this used-to-be-tolerated case now means it's enforcing again and must
+      // surface, not get swallowed.
       const sources = { urls: ['https://acme.com'] };
-      const warn = sandbox.stub();
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
         listBenchmarks: sandbox.stub().resolves(benchOk()),
         listBrandUrls: sandbox.stub().resolves({ brand_urls: [] }),
         createBrandUrls: sandbox.stub().resolves({}),
         deleteBrandUrls: sandbox.stub().resolves({}),
-        publishProject: sandbox.stub().rejects(new SerenityTransportError(405, 'quota')),
+        publishProject: sandbox.stub().rejects(
+          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        ),
       };
-      const logger = { warn, info: () => {} };
-      const result = await syncBrandUrlsAcrossMarkets(transport, sources, WS, logger);
-      expect(result).to.deep.equal({ markets: 1, created: 1, deleted: 0 });
-      expect(warn).to.have.been.called;
+      const err = await syncBrandUrlsAcrossMarkets(transport, sources, WS, undefined)
+        .then(() => null, (e) => e);
+      expect(err).to.not.equal(null);
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
+    });
+
+    it('propagates a genuine JSON-bodied 405 through republish (not misclassified as quota)', async () => {
+      // isMeteredQuota keys on body SHAPE (string = disguised quota, JSON = a genuine app-level
+      // error), so a real "Method Not Allowed" (JSON body) must NOT be swallowed or misclassified
+      // as quotaExceeded — it must propagate as the ordinary 405 upstream error. This boundary was
+      // previously pinned in markets-subworkspace.test.js's now-deleted best-effort suite; this is
+      // the equivalent coverage for the shared `republish` function (SITES-49206).
+      const sources = { urls: ['https://acme.com'] };
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
+        listBenchmarks: sandbox.stub().resolves(benchOk()),
+        listBrandUrls: sandbox.stub().resolves({ brand_urls: [] }),
+        createBrandUrls: sandbox.stub().resolves({}),
+        deleteBrandUrls: sandbox.stub().resolves({}),
+        publishProject: sandbox.stub().rejects(
+          new SerenityTransportError(405, 'Method Not Allowed', { message: 'Method Not Allowed' }),
+        ),
+      };
+      await expect(syncBrandUrlsAcrossMarkets(transport, sources, WS, undefined))
+        .to.be.rejectedWith(/Method Not Allowed/);
     });
 
     it('propagates a non-405 republish failure (hard-fail)', async () => {
