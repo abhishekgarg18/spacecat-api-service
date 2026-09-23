@@ -210,6 +210,10 @@ const routeFacsCapabilities = {
     // LaunchDarkly flags summary — admin-only, no site/org scope, not a FACS surface
     'GET /tools/launchdarkly/flags',
 
+    // Market Discovery (Brand24-backed POC) — no site/brand/org scope yet, not a FACS surface
+    'GET /tools/market-discovery',
+    'GET /tools/market-discovery/project-id',
+
     // Monitoring / admin telemetry
     'GET /monitoring/drs-bp-pg-audit', // internal monitoring
 

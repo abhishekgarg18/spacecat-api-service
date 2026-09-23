@@ -640,6 +640,11 @@ describe('getRouteHandlers', () => {
     getPreview: sinon.stub(),
   };
 
+  const mockMarketDiscoveryController = {
+    getData: sinon.stub(),
+    getProjectIdForDomain: sinon.stub(),
+  };
+
   const mockTaskManagementController = {
     listConnections: sinon.stub(),
     getConnection: sinon.stub(),
@@ -749,6 +754,7 @@ describe('getRouteHandlers', () => {
       mockSerenityController,
       mockElementsController,
       mockProxyController,
+      mockMarketDiscoveryController,
       mockTaskManagementController,
       mockOnboardingController,
       mockRedirectsController,
@@ -786,6 +792,8 @@ describe('getRouteHandlers', () => {
       'POST /tools/api-keys',
       'GET /tools/api-keys',
       'GET /tools/proxy',
+      'GET /tools/market-discovery',
+      'GET /tools/market-discovery/project-id',
       'GET /tools/launchdarkly/flags',
       'GET /monitoring/drs-bp-pg-audit',
       'GET /state/access-mappings',
@@ -893,6 +901,8 @@ describe('getRouteHandlers', () => {
     expect(staticRoutes['POST /tools/api-keys']).to.equal(mockApiKeyController.createApiKey);
     expect(staticRoutes['GET /tools/api-keys']).to.equal(mockApiKeyController.getApiKeys);
     expect(staticRoutes['GET /tools/proxy']).to.equal(mockProxyController.getPreview);
+    expect(staticRoutes['GET /tools/market-discovery']).to.equal(mockMarketDiscoveryController.getData);
+    expect(staticRoutes['GET /tools/market-discovery/project-id']).to.equal(mockMarketDiscoveryController.getProjectIdForDomain);
     expect(staticRoutes['GET /tools/launchdarkly/flags']).to.equal(mockLaunchDarklyController.getFlags);
     expect(staticRoutes['GET /monitoring/drs-bp-pg-audit']).to.equal(mockDrsBpPgAuditController.getProjectionAudit);
     expect(staticRoutes['POST /consent-banner']).to.equal(mockConsentBannerController.takeScreenshots);
