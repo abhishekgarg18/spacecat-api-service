@@ -9,7 +9,7 @@ name: spacecat-api-service-it
 
 services:
   db:
-    image: postgres:16-alpine
+    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-postgres:16-alpine
     container_name: spacecat-it-db
     environment:
       POSTGRES_USER: postgres
@@ -29,7 +29,7 @@ services:
     # MinIO removed the community image from Docker Hub (docker.io/minio/minio is
     # gone entirely, not just :latest), which broke every it-postgres run. Pin to
     # the still-published quay.io registry MinIO moved to, on an immutable RELEASE tag.
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-minio:RELEASE.2025-09-07T16-13-09Z
     container_name: spacecat-it-minio
     environment:
       MINIO_ROOT_USER: minioadmin

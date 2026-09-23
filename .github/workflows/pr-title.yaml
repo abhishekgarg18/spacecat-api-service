@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   validate-pr-title:
-    runs-on: ubuntu-latest
+    runs-on: gh-hosted
     steps:
       - name: Validate PR title
         uses: amannn/action-semantic-pull-request@v6
