@@ -18,7 +18,7 @@ permissions:
 jobs:
   cm-assess-pr:
     if: github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: gh-hosted
     steps:
       # Pin to a full commit SHA once mysticat-ci publishes the action; using @v3 until then.
       - uses: adobe/mysticat-ci/.github/actions/cm-assess-pr@v3

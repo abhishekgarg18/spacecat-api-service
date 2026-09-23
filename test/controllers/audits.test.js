@@ -256,6 +256,13 @@ describe('Audits Controller', () => {
       getLatestAuditForSite: sandbox.stub(),
       patchAuditForSite: sandbox.stub(),
     };
+    // Re-establish org stubs on the shared mock objects each test. They are stubbed
+    // once at module load; under a serial run (single process) a global sinon.restore()
+    // in another spec can wipe them, after which getOrganization() returns undefined and
+    // AccessControlUtil throws "Missing organization for site" instead of yielding a clean
+    // 403. Re-stubbing here makes these tests independent of cross-spec teardown order.
+    mockSite.getOrganization = sinon.stub().resolves(mockOrganization);
+    mockOrganization.getImsOrgId = sinon.stub().returns('org-id@AdobeOrg');
     const ctx = {
       dataAccess: mockDataAccess,
       pathInfo: {

@@ -1,3 +1,4 @@
+# EMU probe: re-trigger after semantic-release-dry token fix.
 name: CI
 
 permissions:
@@ -50,7 +51,7 @@ jobs:
   # it-postgres.
   ci:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    uses: adobe/mysticat-ci/.github/workflows/service-ci.yaml@v3
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@v3
     with:
       service-name: api-service
       validate-pr-title: true
@@ -82,7 +83,7 @@ jobs:
   # cancel either one.
   type-check:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
-    runs-on: ubuntu-latest
+    runs-on: gh-hosted-linux-ubuntu24-4core
     timeout-minutes: 5
     permissions:
       contents: read
@@ -125,8 +126,10 @@ jobs:
 
       - name: Setup Node & NPM
         if: steps.pr-check.outputs.skip != 'true'
-        uses: adobe/mysticat-ci/.github/actions/setup-node-npm@v1
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3
         env:
+          MYSTICAT_RELEASE_BOT_APP_ID: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_ID }}
+          MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY }}
           MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN: ${{ secrets.MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN }}
 
       - name: Type-check
@@ -165,7 +168,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' &&
         (inputs.environment == 'dev' || github.ref == 'refs/heads/main')) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: ubuntu-latest
+    runs-on: gh-hosted-linux-ubuntu24-4core
     timeout-minutes: 15
     needs: [ci]
     strategy:
@@ -236,13 +239,15 @@ jobs:
       # '!= false' checks below rely on that negative match.
       - name: Setup Node & NPM
         if: steps.paths-check.outputs.changed != 'false'
-        uses: adobe/mysticat-ci/.github/actions/setup-node-npm@v1
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3
         env:
+          MYSTICAT_RELEASE_BOT_APP_ID: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_ID }}
+          MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY }}
           MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN: ${{ secrets.MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN }}
 
       - name: Configure AWS
         if: steps.paths-check.outputs.changed != 'false'
-        uses: adobe/mysticat-ci/.github/actions/configure-aws@v1
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/configure-aws@v1
         with:
           # Explicit per-env branches (no fall-through-to-prod default): an
           # unrecognised env yields an empty account id -> an invalid role ARN

@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    runs-on: gh-hosted
     steps:
       - uses: actions/checkout@v4        # for .snow.yml
         with:
