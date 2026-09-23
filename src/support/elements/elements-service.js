@@ -19,7 +19,7 @@ import {
   createConcurrencyLimiter,
   fetchAllStatsPerUrlPages,
   STATS_PER_URL_CONCURRENCY,
-  STATS_PER_URL_MAX_REMAINING_PAGES,
+  STATS_PER_URL_MAX_TOTAL_PAGES,
 } from './stats-per-url-pagination.js';
 import { splitDateRangeIntoWeeksBackward } from './week-utils.js';
 import {
@@ -678,7 +678,7 @@ export function createElementsService(transport, log) {
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
-      const remainingPageBudget = { value: STATS_PER_URL_MAX_REMAINING_PAGES };
+      const pageBudget = { value: STATS_PER_URL_MAX_TOTAL_PAGES };
       const projectResults = await mapWithConcurrency(
         scopes,
         STATS_PER_URL_CONCURRENCY,
@@ -692,7 +692,7 @@ export function createElementsService(transport, log) {
               workspaceId,
               statsPayload,
               schedule,
-              remainingPageBudget,
+              pageBudget,
             ),
             schedule(() => transport.fetchElement(
               workspaceId,
@@ -742,7 +742,7 @@ export function createElementsService(transport, log) {
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
-      const remainingPageBudget = { value: STATS_PER_URL_MAX_REMAINING_PAGES };
+      const pageBudget = { value: STATS_PER_URL_MAX_TOTAL_PAGES };
       const projectResults = await mapWithConcurrency(
         scopes,
         STATS_PER_URL_CONCURRENCY,
@@ -754,7 +754,7 @@ export function createElementsService(transport, log) {
               model, platform, startDate, endDate, category, tagPaths, projectId,
             }),
             schedule,
-            remainingPageBudget,
+            pageBudget,
           );
           return { region, stats };
         },
@@ -1034,7 +1034,7 @@ export function createElementsService(transport, log) {
         ? projects.filter((p) => hasText(p?.projectId))
         : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
-      const remainingPageBudget = { value: STATS_PER_URL_MAX_REMAINING_PAGES };
+      const pageBudget = { value: STATS_PER_URL_MAX_TOTAL_PAGES };
 
       // Per-scope, non-fatal: one failing project/week must not fail the
       // whole KPI response — failure probability scales with markets x weeks
@@ -1074,11 +1074,9 @@ export function createElementsService(transport, log) {
       // (the Lambda's own 900s timeout is irrelevant if the gateway kills the
       // client-facing response first) — and a real measured Semrush
       // Stats-per-URL call is already close to that ceiling on its own (see
-      // elements-transport.js's DEFAULT_TIMEOUT_MS). So a SECOND sequential
-      // round of concurrent calls (i.e. `weeks.length * scopes.length` tasks
-      // needing more than one `STATS_FANOUT_CONCURRENCY`-wide batch) reliably
-      // blows the budget. Cap the trended weeks so the weekly call count never
-      // exceeds the shared concurrency width: full 8-week trends for the
+      // elements-transport.js's DEFAULT_TIMEOUT_MS). Cap the trended weeks so
+      // the weekly call count never exceeds the shared concurrency width:
+      // full 8-week trends for the
       // common single-project case (8/1 = 8, unchanged), fewer weeks for a
       // brand with more markets (e.g. 3 projects -> 2 weeks). This is narrower
       // than the fixed 8-week cap used by getBrandPresenceStats, which has no
@@ -1111,13 +1109,12 @@ export function createElementsService(transport, log) {
                 projectId,
               }),
               schedule,
-              remainingPageBudget,
+              pageBudget,
             ),
           }),
         ).then(aggregate),
-        // Flattened (week, scope) task list under the ONE bound above — not a
-        // per-week map of per-project maps — so the fan-out cost is exactly
-        // `weeks.length * scopes.length` in-flight-bounded calls, never more.
+        // The shared request limiter bounds the aggregate and weekly calls
+        // together; the outer Promise.all only assembles their ordered results.
         Promise.all(
           weeks.flatMap((week) => scopes.map(({ projectId }) => (
             fetchWeeklyScopeStats(week.startDate, week.endDate, projectId)

@@ -15,6 +15,7 @@ import sinon from 'sinon';
 import {
   createConcurrencyLimiter,
   fetchAllStatsPerUrlPages,
+  STATS_PER_URL_MAX_PAGE_BYTES,
 } from '../../../src/support/elements/stats-per-url-pagination.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import { transformOwnedUrlsResponse } from '../../../src/support/elements/definitions/owned-urls.js';
@@ -38,9 +39,10 @@ describe('Stats-per-URL pagination', () => {
   });
 
   it('fetches and merges every page in deterministic source order', async () => {
-    transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => {
+    transport.fetchElement.callsFake(async (workspaceId, elementId, payload, callOpts) => {
       expect(workspaceId).to.equal('ws-1');
       expect(elementId).to.equal(ELEMENT_IDS.STATS_PER_URL);
+      expect(callOpts).to.deep.equal({ maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES });
       expect(payload.pagination).to.include({
         limit: 2,
       });
@@ -62,7 +64,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 2 },
+      { value: 3 },
       2,
     );
 
@@ -85,6 +87,21 @@ describe('Stats-per-URL pagination', () => {
 
     expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a']);
     expect(transport.fetchElement).to.have.been.calledOnce;
+  });
+
+  it('returns an empty result for rowCount zero', async () => {
+    transport.fetchElement.resolves(page([], 0));
+
+    const result = await fetchAllStatsPerUrlPages(
+      transport,
+      'ws-1',
+      { filters: {} },
+      createConcurrencyLimiter(2),
+      { value: 1 },
+      2,
+    );
+
+    expect(result.blocks.data).to.deep.equal([]);
   });
 
   it('retains a low-volume all-model URL returned only on a later page', async () => {
@@ -117,7 +134,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 1 },
+      { value: 2 },
       2,
     );
     const urls = transformOwnedUrlsResponse([{ region: 'US', stats, trend: {} }]);
@@ -152,23 +169,21 @@ describe('Stats-per-URL pagination', () => {
     )).to.be.rejectedWith('Stats-per-URL returned an incomplete page');
   });
 
-  it('allows repeated sources when the upstream returns multiple rows for one URL', async () => {
+  it('rejects duplicate sources because source is the pagination sort key', async () => {
     transport.fetchElement.onFirstCall().resolves(page(['/a', '/b'], 3));
     transport.fetchElement.onSecondCall().resolves(page(['/b'], 3));
 
-    const result = await fetchAllStatsPerUrlPages(
+    await expect(fetchAllStatsPerUrlPages(
       transport,
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
       { value: 2 },
       2,
-    );
-
-    expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a', '/b', '/b']);
+    )).to.be.rejectedWith('Stats-per-URL returned duplicate sources');
   });
 
-  it('rejects results requiring more follow-up pages than the request budget', async () => {
+  it('rejects results requiring more total pages than the request budget', async () => {
     transport.fetchElement.resolves(page(['/a', '/b'], 7));
 
     await expect(fetchAllStatsPerUrlPages(
@@ -179,6 +194,41 @@ describe('Stats-per-URL pagination', () => {
       { value: 2 },
       2,
     )).to.be.rejectedWith('Stats-per-URL result exceeds safe pagination budget');
+    expect(transport.fetchElement).to.have.been.calledOnce;
+  });
+
+  it('rejects a huge safe-integer rowCount before constructing offsets', async () => {
+    transport.fetchElement.resolves(page(['/a', '/b'], Number.MAX_SAFE_INTEGER));
+
+    await expect(fetchAllStatsPerUrlPages(
+      transport,
+      'ws-1',
+      { filters: {} },
+      createConcurrencyLimiter(2),
+      { value: 16 },
+      2,
+    )).to.be.rejectedWith('Stats-per-URL result exceeds safe pagination budget');
+    expect(transport.fetchElement).to.have.been.calledOnce;
+  });
+
+  it('counts every project first page against the shared request budget', async () => {
+    transport.fetchElement.resolves(page(['/a'], 1));
+    const schedule = createConcurrencyLimiter(2);
+    const pageBudget = { value: 1 };
+
+    const results = await Promise.allSettled(['p1', 'p2'].map((projectId) => (
+      fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { project_id: projectId },
+        schedule,
+        pageBudget,
+        2,
+      )
+    )));
+
+    expect(results.map((result) => result.status)).to.deep.equal(['fulfilled', 'rejected']);
+    expect(results[1].reason.message).to.equal('Stats-per-URL result exceeds safe pagination budget');
     expect(transport.fetchElement).to.have.been.calledOnce;
   });
 
@@ -198,14 +248,14 @@ describe('Stats-per-URL pagination', () => {
         : page([`${prefix}/c`], 3);
     });
     const schedule = createConcurrencyLimiter(2);
-    const remainingPageBudget = { value: 2 };
+    const pageBudget = { value: 4 };
 
     await Promise.all(['p1', 'p2'].map((projectId) => fetchAllStatsPerUrlPages(
       transport,
       'ws-1',
       { project_id: projectId },
       schedule,
-      remainingPageBudget,
+      pageBudget,
       2,
     )));
 

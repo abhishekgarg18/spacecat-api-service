@@ -15,7 +15,13 @@ import { ElementsTransportError } from './errors.js';
 
 export const STATS_PER_URL_PAGE_SIZE = 50_000;
 export const STATS_PER_URL_CONCURRENCY = 8;
-export const STATS_PER_URL_MAX_REMAINING_PAGES = 8;
+// Request-wide, including each project's first page. The explicit API accepts at most eight
+// projects, so 16 preserves the prior envelope of eight first pages plus eight follow-ups while
+// also bounding implicit all-market requests.
+export const STATS_PER_URL_MAX_TOTAL_PAGES = 16;
+// A live 50k-row page is ~18 MiB. Keep headroom for longer URLs while preventing one malformed
+// page from consuming an unbounded fraction of the 4 GiB Lambda heap.
+export const STATS_PER_URL_MAX_PAGE_BYTES = 32 * 1024 * 1024;
 
 const STATS_PER_URL_SORT_COLUMNS = Object.freeze(['source asc']);
 
@@ -75,43 +81,67 @@ function parsePage(raw, offset, pageSize, expectedRowCount) {
   return { rows, rowCount };
 }
 
+function reservePages(budget, count) {
+  const pageBudget = budget;
+  // Keep the check and decrement synchronous: concurrent pagination walks share this object.
+  if (!Number.isSafeInteger(count) || count < 0 || count > pageBudget.value) {
+    throw new ElementsTransportError(502, 'Stats-per-URL result exceeds safe pagination budget');
+  }
+  pageBudget.value -= count;
+}
+
+function writePage(rows, pageRows, offset) {
+  const target = rows;
+  pageRows.forEach((row, index) => {
+    target[offset + index] = row;
+  });
+}
+
 export async function fetchAllStatsPerUrlPages(
   transport,
   workspaceId,
   payload,
   schedule,
-  remainingPageBudget,
+  pageBudget,
   pageSize = STATS_PER_URL_PAGE_SIZE,
 ) {
-  const budget = remainingPageBudget;
+  reservePages(pageBudget, 1);
   const firstRaw = await schedule(() => transport.fetchElement(
     workspaceId,
     ELEMENT_IDS.STATS_PER_URL,
     buildPagePayload(payload, 0, pageSize),
+    { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
   ));
   const first = parsePage(firstRaw, 0, pageSize);
-  const offsets = [];
-  for (let offset = pageSize; offset < first.rowCount; offset += pageSize) {
-    offsets.push(offset);
-  }
+  const remainingPageCount = Math.ceil(Math.max(0, first.rowCount - pageSize) / pageSize);
+  reservePages(pageBudget, remainingPageCount);
+  const offsets = Array.from(
+    { length: remainingPageCount },
+    (_, index) => (index + 1) * pageSize,
+  );
+  const rows = new Array(first.rowCount);
+  writePage(rows, first.rows, 0);
 
-  if (offsets.length > budget.value) {
-    throw new ElementsTransportError(502, 'Stats-per-URL result exceeds safe pagination budget');
-  }
-  budget.value -= offsets.length;
-
-  const remainingPages = await Promise.all(offsets.map((offset) => schedule(async () => {
+  await Promise.all(offsets.map((offset) => schedule(async () => {
     const raw = await transport.fetchElement(
       workspaceId,
       ELEMENT_IDS.STATS_PER_URL,
       buildPagePayload(payload, offset, pageSize),
+      { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
     );
-    return parsePage(raw, offset, pageSize, first.rowCount).rows;
+    writePage(rows, parsePage(raw, offset, pageSize, first.rowCount).rows, offset);
   })));
-  const rows = [first.rows, ...remainingPages].flat();
-  if (rows.length !== first.rowCount
-    || rows.some((row) => row?.source === undefined || row?.source === null)) {
-    throw new ElementsTransportError(502, 'Stats-per-URL pages are incomplete');
+
+  const sources = new Set();
+  for (let index = 0; index < rows.length; index += 1) {
+    const source = rows[index]?.source;
+    if (source === undefined || source === null) {
+      throw new ElementsTransportError(502, 'Stats-per-URL pages are incomplete');
+    }
+    if (sources.has(source)) {
+      throw new ElementsTransportError(502, 'Stats-per-URL returned duplicate sources');
+    }
+    sources.add(source);
   }
 
   return {

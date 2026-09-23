@@ -710,7 +710,7 @@ describe('createElementsService', () => {
       expect(result.weeklyTrends).to.have.length(8);
     });
 
-    it('narrows the weekly cap for a multi-project aggregate view so the fan-out fits one batch', async () => {
+    it('narrows the weekly cap so its call count stays within the shared concurrency width', async () => {
       // floor(STATS_FANOUT_CONCURRENCY=8 / 3 projects) = 2 weeks, not the fixed
       // 8-week cap used by the single-project case above.
       const result = await service.getUrlInspectorStats('ws-1', {
