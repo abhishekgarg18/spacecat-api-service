@@ -535,6 +535,30 @@ describe('Projects Controller', () => {
       expect(project.save).to.have.been.called;
     });
 
+    it('should forbid non-admin members from changing the project organization ID', async () => {
+      const mockAccessControlUtil = {
+        hasAdminAccess: stub().returns(false),
+        hasAccess: stub().resolves(true),
+      };
+      sandbox.stub(AccessControlUtil, 'fromContext').returns(mockAccessControlUtil);
+      const testController = ProjectsController(context, { TEST_ENV: 'true' });
+      project.getOrganizationId = sinon.stub().returns('9033554c-de8a-44ac-a356-09b51af8cc28');
+      project.setOrganizationId = sinon.stub();
+      project.save = sinon.stub().resolves(project);
+
+      const response = await testController.updateProject({
+        params: { projectId: '550e8400-e29b-41d4-a716-446655440000' },
+        data: { organizationId: '550e8400-e29b-41d4-a716-446655440003' },
+        ...context,
+      });
+
+      expect(response.status).to.equal(403);
+      const responseBody = await response.json();
+      expect(responseBody.message).to.equal('Only admins can change organizationId');
+      expect(project.setOrganizationId).to.not.have.been.called;
+      expect(project.save).to.not.have.been.called;
+    });
+
     it('should return forbidden when user lacks access during update', async () => {
       // Mock access control to return false for hasAccess but true for admin
       context.attributes.authInfo.withProfile({ is_admin: true });
