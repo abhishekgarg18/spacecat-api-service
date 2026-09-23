@@ -21,4 +21,4 @@ jobs:
     runs-on: gh-hosted
     steps:
       # Pin to a full commit SHA once mysticat-ci publishes the action; using @v3 until then.
-      - uses: adobe/mysticat-ci/.github/actions/cm-assess-pr@v3
+      - uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/cm-assess-pr@v3.5.1

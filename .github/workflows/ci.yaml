@@ -51,7 +51,7 @@ jobs:
   # it-postgres.
   ci:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@v3
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@v3.5.1
     with:
       service-name: api-service
       validate-pr-title: true
@@ -126,7 +126,7 @@ jobs:
 
       - name: Setup Node & NPM
         if: steps.pr-check.outputs.skip != 'true'
-        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3.5.1
         env:
           MYSTICAT_RELEASE_BOT_APP_ID: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_ID }}
           MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY }}
@@ -239,7 +239,7 @@ jobs:
       # '!= false' checks below rely on that negative match.
       - name: Setup Node & NPM
         if: steps.paths-check.outputs.changed != 'false'
-        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3.5.1
         env:
           MYSTICAT_RELEASE_BOT_APP_ID: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_ID }}
           MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY }}
