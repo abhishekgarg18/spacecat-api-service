@@ -27,6 +27,8 @@ const page = (sources, rowCount) => ({
   },
 });
 
+const budget = (remainingPages = 8, rows = 800_000) => ({ remainingPages, rows });
+
 describe('Stats-per-URL pagination', () => {
   let transport;
 
@@ -64,7 +66,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 3 },
+      budget(2, 5),
       2,
     );
 
@@ -81,7 +83,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 2 },
+      budget(2, 1),
       2,
     );
 
@@ -97,7 +99,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 1 },
+      budget(1, 0),
       2,
     );
 
@@ -134,7 +136,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 2 },
+      budget(1, 3),
       2,
     );
     const urls = transformOwnedUrlsResponse([{ region: 'US', stats, trend: {} }]);
@@ -151,7 +153,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 2 },
+      budget(2, 3),
       2,
     )).to.be.rejectedWith('Malformed Stats-per-URL pagination metadata');
   });
@@ -159,14 +161,31 @@ describe('Stats-per-URL pagination', () => {
   it('rejects incomplete nonterminal pages', async () => {
     transport.fetchElement.resolves(page(['/a'], 3));
 
-    await expect(fetchAllStatsPerUrlPages(
-      transport,
-      'ws-1',
-      { filters: {} },
-      createConcurrencyLimiter(2),
-      { value: 2 },
-      2,
-    )).to.be.rejectedWith('Stats-per-URL returned an incomplete page');
+    try {
+      await fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { filters: {}, project_id: 'proj-1' },
+        createConcurrencyLimiter(2),
+        budget(2, 3),
+        2,
+      );
+      expect.fail('expected incomplete page rejection');
+    } catch (e) {
+      expect(e.message).to.equal('Stats-per-URL returned an incomplete page');
+      expect(e).to.include({
+        workspaceId: 'ws-1',
+        elementId: ELEMENT_IDS.STATS_PER_URL,
+        method: 'POST',
+      });
+      expect(e.body).to.deep.equal({
+        projectId: 'proj-1',
+        offset: 0,
+        expectedRows: 2,
+        actualRows: 1,
+        rowCount: 3,
+      });
+    }
   });
 
   it('rejects duplicate sources because source is the pagination sort key', async () => {
@@ -178,7 +197,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 2 },
+      budget(2, 3),
       2,
     )).to.be.rejectedWith('Stats-per-URL returned duplicate sources');
   });
@@ -191,7 +210,7 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 2 },
+      budget(2, 7),
       2,
     )).to.be.rejectedWith('Stats-per-URL result exceeds safe pagination budget');
     expect(transport.fetchElement).to.have.been.calledOnce;
@@ -205,16 +224,40 @@ describe('Stats-per-URL pagination', () => {
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
-      { value: 16 },
+      budget(8, 800_000),
       2,
     )).to.be.rejectedWith('Stats-per-URL result exceeds safe pagination budget');
     expect(transport.fetchElement).to.have.been.calledOnce;
   });
 
-  it('counts every project first page against the shared request budget', async () => {
-    transport.fetchElement.resolves(page(['/a'], 1));
+  it('allows more than sixteen one-page projects when total rows stay within budget', async () => {
+    transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+      page([`${payload.project_id}/a`], 1)
+    ));
+    const schedule = createConcurrencyLimiter(16);
+    const requestBudget = budget(8, 800_000);
+
+    const results = await Promise.all(Array.from({ length: 17 }, (_, index) => (
+      fetchAllStatsPerUrlPages(
+        transport,
+        'ws-1',
+        { project_id: `p${index}` },
+        schedule,
+        requestBudget,
+        2,
+      )
+    )));
+
+    expect(results).to.have.length(17);
+    expect(requestBudget.rows).to.equal(800_000 - 17);
+  });
+
+  it('rejects when cumulative project rows exceed the shared row budget', async () => {
+    transport.fetchElement.callsFake(async (workspaceId, elementId, payload) => (
+      page([`${payload.project_id}/a`, `${payload.project_id}/b`], 2)
+    ));
     const schedule = createConcurrencyLimiter(2);
-    const pageBudget = { value: 1 };
+    const requestBudget = budget(8, 3);
 
     const results = await Promise.allSettled(['p1', 'p2'].map((projectId) => (
       fetchAllStatsPerUrlPages(
@@ -222,14 +265,19 @@ describe('Stats-per-URL pagination', () => {
         'ws-1',
         { project_id: projectId },
         schedule,
-        pageBudget,
+        requestBudget,
         2,
       )
     )));
 
     expect(results.map((result) => result.status)).to.deep.equal(['fulfilled', 'rejected']);
-    expect(results[1].reason.message).to.equal('Stats-per-URL result exceeds safe pagination budget');
-    expect(transport.fetchElement).to.have.been.calledOnce;
+    const rejected = results.find((result) => result.status === 'rejected');
+    expect(rejected.reason.message).to.equal('Stats-per-URL result exceeds safe pagination budget');
+    expect(rejected.reason.body).to.include({
+      budget: 'rows',
+      requested: 2,
+      remaining: 1,
+    });
   });
 
   it('shares one concurrency ceiling across independent pagination walks', async () => {
@@ -248,14 +296,14 @@ describe('Stats-per-URL pagination', () => {
         : page([`${prefix}/c`], 3);
     });
     const schedule = createConcurrencyLimiter(2);
-    const pageBudget = { value: 4 };
+    const requestBudget = budget(2, 6);
 
     await Promise.all(['p1', 'p2'].map((projectId) => fetchAllStatsPerUrlPages(
       transport,
       'ws-1',
       { project_id: projectId },
       schedule,
-      pageBudget,
+      requestBudget,
       2,
     )));
 

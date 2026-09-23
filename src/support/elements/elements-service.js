@@ -18,7 +18,8 @@ import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.js';
 import {
   fetchAllStatsPerUrlPages,
   STATS_PER_URL_CONCURRENCY,
-  STATS_PER_URL_MAX_TOTAL_PAGES,
+  STATS_PER_URL_MAX_REMAINING_PAGES,
+  STATS_PER_URL_MAX_TOTAL_ROWS,
 } from './stats-per-url-pagination.js';
 import { splitDateRangeIntoWeeksBackward } from './week-utils.js';
 import {
@@ -678,7 +679,10 @@ export function createElementsService(transport, log) {
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
-      const pageBudget = { value: STATS_PER_URL_MAX_TOTAL_PAGES };
+      const requestBudget = {
+        remainingPages: STATS_PER_URL_MAX_REMAINING_PAGES,
+        rows: STATS_PER_URL_MAX_TOTAL_ROWS,
+      };
       const projectResults = await mapWithConcurrency(
         scopes,
         STATS_PER_URL_CONCURRENCY,
@@ -692,7 +696,7 @@ export function createElementsService(transport, log) {
               workspaceId,
               statsPayload,
               schedule,
-              pageBudget,
+              requestBudget,
             ),
             schedule(() => transport.fetchElement(
               workspaceId,
@@ -742,7 +746,10 @@ export function createElementsService(transport, log) {
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
-      const pageBudget = { value: STATS_PER_URL_MAX_TOTAL_PAGES };
+      const requestBudget = {
+        remainingPages: STATS_PER_URL_MAX_REMAINING_PAGES,
+        rows: STATS_PER_URL_MAX_TOTAL_ROWS,
+      };
       const projectResults = await mapWithConcurrency(
         scopes,
         STATS_PER_URL_CONCURRENCY,
@@ -754,7 +761,7 @@ export function createElementsService(transport, log) {
               model, platform, startDate, endDate, category, tagPaths, projectId,
             }),
             schedule,
-            pageBudget,
+            requestBudget,
           );
           return { region, stats };
         },
@@ -1035,7 +1042,10 @@ export function createElementsService(transport, log) {
         ? projects.filter((p) => hasText(p?.projectId))
         : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
-      const pageBudget = { value: STATS_PER_URL_MAX_TOTAL_PAGES };
+      const requestBudget = {
+        remainingPages: STATS_PER_URL_MAX_REMAINING_PAGES,
+        rows: STATS_PER_URL_MAX_TOTAL_ROWS,
+      };
 
       // Per-scope, non-fatal: one failing project/week must not fail the
       // whole KPI response — failure probability scales with markets x weeks
@@ -1113,7 +1123,7 @@ export function createElementsService(transport, log) {
                 projectId,
               }),
               schedule,
-              pageBudget,
+              requestBudget,
             ),
           }),
         ).then(aggregate),
