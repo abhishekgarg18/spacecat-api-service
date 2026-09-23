@@ -78,10 +78,10 @@ export function containsAllModelsToken(value) {
  * ALSO treats the absent value as "all models". The Serenity "All Platforms" UI omits the
  * `platform` query param entirely (project-elmo-ui#2888), so for these endpoints "no
  * platform" means "all platforms" — NOT the {@link DEFAULT_ELEMENT_MODEL} single-model
- * default that {@link resolveElementModel} would otherwise apply. (The `url-prompts`
- * endpoint deliberately keeps the `absent → default model` behaviour and uses the plain
- * {@link isAllPlatforms} check instead; only the brand-presence family opts into
- * `absent → aggregate`.)
+ * default that {@link resolveElementModel} would otherwise apply. (The url-prompts and
+ * url-inspector endpoints deliberately keep the `absent → default model` behaviour and gate
+ * their all-models omit on the explicit {@link containsAllModelsToken} sentinel instead; only
+ * the brand-presence family opts into `absent → aggregate` via this helper.)
  *
  * @param {string} [value] - Raw value from the `model` or `platform` query param.
  * @returns {boolean}
@@ -141,6 +141,23 @@ export function resolveElementModel(value) {
 /* c8 ignore stop */
 
 /**
+ * True when `value` is a recognized UI platform code / Semrush-model alias (a
+ * {@link PLATFORM_TO_ELEMENT_MODEL} key) or already a valid {@link ELEMENT_MODELS} member —
+ * i.e. {@link resolveElementModel} maps it to a real model rather than falling back to the
+ * default. Used by {@link resolveElementModels} to drop unrecognized members of a
+ * comma-separated list instead of coercing each to {@link DEFAULT_ELEMENT_MODEL}. Matching is
+ * case-sensitive: codes are a fixed lowercase vocabulary and the only caller (the UI) sends
+ * them canonical.
+ *
+ * @param {string} [value] - Trimmed raw `model`/`platform` member.
+ * @returns {boolean}
+ */
+export function isKnownModel(value) {
+  return typeof value === 'string'
+    && (Object.hasOwn(PLATFORM_TO_ELEMENT_MODEL, value) || ELEMENT_MODELS.includes(value));
+}
+
+/**
  * Multi-model variant of {@link resolveElementModel}. Resolves a `model`/`platform`
  * query value that MAY be a comma-separated subset list into an array of valid Semrush
  * Elements models (LLMO-7553).
@@ -149,15 +166,22 @@ export function resolveElementModel(value) {
  *    is the BACKWARD-COMPATIBLE case: paired with {@link buildModelOrFilter} it yields
  *    the exact one-member `CBF_model` OR the single-model path produced before subset
  *    multi-model support.
- *  - A comma value (e.g. `openai,gemini`) → split, trim, drop blanks, resolve each via
- *    {@link resolveElementModel}, then dedupe (order-preserving). Duplicate entries and
- *    distinct UI codes that resolve to the same Semrush model collapse to one member.
+ *  - A comma value (e.g. `openai,gemini`) → split, trim, drop blanks, **drop members that
+ *    aren't a known code/alias**, resolve each survivor via {@link resolveElementModel}, then
+ *    dedupe (order-preserving). Duplicate entries and distinct UI codes that resolve to the
+ *    same Semrush model collapse to one member.
+ *
+ * **Unknown members are dropped, not coerced.** `resolveElementModel` maps an unrecognized
+ * value to {@link DEFAULT_ELEMENT_MODEL} (`search-gpt`); doing that per-member would let a
+ * typo in a multi-select list (`openai,gemnini`) silently inject `search-gpt` into the OR and
+ * widen the result to data the caller never picked. So members failing {@link isKnownModel}
+ * are dropped first. If nothing survives (a single unknown value, or an all-typo list) the
+ * result falls back to `[DEFAULT_ELEMENT_MODEL]` — preserving the `absent/unknown → default`
+ * contract for the single-value case and never emitting an empty `CBF_model` OR.
  *
  * Like {@link resolveElementModel} it does NOT understand the `'all'` sentinel — a caller
- * that supports "all models" MUST check {@link isAllPlatforms}/{@link isAllModelsFilter}
- * first, exactly as before (an `'all'` value here resolves to a 1-element
- * `[DEFAULT_ELEMENT_MODEL]`, matching {@link resolveElementModel}). Always returns at
- * least one member, so callers never emit an empty `CBF_model` OR.
+ * that supports "all models" MUST check {@link isAllPlatforms}/{@link containsAllModelsToken}
+ * first. Always returns at least one member.
  *
  * @param {string} [value] - Raw `model`/`platform` value, optionally comma-separated.
  * @returns {string[]} Non-empty array of {@link ELEMENT_MODELS} members.
@@ -166,10 +190,10 @@ export function resolveElementModels(value) {
   const split = typeof value === 'string' && value.includes(',')
     ? value.split(',').map((v) => v.trim()).filter((v) => v.length > 0)
     : [value];
-  // A comma value that trims to nothing (e.g. `","`) falls back to the raw value so the
-  // resolve step still produces DEFAULT_ELEMENT_MODEL rather than an empty array.
   const parts = split.length > 0 ? split : [value];
-  return [...new Set(parts.map((p) => resolveElementModel(p)))];
+  const known = parts.filter((p) => isKnownModel(p));
+  const resolved = [...new Set(known.map((p) => resolveElementModel(p)))];
+  return resolved.length > 0 ? resolved : [DEFAULT_ELEMENT_MODEL];
 }
 
 /**
@@ -183,16 +207,20 @@ export function resolveElementModels(value) {
  * ⚠️ Two DIFFERENT "absent platform" semantics coexist on this surface — pick deliberately:
  *
  *  - `buildModelFilter` (this one): absent/`'all'` → `null`, so the filter is OMITTED and
- *    the result is an all-model aggregate. Use for the brand-presence family (stats,
- *    kpi-headlines, market-tracking-trends, sentiment-overview) — the surfaces whose UI
- *    exposes a real "All Platforms" option.
- *  - {@link resolveElementModel}: absent/unrecognized → {@link DEFAULT_ELEMENT_MODEL}
- *    (`search-gpt`). Use for url-prompts, topics, cited-domains, owned-urls and
- *    url-inspector — surfaces with no "All Platforms" option, where falling back to a
- *    single default model is the intended contract.
+ *    the result is an all-model aggregate, with **absent also meaning all-models**
+ *    ({@link isAllModelsFilter}). Use for the brand-presence family (stats, kpi-headlines,
+ *    market-tracking-trends, sentiment-overview).
+ *  - {@link containsAllModelsToken} + {@link resolveElementModels}/{@link buildModelOrFilter}:
+ *    the explicit `'all'` sentinel (anywhere in a CSV) → omit `CBF_model`, else a single-or-
+ *    subset OR; **absent → {@link DEFAULT_ELEMENT_MODEL}** (`search-gpt`), NOT all-models. Use
+ *    for url-prompts, topics, cited-domains, domain-urls, owned-urls and url-inspector/stats —
+ *    the URL-Inspector surfaces now expose an "All models" option via the `all` sentinel
+ *    (LLMO-7549), but a *missing* param still defaults to a single model rather than aggregating.
  *
  * The distinction is enforced only by which helper a definition file calls, so switching a
- * caller from one to the other silently changes that endpoint's aggregation semantics.
+ * caller from one to the other silently changes that endpoint's aggregation semantics. The
+ * split is `absent`: brand-presence treats absent as all-models; the URL-Inspector surfaces
+ * treat absent as the default single model and require an explicit `all` to aggregate.
  *
  * @param {string} [requestedModel] - Raw model/platform value (callers pass `model || platform`).
  * @param {object} [opts]

@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { resolveElementModel } from '../constants.js';
+import {
+  buildAdvancedFilters, containsAllModelsToken, resolveElementModels, buildModelOrFilter,
+} from '../constants.js';
 
 /** Max parallel intent-filtered PROMPTS calls when enriching `userIntent`. */
 export const INTENT_ENRICH_CONCURRENCY = 5;
@@ -61,9 +63,10 @@ export function buildFacetedTagFilters({
  *
  * The advanced filter is an `and` group whose members are added only when the
  * corresponding input is present:
- * - **model** — always included (defaults to `search-gpt` via
- *   {@link resolveElementModel}); a one-member `or` group on `CBF_model`, mirroring
- *   the shape Semrush's own UI sends for this element.
+ * - **model** — a `CBF_model` `or` group. Absent → defaults to `search-gpt` (a
+ *   one-member OR, the shape Semrush's own UI sends). May be a comma-separated subset
+ *   (`a,b`) → an N-member OR; the `all` sentinel omits the group entirely (cross-model
+ *   union). LLMO-7549.
  * - **tags** — each value becomes its own `tags contains <value>` clause; multiple
  *   tags are AND-ed (a prompt must carry all). Callers pass the FULL prefixed tag
  *   value — the prefix is the tag's root name, which varies by workspace and, for
@@ -77,7 +80,8 @@ export function buildFacetedTagFilters({
  *
  * @param {object} [params]
  * @param {string} [params.model] - AI model filter (Semrush engine name or UI
- *   platform code). Translated + validated via {@link resolveElementModel}.
+ *   platform code), or a comma-separated subset (`a,b`); the `all` sentinel omits the
+ *   CBF_model group (cross-model union). Absent → default `search-gpt`.
  * @param {string} [params.platform] - Alias for `model`; `model` wins when both set.
  * @param {string[]} [params.tags] - Full tag values to filter on (AND-ed), e.g.
  *   `type__branded`, `category__Brand`. Empty/omitted → no tag filter.
@@ -87,10 +91,15 @@ export function buildFacetedTagFilters({
 export function buildPromptsPayload({
   model, platform, tags = [], tagPaths = [], category, projectIds = [],
 } = {}) {
-  const resolvedModel = resolveElementModel(model || platform);
-  const filters = [
-    { op: 'or', filters: [{ op: 'eq', val: resolvedModel, col: 'CBF_model' }] },
-  ];
+  const requestedModel = model || platform;
+  const filters = [];
+  // `all` sentinel (anywhere in a CSV) → omit CBF_model (cross-model union), checked
+  // before resolveElementModels. Otherwise a single value yields the same one-member OR
+  // as before (buildModelOrFilter([x]) === the prior wrap; absent → default search-gpt),
+  // and ≥2 emit an N-member OR. LLMO-7549.
+  if (!containsAllModelsToken(requestedModel)) {
+    filters.push(buildModelOrFilter(resolveElementModels(requestedModel)));
+  }
 
   for (const tag of tags) {
     filters.push({ op: 'contains', val: tag, col: 'tags' });
@@ -109,10 +118,14 @@ export function buildPromptsPayload({
     });
   }
 
+  // Omit the `advanced` block when nothing is left to filter on — an all-models request
+  // (CBF_model omitted) with no tags and no projectIds would otherwise emit an empty AND,
+  // which Semrush rejects with 422 (see buildAdvancedFilters / LLMO-7093). A single-model
+  // request always carries ≥1 filter, so this stays byte-identical there.
   return {
     comparison_data_formatting: 'union',
     filters: {
-      advanced: { op: 'and', filters },
+      ...buildAdvancedFilters(filters),
     },
   };
 }

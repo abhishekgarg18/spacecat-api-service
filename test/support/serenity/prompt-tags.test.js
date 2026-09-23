@@ -196,6 +196,12 @@ describe('serenity prompt-tags taxonomy', () => {
       const atLimit = 'a'.repeat(MAX_TAG_NAME_LEN);
       expect(canonicalizeSource(atLimit)).to.equal(atLimit);
     });
+
+    it('measures non-BMP source values in Unicode code points', () => {
+      const atLimit = '😀'.repeat(MAX_TAG_NAME_LEN);
+      expect(canonicalizeSource(atLimit)).to.equal(atLimit);
+      expect(canonicalizeSource(`${atLimit}😀`)).to.equal(null);
+    });
   });
 
   describe('SOURCE_LABEL (the tag-name map, tag-display-names.md §1 item 3)', () => {

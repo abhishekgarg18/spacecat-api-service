@@ -5217,6 +5217,13 @@ url-inspector-cited-domains:
         required: false
         schema:
           type: string
+      - name: promptIds
+        in: query
+        required: false
+        description: Optional comma-separated list of prompt UUIDs to scope the aggregation to (defaults to the brand's whole corpus)
+        schema:
+          type: string
+          example: 'aaaaaaaa-0000-7000-8000-000000000001,bbbbbbbb-0000-7000-8000-000000000002'
       - name: page
         in: query
         required: false

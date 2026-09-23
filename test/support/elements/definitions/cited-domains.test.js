@@ -80,6 +80,50 @@ describe('cited-domains definitions', () => {
     it('sets comparison_data_formatting to union', () => {
       expect(buildCitedDomainsPayload().comparison_data_formatting).to.equal('union');
     });
+
+    it('BYTE-IDENTICAL: a single UI platform code produces the prior one-member OR', () => {
+      const payload = buildCitedDomainsPayload({ platform: 'openai' });
+      expect(payload.filters.advanced.filters[0]).to.deep.equal({
+        op: 'or', filters: [{ op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' }],
+      });
+    });
+
+    it('emits an N-member CBF_model OR for a comma-separated subset', () => {
+      const payload = buildCitedDomainsPayload({ model: 'openai,gemini' });
+      expect(payload.filters.advanced.filters[0]).to.deep.equal({
+        op: 'or',
+        filters: [
+          { op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' },
+          { op: 'eq', val: 'gemini-2.5-flash', col: 'CBF_model' },
+        ],
+      });
+    });
+
+    it('dedupes a subset to a one-member OR (byte-identical to the single case)', () => {
+      const payload = buildCitedDomainsPayload({ model: 'openai,openai' });
+      expect(payload.filters.advanced.filters[0]).to.deep.equal({
+        op: 'or', filters: [{ op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' }],
+      });
+    });
+
+    it('omits the CBF_model filter for the `all` sentinel, keeping the dates', () => {
+      const payload = buildCitedDomainsPayload({
+        model: 'all', startDate: '2026-06-01', endDate: '2026-06-30',
+      });
+      const hasModelFilter = payload.filters.advanced.filters
+        .some((f) => Array.isArray(f.filters) && f.filters.some((g) => g.col === 'CBF_model'));
+      expect(hasModelFilter).to.equal(false);
+      expect(payload.filters.advanced.filters[0]).to.deep.equal({
+        op: 'gte', val: '2026-06-01', col: 'CBF_date__start',
+      });
+    });
+
+    it('treats `all` anywhere in a CSV as all-models (omit)', () => {
+      const payload = buildCitedDomainsPayload({ model: 'openai,all' });
+      const hasModelFilter = payload.filters.advanced.filters
+        .some((f) => Array.isArray(f.filters) && f.filters.some((g) => g.col === 'CBF_model'));
+      expect(hasModelFilter).to.equal(false);
+    });
   });
 
   describe('transformCitedDomainsResponse (single project)', () => {

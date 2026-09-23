@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { resolveElementModels, buildModelOrFilter } from '../constants.js';
+import { containsAllModelsToken, resolveElementModels, buildModelOrFilter } from '../constants.js';
 import { dateToIsoWeek } from '../week-utils.js';
 import { buildFacetedTagFilters } from './prompts.js';
 
@@ -28,7 +28,8 @@ import { buildFacetedTagFilters } from './prompts.js';
  *
  * @param {object} params
  * @param {string} [params.model] - AI model (Semrush engine or UI platform code), or a
- *   comma-separated subset (`a,b`) → an N-member CBF_model OR (LLMO-7553).
+ *   comma-separated subset (`a,b`) → an N-member CBF_model OR (LLMO-7553); the `all`
+ *   sentinel omits the filter (cross-model union, LLMO-7549).
  * @param {string} [params.platform] - Legacy alias for `model`; `model` wins.
  * @param {string} params.startDate - ISO date (YYYY-MM-DD).
  * @param {string} params.endDate - ISO date (YYYY-MM-DD).
@@ -40,18 +41,21 @@ export function buildOwnedUrlsStatsPayload({
   model, platform, startDate, endDate, category, tagPaths, projectId,
 } = {}) {
   // `model`/`platform` may be a comma-separated subset (LLMO-7553); a single value yields
-  // the same one-member CBF_model OR as before. STATS_PER_URL returns one row per
-  // (URL, project, model), so a multi-member OR sums ACROSS MODELS in
-  // transformOwnedUrlsResponse. For `citations` (distinct events) that sum is correct; for
-  // `promptsCited` it is additive-not-distinct across models — see the Major-1 note on
-  // transformOwnedUrlsResponse. Not dedupable here (the element exposes counts, not a
-  // per-prompt list), so no caller-side dedup is added.
-  const models = resolveElementModels(model || platform);
+  // the same one-member CBF_model OR as before. The `all` sentinel (LLMO-7549) omits
+  // CBF_model entirely (cross-model union) — checked before resolveElementModels, and the
+  // dates keep the AND non-empty. STATS_PER_URL returns one row per (URL, project, model),
+  // so a multi-member OR sums ACROSS MODELS in transformOwnedUrlsResponse. For `citations`
+  // (distinct events) that sum is correct; for `promptsCited` it is additive-not-distinct
+  // across models — see the Major-1 note on transformOwnedUrlsResponse. Not dedupable here
+  // (the element exposes counts, not a per-prompt list), so no caller-side dedup is added.
+  const requestedModel = model || platform;
   const advancedFilters = [
-    buildModelOrFilter(models),
     { op: 'gte', val: startDate, col: 'CBF_date__start' },
     { op: 'lte', val: endDate, col: 'CBF_date__end' },
   ];
+  if (!containsAllModelsToken(requestedModel)) {
+    advancedFilters.unshift(buildModelOrFilter(resolveElementModels(requestedModel)));
+  }
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
   return {
     ...(projectId && { project_id: projectId }),
@@ -76,15 +80,17 @@ export function buildOwnedUrlsStatsPayload({
 export function buildOwnedUrlsTrendPayload({
   model, platform, startDate, endDate, category, tagPaths, projectId,
 } = {}) {
-  // Multi-model subset support mirrors buildOwnedUrlsStatsPayload (LLMO-7553); single value
-  // is byte-identical. Kept in lockstep so the weekly sparklines and the aggregate totals
-  // share the same CBF_model filter set.
-  const models = resolveElementModels(model || platform);
+  // Multi-model subset + `all`-omit support mirrors buildOwnedUrlsStatsPayload (LLMO-7553 /
+  // LLMO-7549); single value is byte-identical. Kept in lockstep so the weekly sparklines
+  // and the aggregate totals share the same CBF_model filter set.
+  const requestedModel = model || platform;
   const advancedFilters = [
-    buildModelOrFilter(models),
     { op: 'gte', val: startDate, col: 'CBF_date__start' },
     { op: 'lte', val: endDate, col: 'CBF_date__end' },
   ];
+  if (!containsAllModelsToken(requestedModel)) {
+    advancedFilters.unshift(buildModelOrFilter(resolveElementModels(requestedModel)));
+  }
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
   return {
     ...(projectId && { project_id: projectId }),

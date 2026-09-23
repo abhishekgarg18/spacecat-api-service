@@ -8755,7 +8755,7 @@ describe('Sites Controller', () => {
           enrollments: [],
         });
         mockDataAccess.PlgOnboarding.allByImsOrgId.resolves([
-          { getStatus: () => 'WAITING_FOR_IP_ALLOWLISTING' },
+          { getStatus: () => 'WAITING_FOR_IP_ALLOWLISTING', getSiteId: () => SITE_IDS[0] },
         ]);
 
         const response = await sitesController.resolveSite(context);
@@ -8781,6 +8781,62 @@ describe('Sites Controller', () => {
         const response = await sitesController.resolveSite(context);
 
         expect(response.status).to.equal(200);
+      });
+
+      it('internal caller, PRE_ONBOARD + enrolled + WAITING_FOR_IP_ALLOWLISTING for a DIFFERENT site → 200 (another domain\'s waiting-IP does not block this site) [SITES-52047]', async () => {
+        context.pathInfo = { headers: { 'x-product': 'ASO' } };
+        context.data = {
+          siteId: SITE_IDS[0],
+          imsOrg: INTERNAL_ORG_IMS_ID,
+          callerImsOrg: INTERNAL_ORG_IMS_ID,
+        };
+        mockDataAccess.Site.findById.resolves(testSites[0]);
+        mockDataAccess.Organization.findById.resolves(testOrganizations[0]);
+        mockTierClientStub.getAllEnrollment.resolves({
+          entitlement: { getTier: () => 'PRE_ONBOARD' },
+          enrollments: [{ getId: () => 'enr-1' }],
+        });
+        // Waiting-IP record belongs to a different site/domain in the same IMS org.
+        mockDataAccess.PlgOnboarding.allByImsOrgId.resolves([
+          {
+            getStatus: () => 'WAITING_FOR_IP_ALLOWLISTING',
+            getSiteId: () => 'a7c0f2d4-0000-4000-8000-000000000001',
+            getBaseURL: () => 'https://other-domain.com',
+          },
+        ]);
+
+        const response = await sitesController.resolveSite(context);
+
+        expect(response.status).to.equal(200);
+      });
+
+      it('internal caller, PRE_ONBOARD + WAITING_FOR_IP_ALLOWLISTING matched by baseURL (record has no siteId) → 404 no_entitlement_for_product (PLG wizard preserved)', async () => {
+        context.pathInfo = { headers: { 'x-product': 'ASO' } };
+        context.data = {
+          siteId: SITE_IDS[0],
+          imsOrg: INTERNAL_ORG_IMS_ID,
+          callerImsOrg: INTERNAL_ORG_IMS_ID,
+        };
+        mockDataAccess.Site.findById.resolves(testSites[0]);
+        mockDataAccess.Organization.findById.resolves(testOrganizations[0]);
+        mockTierClientStub.getAllEnrollment.resolves({
+          entitlement: { getTier: () => 'PRE_ONBOARD' },
+          enrollments: [],
+        });
+        // Record predates its siteId backfill, but its baseURL matches this site.
+        mockDataAccess.PlgOnboarding.allByImsOrgId.resolves([
+          {
+            getStatus: () => 'WAITING_FOR_IP_ALLOWLISTING',
+            getSiteId: () => undefined,
+            getBaseURL: () => 'https://test-site-1.com',
+          },
+        ]);
+
+        const response = await sitesController.resolveSite(context);
+
+        expect(response.status).to.equal(404);
+        const body = await response.json();
+        expect(body.resolveStatus).to.equal('no_entitlement_for_product');
       });
 
       it('internal caller, no entitlement → 404 site_not_enrolled (remapped from no_entitlement_for_product)', async () => {
@@ -8811,7 +8867,7 @@ describe('Sites Controller', () => {
         mockDataAccess.Organization.findById.resolves(testOrganizations[0]);
         mockTierClientStub.getAllEnrollment.resolves({ entitlement: null, enrollments: [] });
         mockDataAccess.PlgOnboarding.allByImsOrgId.resolves([
-          { getStatus: () => 'WAITING_FOR_IP_ALLOWLISTING' },
+          { getStatus: () => 'WAITING_FOR_IP_ALLOWLISTING', getSiteId: () => SITE_IDS[0] },
         ]);
 
         const response = await sitesController.resolveSite(context);

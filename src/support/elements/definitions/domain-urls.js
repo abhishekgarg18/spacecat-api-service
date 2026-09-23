@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isAllPlatforms, resolveElementModel } from '../constants.js';
+import { containsAllModelsToken, resolveElementModels, buildModelOrFilter } from '../constants.js';
 import { buildFacetedTagFilters } from './prompts.js';
 
 /**
@@ -26,7 +26,9 @@ import { buildFacetedTagFilters } from './prompts.js';
  * the transform. This mirrors how owned-urls filters `domain_type='Owned'` client-side.
  *
  * @param {object} params
- * @param {string} [params.model] - AI model (Semrush engine or UI platform code).
+ * @param {string} [params.model] - AI model (Semrush engine or UI platform code), or a
+ *   comma-separated subset (`a,b`) → an N-member CBF_model OR; the `all` sentinel omits
+ *   the filter (cross-model union). LLMO-7549.
  * @param {string} [params.platform] - Legacy alias for `model`; `model` wins.
  * @param {string} params.startDate - ISO date (YYYY-MM-DD).
  * @param {string} params.endDate - ISO date (YYYY-MM-DD).
@@ -42,9 +44,13 @@ export function buildDomainUrlsPayload({
     { op: 'gte', val: startDate, col: 'CBF_date__start' },
     { op: 'lte', val: endDate, col: 'CBF_date__end' },
   ];
-  if (!isAllPlatforms(requestedModel)) {
-    const resolvedModel = resolveElementModel(requestedModel);
-    advancedFilters.unshift({ op: 'or', filters: [{ op: 'eq', val: resolvedModel, col: 'CBF_model' }] });
+  // `all` sentinel (anywhere in a CSV) → omit CBF_model (cross-model union). Otherwise
+  // `model`/`platform` may be a comma-separated subset (LLMO-7549): a single value yields
+  // the same one-member CBF_model OR as before (buildModelOrFilter([x]) === the prior
+  // wrap), ≥2 emit an N-member OR. containsAllModelsToken supersedes the prior
+  // isAllPlatforms check (a bare `all` is byte-identical; `all,x` now also omits).
+  if (!containsAllModelsToken(requestedModel)) {
+    advancedFilters.unshift(buildModelOrFilter(resolveElementModels(requestedModel)));
   }
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
   return {

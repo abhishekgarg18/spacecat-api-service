@@ -901,19 +901,22 @@ v2-serenity-tags:
       '500': { $ref: './responses.yaml#/500' }
   post:
     tags: [serenity]
-    summary: Create (or, for a closed dimension, resolve) a tag on one market
+    summary: Create or resolve a tag on one market
     description: |
       Registers a BARE-NAMED prompt tag on the market addressed by the
       `(geoTargetId, languageCode)` slice. Every tag is a descendant of one of
       the six dimension roots (`category`, `tag`, `intent`, `origin`, `type`,
       `source`); a tag's dimension is that root ancestor, never a prefix on its
-      name. `type` names the dimension the value belongs to, and `name` must not
-      contain `:` nor shadow a dimension root's name.
+      name. `type` names the dimension the value belongs to. Customer-authored
+      names replace `:` and every other unsupported code point with collapsed
+      ASCII whitespace before validation; reserved dimension-root names remain
+      forbidden.
 
       `category` and `tag` are CUSTOMER-AUTHORED open dimensions: their values are the
-      customer's. The service resolves an exact `(parentId, name)` before create,
-      including a concurrent-create reread. Existing values return 200 with
-      `created: false`; newly minted values return 201 with `created: true`.
+      customer's. The service resolves a canonical-equivalent sibling beneath
+      `parentId` before create, including a concurrent-create reread. Existing
+      values return 200 with `created: false`; newly minted values return 201
+      with `created: true`. Multiple canonical-equivalent sibling ids return 409.
       Omit `parentId` to hang the new value directly under its dimension root.
 
       `intent` / `origin` / `type` / `source` are SERVER-OWNED: `parentId` is not
@@ -954,13 +957,22 @@ v2-serenity-tags:
               name:
                 type: string
                 minLength: 1
-                maxLength: 100
+                maxLength: 1000
                 description: |
-                  A BARE value — no dimension prefix. Must not contain ':' or '__' and
-                  must not be one of the reserved dimension root names
-                  (`category`, `tag`, `intent`, `origin`, `type`, `source`,
-                  `$abv_tags$intent`). For a closed dimension it must exactly
-                  match one of that dimension's fixed enum values.
+                  A BARE value — no dimension prefix. Raw input is limited to
+                  1000 code points as a defensive request bound. For
+                  customer-authored `category` and `tag` values, the API then
+                  applies Unicode NFC normalization, preserves Unicode letters
+                  and attached combining marks, ASCII digits, whitespace, and
+                  `. & - $ + ' # , ?`, replaces every other code point
+                  (including `:`, `/`, `|`, and emoji) with an ASCII space,
+                  collapses adjacent spaces, and trims. The canonical result
+                  must be non-empty, at most 100 code points, must not contain
+                  `__`, and must not be one of the reserved dimension root names.
+                  Closed and other server-owned dimensions retain the existing
+                  trim-then-exact validation, and the trimmed value must be at
+                  most 100 code points. Unsupported punctuation is not normalized
+                  into a valid system vocabulary value.
               geoTargetId:
                 type: integer
                 minimum: 1
@@ -976,10 +988,13 @@ v2-serenity-tags:
                   new OPEN-dimension value under its own dimension. Omit, or
                   pass explicit JSON `null`, to hang it directly under the
                   dimension root — never at the root level. Not allowed for a
-                  closed dimension.
+                  server-owned dimension, including the open `source` dimension.
     responses:
       '200':
-        description: Exact existing value resolved without creating a duplicate.
+        description: |
+          Existing canonical-equivalent sibling resolved without creating a
+          duplicate, or a server-owned value created/resolved through its
+          managed dimension.
         content:
           application/json:
             schema:
@@ -996,7 +1011,7 @@ v2-serenity-tags:
                   description: The dimension root's id — a closed value is always a direct child of its root.
                 created:
                   type: boolean
-                  enum: [false]
+                  description: False when an existing value was resolved; true when a server-owned value was created.
       '201':
         description: OPEN-dimension value registered on the market's project.
         content:
@@ -1022,11 +1037,18 @@ v2-serenity-tags:
                   enum: [true]
                 compatibility:
                   $ref: './schemas.yaml#/SerenityTagCompatibility'
+      '409':
+        description: Multiple existing siblings normalize to the requested canonical name.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, or the (geoTargetId, languageCode) market not found.
       '502':
-        description: Upstream returned a non-2xx response.
+        description: |
+          Upstream returned a non-2xx response, or accepted a customer-authored
+          create but did not persist the exact canonical requested name.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1212,8 +1234,9 @@ v2-serenity-tag-by-id:
 
       The six dimension roots themselves cannot be renamed or re-parented
       (400) — doing so would leave their whole subtree without a dimension. A
-      closed dimension's value cannot be renamed or re-parented either: its
-      vocabulary is fixed.
+      server-owned dimension's value cannot be renamed or re-parented either.
+      This includes the open `source` dimension as well as the closed
+      `intent`, `origin`, and `type` dimensions.
 
       Custom `tag` rename/re-parent operations remain limited to existing
       depth-2/depth-3 nodes and destinations producing those depths unless the
@@ -1236,12 +1259,18 @@ v2-serenity-tag-by-id:
               name:
                 type: string
                 minLength: 1
-                maxLength: 100
+                maxLength: 1000
                 description: |
-                  The tag's new BARE name — no dimension prefix. Must not
-                  contain ':' and must not be one of the reserved dimension root
-                  names (`category`, `intent`, `origin`, `type`, `source`,
-                  `$abv_tags$intent`).
+                  The tag's new BARE name — no dimension prefix. Raw input is
+                  limited to 1000 code points; the same customer-authored NFC,
+                  allowed-character, replacement, whitespace-collapse,
+                  non-empty, canonical 100-code-point, `__`, and reserved-root
+                  policy as tag creation applies. A rename/re-parent that would
+                  collide with an existing sibling after canonicalizing that
+                  sibling's legacy spelling is rejected rather than merged. If
+                  the submitted trimmed name exactly equals the stored legacy
+                  name, it is preserved so parent/market-only edits do not rename
+                  the node.
               parentId:
                 type: string
                 description: |
@@ -1280,10 +1309,16 @@ v2-serenity-tag-by-id:
                   description: The tag's parent id after the update.
       '400':
         description: |
-          Malformed body, a name carrying ':' or shadowing a dimension root, an
-          explicit null `parentId`, a `parentId` outside the tag's dimension or
-          inside the tag's own subtree, or a PATCH targeting a dimension root or
-          a closed dimension's value.
+          Malformed body, raw or canonical name length violation, an empty
+          canonical name, a reserved dimension-root name, an explicit null
+          `parentId`, a `parentId` outside the tag's dimension or inside the
+          tag's own subtree, or a PATCH targeting a dimension root or any
+          server-owned dimension's value.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: Another tag under the requested parent has the same canonical name.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1294,7 +1329,9 @@ v2-serenity-tag-by-id:
           `tagNotFound` rather than being forwarded upstream, because without the
           tag's current parent there is no request body that preserves it.
       '502':
-        description: Upstream returned a non-2xx response.
+        description: |
+          Upstream returned a non-2xx response, or the post-update response and
+          fresh tag-tree reread did not confirm the exact canonical requested name.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1832,7 +1869,7 @@ v2-serenity-url-inspector-filter-dimensions:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2029,7 +2066,7 @@ v2-serenity-brand-presence-sentiment-overview:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2264,7 +2301,7 @@ v2-serenity-brand-presence-subreddits:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2386,7 +2423,7 @@ v2-serenity-brand-presence-reddit-threads:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2509,7 +2546,7 @@ v2-serenity-brand-presence-youtube-videos:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2860,7 +2897,7 @@ v2-serenity-brand-presence-stats:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -2994,12 +3031,21 @@ v2-serenity-url-inspector-stats:
         in: query
         required: false
         description: |
-          AI model to scope stats to. Accepts a Semrush Elements model name
-          directly, or a SpaceCat/UI platform code (translated server-side).
-          Defaults to `search-gpt` when omitted or unrecognized.
+          AI model(s) to scope stats to. Accepts a Semrush Elements model name
+          directly, or a SpaceCat/UI platform code (translated server-side), OR
+          a comma-separated SUBSET (e.g. `openai,gemini` → `chatgpt-paid` OR
+          `gemini-2.5-flash`). Duplicate members and distinct codes that resolve
+          to the same Semrush model collapse to one. Defaults to `search-gpt`
+          when omitted or unrecognized. The special value `all` — alone or
+          anywhere in the list — omits the model filter and returns the
+          cross-model union (LLMO-7549). NOTE: `totalCitations` sum correctly
+          across a subset/all (distinct events), but `totalPromptsCited` is
+          additive-not-distinct across models (a prompt citing a URL under two
+          selected models is counted twice) — same caveat as `/owned-urls`.
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3011,11 +3057,14 @@ v2-serenity-url-inspector-stats:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3113,12 +3162,18 @@ v2-serenity-url-inspector-prompts-count:
         in: query
         required: false
         description: |
-          AI model to scope the count to. Accepts a Semrush Elements model
+          AI model(s) to scope the count to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Duplicate members and distinct
+          codes that resolve to the same Semrush model collapse to one. Defaults
+          to `search-gpt` when omitted or unrecognized. The special value `all` —
+          alone or anywhere in the list — omits the model filter and counts the
+          cross-model union (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3130,11 +3185,14 @@ v2-serenity-url-inspector-prompts-count:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3421,14 +3479,19 @@ v2-serenity-url-inspector-owned-urls:
         in: query
         required: false
         description: |
-          AI model to scope citations to. Accepts a Semrush Elements model
+          AI model(s) to scope citations to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
-          Unlike `/url-prompts`, the `all` sentinel is NOT supported here —
-          it resolves to the default single model.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Defaults to `search-gpt` when
+          omitted or unrecognized. The special value `all` — alone or anywhere
+          in the list — omits the model filter and returns the cross-model
+          union. NOTE: `citations` sum correctly across a subset (distinct
+          events), but `promptsCited` is additive-not-distinct across models
+          (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3440,11 +3503,14 @@ v2-serenity-url-inspector-owned-urls:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3608,14 +3674,18 @@ v2-serenity-url-inspector-cited-domains:
         in: query
         required: false
         description: |
-          AI model to scope citations to. Accepts a Semrush Elements model
+          AI model(s) to scope citations to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
-          The `all` sentinel is NOT supported — it resolves to the default
-          single model.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Duplicate members and distinct
+          codes that resolve to the same Semrush model collapse to one. Defaults
+          to `search-gpt` when omitted or unrecognized. The special value `all` —
+          alone or anywhere in the list — omits the model filter and returns the
+          cross-model union (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3627,11 +3697,14 @@ v2-serenity-url-inspector-cited-domains:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3771,14 +3844,18 @@ v2-serenity-url-inspector-domain-urls:
         in: query
         required: false
         description: |
-          AI model to scope citations to. Accepts a Semrush Elements model
+          AI model(s) to scope citations to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
-          server-side). Defaults to `search-gpt` when omitted or unrecognized.
-          The `all` sentinel is NOT supported — it resolves to the default
-          single model.
+          server-side), OR a comma-separated SUBSET (e.g. `openai,gemini` →
+          `chatgpt-paid` OR `gemini-2.5-flash`). Duplicate members and distinct
+          codes that resolve to the same Semrush model collapse to one. Defaults
+          to `search-gpt` when omitted or unrecognized. The special value `all` —
+          alone or anywhere in the list — omits the model filter and returns the
+          cross-model union (LLMO-7549).
         schema:
           type: string
           x-canonical-values:
+            - all
             - google-ai-mode
             - grok-3
             - google-ai-overview
@@ -3790,11 +3867,14 @@ v2-serenity-url-inspector-domain-urls:
             - deepseek
             - search-gpt
             - perplexity
+            - chatgpt-paid
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
+            grok: grok-3
+            anthropic: claude-sonnet-4
       - name: platform
         in: query
         required: false
@@ -3946,7 +4026,7 @@ v2-serenity-market-tracking-trends:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4083,7 +4163,7 @@ v2-serenity-kpi-headlines:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4229,7 +4309,7 @@ v2-serenity-source-visibility-headline:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query
@@ -4369,7 +4449,7 @@ v2-serenity-competitor-summary:
           x-known-aliases:
             copilot: microsoft-copilot
             gemini: gemini-2.5-flash
-            openai: gpt-5
+            openai: chatgpt-paid
             chatgpt: search-gpt
       - name: platform
         in: query

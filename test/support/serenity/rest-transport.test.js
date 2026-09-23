@@ -346,7 +346,7 @@ describe('Semrush REST transport', () => {
         // before the transport's timeout setTimeout is registered, so the clock
         // must interleave microtasks to let that timer be scheduled before it
         // fires. A synchronous tick would fire against a not-yet-registered timer.
-        await clock.tickAsync(20_000); // safely past the 15s default timeout
+        await clock.tickAsync(30_000); // safely past the 28s publishProject timeout
         const err = await promise.catch((e) => e);
         // PE path: createTimeoutFetch's 504 SerenityTransportError is the facade's `.cause`.
         expect(err).to.be.instanceOf(ProjectEngineApiError);
@@ -606,7 +606,7 @@ describe('Semrush REST transport', () => {
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       const promise = transport.publishProject(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
-      await clock.tickAsync(20_000); // past the 15s per-attempt timeout, once
+      await clock.tickAsync(30_000); // past the 28s publishProject per-attempt timeout, once
       const err = await promise;
 
       // PE path: the 504 SerenityTransportError is carried as the facade error's `.cause`.

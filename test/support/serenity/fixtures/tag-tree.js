@@ -180,11 +180,13 @@ export function dimensionTreeLevels(extraLevels = {}) {
  * @returns {import('sinon').SinonStub}
  */
 export function makeListProjectTagsStub(levels = dimensionTreeLevels()) {
-  return sinon.stub().callsFake((_workspaceId, _projectId, options) => Promise.resolve({
+  const stub = sinon.stub().callsFake((_workspaceId, _projectId, options) => Promise.resolve({
     page: 1,
     total: (levels[options?.parentId ?? ''] || []).length,
     items: levels[options?.parentId ?? ''] || [],
   }));
+  stub.levels = levels;
+  return stub;
 }
 
 /**

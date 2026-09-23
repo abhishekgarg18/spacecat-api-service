@@ -60,6 +60,32 @@ describe('domain-urls definitions', () => {
 
       expect(modelFilter(payload)).to.be.undefined;
     });
+
+    it('emits an N-member CBF_model OR for a comma-separated subset', () => {
+      const payload = buildDomainUrlsPayload({ model: 'openai,gemini' });
+
+      expect(modelFilter(payload)).to.deep.equal({
+        op: 'or',
+        filters: [
+          { op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' },
+          { op: 'eq', val: 'gemini-2.5-flash', col: 'CBF_model' },
+        ],
+      });
+    });
+
+    it('dedupes a subset to a one-member OR (byte-identical to the single case)', () => {
+      const payload = buildDomainUrlsPayload({ model: 'openai,openai' });
+
+      expect(modelFilter(payload)).to.deep.equal({
+        op: 'or', filters: [{ op: 'eq', val: 'chatgpt-paid', col: 'CBF_model' }],
+      });
+    });
+
+    it('treats `all` anywhere in a CSV as all-models (omit)', () => {
+      const payload = buildDomainUrlsPayload({ model: 'openai,all' });
+
+      expect(modelFilter(payload)).to.be.undefined;
+    });
   });
 
   describe('transformDomainUrlsResponse', () => {
