@@ -1,6 +1,6 @@
 {
   "name": "@adobe/spacecat-api-service",
-  "version": "1.829.2",
+  "version": "1.820.0",
   "description": "SpaceCat API Service",
   "main": "src/index.js",
   "type": "module",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "nodemon",
-    "test": "c8 --skip-full mocha --parallel --timeout 10000 -i -g 'Post-Deploy' --spec=test/**/*.test.js --ignore=test/it/**",
+    "test": "c8 --skip-full mocha --node-option max-old-space-size=6144 --timeout 10000 -i -g 'Post-Deploy' --spec=test/**/*.test.js --ignore=test/it/**",
     "test:bundle": "HELIX_TEST_BUNDLE_NAME=dist/spacecat-services/api-service@$(npm pkg get version | tr -d \\\")-bundle.mjs mocha --spec=test/index.test.js",
     "test-postdeploy": "mocha -g 'Post-Deploy' --spec=test/**/*.test.js",
     "test-e2e": "mocha --timeout 30s --spec=test/**/*.e2e.js",
@@ -68,14 +68,14 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/adobe/spacecat-api-service"
+    "url": "https://github.com/Adobe-AEM-Sites/spacecat-api-service"
   },
   "author": "",
   "license": "Apache-2.0",
   "bugs": {
-    "url": "https://github.com/adobe/spacecat-api-service/issues"
+    "url": "https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues"
   },
-  "homepage": "https://github.com/adobe/spacecat-api-service#readme",
+  "homepage": "https://github.com/Adobe-AEM-Sites/spacecat-api-service#readme",
   "mocha": {
     "require": "test/setup-env.js",
     "recursive": "true",

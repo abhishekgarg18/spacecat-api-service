@@ -7,7 +7,7 @@ on:
 
 jobs:
   e2e-tests:
-    runs-on: ubuntu-latest
+    runs-on: gh-hosted
     strategy:
       matrix:
         environment: [prod, dev] # dev exercises the audit-policy S2S suite (SITES-48671)
