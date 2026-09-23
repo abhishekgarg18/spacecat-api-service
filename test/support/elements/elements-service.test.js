@@ -865,6 +865,37 @@ describe('createElementsService', () => {
       expect(result.weeklyTrends).to.have.length(1);
       expect(maxInFlight).to.equal(16);
     });
+
+    it('keeps one weekly window for nine projects while concurrency stays bounded', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      transport.fetchElement.resetBehavior();
+      transport.fetchElement.callsFake(async (...args) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1);
+        });
+        inFlight -= 1;
+        if (args[1] === ELEMENT_IDS.STATS_PER_URL) {
+          return STATS_PER_URL_RESULT;
+        }
+        return {};
+      });
+
+      const result = await service.getUrlInspectorStats('ws-1', {
+        projects: Array.from({ length: 9 }, (_, index) => ({
+          region: `R${index}`,
+          projectId: `proj-${index}`,
+        })),
+        startDate: '2026-01-01',
+        endDate: '2026-07-14',
+      });
+
+      expect(result.weeklyTrends).to.have.length(1);
+      expect(result.stats.uniqueUrls).to.equal(2);
+      expect(maxInFlight).to.equal(16);
+    });
   });
 
   const kpiLineChartResponse = (mainValue, secondaryValue) => ({

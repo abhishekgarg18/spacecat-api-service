@@ -3115,7 +3115,7 @@ v2-serenity-url-inspector-stats:
       '404':
         description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3766,7 +3766,7 @@ v2-serenity-url-inspector-cited-domains:
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
       '502':
-        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
+        description: Upstream returned a non-2xx response.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

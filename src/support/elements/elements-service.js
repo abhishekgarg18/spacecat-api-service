@@ -1007,9 +1007,10 @@ export function createElementsService(transport, log) {
      * reserves one initial aggregate slot per project before allocating the
      * remaining shared capacity to weekly calls. A single-project request
      * still gets the full 8 weeks; a 3-project aggregate view gets up to 4;
-     * an 8-project request gets 1. `stats` (the aggregate card values) always
-     * covers the full requested range regardless — only the per-week breakdown
-     * narrows.
+     * an 8-project request gets 1. Larger implicit all-market requests retain
+     * one weekly window through the same bounded queue, preserving the
+     * pre-pagination minimum. `stats` (the aggregate card values) always covers
+     * the full requested range regardless — only the per-week breakdown narrows.
      *
 
      * @param {string} workspaceId - Semrush workspace UUID.
@@ -1093,13 +1094,19 @@ export function createElementsService(transport, log) {
       // than the fixed 8-week cap used by getBrandPresenceStats, which has no
       // per-project fan-out to compound.
       const availableTrendSlots = Math.max(0, STATS_PER_URL_CONCURRENCY - scopes.length);
-      const maxTrendWeeks = Math.min(
-        URL_INSPECTOR_MAX_TREND_WEEKS,
-        Math.floor(availableTrendSlots / Math.max(scopes.length, 1)),
+      const maxTrendWeeks = Math.max(
+        1,
+        Math.min(
+          URL_INSPECTOR_MAX_TREND_WEEKS,
+          Math.floor(availableTrendSlots / Math.max(scopes.length, 1)),
+        ),
       );
-      const weeks = maxTrendWeeks > 0
-        ? splitDateRangeIntoWeeksBackward(startDate, endDate, undefined, maxTrendWeeks)
-        : [];
+      const weeks = splitDateRangeIntoWeeksBackward(
+        startDate,
+        endDate,
+        undefined,
+        maxTrendWeeks,
+      );
 
       // Start aggregate and weekly calls together under one limiter. Aggregate
       // scopes may need one bounded follow-up phase for rows beyond Semrush's
