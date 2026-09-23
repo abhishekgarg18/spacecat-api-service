@@ -191,7 +191,7 @@ describe('SerenityController', () => {
   let isSerenityActiveStub;
   let isTagMultiDimensionActiveStub;
   let createTransportStub;
-  let resolveBrandUuidStub;
+  let getBrandIdentityStub;
   let getBrandAliasesStub;
   let getBrandUrlSourcesStub;
   let getBrandCompetitorsStub;
@@ -231,7 +231,11 @@ describe('SerenityController', () => {
     ensureSubworkspaceStub = sinon.stub().resolves(SUBWS);
     clearBrandWorkspaceCacheStub = sinon.stub();
     createTransportStub = sinon.stub().returns({ name: 'transport' });
-    resolveBrandUuidStub = sinon.stub().resolves(BRAND);
+    getBrandIdentityStub = sinon.stub().resolves({
+      id: BRAND,
+      name: 'Test Brand',
+      baseSiteId: 'site-uuid-1',
+    });
     getBrandAliasesStub = sinon.stub().resolves([]);
     getBrandUrlSourcesStub = sinon.stub()
       .resolves({ urls: [], socialAccounts: [], earnedContent: [] });
@@ -350,9 +354,9 @@ describe('SerenityController', () => {
         // authInfo ({ getType: () => authType }, no S2S methods) exercises,
         // so the controller-level assertions cover the real function rather
         // than a stand-in that could silently drift from it.
-        resolveBrandUuid: resolveBrandUuidStub,
       },
       '../../src/support/brands-storage.js': {
+        getBrandIdentity: getBrandIdentityStub,
         getBrandAliases: getBrandAliasesStub,
         getBrandUrlSources: getBrandUrlSourcesStub,
         getBrandCompetitors: getBrandCompetitorsStub,
@@ -592,11 +596,11 @@ describe('SerenityController', () => {
       const body = await readBody(response);
       expect(body.error).to.equal('invalidRequest');
       expect(body.message).to.match(/brandId must be a UUID/);
-      expect(resolveBrandUuidStub).not.to.have.been.called;
+      expect(getBrandIdentityStub).not.to.have.been.called;
     });
 
     it('404s when the brand does not belong to the org', async () => {
-      resolveBrandUuidStub.resolves(null);
+      getBrandIdentityStub.resolves(null);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listPrompts(fakeContext());
       expect(response.status).to.equal(404);
@@ -638,7 +642,7 @@ describe('SerenityController', () => {
       isSerenityActiveStub.resolves(false);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       await controller.listPrompts(fakeContext());
-      expect(resolveBrandUuidStub).to.have.been.calledOnce;
+      expect(getBrandIdentityStub).to.have.been.calledOnceWith(ORG, BRAND, sinon.match.any);
       expect(isSerenityActiveStub).to.have.been.calledWith(sinon.match.any, ORG, BRAND);
     });
 
@@ -1163,7 +1167,7 @@ describe('SerenityController', () => {
         q: 'campaign',
         limit: '10',
       });
-      expect(handlers.handleSearchTags.firstCall.args).to.have.length(7);
+      expect(handlers.handleSearchTags.firstCall.args).to.have.length(8);
       expect(handlers.handleSearchTags.firstCall.args[6]).to.deep.equal({
         maxParents: 200,
         maxNodes: 10_000,
@@ -1171,6 +1175,98 @@ describe('SerenityController', () => {
         concurrency: 6,
         maxPagesPerParent: 50,
       });
+      expect(handlers.handleSearchTags.firstCall.args[7]).to.deep.equal({});
+    });
+
+    it('searchTags emits privacy-safe duration and traversal telemetry on success', async () => {
+      handlers.handleSearchTags.callsFake((
+        _transport,
+        _dataAccess,
+        _brandId,
+        _workspaceId,
+        _query,
+        _log,
+        _budgets,
+        telemetry,
+      ) => {
+        Object.assign(telemetry, {
+          treeNodeCount: 37,
+          expandedParentCount: 4,
+          maximumDepth: 4,
+          resultCount: 0,
+        });
+        return Promise.resolve({
+          items: [{ id: 'secret-tag-id', name: 'Secret tag name', path: ['Secret path'] }],
+          cursor: null,
+          complete: true,
+        });
+      });
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext();
+      ctx.request = {
+        url: 'https://x?geoTargetId=2840&languageCode=en&q=private-search-text',
+      };
+
+      const response = await controller.searchTags(ctx);
+
+      expect(response.status).to.equal(200);
+      const lines = log.info.args
+        .map(([line]) => line)
+        .filter((line) => typeof line === 'string' && line.startsWith('Serenity tag search '));
+      expect(lines).to.have.length(1);
+      const payload = JSON.parse(lines[0].slice('Serenity tag search '.length));
+      expect(payload).to.deep.include({
+        event: 'serenity.tag_search.completed',
+        organizationId: ORG,
+        brandId: BRAND,
+        siteId: 'site-uuid-1',
+        workspaceMode: 'flat',
+        outcome: 'success',
+        page: 'first',
+        httpStatus: 200,
+        treeNodeBucket: '11-100',
+        expandedParentBucket: '2-10',
+        maximumDepthBucket: '2-10',
+        resultCountBucket: '0',
+      });
+      expect(payload.durationMs).to.be.a('number').and.to.be.at.least(0);
+      expect(JSON.stringify(payload)).to.not.include('private-search-text');
+      expect(JSON.stringify(payload)).to.not.include('Secret tag name');
+      expect(JSON.stringify(payload)).to.not.include('Secret path');
+      expect(JSON.stringify(payload)).to.not.include('secret-tag-id');
+    });
+
+    it('searchTags emits terminal-failure duration telemetry for subsequent pages', async () => {
+      handlers.handleSearchTags.rejects(new ErrorWithStatusCode('invalid search', 400));
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext();
+      ctx.request = {
+        url: 'https://x?geoTargetId=2840&languageCode=en&q=private-search-text&cursor=opaque-secret',
+      };
+
+      const response = await controller.searchTags(ctx);
+
+      expect(response.status).to.equal(400);
+      const lines = log.info.args
+        .map(([line]) => line)
+        .filter((line) => typeof line === 'string' && line.startsWith('Serenity tag search '));
+      expect(lines).to.have.length(1);
+      const payload = JSON.parse(lines[0].slice('Serenity tag search '.length));
+      expect(payload).to.deep.include({
+        event: 'serenity.tag_search.completed',
+        organizationId: ORG,
+        brandId: BRAND,
+        siteId: 'site-uuid-1',
+        workspaceMode: 'flat',
+        outcome: 'client_error',
+        page: 'subsequent',
+        httpStatus: 400,
+      });
+      expect(payload.durationMs).to.be.a('number').and.to.be.at.least(0);
+      expect(JSON.stringify(payload)).to.not.include('private-search-text');
+      expect(JSON.stringify(payload)).to.not.include('opaque-secret');
     });
 
     it('searchTags dispatches without a cursor secret even when unrelated secrets exist', async () => {
@@ -1634,6 +1730,93 @@ describe('SerenityController', () => {
       expect(handlers.handleCreateTag.firstCall.args[4]).to.deep.equal({});
       expect(handlers.handleCreateTag.firstCall.args[6]).to.equal(true);
       expect(handlers.handleCreateTagSubworkspace).to.not.have.been.called;
+    });
+
+    it('createTag counts a newly created customer-authored tag exactly once without sensitive data', async () => {
+      handlers.handleCreateTag.resolves({
+        status: 201,
+        body: {
+          brandId: BRAND,
+          geoTargetId: 2840,
+          languageCode: 'en',
+          type: 'tag',
+          id: 'secret-tag-id',
+          name: 'Secret tag name',
+          parentId: 'secret-parent-id',
+          path: ['Secret', 'Path'],
+          created: true,
+        },
+      });
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+
+      const response = await controller.createTag(fakeContext({
+        data: {
+          type: 'tag',
+          name: 'Secret tag name',
+          parentId: 'secret-parent-id',
+          geoTargetId: 2840,
+          languageCode: 'en',
+          promptText: 'Sensitive prompt text',
+          userId: 'sensitive-user-id',
+        },
+      }));
+
+      expect(response.status).to.equal(201);
+      const lines = log.info.args
+        .map(([line]) => line)
+        .filter((line) => (
+          typeof line === 'string' && line.startsWith('Serenity custom tag created ')
+        ));
+      expect(lines).to.have.length(1);
+      const payload = JSON.parse(lines[0].slice('Serenity custom tag created '.length));
+      expect(payload).to.deep.equal({
+        event: 'serenity.custom_tag.created',
+        organizationId: ORG,
+        brandId: BRAND,
+        siteId: 'site-uuid-1',
+        workspaceMode: 'flat',
+        geoTargetId: 2840,
+        languageCode: 'en',
+        dimension: 'tag',
+      });
+      expect(JSON.stringify(payload)).to.not.include('Secret tag name');
+      expect(JSON.stringify(payload)).to.not.include('secret-parent-id');
+      expect(JSON.stringify(payload)).to.not.include('secret-tag-id');
+      expect(JSON.stringify(payload)).to.not.include('Sensitive prompt text');
+      expect(JSON.stringify(payload)).to.not.include('sensitive-user-id');
+    });
+
+    it('createTag does not count an existing customer-authored tag', async () => {
+      handlers.handleCreateTag.resolves({
+        status: 200,
+        body: {
+          brandId: BRAND,
+          geoTargetId: 2840,
+          languageCode: 'en',
+          type: 'tag',
+          id: 'existing-tag-id',
+          name: 'Existing sensitive tag',
+          parentId: 'existing-parent-id',
+          created: false,
+        },
+      });
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+
+      const response = await controller.createTag(fakeContext({
+        data: {
+          type: 'tag',
+          name: 'Existing sensitive tag',
+          geoTargetId: 2840,
+          languageCode: 'en',
+        },
+      }));
+
+      expect(response.status).to.equal(200);
+      expect(log.info.args.some(([line]) => (
+        typeof line === 'string' && line.startsWith('Serenity custom tag created ')
+      ))).to.equal(false);
     });
 
     it('createTag returns the authorize() error (403) and does not dispatch when the caller lacks org access', async () => {
@@ -2686,7 +2869,7 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(200);
       expect(handlers.handleSearchTagsSubworkspace).to.have.been.calledOnce;
       expect(handlers.handleSearchTagsSubworkspace.firstCall.args[1]).to.equal('subworkspace-ws-1');
-      expect(handlers.handleSearchTagsSubworkspace.firstCall.args).to.have.length(5);
+      expect(handlers.handleSearchTagsSubworkspace.firstCall.args).to.have.length(6);
       expect(handlers.handleSearchTagsSubworkspace.firstCall.args[4]).to.deep.equal({
         maxParents: 200,
         maxNodes: 10_000,
@@ -2694,6 +2877,7 @@ describe('SerenityController', () => {
         concurrency: 6,
         maxPagesPerParent: 50,
       });
+      expect(handlers.handleSearchTagsSubworkspace.firstCall.args[5]).to.deep.equal({});
       expect(handlers.handleSearchTags).not.to.have.been.called;
     });
 

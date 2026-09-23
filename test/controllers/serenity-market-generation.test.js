@@ -60,6 +60,13 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
       '../../src/support/access-control-util.js': {
         default: { fromContext: () => ({ hasAccess: hasAccessStub }) },
       },
+      '../../src/support/brands-storage.js': {
+        getBrandIdentity: sinon.stub().resolves({
+          id: BRAND,
+          name: 'Test Brand',
+          baseSiteId: null,
+        }),
+      },
       '../../src/support/prompts-storage.js': {
         resolveBrandUuid: sinon.stub().resolves(BRAND),
       },

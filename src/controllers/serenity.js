@@ -108,6 +108,10 @@ import {
   isTagSearchDisabled,
   resolveTagTreeBudgets,
 } from '../support/serenity/tag-search-constants.js';
+import {
+  logCustomTagCreatedEvent,
+  logTagSearchEvent,
+} from '../support/serenity/tag-telemetry.js';
 import { ensureSubworkspace, decommissionBrandWorkspace } from '../support/serenity/workspace-lifecycle.js';
 import {
   isSerenityActiveForBrand,
@@ -119,9 +123,14 @@ import { marketForGeoTargetId } from '../support/serenity/locations.js';
 import { brandNeedles, classifyBrandedTag } from '../support/serenity/branded-classifier.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import AccessControlUtil from '../support/access-control-util.js';
-import { isServicePrincipal, resolveBrandUuid } from '../support/prompts-storage.js';
+import { isServicePrincipal } from '../support/prompts-storage.js';
 import {
-  getBrandAliases, getBrandUrlSources, getBrandCompetitors, updateBrand, getBrandBaseSiteId,
+  getBrandAliases,
+  getBrandUrlSources,
+  getBrandCompetitors,
+  updateBrand,
+  getBrandBaseSiteId,
+  getBrandIdentity,
 } from '../support/brands-storage.js';
 import {
   ErrorWithStatusCode,
@@ -536,7 +545,9 @@ function SerenityController(context, log, env) {
    * 404 (or worse, resolve to a different row on a name collision).
    *
    * Returns either `{ error: Response }` or
-   * `{ brandUuid, mode, workspaceId, parentWorkspaceId }`:
+   * `{ brandUuid, siteId, mode, workspaceId, parentWorkspaceId }`:
+   *   - `siteId` is brands.site_id, the stable primary Site identity used for
+   *     privacy-safe domain aggregation
    *   - `mode` is 'subworkspace' when brands.semrush_sub_workspace_id is set, else 'flat'
    *   - `workspaceId` is the workspace handlers call upstream (subworkspace ws in subworkspace
    *     mode, org parent in flat mode)
@@ -596,7 +607,8 @@ function SerenityController(context, log, env) {
     // via `GET /organizations/:id/brands`, so keeping the precise "brand not
     // found" body reveals nothing a shared 404 would hide, and it stays
     // diagnosable mid-wave.
-    const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+    const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+    const brandUuid = brand?.id;
     if (!brandUuid) {
       return { error: notFound(`Brand not found for organization: ${brandId}`) };
     }
@@ -639,7 +651,11 @@ function SerenityController(context, log, env) {
       };
     }
     return {
-      brandUuid, mode, workspaceId, parentWorkspaceId,
+      brandUuid,
+      siteId: brand.baseSiteId,
+      mode,
+      workspaceId,
+      parentWorkspaceId,
     };
   }
 
@@ -1539,12 +1555,20 @@ function SerenityController(context, log, env) {
   };
 
   const searchTags = async (ctx) => {
+    const startedAt = Date.now();
+    const query = extractQuery(ctx);
+    const page = typeof query.cursor === 'string' && query.cursor.length > 0
+      ? 'subsequent'
+      : 'first';
+    const telemetry = {};
     let auth;
+    let response;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
       auth = await authorize(ctx);
       if (auth.error) {
-        return auth.error;
+        response = auth.error;
+        return response;
       }
       const runtimeEnv = { ...(env ?? {}), ...(ctx.env ?? {}) };
       // These checks run after the normal org/brand authorization gate but
@@ -1568,22 +1592,41 @@ function SerenityController(context, log, env) {
         ? await handleSearchTagsSubworkspace(
           transport,
           /** @type {string} */ (auth.workspaceId),
-          extractQuery(ctx),
+          query,
           log,
           budgets,
+          telemetry,
         )
         : await handleSearchTags(
           transport,
           ctx.dataAccess,
           /** @type {string} */ (auth.brandUuid),
           /** @type {string} */ (auth.workspaceId),
-          extractQuery(ctx),
+          query,
           log,
           budgets,
+          telemetry,
         );
-      return createResponse(result, 200);
+      response = createResponse(result, 200);
+      return response;
     } catch (e) {
-      return mapError(e, log, reqCtxOf(ctx, auth));
+      response = mapError(e, log, reqCtxOf(ctx, auth));
+      return response;
+    } finally {
+      logTagSearchEvent(log, {
+        organizationId: typeof ctx?.params?.spaceCatId === 'string'
+          ? ctx.params.spaceCatId
+          : null,
+        brandId: typeof auth?.brandUuid === 'string' ? auth.brandUuid : null,
+        siteId: typeof auth?.siteId === 'string' ? auth.siteId : null,
+        workspaceMode: auth?.mode === 'flat' || auth?.mode === 'subworkspace'
+          ? auth.mode
+          : 'unknown',
+        page,
+        httpStatus: response?.status ?? 500,
+        durationMs: Date.now() - startedAt,
+        ...telemetry,
+      });
     }
   };
 
@@ -1633,7 +1676,22 @@ function SerenityController(context, log, env) {
           log,
           unboundedTagAuthoring,
         );
-      return createResponse(result.body, result.status);
+      const response = createResponse(result.body, result.status);
+      if (result.status === 201 && result.body?.created === true) {
+        const workspaceMode = auth.mode === 'subworkspace' ? 'subworkspace' : 'flat';
+        logCustomTagCreatedEvent(log, {
+          organizationId: typeof ctx?.params?.spaceCatId === 'string'
+            ? ctx.params.spaceCatId
+            : null,
+          brandId: typeof auth.brandUuid === 'string' ? auth.brandUuid : null,
+          siteId: typeof auth.siteId === 'string' ? auth.siteId : null,
+          workspaceMode,
+          geoTargetId: result.body.geoTargetId,
+          languageCode: result.body.languageCode,
+          dimension: result.body.type,
+        });
+      }
+      return response;
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }

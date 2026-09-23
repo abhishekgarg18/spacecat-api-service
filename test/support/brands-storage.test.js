@@ -484,13 +484,34 @@ describe('brands-storage', () => {
       expect(await getBrandIdentity(ORG_ID, '', { from: () => {} })).to.be.null;
     });
 
-    it('returns the { id, name } identity unchanged, without mapping through the full brand DTO', async () => {
-      const query = createChainableQuery({ data: { id: BRAND_ID, name: 'TestBrand' }, error: null });
+    it('returns the lightweight identity with the primary Site id', async () => {
+      const query = createChainableQuery({
+        data: { id: BRAND_ID, name: 'TestBrand', site_id: 'site-1' },
+        error: null,
+      });
       const postgrestClient = { from: sinon.stub().returns(query) };
 
       const result = await getBrandIdentity(ORG_ID, BRAND_ID, postgrestClient);
 
-      expect(result).to.deep.equal({ id: BRAND_ID, name: 'TestBrand' });
+      expect(result).to.deep.equal({
+        id: BRAND_ID,
+        name: 'TestBrand',
+        baseSiteId: 'site-1',
+      });
+    });
+
+    it('returns a null primary Site id for an unanchored brand', async () => {
+      const query = createChainableQuery({
+        data: { id: BRAND_ID, name: 'TestBrand', site_id: null },
+        error: null,
+      });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+
+      expect(await getBrandIdentity(ORG_ID, BRAND_ID, postgrestClient)).to.deep.equal({
+        id: BRAND_ID,
+        name: 'TestBrand',
+        baseSiteId: null,
+      });
     });
 
     it('returns null when the brand does not exist in the org', async () => {
