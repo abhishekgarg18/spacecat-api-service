@@ -284,6 +284,16 @@ const criterionOriginTimeout = () => ({
 
 // "Site Failover" -> Use alternate hostname in this property. Standard/GA behavior — no Advanced
 // Metadata access required, unlike the fail-action2 tag.
+//
+// The alternate hostname is the Akamai built-in {{builtin.AK_HOST}} (the current request's Host
+// header), NOT the site's registered hostname: failover recreates the request for the SAME public
+// host the bot originally hit — always a hostname the property serves (so PAPI's "alternate
+// hostname must match one of the hostnames set up in this configuration" validation passes) and
+// correct for properties that serve several hostnames (e.g. www + regional). Deriving it from the
+// site's registered host broke onboarding whenever that differed from the served host — e.g. a site
+// registered as the apex while the property only serves www. (LLMO-7806).
+const REQUEST_HOST_VARIABLE = '{{builtin.AK_HOST}}';
+
 const behaviorFailActionAlternateHostname = (hostname) => ({
   name: 'failAction',
   options: {
@@ -873,8 +883,9 @@ export function estimateRuleTreeComplexity(ruleTree) {
 
 /**
  * Builds the full managed rule config for a site from the service-owned defaults plus the two
- * per-site runtime values: the site's hostname (scopes routing + alternate-hostname failover) and
- * the site's LLMO API key (injected as the x-edgeoptimize-api-key request header).
+ * per-site runtime values: the site's hostname (scopes the routing wrapper's Hostname match; site
+ * failover instead recreates for the request host via REQUEST_HOST_VARIABLE) and the site's LLMO
+ * API key (injected as the x-edgeoptimize-api-key request header).
  *
  * @param {object} params
  * @param {string} params.hostname - the site's (normalized) hostname
@@ -918,7 +929,10 @@ export function buildRuleConfig({
     outgoingRequestHeaders: { ...d.outgoingRequestHeaders },
     removeIncomingResponseHeaders: [...d.removeIncomingResponseHeaders],
     ruleNames: { ...d.ruleNames },
-    failover: { alternateHostname: hostname },
+    // Failover recreates for the current request host (built-in var), not the site's registered
+    // hostname — see REQUEST_HOST_VARIABLE. Guarantees the alternate hostname is one the property
+    // serves (PAPI validation) and stays correct for multi-hostname properties (LLMO-7806).
+    failover: { alternateHostname: REQUEST_HOST_VARIABLE },
     addCaching,
   };
 }

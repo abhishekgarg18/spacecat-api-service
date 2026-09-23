@@ -48,8 +48,17 @@ describe('llmo-akamai-utils', () => {
       expect(cfg.match.hostnames).to.deep.equal([HOSTNAME]);
       expect(cfg.match.userAgents).to.deep.equal(EDGE_OPTIMIZE_DEFAULTS.userAgents);
       expect(cfg.incomingRequestHeaders['x-edgeoptimize-api-key']).to.equal(API_KEY);
-      expect(cfg.failover.alternateHostname).to.equal(HOSTNAME);
+      // Site failover recreates for the current request host (built-in var), NOT the site hostname
+      // — so the alternate hostname is always one the property serves (LLMO-7806).
+      expect(cfg.failover.alternateHostname).to.equal('{{builtin.AK_HOST}}');
       expect(cfg.origin.hostname).to.equal('live.edgeoptimize.net');
+    });
+
+    it('sets the site-failover alternate hostname to the request-host built-in, not the site host '
+      + '(LLMO-7806)', () => {
+      const cfg = buildRuleConfig({ hostname: HOSTNAME, apiKey: API_KEY });
+      expect(cfg.failover.alternateHostname).to.equal('{{builtin.AK_HOST}}');
+      expect(cfg.failover.alternateHostname).to.not.equal(HOSTNAME);
     });
 
     it('routes to the given originHostname (env EDGE_OPTIMIZE_EDGE_DOMAIN) over the default', () => {
@@ -235,7 +244,11 @@ describe('llmo-akamai-utils', () => {
       expect(rule.criteriaMustSatisfy).to.equal('any');
       expect(findBehavior(rule, 'advanced')).to.equal(undefined);
       const failAction = findBehavior(rule, 'failAction');
-      expect(failAction.options.contentHostname).to.equal(HOSTNAME);
+      expect(failAction.options.actionType).to.equal('RECREATED_CO');
+      // Recreates for the request host (built-in var), guaranteeing a property-served hostname so
+      // PAPI's "Site Failover hostname must match a configured hostname" check passes (LLMO-7806).
+      expect(failAction.options.contentHostname).to.equal('{{builtin.AK_HOST}}');
+      expect(failAction.options.contentHostname).to.not.equal(HOSTNAME);
       expect(rule.behaviors).to.have.length(1);
     });
   });
