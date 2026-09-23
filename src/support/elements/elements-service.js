@@ -14,9 +14,8 @@ import { hasText } from '@adobe/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
 import { SEP } from './constants.js';
-import { mapWithConcurrency } from './concurrency.js';
+import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.js';
 import {
-  createConcurrencyLimiter,
   fetchAllStatsPerUrlPages,
   STATS_PER_URL_CONCURRENCY,
   STATS_PER_URL_MAX_TOTAL_PAGES,
@@ -111,6 +110,7 @@ const BRAND_CLAIMS_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 // retries the failed page as a separate bounded request.
 const BRAND_CLAIMS_TIMEOUT_MS = 20_000;
 const BRAND_CLAIMS_MAX_RETRIES = 0;
+const URL_INSPECTOR_MAX_TREND_WEEKS = 8;
 
 /**
  * Creates the Elements service that composes transport calls with per-element
@@ -995,13 +995,14 @@ export function createElementsService(transport, log) {
      * needed here), via {@link aggregateUrlInspectorStats}.
      *
      * `weeklyTrends` reuses `splitDateRangeIntoWeeksBackward`, but with an
-     * ADAPTIVE week cap — `floor(STATS_PER_URL_CONCURRENCY / scopes.length)`,
-     * not the fixed 8-week cap `getBrandPresenceStats` uses — so the
-     * `(week x scope)` fan-out never exceeds the shared concurrency width.
-     * A single-project request still gets the full 8 weeks (8/1 = 8); a
-     * 3-project aggregate view gets only 2. `stats` (the aggregate card
-     * values) always covers the full requested range regardless — only the
-     * per-week breakdown narrows.
+     * ADAPTIVE week cap —
+     * `floor((STATS_PER_URL_CONCURRENCY - scopes.length) / scopes.length)` —
+     * reserves one initial aggregate slot per project before allocating the
+     * remaining shared capacity to weekly calls. A single-project request
+     * still gets the full 8 weeks; a 3-project aggregate view gets up to 4;
+     * an 8-project request gets 1. `stats` (the aggregate card values) always
+     * covers the full requested range regardless — only the per-week breakdown
+     * narrows.
      *
 
      * @param {string} workspaceId - Semrush workspace UUID.
@@ -1081,11 +1082,14 @@ export function createElementsService(transport, log) {
       // brand with more markets (e.g. 3 projects -> 2 weeks). This is narrower
       // than the fixed 8-week cap used by getBrandPresenceStats, which has no
       // per-project fan-out to compound.
-      const maxTrendWeeks = Math.max(
-        1,
-        Math.floor(STATS_PER_URL_CONCURRENCY / Math.max(scopes.length, 1)),
+      const availableTrendSlots = Math.max(0, STATS_PER_URL_CONCURRENCY - scopes.length);
+      const maxTrendWeeks = Math.min(
+        URL_INSPECTOR_MAX_TREND_WEEKS,
+        Math.floor(availableTrendSlots / Math.max(scopes.length, 1)),
       );
-      const weeks = splitDateRangeIntoWeeksBackward(startDate, endDate, undefined, maxTrendWeeks);
+      const weeks = maxTrendWeeks > 0
+        ? splitDateRangeIntoWeeksBackward(startDate, endDate, undefined, maxTrendWeeks)
+        : [];
 
       // Start aggregate and weekly calls together under one limiter. Aggregate
       // scopes may need one bounded follow-up phase for rows beyond Semrush's

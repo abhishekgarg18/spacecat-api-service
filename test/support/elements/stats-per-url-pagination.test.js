@@ -12,8 +12,8 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { createConcurrencyLimiter } from '../../../src/support/elements/concurrency.js';
 import {
-  createConcurrencyLimiter,
   fetchAllStatsPerUrlPages,
   STATS_PER_URL_MAX_PAGE_BYTES,
 } from '../../../src/support/elements/stats-per-url-pagination.js';

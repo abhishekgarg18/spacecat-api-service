@@ -14,7 +14,10 @@ import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
 
 export const STATS_PER_URL_PAGE_SIZE = 50_000;
-export const STATS_PER_URL_CONCURRENCY = 8;
+// Before pagination, aggregate and trend paths each had an independent concurrency-8 bound,
+// so a request could already issue 16 upstream calls. Keep that historical peak under one shared
+// limiter while the page/byte budgets below bound the newly retained data.
+export const STATS_PER_URL_CONCURRENCY = 16;
 // Request-wide, including each project's first page. The explicit API accepts at most eight
 // projects, so 16 preserves the prior envelope of eight first pages plus eight follow-ups while
 // also bounding implicit all-market requests.
@@ -24,32 +27,6 @@ export const STATS_PER_URL_MAX_TOTAL_PAGES = 16;
 export const STATS_PER_URL_MAX_PAGE_BYTES = 32 * 1024 * 1024;
 
 const STATS_PER_URL_SORT_COLUMNS = Object.freeze(['source asc']);
-
-export function createConcurrencyLimiter(limit) {
-  const maxActive = Math.max(1, limit);
-  let active = 0;
-  const queue = [];
-
-  return (task) => new Promise((resolve, reject) => {
-    const run = async () => {
-      active += 1;
-      try {
-        resolve(await task());
-      } catch (e) {
-        reject(e);
-      } finally {
-        active -= 1;
-        queue.shift()?.();
-      }
-    };
-
-    if (active < maxActive) {
-      run();
-    } else {
-      queue.push(run);
-    }
-  });
-}
 
 function buildPagePayload(payload, offset, pageSize) {
   return {

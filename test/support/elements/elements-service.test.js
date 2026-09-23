@@ -711,8 +711,8 @@ describe('createElementsService', () => {
     });
 
     it('narrows the weekly cap so its call count stays within the shared concurrency width', async () => {
-      // floor(STATS_FANOUT_CONCURRENCY=8 / 3 projects) = 2 weeks, not the fixed
-      // 8-week cap used by the single-project case above.
+      // floor((STATS_PER_URL_CONCURRENCY=16 - 3 aggregate slots) / 3 projects)
+      // = 4 weeks, not the fixed 8-week cap used by the single-project case above.
       const result = await service.getUrlInspectorStats('ws-1', {
         projects: [
           { region: 'US', projectId: 'proj-us' },
@@ -722,7 +722,7 @@ describe('createElementsService', () => {
         startDate: '2026-01-01',
         endDate: '2026-07-14',
       });
-      expect(result.weeklyTrends).to.have.length(2);
+      expect(result.weeklyTrends).to.have.length(4);
       // stats (the aggregate card values) still covers the full requested range.
       expect(result.stats.uniqueUrls).to.equal(2);
     });
@@ -838,9 +838,10 @@ describe('createElementsService', () => {
       expect(statsCalls.every((c) => hasText(c.args[2].project_id))).to.equal(true);
     });
 
-    it('bounds the flattened (week x project) fan-out to a single concurrency limit', async () => {
+    it('reserves aggregate slots so eight projects plus one weekly window fit one wave', async () => {
       let inFlight = 0;
       let maxInFlight = 0;
+      transport.fetchElement.resetBehavior();
       transport.fetchElement.callsFake(async (...args) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
@@ -853,16 +854,16 @@ describe('createElementsService', () => {
         }
         return {};
       });
-      await service.getUrlInspectorStats('ws-1', {
-        projects: [
-          { region: 'US', projectId: 'proj-us' },
-          { region: 'AU', projectId: 'proj-au' },
-          { region: 'UK', projectId: 'proj-uk' },
-        ],
+      const result = await service.getUrlInspectorStats('ws-1', {
+        projects: Array.from({ length: 8 }, (_, index) => ({
+          region: `R${index}`,
+          projectId: `proj-${index}`,
+        })),
         startDate: '2026-01-01',
         endDate: '2026-07-14',
       });
-      expect(maxInFlight).to.be.at.most(8);
+      expect(result.weeklyTrends).to.have.length(1);
+      expect(maxInFlight).to.equal(16);
     });
   });
 
