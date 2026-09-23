@@ -92,6 +92,10 @@ export default class AccessControlUtil {
     return this.authInfo.getType() === 'jwt';
   }
 
+  isAccessTypeScopedApiKey() {
+    return this.authInfo.getType() === 'scopedApiKey';
+  }
+
   isAccessTypeIms() {
     return this.authInfo.getType() === 'ims';
   }
@@ -101,6 +105,13 @@ export default class AccessControlUtil {
   }
 
   hasAdminAccess() {
+    // Scoped API keys are minted self-service by any org member
+    // (POST /tools/api-keys) and carry only the scopes they were issued with.
+    // They are never admin unless explicitly scoped so; the routes they are
+    // for (imports) authorize them via checkScopes().
+    if (this.isAccessTypeScopedApiKey()) {
+      return this.isScopeAdmin();
+    }
     if (!this.isAccessTypeIms() && !this.isAccessTypeJWT()) {
       return true;
     }
