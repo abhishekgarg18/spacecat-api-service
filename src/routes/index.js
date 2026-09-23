@@ -109,12 +109,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} serenityController - Serenity API controller (prompts + markets).
  * @param {Object} elementsController - Elements API controller (Semrush Elements wrappers).
  * @param {Object} proxyController - URL proxy controller for client-side previews.
- * @param {Object} brand24Controller - Brand24 API proxy controller (POC — Offsite Visibility).
- * @param {Object} brand24MarketTopicsController - Brand24-backed Market Topics tab controller
- *   (POC): keyword-grouped themes + a 3-month trend per member, same contract shape as
- *   `semrushMarketTopicsController` so the frontend can switch between the two data sources.
- * @param {Object} semrushMarketTopicsController - Semrush AI-visibility Market Topics
- *   controller (POC — replaces the Brand24-topics-sourced Market Topics tab).
+ * @param {Object} marketDiscoveryController - Market Discovery data source controller (POC).
  * @param {Object} taskManagementController - Task-management (Jira ticket creation) controller.
  * @param {Object} onboardingController - Semrush onboarding notification controller.
  * @param {Object} redirectsController - ASO dispatcher redirect-overlay controller.
@@ -186,9 +181,7 @@ export default function getRouteHandlers(
   serenityController,
   elementsController,
   proxyController,
-  brand24Controller,
-  brand24MarketTopicsController,
-  semrushMarketTopicsController,
+  marketDiscoveryController,
   taskManagementController,
   onboardingController,
   redirectsController,
@@ -505,9 +498,8 @@ export default function getRouteHandlers(
     'DELETE /tools/api-keys/:id': apiKeyController.deleteApiKey,
     'GET /tools/api-keys': apiKeyController.getApiKeys,
     'GET /tools/proxy': proxyController.getPreview,
-    'GET /tools/brand24': brand24Controller.getData,
-    'GET /tools/brand24/market-topics': brand24MarketTopicsController.getMarketTopics,
-    'GET /tools/semrush/market-topics': semrushMarketTopicsController.getMarketTopics,
+    'GET /tools/market-discovery': marketDiscoveryController.getData,
+    'GET /tools/market-discovery/project-id': marketDiscoveryController.getProjectIdForDomain,
     'GET /monitoring/drs-bp-pg-audit': drsBpPgAuditController.getProjectionAudit,
 
     // Hybrid permission model — state-layer management + capability

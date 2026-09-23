@@ -37,19 +37,26 @@ function daysBetweenInclusive(from, to) {
   return Math.floor((end - start) / 86_400_000) + 1;
 }
 
-/** Returns an error string, or null when the range is valid (or both dates are absent). */
+/**
+ * Returns an error string, or null when the range is valid (or both dates are absent).
+ *
+ * Deliberately doesn't name `from`/`to` in its messages — callers pass whichever param names
+ * they expose publicly (e.g. Market Discovery's `startDate`/`endDate`), which don't always
+ * match the upstream Brand24 param names these values get translated to before the request
+ * leaves this service.
+ */
 export function validateDateRange(from, to, maxDays) {
   if (from === null && to === null) {
     return null;
   }
   if (from === null || to === null) {
-    return 'Provide both date_from and date_to, or neither.';
+    return 'Provide both a start and end date, or neither.';
   }
   if (!isValidDate(from) || !isValidDate(to)) {
     return 'Dates must be valid and in YYYY-MM-DD format.';
   }
   if (to < from) {
-    return 'date_to must be equal to or after date_from.';
+    return 'The end date must be on or after the start date.';
   }
   if (maxDays !== null && daysBetweenInclusive(from, to) > maxDays) {
     return `Date range must not exceed ${maxDays} days.`;

@@ -11,12 +11,10 @@
  */
 
 /**
- * Server-to-server Brand24 caller (POC) — extracted from `Brand24Controller.getData`'s inline
- * fetch logic so a NEW controller can call Brand24 multiple times per request (once per project,
- * for the multi-project market-topics relevance computation) without re-deriving path building,
- * date-range validation, and error handling from scratch. `Brand24Controller.getData` itself is
- * left untouched — it's the one already-working, untested route in this POC, so this is additive
- * rather than a risky refactor of it.
+ * Server-to-server Brand24 caller (POC) — extracted from the Market Discovery controller's
+ * (`../../controllers/market-discovery.js`) inline fetch logic so `getProjectIdForDomain` can
+ * call Brand24 multiple times per request (once per project, for domain-to-project resolution)
+ * without re-deriving path building, date-range validation, and error handling from scratch.
  */
 
 import { getBrand24Endpoint, buildBrand24Path } from './endpoints.js';
@@ -36,7 +34,7 @@ const BRAND24_BASE_URL = 'https://api-data.brand24.com';
  * @returns {Promise<unknown>} The upstream `data` (or `message`) on `status: "success"`.
  * @throws {Error} On a missing/unknown endpoint, a missing API key, an invalid date range, a
  *   network failure, or a non-success upstream response — callers are expected to catch and map
- *   to their own HTTP response (see `brand24-market-topics.js`).
+ *   to their own HTTP response (see `getProjectIdForDomain` in `market-discovery.js`).
  */
 export async function callBrand24Endpoint({
   endpointKey, pathValues = {}, query = {}, env,
