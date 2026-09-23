@@ -11,14 +11,11 @@
  */
 
 /**
- * Drops Brand24 `/mentions` results that aren't usable as a "source" in
- * project-elmo-ui's Market Discovery dashboard: no working link (a missing
- * `source`, or one that isn't a real http(s) URL — e.g. X/Twitter's own
- * `"Tweet-ID: <id>"` value) or no resolvable domain (`host`). Both the
- * Sources tab (individual mentions) and the Domains tab (mentions grouped by
- * `host`) read this same response, so filtering it once here — instead of
- * client-side, per dashboard — keeps every consumer consistent and never
- * ships a broken-link/unattributable row over the wire at all.
+ * Drops Brand24 `/mentions` results that aren't usable as a "source": no
+ * working link (a missing `source`, or one that isn't a real http(s) URL —
+ * e.g. X/Twitter's own `"Tweet-ID: <id>"` value) or no resolvable domain
+ * (`host`). Applied by `mapping.js` before mentions are mapped, so a
+ * broken-link/unattributable row never reaches a client at all.
  */
 
 const HTTP_URL_RE = /^https?:\/\//i;
@@ -37,9 +34,14 @@ function hasUsableHost(mention) {
   return typeof mention?.host === 'string' && PLAUSIBLE_DOMAIN_RE.test(mention.host);
 }
 
+/**
+ * @param {unknown} results - Brand24's raw `results` array.
+ * @returns {object[]} The usable mentions; empty when `results` is absent or not an array, so
+ *   callers can map the result unconditionally.
+ */
 export function filterUsableMentions(results) {
   if (!Array.isArray(results)) {
-    return results;
+    return [];
   }
   return results.filter((mention) => hasUsableSource(mention) && hasUsableHost(mention));
 }

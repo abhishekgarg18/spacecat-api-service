@@ -13,9 +13,11 @@
 /**
  * Maps raw Brand24 wire shapes (snake_case, numeric sentiment codes, HTML-tagged text) to the
  * source-agnostic, camelCase "Market Discovery" shapes `controllers/market-discovery.js` returns.
- * project-elmo-ui's SPA only ever sees these shapes — it has no reason to know it's Brand24 on
- * the other end, and shouldn't need to change if the vendor ever does.
+ * Clients only ever see these shapes — they have no reason to know it's Brand24 on the other
+ * end, and shouldn't need to change if the vendor ever does.
  */
+
+import { filterUsableMentions } from './mentions-filter.js';
 
 const SENTIMENT_BY_CODE = {
   1: 'positive',
@@ -23,22 +25,21 @@ const SENTIMENT_BY_CODE = {
   '-1': 'negative',
 };
 
-const HTTP_URL_RE = /^https?:\/\//i;
-
 /** Vendor wraps salient phrases in `<b>...</b>`; strip before display. */
 function stripHtmlTags(value) {
   return value.replace(/<[^>]*>/g, '');
 }
 
 /** Maps a raw Brand24 mention to the Market Discovery `Mention` shape. */
-export function normalizeMention(raw) {
+function normalizeMention(raw) {
   return {
     date: raw.date,
     time: raw.time,
     title: raw.title,
     content: raw.content,
-    // X/Twitter's own `source` value is "Tweet-ID: <id>", not a URL — only keep linkable values.
-    url: raw.source && HTTP_URL_RE.test(raw.source) ? raw.source : null,
+    // Always linkable: `filterUsableMentions` has already dropped any mention whose `source`
+    // isn't an http(s) URL (e.g. X/Twitter's own "Tweet-ID: <id>" value).
+    url: raw.source,
     host: raw.host,
     category: raw.category,
     tags: raw.tags ?? [],
@@ -47,7 +48,7 @@ export function normalizeMention(raw) {
 }
 
 /** Maps a raw Brand24 daily-metrics day to the Market Discovery `DailyMetricDay` shape. */
-export function normalizeDailyMetricDay(raw) {
+function normalizeDailyMetricDay(raw) {
   return {
     date: raw.date,
     mentionsCount: raw.mentions_count,
@@ -66,7 +67,7 @@ export function normalizeDailyMetricDay(raw) {
 }
 
 /** Maps a raw Brand24 project-events (anomaly) row to the Market Discovery `Event` shape. */
-export function normalizeEvent(raw) {
+function normalizeEvent(raw) {
   return {
     date: raw.anomaly_date,
     description: stripHtmlTags(raw.description),
@@ -83,14 +84,18 @@ export function normalizeEvent(raw) {
 
 /**
  * Maps a raw Brand24 response body to the Market Discovery shape for the given `endpointKey`.
- * Endpoint keys with no defined mapping (e.g. `projects-list`/`domains`, used internally by
- * `getProjectIdForDomain` rather than dispatched through here) pass through unchanged.
+ * Every key in the registry has a mapping; an unrecognised one passes through unchanged rather
+ * than throwing, so a newly registered endpoint is visible before its mapping is written.
+ *
+ * Mentions are filtered before they are mapped — `filterUsableMentions` reads Brand24's own
+ * `source`/`host` fields, and owning both steps here means every consumer of the response agrees
+ * on which mentions exist.
  */
 export function normalizeMarketDiscoveryData(endpointKey, data) {
   switch (endpointKey) {
     case 'mentions':
       return {
-        mentions: (data?.results ?? []).map(normalizeMention),
+        mentions: filterUsableMentions(data?.results).map(normalizeMention),
         hasMore: data?.has_more_mentions ?? false,
         cursor: data?.cursor ?? '',
       };

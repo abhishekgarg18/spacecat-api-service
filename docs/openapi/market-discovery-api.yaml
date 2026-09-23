@@ -1,0 +1,291 @@
+# Market Discovery — GET endpoints under
+# /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/*.
+#
+# Brand-scoped reads of a brand's mention corpus, served from a third-party
+# monitoring provider. Which provider project backs a brand is server-side
+# configuration: the provider's own identifiers never appear in this contract,
+# and a brand with no configured project returns 404.
+
+# ── shared parameter fragments ──────────────────────────────────────────
+x-md-space-cat-id: &spaceCatIdParam
+  name: spaceCatId
+  in: path
+  required: true
+  description: Organization (SpaceCat) ID
+  schema:
+    type: string
+    format: uuid
+    example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+
+x-md-brand-id: &brandIdParam
+  name: brandId
+  in: path
+  required: true
+  description: >-
+    Brand UUID, or the brand's name (case-insensitive). Resolved within
+    `spaceCatId`, so a brand belonging to another organization returns 404.
+  schema:
+    type: string
+    example: 'b2c3d4e5-6789-01ab-cdef-1234567890ab'
+
+x-md-start-date: &startDateParam
+  name: startDate
+  in: query
+  required: false
+  description: >-
+    Inclusive start of the reporting window, `YYYY-MM-DD`. Must be sent
+    together with `endDate` — one without the other is a `400`. When both are
+    omitted, the provider's own default window applies.
+  schema:
+    type: string
+    format: date
+    example: '2026-01-01'
+
+x-md-end-date: &endDateParam
+  name: endDate
+  in: query
+  required: false
+  description: >-
+    Inclusive end of the reporting window, `YYYY-MM-DD`. Must be on or after
+    `startDate`.
+  schema:
+    type: string
+    format: date
+    example: '2026-01-31'
+
+x-md-error-responses: &errorResponses
+  '400':
+    $ref: './responses.yaml#/400'
+  '401':
+    $ref: './responses.yaml#/401'
+  '403':
+    description: >-
+      Caller lacks `llmo/can_view` on the brand, or has no access to the
+      organization.
+  '404':
+    description: >-
+      The organization or brand does not exist, the brand belongs to another
+      organization, or Market Discovery is not configured for this brand.
+  '500':
+    $ref: './responses.yaml#/500'
+  '502':
+    description: >-
+      The Market Discovery data provider was unreachable, rejected this
+      service's credentials, or returned an unusable response.
+  '503':
+    description: >-
+      The provider rate-limited this service, or Postgres is not configured for
+      this environment.
+
+# ── path definitions ─────────────────────────────────────────────────────
+
+market-discovery-mentions:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+    - name: limit
+      in: query
+      required: false
+      description: Maximum number of mentions to return in this page.
+      schema:
+        type: integer
+        minimum: 1
+        example: 50
+    - name: cursor
+      in: query
+      required: false
+      description: >-
+        Opaque pagination cursor from a previous response's `cursor` field.
+        Echo it back to fetch the next page; an empty string means there are no
+        further pages.
+      schema:
+        type: string
+    - name: sentiment
+      in: query
+      required: false
+      description: >-
+        Comma-separated sentiment filter, applied by the provider rather than
+        within an already-fetched page.
+      schema:
+        type: string
+        example: 'positive,neutral'
+    - name: category
+      in: query
+      required: false
+      description: Comma-separated source-category filter.
+      schema:
+        type: string
+        example: 'facebook,instagram,tiktok'
+  get:
+    tags:
+      - market-discovery
+    summary: List a brand's mentions
+    description: >-
+      Returns the brand's mentions for the requested window.
+
+
+      Mentions that cannot be presented as a source are omitted: one whose link
+      is missing or is not an `http(s)` URL (some networks return an internal
+      post id in its place), and one with no resolvable host. So
+      `mentions[].url` and `mentions[].host` are always populated, and the
+      number of mentions returned can be smaller than the requested `limit`.
+    operationId: getMarketDiscoveryMentions
+    responses:
+      '200':
+        description: A page of mentions.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryMentions'
+            examples:
+              mentions:
+                $ref: './examples.yaml#/market-discovery-mentions'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-daily-metrics:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+    - name: source
+      in: query
+      required: false
+      description: Restrict the series to a single source type.
+      schema:
+        type: string
+    - name: includeBySource
+      in: query
+      required: false
+      description: Include a per-source breakdown alongside the totals.
+      schema:
+        type: string
+  get:
+    tags:
+      - market-discovery
+    summary: Retrieve a brand's daily mention, reach, sentiment and engagement metrics
+    description: >-
+      Returns one entry per day in the requested window, which is capped at
+      **31 days** — a wider range is rejected with `400`.
+    operationId: getMarketDiscoveryDailyMetrics
+    responses:
+      '200':
+        description: One entry per day.
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: './schemas.yaml#/MarketDiscoveryDailyMetricDay'
+            examples:
+              dailyMetrics:
+                $ref: './examples.yaml#/market-discovery-daily-metrics'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-project-events:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+    - name: sort_order
+      in: query
+      required: false
+      description: Sort direction for the returned events.
+      schema:
+        type: string
+        enum: [asc, desc]
+    - name: limit
+      in: query
+      required: false
+      description: Maximum number of events to return.
+      schema:
+        type: integer
+        minimum: 1
+  get:
+    tags:
+      - market-discovery
+    summary: List anomalies detected for a brand
+    description: >-
+      Returns anomaly events — unusual movements in mentions or reach —
+      detected in the requested window, each flagged with the anomaly types
+      that fired. The window is capped at **31 days**.
+    operationId: getMarketDiscoveryProjectEvents
+    responses:
+      '200':
+        description: Detected anomaly events.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryEvents'
+            examples:
+              projectEvents:
+                $ref: './examples.yaml#/market-discovery-project-events'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-ai-summary:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+  get:
+    tags:
+      - market-discovery
+    summary: Retrieve the AI-generated summary of a brand's mentions
+    description: >-
+      Returns a single prose summary of the brand's mentions over the window,
+      capped at **31 days**. `summary` is `null` when the provider has not
+      generated one for that window.
+    operationId: getMarketDiscoveryAiSummary
+    responses:
+      '200':
+        description: The AI-generated summary.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryAiSummary'
+            examples:
+              aiSummary:
+                $ref: './examples.yaml#/market-discovery-ai-summary'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-ai-insights:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+  get:
+    tags:
+      - market-discovery
+    summary: Retrieve AI-generated insights for a brand
+    description: >-
+      Returns the headline, trends, insights and recommendations the provider
+      derived from the brand's mentions over the window, capped at **31 days**.
+      Every field is `null` when the provider has produced no insights for that
+      window, so the response shape is stable either way.
+    operationId: getMarketDiscoveryAiInsights
+    responses:
+      '200':
+        description: The AI-generated insights.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryAiInsights'
+            examples:
+              aiInsights:
+                $ref: './examples.yaml#/market-discovery-ai-insights'
+      <<: *errorResponses
+    security:
+      - session_token: []

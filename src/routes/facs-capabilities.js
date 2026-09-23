@@ -210,14 +210,6 @@ const routeFacsCapabilities = {
     // LaunchDarkly flags summary — admin-only, no site/org scope, not a FACS surface
     'GET /tools/launchdarkly/flags',
 
-    // Market Discovery (Brand24-backed POC) — no site/brand/org scope yet, not a FACS surface
-    'GET /tools/market-discovery/project-id',
-    'GET /tools/market-discovery/:projectId/ai-summary',
-    'GET /tools/market-discovery/:projectId/ai-insights',
-    'GET /tools/market-discovery/:projectId/daily-metrics',
-    'GET /tools/market-discovery/:projectId/project-events',
-    'GET /tools/market-discovery/:projectId/mentions',
-
     // Monitoring / admin telemetry
     'GET /monitoring/drs-bp-pg-audit', // internal monitoring
 
@@ -917,6 +909,14 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/search': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId/impact': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'llmo/can_view',
+      // Market Discovery (Brand24-backed) — reads of the brand's own mention corpus, same
+      // `can_view` gate as its Brand Presence siblings. The Brand24 project id is resolved from
+      // the brand's domain inside the controller, so `:brandId` is the only resource here.
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': 'llmo/can_view',
       // Org-level Serenity catalog reads (no brandId).
       'GET /v2/orgs/:spaceCatId/serenity/models': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/serenity/languages': 'llmo/can_view',

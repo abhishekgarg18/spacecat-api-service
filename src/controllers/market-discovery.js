@@ -11,202 +11,150 @@
  */
 
 /**
- * Market Discovery data source (POC — project-elmo-ui's Market Discovery dashboard), currently
- * backed by Brand24. Brand24's own API (host read from `BRAND24_BASE_URL`, resolved via
- * `resolveBrand24BaseUrl` in support/brand24/endpoints.js — same required-env convention
- * `SEMRUSH_API_URL` uses, no hardcoded default) sends no CORS headers and its key must never
- * reach a browser bundle, so the SPA calls this route instead: it holds BRAND24_API_KEY
- * server-side and forwards the request. This is not just a pass-through — every
- * Brand24-specific detail (its snake_case field names, numeric sentiment codes, HTML-tagged
- * text, and its per-endpoint `date_from`/`date_to` vs `from`/`to` inconsistency — see
- * `rangeParamNames` in support/brand24/endpoints.js) is resolved here, so the SPA only ever
- * knows the camelCase "Market Discovery" contract below and a uniform `projectId`/`startDate`/
- * `endDate`, never Brand24's own shape (see `support/brand24/mapping.js`). It also applies its
- * own filtering on top of what Brand24 returns (see `mentionsFilter.js` for the one filter
- * already applied here).
+ * Market Discovery endpoints, backed by Brand24. Brand24's API sends no CORS headers and its key
+ * must never reach a browser bundle, so clients call these routes instead: `BRAND24_API_KEY` and
+ * `BRAND24_BASE_URL` stay server-side and the key is sent as an upstream request header (see
+ * `support/brand24/client.js`).
  *
- * Six actions, all path-based (matching every other route in this codebase — the SPA client
- * never sends a query-string `?endpoint=` dispatch key):
- *   - `getAiSummary`/`getAiInsights`/`getDailyMetrics`/`getProjectEvents`/`getMentions`
- *     (`GET /tools/market-discovery/:projectId/<endpoint>`): each is a thin wrapper over
- *     `fetchBrand24Endpoint` fixing the Brand24 endpoint key the registry in
- *     support/brand24/endpoints.js dispatches on; `:projectId` is a path param, date range +
- *     mentions filters stay query params.
- *   - `getProjectIdForDomain` (`GET /tools/market-discovery/project-id`): resolves a brand's
- *     domain to its tracked Brand24 project id server-side, so the SPA never has to fetch every
- *     tracked project's own domain list itself just to find the one match (and never sees the
- *     account's full project/domain topology at all).
+ * Brand-scoped, as `GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/<endpoint>`. The
+ * Brand24 project id is never part of the contract: it is configured per brand and read
+ * server-side (`support/brand24/project-resolver.js`). That keeps the vendor identifier out of
+ * the public API and gives the routes a real ReBAC resource, so they are gated by
+ * `llmo/can_view` in `routes/facs-capabilities.js` like every other brand route — with the
+ * org-access check below as the floor beneath the FACS wrapper, which is LaunchDarkly
+ * flag-gated per product and bypassed entirely for orgs not yet enrolled.
  *
- * All wired in src/index.js + src/routes/index.js.
+ * Not a pass-through — Brand24-specific details are resolved here, so clients only see the
+ * camelCase Market Discovery contract and a uniform `startDate`/`endDate`:
+ *   - field names, numeric sentiment codes and HTML-tagged text are mapped in
+ *     `support/brand24/mapping.js`;
+ *   - the per-endpoint `date_from`/`date_to` vs `from`/`to` split is translated from
+ *     `startDate`/`endDate` by the client (see `rangeParamNames` in
+ *     `support/brand24/endpoints.js`);
+ *   - unusable mentions are dropped on the way through (see
+ *     `support/brand24/mentions-filter.js`).
+ *
+ * The five actions are thin wrappers over `fetchEndpoint`, each fixing the Brand24 endpoint key
+ * the registry in `support/brand24/endpoints.js` dispatches on. Wired in src/index.js +
+ * src/routes/index.js.
  */
 
 import {
-  ok, badRequest, notFound, internalServerError,
+  ok, badRequest, forbidden, notFound, internalServerError, createResponse,
 } from '@adobe/spacecat-shared-http-utils';
-import { getBrand24Endpoint, buildBrand24Path, resolveBrand24BaseUrl } from '../support/brand24/endpoints.js';
-import { parsePositiveInt, validateDateRange } from '../support/brand24/validation.js';
-import { filterUsableMentions } from '../support/brand24/mentionsFilter.js';
-import { normalizeMarketDiscoveryData } from '../support/brand24/mapping.js';
-import { callBrand24Endpoint } from '../support/brand24/client.js';
+import { hasText, isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
 
-/** `www.Example.com` → `example.com`. */
-function normalizeDomain(domain) {
-  return domain.trim().toLowerCase().replace(/^www\./, '');
+import AccessControlUtil from '../support/access-control-util.js';
+import { requirePostgrest } from '../support/postgrest-availability.js';
+import { resolveBrandUuid } from '../support/prompts-storage.js';
+import { callBrand24Endpoint } from '../support/brand24/client.js';
+import { resolveBrand24ProjectId } from '../support/brand24/project-resolver.js';
+import { normalizeMarketDiscoveryData } from '../support/brand24/mapping.js';
+
+/**
+ * Maps a `{ ok: false }` result from the Brand24 layer onto the status it carries. The Brand24
+ * layer decides which failures are the caller's (400) and which are ours — a bad API key, a rate
+ * limit or a vendor outage arrive here as 502/503/504 and must stay 5xx.
+ */
+function toErrorResponse({ status, message }) {
+  if (status === 400) {
+    return badRequest(message);
+  }
+  if (status === 404) {
+    return notFound(message);
+  }
+  if (status === 500) {
+    return internalServerError(message);
+  }
+  return createResponse({ error: 'marketDiscoveryUpstreamError', message }, status);
 }
 
+/**
+ * @param {object} context - Request context (injected), for access control.
+ * @param {{error: Function, warn: Function}} log
+ * @param {object} env - Request env, for the Brand24 credentials.
+ */
 function MarketDiscoveryController(context, log, env) {
-  /** Shared by the five per-endpoint actions below — auth check, path/query parsing, upstream
-   * fetch, and response mapping are otherwise identical; they differ only in `endpointKey`. */
-  const fetchBrand24Endpoint = async (endpointKey, reqContext) => {
-    const apiKey = env?.BRAND24_API_KEY;
-    const baseUrl = resolveBrand24BaseUrl(env);
-    if (!apiKey || !baseUrl) {
-      return internalServerError('BRAND24_BASE_URL/BRAND24_API_KEY are not configured');
-    }
+  if (!isNonEmptyObject(context)) {
+    throw new Error('Context required');
+  }
 
-    const endpointDef = getBrand24Endpoint(endpointKey);
-    if (!endpointDef) {
-      return internalServerError(`Unknown endpoint "${endpointKey}"`);
-    }
-
-    const projectId = parsePositiveInt(reqContext.params?.projectId);
-    if (projectId === null) {
-      return badRequest('Missing or invalid projectId');
-    }
-    // account_id defaults server-side (POC is scoped to a single Brand24 account, so the
-    // caller never needs to know or pass it).
-    const accountId = parsePositiveInt(env?.BRAND24_ACCOUNT_ID);
-    if (endpointDef.pathParams.includes('account_id') && accountId === null) {
-      return internalServerError('BRAND24_ACCOUNT_ID is not configured');
-    }
-    const pathValues = { project_id: projectId, account_id: accountId };
-
-    const params = new URL(reqContext.request.url).searchParams;
-
-    // Range param names vary per endpoint — `daily-metrics` uses `from`/`to`, everything else
-    // uses `date_from`/`date_to` (see support/brand24/endpoints.js). The SPA never needs to know
-    // that: it always sends the uniform `startDate`/`endDate`, translated to whichever pair this
-    // endpoint's own upstream call needs. Falls back to the common pair for any endpoint
-    // definition that predates `rangeParamNames`.
-    const [rangeFromParam, rangeToParam] = endpointDef.rangeParamNames ?? ['date_from', 'date_to'];
-    const startDate = params.get('startDate');
-    const endDate = params.get('endDate');
-    const rangeError = validateDateRange(startDate, endDate, endpointDef.maxRangeDays);
-    if (rangeError) {
-      return badRequest(rangeError);
-    }
-
-    const upstreamQuery = new URLSearchParams();
-    const passthroughQuery = endpointDef.allowedQuery.filter(
-      (queryParam) => queryParam !== rangeFromParam && queryParam !== rangeToParam,
-    );
-    for (const queryParam of passthroughQuery) {
-      const value = params.get(queryParam);
-      if (value !== null && value !== '') {
-        upstreamQuery.set(queryParam, value);
-      }
-    }
-    if (startDate && endDate) {
-      upstreamQuery.set(rangeFromParam, startDate);
-      upstreamQuery.set(rangeToParam, endDate);
-    }
-
-    const upstreamUrl = `${baseUrl}${buildBrand24Path(endpointDef, pathValues)}?${upstreamQuery.toString()}`;
-
-    let upstreamResponse;
-    try {
-      upstreamResponse = await fetch(upstreamUrl, {
-        headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
-        signal: AbortSignal.timeout(15000),
-      });
-    } catch (error) {
-      log.error('[market-discovery] upstream request failed', error);
-      return internalServerError('Failed to reach Brand24');
-    }
-
-    let upstreamBody;
-    try {
-      upstreamBody = await upstreamResponse.json();
-    } catch {
-      return internalServerError('Malformed response from Brand24');
-    }
-
-    if (upstreamBody?.status === 'success') {
-      const data = upstreamBody.data ?? upstreamBody.message;
-      // Filtered here, not by each dashboard consumer, so the Sources and Domains tabs (which
-      // both read this same `results` array) never disagree on what counts as a usable mention —
-      // see mentionsFilter.js for exactly what "usable" means. Filtered on the raw (still
-      // snake_case) shape, before mapping, since the filter itself reads Brand24's raw
-      // `source`/`host` fields.
-      const filtered = endpointKey === 'mentions' && data && Array.isArray(data.results)
-        ? { ...data, results: filterUsableMentions(data.results) }
-        : data;
-      return ok(normalizeMarketDiscoveryData(endpointKey, filtered));
-    }
-    const message = typeof upstreamBody?.message === 'string' ? upstreamBody.message : 'Brand24 request failed';
-    log.warn(`[market-discovery] endpoint=${endpointKey} upstreamStatus=${upstreamResponse.status} message=${message}`);
-    return badRequest(message);
-  };
-
-  const getAiSummary = (reqContext) => fetchBrand24Endpoint('ai-summary', reqContext);
-  const getAiInsights = (reqContext) => fetchBrand24Endpoint('ai-insights', reqContext);
-  const getDailyMetrics = (reqContext) => fetchBrand24Endpoint('daily-metrics', reqContext);
-  const getProjectEvents = (reqContext) => fetchBrand24Endpoint('project-events', reqContext);
-  const getMentions = (reqContext) => fetchBrand24Endpoint('mentions', reqContext);
+  const accessControlUtil = AccessControlUtil.fromContext(context);
 
   /**
-   * Resolves `?domain=` to the tracked Brand24 project that owns it. One `projects-list` call,
-   * then one `domains` call per project (bounded — the tracked account has a handful of
-   * projects, not thousands); a project whose `domains` call fails just doesn't match, rather
-   * than failing the whole resolution.
+   * Validates the org/brand path params, authorizes the caller against the organization, and
+   * resolves the brand's Brand24 project id.
+   *
+   * @param {object} reqContext
+   * @returns {Promise<{projectId: string} | {response: Response}>} `response` when the request
+   *   must not proceed.
    */
-  const getProjectIdForDomain = async (reqContext) => {
-    const params = new URL(reqContext.request.url).searchParams;
-    const domain = params.get('domain');
-    if (!domain) {
-      return badRequest('domain query parameter is required');
+  const resolveBrandProject = async (reqContext) => {
+    const { spaceCatId, brandId } = reqContext.params || {};
+    if (!hasText(spaceCatId) || !isValidUUID(spaceCatId)) {
+      return { response: badRequest('Organization ID must be a valid UUID') };
     }
-    const normalized = normalizeDomain(domain);
-
-    let projects;
-    try {
-      const projectsData = await callBrand24Endpoint({ endpointKey: 'projects-list', env });
-      projects = projectsData?.projects_list ?? projectsData;
-    } catch (error) {
-      log.error('[market-discovery] projects-list fetch failed', error);
-      return internalServerError('Failed to reach Brand24');
+    if (!hasText(brandId)) {
+      return { response: badRequest('Brand ID required') };
     }
 
-    const matches = await Promise.all(
-      Object.keys(projects ?? {}).map(async (projectId) => {
-        try {
-          const domainsData = await callBrand24Endpoint({
-            endpointKey: 'domains',
-            pathValues: { project_id: projectId },
-            env,
-          });
-          const domains = Array.isArray(domainsData) ? domainsData : (domainsData?.domains ?? []);
-          // Real live shape is an array of `{ domain, mentions_count, reach, ... }` objects
-          // (confirmed against api-data.brand24.com/api-data/v1/project/{id}/domains/), not
-          // the bare domain-string array the OpenAPI spec loosely implies — defensively
-          // accept both so a plain-string entry still matches.
-          const tracked = domains.some((d) => {
-            const value = typeof d === 'string' ? d : d?.domain;
-            return typeof value === 'string' && normalizeDomain(value) === normalized;
-          });
-          return tracked ? projectId : null;
-        } catch {
-          return null;
-        }
-      }),
-    );
-
-    const matchedProjectId = matches.find((id) => id !== null);
-    if (!matchedProjectId) {
-      return notFound(`Market Discovery does not track a project for domain "${normalized}"`);
+    const organization = await reqContext.dataAccess.Organization.findById(spaceCatId);
+    if (!organization) {
+      return { response: notFound(`Organization not found: ${spaceCatId}`) };
     }
-    return ok({ projectId: matchedProjectId });
+    if (!await accessControlUtil.hasAccess(organization)) {
+      return { response: forbidden('User does not have access to this organization') };
+    }
+
+    const unavailable = requirePostgrest(reqContext, {
+      errorMessage: 'Market Discovery requires Postgres (DATA_SERVICE_PROVIDER=postgres)',
+    });
+    if (unavailable) {
+      return { response: unavailable };
+    }
+
+    const { postgrestClient } = reqContext.dataAccess.services;
+    const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+    if (!brandUuid) {
+      return { response: notFound(`Brand not found: ${brandId}`) };
+    }
+
+    const projectResult = resolveBrand24ProjectId(brandUuid, { env, log });
+    if (!projectResult.ok) {
+      return { response: toErrorResponse(projectResult) };
+    }
+    return { projectId: projectResult.projectId };
   };
+
+  /** Shared by the five actions below — they differ only in `endpointKey`. */
+  const fetchEndpoint = async (endpointKey, reqContext) => {
+    const { projectId, response } = await resolveBrandProject(reqContext);
+    if (response) {
+      return response;
+    }
+
+    const params = new URL(reqContext.request.url).searchParams;
+    const result = await callBrand24Endpoint({
+      endpointKey,
+      pathValues: { project_id: projectId },
+      // The client forwards only this endpoint's own `allowedQuery` keys, so passing the whole
+      // query string here cannot smuggle an unexpected param upstream.
+      query: Object.fromEntries(params),
+      range: { from: params.get('startDate'), to: params.get('endDate') },
+      env,
+      log,
+    });
+    if (!result.ok) {
+      return toErrorResponse(result);
+    }
+    return ok(normalizeMarketDiscoveryData(endpointKey, result.data));
+  };
+
+  const getAiSummary = (reqContext) => fetchEndpoint('ai-summary', reqContext);
+  const getAiInsights = (reqContext) => fetchEndpoint('ai-insights', reqContext);
+  const getDailyMetrics = (reqContext) => fetchEndpoint('daily-metrics', reqContext);
+  const getProjectEvents = (reqContext) => fetchEndpoint('project-events', reqContext);
+  const getMentions = (reqContext) => fetchEndpoint('mentions', reqContext);
 
   return {
     getAiSummary,
@@ -214,7 +162,6 @@ function MarketDiscoveryController(context, log, env) {
     getDailyMetrics,
     getProjectEvents,
     getMentions,
-    getProjectIdForDomain,
   };
 }
 

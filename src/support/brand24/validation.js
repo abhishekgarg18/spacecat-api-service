@@ -23,14 +23,6 @@ function isValidDate(value) {
     && date.getUTCDate() === day;
 }
 
-export function parsePositiveInt(value) {
-  if (value === null || value === undefined || !/^\d+$/.test(value)) {
-    return null;
-  }
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
 function daysBetweenInclusive(from, to) {
   const start = Date.parse(`${from}T00:00:00Z`);
   const end = Date.parse(`${to}T00:00:00Z`);

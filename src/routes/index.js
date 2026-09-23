@@ -269,6 +269,18 @@ export default function getRouteHandlers(
     'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': serenityController.updateModels,
     // Brand-independent global model catalog (add-brand wizard, before a brand exists).
     'GET /v2/orgs/:spaceCatId/serenity/models': serenityController.listOrgModels,
+    // Market Discovery (Brand24-backed). Brand-scoped so the routes carry a ReBAC resource; the
+    // Brand24 project id is resolved from the brand's domain server-side and is never in the URL.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': marketDiscoveryController.getAiSummary,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights': marketDiscoveryController.getAiInsights,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': marketDiscoveryController.getDailyMetrics,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': marketDiscoveryController.getProjectEvents,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': marketDiscoveryController.getMentions,
     // Serenity: Semrush Elements APIs Wrappers wiki https://wiki.corp.adobe.com/spaces/AEMSites/pages/3928196548/Project+Serenity+LLMO+x+Semrush+API+for+Brand+Presence+Data
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': elementsController.listUrlInspectorFilterDimensions,
@@ -531,12 +543,6 @@ export default function getRouteHandlers(
     'DELETE /tools/api-keys/:id': apiKeyController.deleteApiKey,
     'GET /tools/api-keys': apiKeyController.getApiKeys,
     'GET /tools/proxy': proxyController.getPreview,
-    'GET /tools/market-discovery/project-id': marketDiscoveryController.getProjectIdForDomain,
-    'GET /tools/market-discovery/:projectId/ai-summary': marketDiscoveryController.getAiSummary,
-    'GET /tools/market-discovery/:projectId/ai-insights': marketDiscoveryController.getAiInsights,
-    'GET /tools/market-discovery/:projectId/daily-metrics': marketDiscoveryController.getDailyMetrics,
-    'GET /tools/market-discovery/:projectId/project-events': marketDiscoveryController.getProjectEvents,
-    'GET /tools/market-discovery/:projectId/mentions': marketDiscoveryController.getMentions,
     'GET /tools/launchdarkly/flags': launchDarklyController.getFlags,
     'GET /monitoring/drs-bp-pg-audit': drsBpPgAuditController.getProjectionAudit,
 
