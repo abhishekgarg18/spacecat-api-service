@@ -109,12 +109,9 @@ export async function fetchAllStatsPerUrlPages(
     return parsePage(raw, offset, pageSize, first.rowCount).rows;
   })));
   const rows = [first.rows, ...remainingPages].flat();
-  const sources = new Set(rows.map((row) => row?.source));
   if (rows.length !== first.rowCount
-    || sources.size !== first.rowCount
-    || sources.has(undefined)
-    || sources.has(null)) {
-    throw new ElementsTransportError(502, 'Stats-per-URL pages are incomplete or overlapping');
+    || rows.some((row) => row?.source === undefined || row?.source === null)) {
+    throw new ElementsTransportError(502, 'Stats-per-URL pages are incomplete');
   }
 
   return {

@@ -679,8 +679,10 @@ export function createElementsService(transport, log) {
       const scopes = projects.length > 0 ? projects : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
       const remainingPageBudget = { value: STATS_PER_URL_MAX_REMAINING_PAGES };
-      const projectResults = await Promise.all(
-        scopes.map(async ({ region, projectId }) => {
+      const projectResults = await mapWithConcurrency(
+        scopes,
+        STATS_PER_URL_CONCURRENCY,
+        async ({ region, projectId }) => {
           const statsPayload = buildOwnedUrlsStatsPayload({
             model, platform, startDate, endDate, category, tagPaths, projectId,
           });
@@ -703,7 +705,7 @@ export function createElementsService(transport, log) {
             )),
           ]);
           return { region, stats, trend };
-        }),
+        },
       );
       return transformOwnedUrlsResponse(projectResults);
     },
@@ -741,8 +743,10 @@ export function createElementsService(transport, log) {
       const scopes = projects.length > 0 ? projects : [{}];
       const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
       const remainingPageBudget = { value: STATS_PER_URL_MAX_REMAINING_PAGES };
-      const projectResults = await Promise.all(
-        scopes.map(async ({ region, projectId }) => {
+      const projectResults = await mapWithConcurrency(
+        scopes,
+        STATS_PER_URL_CONCURRENCY,
+        async ({ region, projectId }) => {
           const stats = await fetchAllStatsPerUrlPages(
             transport,
             workspaceId,
@@ -753,7 +757,7 @@ export function createElementsService(transport, log) {
             remainingPageBudget,
           );
           return { region, stats };
-        }),
+        },
       );
       return transformDomainUrlsResponse(projectResults, {
         hostname, channel, page, pageSize,
@@ -1090,23 +1094,27 @@ export function createElementsService(transport, log) {
       // 50k response cap; weekly trend calls retain their existing one-call
       // best-effort behavior.
       const [stats, weekScopeResults] = await Promise.all([
-        Promise.all(scopes.map(async ({ projectId }) => ({
-          stats: await fetchAllStatsPerUrlPages(
-            transport,
-            workspaceId,
-            buildOwnedUrlsStatsPayload({
-              model,
-              platform,
-              startDate,
-              endDate,
-              category,
-              tagPaths,
-              projectId,
-            }),
-            schedule,
-            remainingPageBudget,
-          ),
-        }))).then(aggregate),
+        mapWithConcurrency(
+          scopes,
+          STATS_PER_URL_CONCURRENCY,
+          async ({ projectId }) => ({
+            stats: await fetchAllStatsPerUrlPages(
+              transport,
+              workspaceId,
+              buildOwnedUrlsStatsPayload({
+                model,
+                platform,
+                startDate,
+                endDate,
+                category,
+                tagPaths,
+                projectId,
+              }),
+              schedule,
+              remainingPageBudget,
+            ),
+          }),
+        ).then(aggregate),
         // Flattened (week, scope) task list under the ONE bound above — not a
         // per-week map of per-project maps — so the fan-out cost is exactly
         // `weeks.length * scopes.length` in-flight-bounded calls, never more.

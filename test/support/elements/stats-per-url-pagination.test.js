@@ -152,18 +152,20 @@ describe('Stats-per-URL pagination', () => {
     )).to.be.rejectedWith('Stats-per-URL returned an incomplete page');
   });
 
-  it('rejects overlapping sources across pages', async () => {
+  it('allows repeated sources when the upstream returns multiple rows for one URL', async () => {
     transport.fetchElement.onFirstCall().resolves(page(['/a', '/b'], 3));
     transport.fetchElement.onSecondCall().resolves(page(['/b'], 3));
 
-    await expect(fetchAllStatsPerUrlPages(
+    const result = await fetchAllStatsPerUrlPages(
       transport,
       'ws-1',
       { filters: {} },
       createConcurrencyLimiter(2),
       { value: 2 },
       2,
-    )).to.be.rejectedWith('Stats-per-URL pages are incomplete or overlapping');
+    );
+
+    expect(result.blocks.data.map((row) => row.source)).to.deep.equal(['/a', '/b', '/b']);
   });
 
   it('rejects results requiring more follow-up pages than the request budget', async () => {
