@@ -18,7 +18,11 @@ export const STATS_PER_URL_PAGE_SIZE = 50_000;
 // so a request could already issue 16 upstream calls. Keep that historical peak under one shared
 // limiter while the page/byte budgets below bound the newly retained data.
 export const STATS_PER_URL_CONCURRENCY = 16;
-export const STATS_PER_URL_MAX_REMAINING_PAGES = 8;
+// Sixteen follow-up pages, matching the 800k-row ("sixteen full 50k pages") budget below so the
+// two ceilings are consistent: a request the row budget would admit is not separately rejected by
+// a tighter page pool. The shared pool still bounds total retained pages across concurrent walks;
+// the row budget is the real memory bound.
+export const STATS_PER_URL_MAX_REMAINING_PAGES = 16;
 // Equivalent to sixteen full 50k pages, but expressed as rows so brands with many small markets
 // are not rejected merely for having more than sixteen mandatory first pages.
 export const STATS_PER_URL_MAX_TOTAL_ROWS = 800_000;

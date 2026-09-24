@@ -20,6 +20,7 @@ import {
   STATS_PER_URL_CONCURRENCY,
   STATS_PER_URL_MAX_REMAINING_PAGES,
   STATS_PER_URL_MAX_TOTAL_ROWS,
+  STATS_PER_URL_MAX_PAGE_BYTES,
 } from './stats-per-url-pagination.js';
 import { splitDateRangeIntoWeeksBackward } from './week-utils.js';
 import {
@@ -706,6 +707,9 @@ export function createElementsService(transport, log) {
               buildOwnedUrlsTrendPayload({
                 model, platform, startDate, endDate, category, tagPaths, projectId,
               }),
+              // Same heap guard as the paginated aggregate path: this single trend
+              // page is non-pageable but must not read unbounded bytes into heap.
+              { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
             )),
           ]);
           return { region, stats, trend };
@@ -1063,17 +1067,29 @@ export function createElementsService(transport, log) {
           const stats = await schedule(() => transport.fetchElement(
             workspaceId,
             ELEMENT_IDS.STATS_PER_URL,
-            buildOwnedUrlsStatsPayload({
-              model,
-              platform,
-              startDate: rangeStart,
-              endDate: rangeEnd,
-              category,
-              tagPaths,
-              projectId,
-            }),
+            {
+              ...buildOwnedUrlsStatsPayload({
+                model,
+                platform,
+                startDate: rangeStart,
+                endDate: rangeEnd,
+                category,
+                tagPaths,
+                projectId,
+              }),
+              // Ask for the total row count so a week/project whose cited-source
+              // count exceeds the non-pageable 50k cap can be flagged rather than
+              // silently under-reported as complete. Weekly trends stay one call
+              // (best-effort) — we don't paginate them, only surface truncation.
+              statistics: { rowCount: { col: '*', func: 'count' } },
+            },
+            // Same heap guard as the paginated aggregate path.
+            { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
           ));
-          return { stats };
+          const rowCount = stats?.blocks?.data_statistics?.[0]?.rowCount;
+          const returnedRows = stats?.blocks?.data?.length ?? 0;
+          const truncated = Number.isSafeInteger(rowCount) && rowCount > returnedRows;
+          return { stats, truncated };
         } catch (e) {
           log?.warn?.('url-inspector-stats: Stats-per-URL fetch failed, skipping scope', {
             workspaceId, projectId, rangeStart, rangeEnd, error: e?.message,
@@ -1084,7 +1100,9 @@ export function createElementsService(transport, log) {
 
       const aggregate = (results) => ({
         ...aggregateUrlInspectorStats(results),
-        partial: results.some((r) => r.failed),
+        // `truncated` marks a weekly page that hit the 50k cap; the aggregate
+        // (page-walked) path never sets it, so this only flags weekly slices.
+        partial: results.some((r) => r.failed || r.truncated),
       });
 
       // This endpoint sits behind an API-Gateway-fronted route with a hard

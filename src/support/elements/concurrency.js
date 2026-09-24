@@ -44,6 +44,7 @@ export async function mapWithConcurrency(items, limit, mapper) {
   await Promise.all(workers);
   return out;
 }
+/* c8 ignore stop */
 
 /**
  * Creates a request-scoped scheduler that runs at most `limit` async tasks at once.
@@ -81,4 +82,3 @@ export function createConcurrencyLimiter(limit) {
     }
   });
 }
-/* c8 ignore stop */
