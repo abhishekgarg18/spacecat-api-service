@@ -730,6 +730,11 @@ function LlmoAkamaiController(ctx) {
           propertyId,
           version: guardVersion,
           ruleName: existingOae.ruleName,
+          // Back-compat: also expose the version as `newVersion` so a UI that predates the
+          // `alreadyConfigured` handling degrades to "deployed version N" (points at the existing
+          // OAE version) instead of an undefined version. Removes any deploy-order dependency
+          // between this change and the elmo-ui update.
+          newVersion: guardVersion,
         });
       }
 

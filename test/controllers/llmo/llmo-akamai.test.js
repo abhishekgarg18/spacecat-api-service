@@ -465,6 +465,9 @@ describe('LlmoAkamaiController', () => {
       const body = await res.json();
       expect(body.alreadyConfigured).to.equal(true);
       expect(body.ruleName).to.equal('My Custom Bot Routing');
+      expect(body.version).to.equal(7);
+      // Back-compat: existing version also exposed as newVersion for un-updated UIs.
+      expect(body.newVersion).to.equal(7);
       expect(mockAkamaiClient.createVersion).to.not.have.been.called;
       expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
     });
@@ -488,6 +491,7 @@ describe('LlmoAkamaiController', () => {
       const body = await res.json();
       expect(body.alreadyConfigured).to.equal(true);
       expect(body.version).to.equal(9);
+      expect(body.newVersion).to.equal(9);
       expect(mockAkamaiClient.createVersion).to.not.have.been.called;
       expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
     });
