@@ -1,3 +1,23 @@
+# [1.822.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.821.0...v1.822.0) (2026-09-24)
+
+
+### Bug Fixes
+
+* address MysticatBot blocking issues ([db4a128](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/db4a128c8190ef36c28f6d225d963270926e4d46))
+* **serenity:** allow bounded all-market pagination ([2e0aa79](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2e0aa79408cca17ef018444bfac7974659484011))
+* **serenity:** bound URL Inspector pagination ([fb2e211](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fb2e211eda8e60c10ed9c51f9a718867abce9aed))
+* **serenity:** drop unknown model CSV members; doc caveats (PR [#3322](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3322) review) ([45d62b5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/45d62b523490dab7e2db39086d2cc843bfafb4fb))
+* **serenity:** extend Stats-per-URL safety budgets to weekly/trend reads ([10c743f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/10c743f27a458bf5329be0507c004707ddb59ab4))
+* **serenity:** paginate URL Inspector stats per URL ([398bc40](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/398bc40dc218cdfc0bc3c2f84de0ddd7d0f21088))
+* **serenity:** peak-preserve getDomainUrls concurrency + document weeklyCitations trend cap ([c20fab0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c20fab09d247b2d55e58a6eefe2d863eaab21736))
+* **serenity:** preserve high-market URL trends ([1b8c0bd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1b8c0bd93b52eab62eec37af9faa6a8a4f45ae95)), closes [hi#market](https://github.com/hi/issues/market)
+* **serenity:** reserve URL Inspector aggregate capacity ([51a6e31](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/51a6e3170798fb7b426f1fa2e7ebc45474ac40d3))
+
+
+### Features
+
+* **serenity:** multi-model + all-models platform on URL Inspector endpoints ([e8bb372](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e8bb3722bb0206d00248246ee0cc18b8707083ee))
+
 # [1.821.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.820.0...v1.821.0) (2026-09-24)
 
 
