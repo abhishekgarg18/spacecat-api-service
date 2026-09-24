@@ -1,3 +1,10 @@
+# [1.821.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.820.0...v1.821.0) (2026-09-24)
+
+
+### Features
+
+* expose Source Analysis through SpaceCat API ([#11](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/11)) ([05fcb55](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/05fcb5510ec6156fe00b1dc1531b487606d0b5e7))
+
 # [1.820.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.819.0...v1.820.0) (2026-09-23)
 
 
