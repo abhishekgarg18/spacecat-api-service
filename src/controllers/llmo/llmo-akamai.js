@@ -25,7 +25,7 @@ import { auditHostname } from './llmo-utils.js';
 import {
   buildRuleConfig, mergeIntoTree, buildRuleTreePatch, managedRuleNames, managedRuleTree,
   redactSecrets, redactPapiErrors, detectManagedRuleNames, estimateRuleTreeComplexity,
-  getManagedFetcherKey,
+  getManagedFetcherKey, detectExistingOaeRule,
 } from './llmo-akamai-utils.js';
 import { hasSubpath } from '../../support/edge-routing-utils.js';
 
@@ -700,6 +700,39 @@ function LlmoAkamaiController(ctx) {
         contractId,
         groupId,
       );
+
+      // Idempotency + multi-tenant safety guard (LLMO-7806). Before minting a version or writing a
+      // wrapper, check whether an OAE routing rule already exists on the version we'd build FROM
+      // (fresh) or resume INTO (retry) — detected by behaviour signature, so it catches the managed
+      // name, a customer's custom name, and older layouts alike. If one is present we do NOT create
+      // another version or stack a second wrapper (which, since removal keys off the rule name,
+      // could also strip another domain's OAE rule on a multi-domain property); we report the
+      // existing config so the UI can point the user at it. Fresh reuses the base tree (no extra
+      // GET); retry reads the resume version.
+      const guardVersion = retryVersion ?? baseVersion;
+      const guardTree = retryVersion
+        ? (await client.getRuleTree(propertyId, retryVersion, contractId, groupId)).ruleTree
+        : ruleTree;
+      const existingOae = detectExistingOaeRule(guardTree);
+      if (existingOae.present) {
+        log.info(auditLine(context, 'deploy', 'already-configured', {
+          siteId,
+          host: auditHostname(site),
+          propertyId,
+          version: guardVersion,
+          ruleName: existingOae.ruleName,
+          resumed: retryVersion !== undefined,
+        }));
+        return ok({
+          message: 'Optimize at Edge routing is already configured on this property '
+            + `(rule "${existingOae.ruleName}", version ${guardVersion}). No changes were made.`,
+          alreadyConfigured: true,
+          propertyId,
+          version: guardVersion,
+          ruleName: existingOae.ruleName,
+        });
+      }
+
       const edgeDomain = context.env?.EDGE_OPTIMIZE_EDGE_DOMAIN;
       const { cfg, error: gateError } = buildCfgFromTree(
         host,

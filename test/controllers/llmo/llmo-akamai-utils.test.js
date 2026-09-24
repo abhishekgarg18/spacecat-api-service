@@ -26,6 +26,7 @@ import {
   buildRuleTreePatch,
   managedRuleNames,
   detectManagedRuleNames,
+  detectExistingOaeRule,
   estimateRuleTreeComplexity,
   getManagedFetcherKey,
   redactSecrets,
@@ -365,6 +366,74 @@ describe('llmo-akamai-utils', () => {
       expect(detectManagedRuleNames(undefined)).to.deep.equal([]);
       expect(detectManagedRuleNames({})).to.deep.equal([]);
       expect(detectManagedRuleNames({ rules: {} })).to.deep.equal([]);
+    });
+  });
+
+  describe('detectExistingOaeRule', () => {
+    const oaeOriginRule = (name) => ({
+      name,
+      behaviors: [{ name: 'origin', options: { hostname: 'live.edgeoptimize.net' } }],
+    });
+
+    it('detects the managed wrapper by its *.edgeoptimize.net origin', () => {
+      const tree = { rules: { children: [{ name: 'Existing' }, oaeOriginRule('ABV - Optimize at Edge')] } };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({
+        present: true, ruleName: 'ABV - Optimize at Edge',
+      });
+    });
+
+    it('detects the OAE rule under a CUSTOM name (signature, not name)', () => {
+      const tree = { rules: { children: [oaeOriginRule('My Own Edge Routing')] } };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({
+        present: true, ruleName: 'My Own Edge Routing',
+      });
+    });
+
+    it('detects by an injected x-edgeoptimize-* request header, even without a visible origin', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Renamed OAE',
+            behaviors: [{
+              name: 'modifyIncomingRequestHeader',
+              options: { action: 'MODIFY', customHeaderName: 'x-edgeoptimize-api-key' },
+            }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: true, ruleName: 'Renamed OAE' });
+    });
+
+    it('detects a signature nested deep inside a top-level rule', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Wrapper',
+            behaviors: [],
+            children: [{ name: 'inner', children: [oaeOriginRule('deep')] }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: true, ruleName: 'Wrapper' });
+    });
+
+    it('returns not-present for a tree with only a customer origin and no OAE markers', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Existing',
+            behaviors: [{ name: 'origin', options: { hostname: 'origin.customer.com' } }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: false, ruleName: null });
+    });
+
+    it('is safe on a missing/empty tree', () => {
+      const none = { present: false, ruleName: null };
+      expect(detectExistingOaeRule(undefined)).to.deep.equal(none);
+      expect(detectExistingOaeRule({})).to.deep.equal(none);
+      expect(detectExistingOaeRule({ rules: {} })).to.deep.equal(none);
     });
   });
 

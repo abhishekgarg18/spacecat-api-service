@@ -656,6 +656,50 @@ export function detectManagedRuleNames(ruleTree) {
   return [...new Set(found)];
 }
 
+// OAE routing is uniquely identifiable by BEHAVIOUR, independent of the rule's NAME: a customer may
+// keep the managed "ABV - Optimize at Edge" name, rename it, or run an older layout. Two behaviours
+// only OAE uses: routing an origin to *.edgeoptimize.net, and injecting x-edgeoptimize-* request
+// headers. The deploy guard uses this to refuse to mint another version / stack a second wrapper
+// when the property already has an OAE rule under ANY name (LLMO-7806).
+const OAE_ORIGIN_HOSTNAME_RE = /(^|\.)edgeoptimize\.net$/i;
+const OAE_REQUEST_HEADER_PREFIX = 'x-edgeoptimize-';
+
+const behaviorIsOaeSignature = (behavior) => {
+  const opts = behavior?.options || {};
+  if (behavior?.name === 'origin') {
+    return OAE_ORIGIN_HOSTNAME_RE.test(String(opts.hostname || '').trim());
+  }
+  if (behavior?.name === 'modifyIncomingRequestHeader') {
+    return String(opts.customHeaderName || '').toLowerCase().startsWith(OAE_REQUEST_HEADER_PREFIX);
+  }
+  return false;
+};
+
+const subtreeHasOaeSignature = (rule) => (rule?.behaviors || []).some(behaviorIsOaeSignature)
+  || (rule?.children || []).some(subtreeHasOaeSignature);
+
+/**
+ * Detects whether a rule tree already contains an Optimize at Edge routing rule, by BEHAVIOUR
+ * signature rather than by name — a customer may have renamed the managed wrapper or run an older
+ * layout. A rule counts as OAE if it, or any descendant, routes an origin to *.edgeoptimize.net or
+ * injects an x-edgeoptimize-* request header. Returns the name of the top-level rule that carries
+ * the signature so the caller can point the user at the existing config.
+ * @param {object} ruleTree - a PAPI rule tree ({ rules: {...} })
+ * @returns {{ present: boolean, ruleName: (string|null) }}
+ */
+export function detectExistingOaeRule(ruleTree) {
+  const root = ruleTree?.rules;
+  const match = (root?.children || []).find(subtreeHasOaeSignature);
+  if (match) {
+    return { present: true, ruleName: (match.name ?? '').trim() || null };
+  }
+  // Defensive: a signature sitting directly on the default rule (no wrapper) still counts.
+  if (root && (root.behaviors || []).some(behaviorIsOaeSignature)) {
+    return { present: true, ruleName: (root.name ?? '').trim() || 'default' };
+  }
+  return { present: false, ruleName: null };
+}
+
 /**
  * Builds a JSON Patch (RFC 6902) that inserts the managed "Optimize at Edge" wrapper rule (and its
  * PMUSER cache-key variable) into an existing rule tree WITHOUT re-serialising any existing rule or
