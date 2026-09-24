@@ -9834,7 +9834,14 @@ SerenityOwnedUrlRow:
       example: ['US']
     weeklyCitations:
       type: array
-      description: Per-ISO-week citation counts (`week` is `YYYY-'W'WW`, e.g. `2026-W07`).
+      description: |
+        Per-ISO-week citation counts (`week` is `YYYY-'W'WW`, e.g. `2026-W07`).
+        Sourced from a separate Semrush trend element that is independently
+        capped at 50,000 non-pageable lines (unlike the paginated Stats-per-URL
+        aggregate that drives `citations`/`regions`). URLs in the low-volume tail
+        beyond that cap can therefore be returned with an empty `weeklyCitations`
+        array: an empty series means the trend history was unavailable/truncated
+        for this URL, NOT that it had zero citations.
       items:
         type: object
         properties:
@@ -14308,7 +14315,7 @@ SerenityUrlInspectorStatsValues:
       description: Sum of each owned URL's `prompts_with_citation` count. An UPPER BOUND, not a true distinct-prompt count — Semrush exposes no distinct-prompts-cited element, so a prompt citing more than one owned URL is counted once per URL.
     partial:
       type: boolean
-      description: True when at least one of the underlying per-project Stats-per-URL calls for this range failed and was skipped — the KPI values above are computed from whichever projects succeeded, not a full failure.
+      description: For `weeklyTrends[]`, true when at least one per-project Stats-per-URL call failed and was skipped. The top-level full-range aggregate fails the request if any required project or pagination page is incomplete, so its value is false on a successful response.
 
 SerenityUrlInspectorStats:
   type: object

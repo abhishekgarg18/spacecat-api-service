@@ -3115,7 +3115,7 @@ v2-serenity-url-inspector-stats:
       '404':
         description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3445,10 +3445,15 @@ v2-serenity-url-inspector-owned-urls:
       request) when `siteId` is omitted, the join RPC errors, or a URL has no
       matching Postgres traffic in range.
 
-      Pagination is client-side: Semrush has no server-side pagination for
-      this element, so the full owned-URL set is fetched, sliced by
-      `page`/`pageSize`, and only the resulting page's URLs are sent into the
-      traffic join (keeps the join's URL list small).
+      The service walks every bounded Semrush Stats-per-URL page before applying
+      the API's client-facing `page`/`pageSize` slice. Only the resulting page's
+      URLs are sent into the traffic join (keeps the join's URL list small).
+
+      Note the weekly citation trend comes from a *separate*, non-pageable Semrush
+      element capped at 50,000 lines — narrower than the paginated aggregate above.
+      Low-volume tail URLs beyond that cap are still returned, but with an empty
+      `weeklyCitations` array; an empty series means the trend was unavailable for
+      that URL, not that it had zero citations (see `SerenityOwnedUrlRow.weeklyCitations`).
     operationId: getSerenityUrlInspectorOwnedUrls
     security:
       - session_token: []
@@ -3605,7 +3610,7 @@ v2-serenity-url-inspector-owned-urls:
       '404':
         description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3935,7 +3940,7 @@ v2-serenity-url-inspector-domain-urls:
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

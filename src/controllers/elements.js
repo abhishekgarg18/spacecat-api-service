@@ -2092,8 +2092,9 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
 
       // Scope per project: caller-supplied projectId(s) → those projects; otherwise
-      // all the brand's markets. Per-project keeps each element call under the
-      // Semrush 50k-row cap and lets the transform tag each URL with its project.
+      // all the brand's markets. Stats-per-URL is paged within each project so
+      // results beyond Semrush's 50k response cap are retained, and each URL can
+      // be tagged with its project.
       // Any caller-supplied id must belong to this brand — otherwise it could scope to
       // another brand's data.
       let projects;
@@ -2118,8 +2119,8 @@ export default function ElementsController(context, log, env) {
         ...tagFilterParams(query),
       });
 
-      // Client-side pagination — Semrush has no server-side pagination; totalCount is
-      // the full post-filter (owned) count.
+      // Client-facing pagination is applied after the service has walked every
+      // upstream Stats-per-URL page; totalCount is the full post-filter count.
       const page = Math.max(0, Number.parseInt(query.page, 10) || 0);
       const pageSize = Math.min(Math.max(1, Number.parseInt(query.pageSize, 10) || 50), 1000);
       const totalCount = allUrls.length;
@@ -2198,8 +2199,9 @@ export default function ElementsController(context, log, env) {
       const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
 
       // Scope per project: caller-supplied projectId(s) → those projects; otherwise
-      // all the brand's markets. Per-project keeps each element call under the
-      // Semrush 50k-row cap and lets the transform tag each URL with its project.
+      // all the brand's markets. Stats-per-URL is paged within each project so
+      // results beyond Semrush's 50k response cap are retained, and each URL can
+      // be tagged with its project.
       // Any caller-supplied id must belong to this brand — otherwise it could scope to
       // another brand's data.
       let projects;
@@ -2218,8 +2220,8 @@ export default function ElementsController(context, log, env) {
       const hostname = (query.hostname || query.domain || '').trim() || undefined;
 
       // The transform optionally host-filters, sorts by citations desc, and slices
-      // client-side (Semrush has no server-side pagination); totalCount is the full
-      // post-filter count.
+      // client-side after every upstream Stats-per-URL page has been merged;
+      // totalCount is the full post-filter count.
       const result = await service.getDomainUrls(workspaceId, {
         projects,
         hostname,

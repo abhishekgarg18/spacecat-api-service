@@ -14,7 +14,14 @@ import { hasText } from '@adobe/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
 import { SEP } from './constants.js';
-import { mapWithConcurrency } from './concurrency.js';
+import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.js';
+import {
+  fetchAllStatsPerUrlPages,
+  STATS_PER_URL_CONCURRENCY,
+  STATS_PER_URL_MAX_REMAINING_PAGES,
+  STATS_PER_URL_MAX_TOTAL_ROWS,
+  STATS_PER_URL_MAX_PAGE_BYTES,
+} from './stats-per-url-pagination.js';
 import { splitDateRangeIntoWeeksBackward } from './week-utils.js';
 import {
   DIMENSION,
@@ -118,6 +125,7 @@ const BRAND_CLAIMS_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 // retries the failed page as a separate bounded request.
 const BRAND_CLAIMS_TIMEOUT_MS = 20_000;
 const BRAND_CLAIMS_MAX_RETRIES = 0;
+const URL_INSPECTOR_MAX_TREND_WEEKS = 8;
 
 // Source Analysis (LLMO-7736): bounded fan-out width for the eight-element dashboard
 // fetch and the four-element filters fetch. Matches the reference ABV implementation's
@@ -733,10 +741,10 @@ export function createElementsService(transport, log) {
     /**
      * Fetches the URL Inspector Owned URLs table (citations + weekly trends) from
      * Semrush, backed by Stats-per-URL (9af5ed83) + URL trend (afb2e5d3). Fans out
-     * per project (region) — each project stays under the 50k-row cap and carries
-     * its region — fetching both elements in parallel, then merges to the legacy
-     * shape. Returns the FULL owned list sorted by citations desc; the controller
-     * paginates client-side and joins agentic/referral traffic for the page.
+     * per project (region), walks every Stats-per-URL page, and carries each
+     * project's region into the legacy merge. Returns the FULL owned list sorted
+     * by citations desc; the controller paginates client-side and joins
+     * agentic/referral traffic for the page.
      *
      * @param {string} workspaceId - Semrush workspace UUID.
      * @param {object} params
@@ -751,22 +759,27 @@ export function createElementsService(transport, log) {
       projects = [], model, platform, startDate, endDate, category, tagPaths,
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
-      // Bound the per-project fan-out (2 element calls each) so a brand with many
-      // markets can't spawn unbounded parallel Semrush requests (429 / pool risk).
-      const OWNED_URLS_PROJECT_CONCURRENCY = 8;
+      const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
+      const requestBudget = {
+        remainingPages: STATS_PER_URL_MAX_REMAINING_PAGES,
+        rows: STATS_PER_URL_MAX_TOTAL_ROWS,
+      };
       const projectResults = await mapWithConcurrency(
         scopes,
-        OWNED_URLS_PROJECT_CONCURRENCY,
+        STATS_PER_URL_CONCURRENCY,
         async ({ region, projectId }) => {
+          const statsPayload = buildOwnedUrlsStatsPayload({
+            model, platform, startDate, endDate, category, tagPaths, projectId,
+          });
           const [stats, trend] = await Promise.all([
-            transport.fetchElement(
+            fetchAllStatsPerUrlPages(
+              transport,
               workspaceId,
-              ELEMENT_IDS.STATS_PER_URL,
-              buildOwnedUrlsStatsPayload({
-                model, platform, startDate, endDate, category, tagPaths, projectId,
-              }),
+              statsPayload,
+              schedule,
+              requestBudget,
             ),
-            transport.fetchElement(
+            schedule(() => transport.fetchElement(
               workspaceId,
               ELEMENT_IDS.URL_TRENDS,
               // category applied here too (mirrors stats) so weekly sparklines and
@@ -774,7 +787,10 @@ export function createElementsService(transport, log) {
               buildOwnedUrlsTrendPayload({
                 model, platform, startDate, endDate, category, tagPaths, projectId,
               }),
-            ),
+              // Same heap guard as the paginated aggregate path: this single trend
+              // page is non-pageable but must not read unbounded bytes into heap.
+              { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
+            )),
           ]);
           return { region, stats, trend };
         },
@@ -789,11 +805,11 @@ export function createElementsService(transport, log) {
      * as owned-urls — but with NO trend element and NO Postgres traffic hybrid, and
      * filtered to a single domain instead of `domain_type='Owned'`.
      *
-     * Fans out per project (region) — each project stays under the 50k-row cap and
-     * carries its region — then merges + host-filters to the legacy shape. The
-     * `hostname` filter is applied client-side in the transform (the element ignores
-     * a server-side domain filter — verified live). Returns the paginated slice +
-     * post-filter totalCount.
+     * Fans out per project (region), walks every Stats-per-URL page, and carries
+     * each project's region into the merge + host filter. The `hostname` filter
+     * is applied client-side in the transform (the element ignores a server-side
+     * domain filter — verified live). Returns the paginated slice + post-filter
+     * totalCount.
      *
      * @param {string} workspaceId - Semrush workspace UUID.
      * @param {object} params
@@ -813,19 +829,29 @@ export function createElementsService(transport, log) {
       page, pageSize,
     }) {
       const scopes = projects.length > 0 ? projects : [{}];
-      // Bound the per-project fan-out (mirrors owned-urls) so a brand with many
-      // markets can't spawn unbounded parallel Semrush requests (429 / pool risk).
+      // Peak-preserving: this method has a single per-project fan-out (one
+      // Stats-per-URL walk each), so its historical peak was 8. Unlike
+      // getUrlInspectorStats (two 8-wide paths = 16), reusing the shared 16
+      // here would double upstream pressure, so bound both the project fan-out
+      // and its pagination follow-ups at 8.
       const DOMAIN_URLS_PROJECT_CONCURRENCY = 8;
+      const schedule = createConcurrencyLimiter(DOMAIN_URLS_PROJECT_CONCURRENCY);
+      const requestBudget = {
+        remainingPages: STATS_PER_URL_MAX_REMAINING_PAGES,
+        rows: STATS_PER_URL_MAX_TOTAL_ROWS,
+      };
       const projectResults = await mapWithConcurrency(
         scopes,
         DOMAIN_URLS_PROJECT_CONCURRENCY,
         async ({ region, projectId }) => {
-          const stats = await transport.fetchElement(
+          const stats = await fetchAllStatsPerUrlPages(
+            transport,
             workspaceId,
-            ELEMENT_IDS.STATS_PER_URL,
             buildDomainUrlsPayload({
               model, platform, startDate, endDate, category, tagPaths, projectId,
             }),
+            schedule,
+            requestBudget,
           );
           return { region, stats };
         },
@@ -1066,14 +1092,15 @@ export function createElementsService(transport, log) {
      * needed here), via {@link aggregateUrlInspectorStats}.
      *
      * `weeklyTrends` reuses `splitDateRangeIntoWeeksBackward`, but with an
-     * ADAPTIVE week cap — `floor(STATS_FANOUT_CONCURRENCY / scopes.length)`,
-     * not the fixed 8-week cap `getBrandPresenceStats` uses — so the
-     * `(week x scope)` fan-out always fits in a single concurrency-bounded
-     * batch (one round-trip's worth of wall time) instead of needing multiple
-     * sequential batches on a brand with several markets. A single-project
-     * request still gets the full 8 weeks (8/1 = 8); a 3-project aggregate
-     * view gets only 2. `stats` (the aggregate card values) always covers the
-     * full requested range regardless — only the per-week breakdown narrows.
+     * ADAPTIVE week cap —
+     * `floor((STATS_PER_URL_CONCURRENCY - scopes.length) / scopes.length)` —
+     * reserves one initial aggregate slot per project before allocating the
+     * remaining shared capacity to weekly calls. A single-project request
+     * still gets the full 8 weeks; a 3-project aggregate view gets up to 4;
+     * an 8-project request gets 1. Larger implicit all-market requests retain
+     * one weekly window through the same bounded queue, preserving the
+     * pre-pagination minimum. `stats` (the aggregate card values) always covers
+     * the full requested range regardless — only the per-week breakdown narrows.
      *
 
      * @param {string} workspaceId - Semrush workspace UUID.
@@ -1087,8 +1114,8 @@ export function createElementsService(transport, log) {
      * @returns {Promise<{stats: object, weeklyTrends: object[]}>} `stats` and
      *   each `weeklyTrends` entry also carry `partial: boolean` — true when at
      *   least one of the underlying Stats-per-URL calls for that
-     *   range/scope failed (see {@link fetchScopeStats}); the aggregate is
-     *   still returned, computed from whichever scopes succeeded.
+     *   weekly range/scope failed. The full-range aggregate fails closed if
+     *   any required upstream page cannot be retrieved completely.
      */
     async getUrlInspectorStats(workspaceId, {
       projects = [], model, platform, startDate, endDate, category, tagPaths,
@@ -1105,34 +1132,44 @@ export function createElementsService(transport, log) {
       const scopes = projects.length > 0
         ? projects.filter((p) => hasText(p?.projectId))
         : [{}];
-      // Single flat bound across the WHOLE (week x project) fan-out. Nesting
-      // a per-week bound around a per-project bound (as an earlier version
-      // did) multiplies the two — weekConcurrency x projectConcurrency
-      // in-flight calls at once — well past what either constant alone
-      // documents, on the very endpoint that was split out because of
-      // Semrush timeouts/rate-limits (see this method's docstring).
-      const STATS_FANOUT_CONCURRENCY = 8;
+      const schedule = createConcurrencyLimiter(STATS_PER_URL_CONCURRENCY);
+      const requestBudget = {
+        remainingPages: STATS_PER_URL_MAX_REMAINING_PAGES,
+        rows: STATS_PER_URL_MAX_TOTAL_ROWS,
+      };
 
       // Per-scope, non-fatal: one failing project/week must not fail the
       // whole KPI response — failure probability scales with markets x weeks
       // on this fan-out (up to 9 ranges x N projects). Skip the failed scope
       // and flag the aggregate as `partial` instead of rejecting.
-      const fetchScopeStats = async (rangeStart, rangeEnd, projectId) => {
+      const fetchWeeklyScopeStats = async (rangeStart, rangeEnd, projectId) => {
         try {
-          const stats = await transport.fetchElement(
+          const stats = await schedule(() => transport.fetchElement(
             workspaceId,
             ELEMENT_IDS.STATS_PER_URL,
-            buildOwnedUrlsStatsPayload({
-              model,
-              platform,
-              startDate: rangeStart,
-              endDate: rangeEnd,
-              category,
-              tagPaths,
-              projectId,
-            }),
-          );
-          return { stats };
+            {
+              ...buildOwnedUrlsStatsPayload({
+                model,
+                platform,
+                startDate: rangeStart,
+                endDate: rangeEnd,
+                category,
+                tagPaths,
+                projectId,
+              }),
+              // Ask for the total row count so a week/project whose cited-source
+              // count exceeds the non-pageable 50k cap can be flagged rather than
+              // silently under-reported as complete. Weekly trends stay one call
+              // (best-effort) — we don't paginate them, only surface truncation.
+              statistics: { rowCount: { col: '*', func: 'count' } },
+            },
+            // Same heap guard as the paginated aggregate path.
+            { maxResponseBytes: STATS_PER_URL_MAX_PAGE_BYTES },
+          ));
+          const rowCount = stats?.blocks?.data_statistics?.[0]?.rowCount;
+          const returnedRows = stats?.blocks?.data?.length ?? 0;
+          const truncated = Number.isSafeInteger(rowCount) && rowCount > returnedRows;
+          return { stats, truncated };
         } catch (e) {
           log?.warn?.('url-inspector-stats: Stats-per-URL fetch failed, skipping scope', {
             workspaceId, projectId, rangeStart, rangeEnd, error: e?.message,
@@ -1143,7 +1180,9 @@ export function createElementsService(transport, log) {
 
       const aggregate = (results) => ({
         ...aggregateUrlInspectorStats(results),
-        partial: results.some((r) => r.failed),
+        // `truncated` marks a weekly page that hit the 50k cap; the aggregate
+        // (page-walked) path never sets it, so this only flags weekly slices.
+        partial: results.some((r) => r.failed || r.truncated),
       });
 
       // This endpoint sits behind an API-Gateway-fronted route with a hard
@@ -1151,38 +1190,60 @@ export function createElementsService(transport, log) {
       // (the Lambda's own 900s timeout is irrelevant if the gateway kills the
       // client-facing response first) — and a real measured Semrush
       // Stats-per-URL call is already close to that ceiling on its own (see
-      // elements-transport.js's DEFAULT_TIMEOUT_MS). So a SECOND sequential
-      // round of concurrent calls (i.e. `weeks.length * scopes.length` tasks
-      // needing more than one `STATS_FANOUT_CONCURRENCY`-wide batch) reliably
-      // blows the budget. Cap the trended weeks so the fan-out below always
-      // fits in exactly one batch/round-trip: full 8-week trends for the
+      // elements-transport.js's DEFAULT_TIMEOUT_MS). Cap the trended weeks so
+      // the weekly call count never exceeds the shared concurrency width:
+      // full 8-week trends for the
       // common single-project case (8/1 = 8, unchanged), fewer weeks for a
-      // brand with more markets (e.g. 3 projects -> 2 weeks) rather than more
-      // sequential batches. This is narrower than the fixed 8-week cap used
-      // by getBrandPresenceStats, which has no per-project fan-out to compound.
+      // brand with more markets (e.g. 3 projects -> 2 weeks). This is narrower
+      // than the fixed 8-week cap used by getBrandPresenceStats, which has no
+      // per-project fan-out to compound.
+      const availableTrendSlots = Math.max(0, STATS_PER_URL_CONCURRENCY - scopes.length);
       const maxTrendWeeks = Math.max(
         1,
-        Math.floor(STATS_FANOUT_CONCURRENCY / Math.max(scopes.length, 1)),
+        Math.min(
+          URL_INSPECTOR_MAX_TREND_WEEKS,
+          Math.floor(availableTrendSlots / Math.max(scopes.length, 1)),
+        ),
       );
-      const weeks = splitDateRangeIntoWeeksBackward(startDate, endDate, undefined, maxTrendWeeks);
+      const weeks = splitDateRangeIntoWeeksBackward(
+        startDate,
+        endDate,
+        undefined,
+        maxTrendWeeks,
+      );
 
-      // The aggregate `stats` fetch and the weekly `weeklyTrends` fan-out are
-      // independent Semrush calls — run them CONCURRENTLY (not one after the
-      // other) so this endpoint costs one round-trip's worth of wall time,
-      // not two, against the same gateway ceiling.
+      // Start aggregate and weekly calls together under one limiter. Aggregate
+      // scopes may need one bounded follow-up phase for rows beyond Semrush's
+      // 50k response cap; weekly trend calls retain their existing one-call
+      // best-effort behavior.
       const [stats, weekScopeResults] = await Promise.all([
         mapWithConcurrency(
           scopes,
-          STATS_FANOUT_CONCURRENCY,
-          ({ projectId }) => fetchScopeStats(startDate, endDate, projectId),
+          STATS_PER_URL_CONCURRENCY,
+          async ({ projectId }) => ({
+            stats: await fetchAllStatsPerUrlPages(
+              transport,
+              workspaceId,
+              buildOwnedUrlsStatsPayload({
+                model,
+                platform,
+                startDate,
+                endDate,
+                category,
+                tagPaths,
+                projectId,
+              }),
+              schedule,
+              requestBudget,
+            ),
+          }),
         ).then(aggregate),
-        // Flattened (week, scope) task list under the ONE bound above — not a
-        // per-week map of per-project maps — so the fan-out cost is exactly
-        // `weeks.length * scopes.length` in-flight-bounded calls, never more.
-        mapWithConcurrency(
-          weeks.flatMap((week) => scopes.map((scope) => ({ week, scope }))),
-          STATS_FANOUT_CONCURRENCY,
-          ({ week, scope }) => fetchScopeStats(week.startDate, week.endDate, scope.projectId),
+        // The shared request limiter bounds the aggregate and weekly calls
+        // together; the outer Promise.all only assembles their ordered results.
+        Promise.all(
+          weeks.flatMap((week) => scopes.map(({ projectId }) => (
+            fetchWeeklyScopeStats(week.startDate, week.endDate, projectId)
+          ))),
         ),
       ]);
       // `weekScopeResults` is in (week, scope) order (flatMap preserves it),

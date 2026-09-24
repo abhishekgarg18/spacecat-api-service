@@ -127,8 +127,9 @@ function parsePagination({ page, pageSize } = {}) {
  * hosts are kept. An optional `channel` (content-type) filter is then applied
  * client-side on `contentType` (case-insensitive) — the element has no server-side
  * content-type filter, so this mirrors cited-domains + the legacy RPC's `p_channel`.
- * Semrush has no server-side pagination, so after filtering we sort by citations
- * desc and slice client-side; `totalCount` is the post-filter, pre-slice count.
+ * The service retrieves every upstream page before this transform runs; after
+ * filtering we sort by citations desc and apply client-facing pagination.
+ * `totalCount` is the post-filter, pre-slice count.
  *
  * @param {Array<{region?: string, stats: object}>} projectResults
  * @param {object} params - { hostname, channel, page, pageSize }.
