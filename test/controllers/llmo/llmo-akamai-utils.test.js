@@ -404,6 +404,39 @@ describe('llmo-akamai-utils', () => {
       expect(detectExistingOaeRule(tree)).to.deep.equal({ present: true, ruleName: 'Renamed OAE' });
     });
 
+    it('detects an ADD-injected x-edgeoptimize-* request header', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Adds Header',
+            behaviors: [{
+              name: 'modifyIncomingRequestHeader',
+              options: { action: 'ADD', customHeaderName: 'x-edgeoptimize-request' },
+            }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: true, ruleName: 'Adds Header' });
+    });
+
+    it('does NOT treat a DELETE-only strip of an x-edgeoptimize-* header as OAE (LLMO-7806)', () => {
+      // A customer may defensively strip x-edgeoptimize-* on incoming requests (anti-spoofing)
+      // without running OAE; a bare strip must not block them from ever onboarding. Only an inject
+      // (ADD/MODIFY) — which a real OAE property always does for the api-key — counts.
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Strips Reserved Headers',
+            behaviors: [{
+              name: 'modifyIncomingRequestHeader',
+              options: { action: 'DELETE', customHeaderName: 'x-edgeoptimize-edge-routed' },
+            }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: false, ruleName: null });
+    });
+
     it('detects a signature nested deep inside a top-level rule', () => {
       const tree = {
         rules: {

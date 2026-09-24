@@ -472,6 +472,32 @@ describe('LlmoAkamaiController', () => {
       expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
     });
 
+    it('reports "already configured" even when the metaconfig/api-key is unavailable '
+      + '(guard runs before resolveRuleConfig — LLMO-7806)', async () => {
+      // A property that already has OAE, whose LLMO metaconfig fetch fails: the idempotent no-op
+      // must still win (200 alreadyConfigured), not surface a 502 — detecting existing OAE needs
+      // only the rule tree, never the api-key.
+      const oaeTree = {
+        rules: {
+          name: 'default',
+          children: [{
+            name: 'ABV - Optimize at Edge',
+            behaviors: [{ name: 'origin', options: { hostname: 'live.edgeoptimize.net' } }],
+          }],
+          variables: [],
+        },
+      };
+      mockAkamaiClient.getRuleTree.resolves({ ruleTree: oaeTree, ruleFormat: 'v2024-01-01', etag: 'e' });
+      mockTokowakaClient.fetchMetaconfig.rejects(new Error('metaconfig down'));
+      const res = await controller.deploy(withData({ ...propertyRef }));
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.alreadyConfigured).to.equal(true);
+      expect(body.version).to.equal(7);
+      expect(mockAkamaiClient.createVersion).to.not.have.been.called;
+      expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
+    });
+
     it('blocks on retry when the resume version already carries an OAE rule (no duplicate wrapper)', async () => {
       // base (v7) is clean; resume version (9) already holds the OAE wrapper from a prior attempt.
       mockAkamaiClient.getRuleTree.withArgs(PROPERTY_ID, 9).resolves({

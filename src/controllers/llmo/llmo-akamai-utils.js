@@ -663,6 +663,12 @@ export function detectManagedRuleNames(ruleTree) {
 // when the property already has an OAE rule under ANY name (LLMO-7806).
 const OAE_ORIGIN_HOSTNAME_RE = /(^|\.)edgeoptimize\.net$/i;
 const OAE_REQUEST_HEADER_PREFIX = 'x-edgeoptimize-';
+// Only an inject (ADD/MODIFY) of an x-edgeoptimize-* header is an OAE signature. A DELETE-only
+// rule that strips the header is what OUR own Failover-Cleanup does, but it's also what a customer
+// would write defensively to stop clients spoofing the header — treating a bare strip as "OAE
+// present" would falsely block such a property from ever onboarding. A real OAE property always
+// MODIFY-injects the api-key header (and routes to *.edgeoptimize.net), so detection is unaffected.
+const OAE_HEADER_INJECT_ACTIONS = new Set(['ADD', 'MODIFY']);
 
 const behaviorIsOaeSignature = (behavior) => {
   const opts = behavior?.options || {};
@@ -670,7 +676,8 @@ const behaviorIsOaeSignature = (behavior) => {
     return OAE_ORIGIN_HOSTNAME_RE.test(String(opts.hostname || '').trim());
   }
   if (behavior?.name === 'modifyIncomingRequestHeader') {
-    return String(opts.customHeaderName || '').toLowerCase().startsWith(OAE_REQUEST_HEADER_PREFIX);
+    return OAE_HEADER_INJECT_ACTIONS.has(String(opts.action || '').toUpperCase())
+      && String(opts.customHeaderName || '').toLowerCase().startsWith(OAE_REQUEST_HEADER_PREFIX);
   }
   return false;
 };

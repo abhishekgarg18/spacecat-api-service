@@ -666,15 +666,6 @@ function LlmoAkamaiController(ctx) {
       return guard;
     }
 
-    const { host, apiKey, error: cfgError } = await resolveRuleConfig(site, context);
-    if (cfgError) {
-      return cfgError;
-    }
-
-    log.info(auditLine(context, 'deploy', 'started', {
-      siteId, host: auditHostname(site), propertyId,
-    }));
-
     // Hoisted so the catch can report it: createVersion may succeed before a later call throws.
     let newVersion;
     try {
@@ -702,13 +693,17 @@ function LlmoAkamaiController(ctx) {
       );
 
       // Idempotency + multi-tenant safety guard (LLMO-7806). Before minting a version or writing a
-      // wrapper, check whether an OAE routing rule already exists on the version we'd build FROM
-      // (fresh) or resume INTO (retry) — detected by behaviour signature, so it catches the managed
-      // name, a customer's custom name, and older layouts alike. If one is present we do NOT create
-      // another version or stack a second wrapper (which, since removal keys off the rule name,
-      // could also strip another domain's OAE rule on a multi-domain property); we report the
-      // existing config so the UI can point the user at it. Fresh reuses the base tree (no extra
-      // GET); retry reads the resume version.
+      // wrapper — and BEFORE resolveRuleConfig — check whether an OAE routing rule already exists
+      // on the version we'd build FROM (fresh) or resume INTO (retry). Detection runs on the rule
+      // tree alone (behaviour signature: catches the managed name, a customer's custom name, and
+      // older layouts alike), so it does NOT need the LLMO api-key; running it ahead of
+      // resolveRuleConfig means an already-configured property still returns a clean
+      // `alreadyConfigured` 200 even when its metaconfig/api-key is unavailable — the api-key is
+      // only needed to BUILD a new config. If an OAE rule is present we do NOT create another
+      // version or stack a second wrapper (which, since removal keys off the rule name, could also
+      // strip another domain's OAE rule on a multi-domain property); we report the existing config
+      // so the UI can point the user at it.
+      // Fresh reuses the base tree (no extra GET); retry reads the resume version.
       const guardVersion = retryVersion ?? baseVersion;
       const guardTree = retryVersion
         ? (await client.getRuleTree(propertyId, retryVersion, contractId, groupId)).ruleTree
@@ -737,6 +732,19 @@ function LlmoAkamaiController(ctx) {
           newVersion: guardVersion,
         });
       }
+
+      // Only a fresh deploy that WILL write needs the LLMO api-key + public host. Resolving it
+      // here, after the OAE-present guard, keeps the already-configured path independent of the
+      // metaconfig. resolveRuleConfig returns a Response on failure (never throws), so a direct
+      // return is safe inside this try.
+      const { host, apiKey, error: cfgError } = await resolveRuleConfig(site, context);
+      if (cfgError) {
+        return cfgError;
+      }
+
+      log.info(auditLine(context, 'deploy', 'started', {
+        siteId, host: auditHostname(site), propertyId,
+      }));
 
       const edgeDomain = context.env?.EDGE_OPTIMIZE_EDGE_DOMAIN;
       const { cfg, error: gateError } = buildCfgFromTree(
