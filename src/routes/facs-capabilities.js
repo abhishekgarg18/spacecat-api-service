@@ -946,6 +946,13 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/kpi-headlines': 'llmo/can_view',
       // eslint-disable-next-line max-len
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/source-visibility-headline': 'llmo/can_view',
+      // Source Analysis (LLMO-7736) - same llmo/can_view gate as the sibling
+      // brand-presence routes above.
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': 'llmo/can_view',
+      // eslint-disable-next-line max-len
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/stats': 'llmo/can_view',
       // Site-level scraper config read
       'GET /sites/:siteId/config/scraper': 'llmo/can_view',

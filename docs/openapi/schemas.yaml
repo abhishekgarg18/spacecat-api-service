@@ -15576,6 +15576,413 @@ SuggestionsByUrlResponse:
     pagination:
       $ref: '#/LookupPagination'
 
+# ── Source Analysis (LLMO-7736) ─────────────────────────────────────────────
+# SpaceCat owns Semrush auth, transport, workspace/project resolution, and these
+# normalized response contracts for the four curated GET routes under
+# /serenity/source-analysis/*. No arbitrary element id or raw Semrush filter AST
+# is ever exposed.
+
+SourceAnalysisMarket:
+  type: object
+  description: |
+    One Semrush project (market) the calling brand owns, from the brand's
+    authoritative BrandSemrushProject rows — never from a Semrush element call.
+  required: [projectId, geoTargetId, languageCode]
+  properties:
+    projectId: { type: string, description: Semrush project id. }
+    geoTargetId: { type: integer, description: Google Ads Geo Target ID (country/location). }
+    languageCode: { type: string, description: 'BCP-47 language tag (e.g. `en`, `de-ch`).' }
+
+SourceAnalysisScope:
+  type: object
+  description: Echoes the resolved project/markets/filters/windows a Source Analysis response was computed against.
+  required: [projectId, markets]
+  properties:
+    projectId: { type: string }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+    models:
+      type: array
+      items: { type: string }
+    tagPaths:
+      type: array
+      items: { type: string }
+    sourceTypes:
+      type: array
+      items: { type: string }
+    window:
+      type: object
+      properties:
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+    comparisonWindow:
+      type: object
+      properties:
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+
+SourceAnalysisFilterOption:
+  type: object
+  required: [value]
+  properties:
+    value: { type: string }
+
+SourceAnalysisModelFilterOption:
+  type: object
+  required: [value, label]
+  properties:
+    value: { type: string }
+    label: { type: string }
+    iconName: { type: string }
+    defaultSelected: { type: boolean }
+
+SourceAnalysisFilters:
+  type: object
+  description: |
+    Curated Source Analysis filter dimensions — markets from the brand's
+    authoritative BrandSemrushProject rows, models/tags/sourceTypes/availableDates
+    from the four Source Analysis filter elements, scoped to one resolved project.
+  required: [projectId, markets, models, tags, sourceTypes, availableDates]
+  properties:
+    projectId: { type: string }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+    models:
+      type: array
+      items: { $ref: '#/SourceAnalysisModelFilterOption' }
+    tags:
+      type: array
+      items: { $ref: '#/SourceAnalysisFilterOption' }
+    sourceTypes:
+      type: array
+      items: { $ref: '#/SourceAnalysisFilterOption' }
+    availableDates:
+      type: array
+      items: { type: string, format: date }
+      description: Deduped, descending-sorted dates with available data (including the comparison window).
+
+SourceAnalysisMarketChoices:
+  type: object
+  description: |
+    400 response body when `projectId` is omitted and the brand has more than one
+    market, for the three data routes (`/dashboard`, `/citations`, `/performance`) —
+    the safe set of choices to retry with (never a raw Semrush filter AST). `/filters`
+    does NOT use this shape for the same situation; see
+    `SourceAnalysisNeedsProjectSelection`.
+  required: [error, message, markets]
+  properties:
+    error: { type: string, enum: [projectIdRequired] }
+    message: { type: string }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+
+SourceAnalysisNeedsProjectSelection:
+  type: object
+  description: |
+    `/source-analysis/filters` response body when `projectId` is omitted and the brand
+    has more than one market — always HTTP 200 (not 400), preserving the prior MCP
+    market-selection flow: the ABV client only surfaces a bounded error string on a
+    non-2xx response, which would otherwise discard the safe market choices and break
+    the caller's retry. The caller is expected to retry with one of `markets[].projectId`.
+  required: [needsProjectSelection, markets, note]
+  properties:
+    needsProjectSelection: { type: boolean, enum: [true] }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+    note: { type: string }
+
+SourceAnalysisHistoricalTrendPoint:
+  type: object
+  required: [domain, date, mentions, promptsWithMentions, totalPrompts, visibility]
+  properties:
+    domain: { type: string }
+    date: { type: string, format: date }
+    mentions: { type: number }
+    promptsWithMentions: { type: number }
+    totalPrompts: { type: number }
+    visibility: { type: number }
+
+SourceAnalysisHistoricalTrend:
+  type: object
+  required: [series, domainCount, truncatedDomains]
+  properties:
+    series:
+      type: array
+      items: { $ref: '#/SourceAnalysisHistoricalTrendPoint' }
+    domainCount:
+      type: integer
+      description: Total distinct domains in the raw series (before top-N selection).
+    truncatedDomains:
+      type: boolean
+      description: True when domainCount exceeds the number of domains actually returned.
+
+SourceAnalysisSourceChangePoint:
+  type: object
+  required: [source, change, currentCitations, urlCount]
+  properties:
+    source: { type: string }
+    change: { type: number }
+    currentCitations: { type: number }
+    urlCount: { type: number }
+
+SourceAnalysisSourceChanges:
+  type: object
+  required: [sources]
+  properties:
+    sources:
+      type: array
+      items: { $ref: '#/SourceAnalysisSourceChangePoint' }
+
+SourceAnalysisSourceTypeTotal:
+  type: object
+  required: [sourceType, value]
+  properties:
+    sourceType: { type: string }
+    value: { type: number }
+
+SourceAnalysisSourceTypes:
+  type: object
+  required: [rows]
+  properties:
+    rows:
+      type: array
+      items: { $ref: '#/SourceAnalysisSourceTypeTotal' }
+
+SourceAnalysisPageEnvelope:
+  type: object
+  description: Shared pagination envelope — never a fabricated `total`, only `hasMore`/`nextOffset`.
+  required: [offset, limit, hasMore]
+  properties:
+    offset: { type: integer, minimum: 0 }
+    limit: { type: integer, minimum: 1, maximum: 100 }
+    hasMore: { type: boolean }
+    nextOffset: { type: integer, minimum: 0, description: Present only when hasMore is true. }
+
+SourceAnalysisCitationRow:
+  type: object
+  required: [date, model, prompt, source, position, sourceType, projectId, tags]
+  properties:
+    date: { type: string, format: date }
+    model: { type: string }
+    prompt: { type: string }
+    source: { type: string }
+    position: { type: number }
+    sourceType: { type: string }
+    projectId: { type: string }
+    tags:
+      type: array
+      items: { type: string }
+
+SourceAnalysisCitationsPage:
+  description: One page of normalized All Citations rows.
+  allOf:
+    - $ref: '#/SourceAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          items: { $ref: '#/SourceAnalysisCitationRow' }
+
+SourceAnalysisDomainPerformanceRow:
+  type: object
+  required:
+    - domain
+    - sourceType
+    - citations
+    - citationChange
+    - citationShare
+    - citationShareChange
+    - averagePosition
+    - visibility
+    - promptsWithCitations
+    - totalPrompts
+    - urlCount
+  properties:
+    domain: { type: string }
+    sourceType: { type: string }
+    citations: { type: number }
+    citationChange: { type: number }
+    citationShare: { type: number }
+    citationShareChange: { type: number }
+    averagePosition: { type: number }
+    visibility: { type: number }
+    promptsWithCitations: { type: number }
+    totalPrompts: { type: number }
+    urlCount: { type: number }
+
+SourceAnalysisUrlPerformanceRow:
+  type: object
+  required:
+    - url
+    - sourceType
+    - citations
+    - citationChange
+    - citationShare
+    - responseShare
+    - averagePosition
+    - promptsWithCitations
+    - totalResponses
+    - rank
+  properties:
+    url: { type: string }
+    sourceType: { type: string }
+    citations: { type: number }
+    citationChange: { type: number }
+    citationShare: { type: number }
+    responseShare: { type: number }
+    averagePosition: { type: number }
+    promptsWithCitations: { type: number }
+    totalResponses: { type: number }
+    rank: { type: number }
+
+SourceAnalysisPromptPerformanceRow:
+  type: object
+  required: [prompt, citations, domainCount, urlCount, domains]
+  properties:
+    prompt: { type: string }
+    citations: { type: number }
+    domainCount: { type: number }
+    urlCount: { type: number }
+    domains:
+      type: array
+      items: { type: string }
+
+SourceAnalysisTopicPerformanceRow:
+  type: object
+  required: [topic, volume, citations, promptCount, domainCount, urlCount, prompts]
+  properties:
+    topic: { type: string }
+    volume: { type: number }
+    citations: { type: number }
+    promptCount: { type: number }
+    domainCount: { type: number }
+    urlCount: { type: number }
+    prompts:
+      type: array
+      items: { type: string }
+
+SourceAnalysisEffectiveWindow:
+  type: object
+  description: The date window Semrush actually evaluated (domain/url performance only), when upstream reports one.
+  properties:
+    startDate: { type: string, format: date }
+    endDate: { type: string, format: date }
+
+SourceAnalysisPerformancePage:
+  description: |
+    One page of a Source Analysis Performance tab. `rows`' shape depends on
+    `dimension` (see the sibling row schemas); `effectiveWindow` is present
+    only for `domain`/`url` when upstream reports one.
+  allOf:
+    - $ref: '#/SourceAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          items:
+            oneOf:
+              - $ref: '#/SourceAnalysisDomainPerformanceRow'
+              - $ref: '#/SourceAnalysisUrlPerformanceRow'
+              - $ref: '#/SourceAnalysisPromptPerformanceRow'
+              - $ref: '#/SourceAnalysisTopicPerformanceRow'
+        effectiveWindow: { $ref: '#/SourceAnalysisEffectiveWindow' }
+
+SourceAnalysisPerformancePageResponse:
+  description: Response envelope for `GET /source-analysis/performance` — the page plus the echoed `dimension` and `scope`.
+  allOf:
+    - $ref: '#/SourceAnalysisPerformancePage'
+    - type: object
+      required: [dimension, scope]
+      properties:
+        dimension:
+          type: string
+          enum: [domain, url, prompt, topic]
+        scope: { $ref: '#/SourceAnalysisScope' }
+
+SourceAnalysisBlockError:
+  type: object
+  required: [block, status, message]
+  properties:
+    block:
+      type: string
+      enum:
+        - historicalTrend
+        - sourceChanges
+        - citations
+        - sourceTypes
+        - domainPerformance
+        - urlPerformance
+        - promptPerformance
+        - topicPerformance
+    status: { type: [integer, 'null'] }
+    message: { type: string }
+
+SourceAnalysisDashboard:
+  type: object
+  description: |
+    Compact Source Analysis dashboard: all eight data elements fetched with
+    bounded concurrency, each capped to a small default page/top-N. Independent
+    per-block failures are reported via `errors`/`partial` — a failed block is
+    `null`, never a success-shaped empty dataset.
+  required: [scope, historicalTrend, sourceChanges, citations, sourceTypes, performance, partial]
+  properties:
+    scope: { $ref: '#/SourceAnalysisScope' }
+    historicalTrend:
+      oneOf:
+        - $ref: '#/SourceAnalysisHistoricalTrend'
+        - type: 'null'
+    sourceChanges:
+      oneOf:
+        - $ref: '#/SourceAnalysisSourceChanges'
+        - type: 'null'
+    citations:
+      oneOf:
+        - $ref: '#/SourceAnalysisCitationsPage'
+        - type: 'null'
+    sourceTypes:
+      oneOf:
+        - $ref: '#/SourceAnalysisSourceTypes'
+        - type: 'null'
+    performance:
+      type: object
+      required: [domains, urls, prompts, topics]
+      properties:
+        domains:
+          oneOf:
+            - $ref: '#/SourceAnalysisPerformancePage'
+            - type: 'null'
+        urls:
+          oneOf:
+            - $ref: '#/SourceAnalysisPerformancePage'
+            - type: 'null'
+        prompts:
+          oneOf:
+            - $ref: '#/SourceAnalysisPerformancePage'
+            - type: 'null'
+        topics:
+          oneOf:
+            - $ref: '#/SourceAnalysisPerformancePage'
+            - type: 'null'
+    partial: { type: boolean }
+    errors:
+      type: array
+      items: { $ref: '#/SourceAnalysisBlockError' }
+
+SourceAnalysisCitationsPageResponse:
+  description: Response envelope for `GET /source-analysis/citations` — the page plus the echoed `scope`.
+  allOf:
+    - $ref: '#/SourceAnalysisCitationsPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SourceAnalysisScope' }
+
 MarketDiscoveryMention:
   type: object
   description: |

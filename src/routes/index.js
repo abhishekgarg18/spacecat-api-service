@@ -326,6 +326,16 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/kpi-headlines': elementsController.getKpiHeadlines,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/source-visibility-headline': elementsController.getSourceVisibilityHeadline,
+    // Source Analysis (LLMO-7736): four curated GET routes wrapping Semrush's own
+    // "Source Analysis" dashboard elements. No arbitrary element id or raw Semrush filter
+    // AST is ever exposed - see elements.js's Source Analysis section.
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters': elementsController.getSourceAnalysisFilters,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': elementsController.getSourceAnalysisDashboard,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': elementsController.listSourceAnalysisCitations,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': elementsController.listSourceAnalysisPerformance,
     // Brand-independent Semrush language catalog (add-brand wizard language picker).
     'GET /v2/orgs/:spaceCatId/serenity/languages': serenityController.listOrgLanguages,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': serenityController.activate,

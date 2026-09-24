@@ -242,6 +242,14 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-url-inspector-cited-domains'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/url-inspector/domain-urls:
     $ref: './serenity-api.yaml#/v2-serenity-url-inspector-domain-urls'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/filters:
+    $ref: './serenity-api.yaml#/v2-serenity-source-analysis-filters'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/dashboard:
+    $ref: './serenity-api.yaml#/v2-serenity-source-analysis-dashboard'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/citations:
+    $ref: './serenity-api.yaml#/v2-serenity-source-analysis-citations'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/performance:
+    $ref: './serenity-api.yaml#/v2-serenity-source-analysis-performance'
   /organizations/{organizationId}/sites:
     $ref: './sites-api.yaml#/sites-for-organization'
   /organizations/{organizationId}/entitlements:

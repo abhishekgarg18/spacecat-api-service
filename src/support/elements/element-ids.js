@@ -159,4 +159,38 @@ export const ELEMENT_IDS = Object.freeze({
   // Filter element: the brand's own URL list (main domain + tracked social
   // profiles), scoped by CBF_brand. Feeds KPI_SOURCE_VISIBILITY's CBF_brand_urls.
   BRAND_URLS: 'c8bea9ec-dca4-4121-9353-4189c0edd4b5',
+
+  // Source Analysis (LLMO-7736) — Semrush's own "Source Analysis" dashboard element
+  // inventory. Curated wrappers only (four fixed GET routes under
+  // /serenity/source-analysis/*) — no arbitrary element id or raw filter AST is ever
+  // exposed to a caller. Four of these UUIDs are the SAME Semrush element already used
+  // by the brand-presence/url-inspector surface under a different name (CITED_DOMAINS,
+  // SOURCES, SOURCES_DATES, CONTENT_TYPES above) — Semrush element ids are global and
+  // stable, so the duplication is the id, not the element; the two surfaces send that
+  // element a different request shape (see definitions/source-analysis.js) and normalize
+  // its response into a different contract, so they are kept as distinct named constants
+  // here rather than aliased, to keep each call site's payload/response contract
+  // self-documenting.
+  SOURCE_ANALYSIS_HISTORICAL_TREND: 'f85e63c5-bf5c-4b0c-bd6b-49abbcd9e0a1',
+  SOURCE_ANALYSIS_AI_SOURCE_CHANGES: '50b80f77-b600-4cd3-b82e-adaefd834494',
+  // Same UUID as SOURCES_DATES above ("All Citations" in the Source Analysis dashboard).
+  SOURCE_ANALYSIS_ALL_CITATIONS: '404fb017-7e44-41ec-896f-7138f731da60',
+  SOURCE_ANALYSIS_AI_SOURCES_BY_TYPE: '1aa2a0b7-ae76-409d-8e4b-6a7ed5c43d38',
+  // Same UUID as CITED_DOMAINS above ("Performance by Domain" in the Source Analysis
+  // dashboard, requested with the Source Analysis payload shape — see source-analysis.js).
+  SOURCE_ANALYSIS_DOMAIN_PERFORMANCE: '98b91d00-9531-4120-b3b5-17cc27489fce',
+  // Same UUID as SOURCES above ("Performance by URL").
+  SOURCE_ANALYSIS_URL_PERFORMANCE: '553cd819-d507-460d-a8ff-e34486bad3e1',
+  SOURCE_ANALYSIS_PROMPT_PERFORMANCE: 'b74a8bfa-c08d-4f91-961f-a89da63a4b8a',
+  SOURCE_ANALYSIS_TOPIC_PERFORMANCE: '5100d103-32d4-40dd-9736-af203b8b77e0',
+  // Filter elements, scoped to a single Semrush project (see
+  // buildSourceAnalysisFilterPayload). Markets are NOT one of these — the Source
+  // Analysis dashboard's market list comes from the brand's own authoritative
+  // BrandSemrushProject rows (the same source `checkProjectIdsOwnership` already
+  // trusts), not from a Semrush element call.
+  SOURCE_ANALYSIS_TAGS_FILTER: '9ac64203-5e9b-4dea-9895-587a0dcd800e',
+  SOURCE_ANALYSIS_MODELS_FILTER: '8c46bcae-f24b-4640-a465-d5dee7b30003',
+  SOURCE_ANALYSIS_DATES_FILTER: '296429ad-6866-4c28-bbad-3922cb7dba08',
+  // Same UUID as CONTENT_TYPES above ("Source types" in the Source Analysis dashboard).
+  SOURCE_ANALYSIS_SOURCE_TYPES_FILTER: 'd1f9e6ec-9128-4b1b-b767-d86f93f54237',
 });
