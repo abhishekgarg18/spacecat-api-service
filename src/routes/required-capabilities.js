@@ -372,6 +372,12 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/competitor-summary': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/kpi-headlines': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/source-visibility-headline': 'brand:read',
+  // Source Analysis (LLMO-7736) - same brand:read pattern as the sibling
+  // brand-presence routes above.
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate': 'organization:write',
   'GET /v2/orgs/:spaceCatId/sites/:siteId/brand': 'organization:read',
