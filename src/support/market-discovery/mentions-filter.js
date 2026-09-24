@@ -18,7 +18,6 @@
  * broken-link/unattributable row never reaches a client at all.
  */
 
-const HTTP_URL_RE = /^https?:\/\//i;
 /**
  * Loose hostname check — catches obviously-broken domain strings (blank, whitespace, no TLD)
  * without over-engineering a full RFC 1035 validator: at least one `label.label` segment, made up
@@ -26,8 +25,23 @@ const HTTP_URL_RE = /^https?:\/\//i;
  */
 const PLAUSIBLE_DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
 
+/**
+ * Parsed rather than pattern-matched: a prefix test accepts `https://` (no host at all) and
+ * `https:///path` (host `path`), either of which would be published under the schema's
+ * `format: uri` as a link that resolves to nothing. The parsed host is held to the same standard
+ * as the mention's own `host` field.
+ */
 function hasUsableSource(mention) {
-  return typeof mention?.source === 'string' && HTTP_URL_RE.test(mention.source);
+  if (typeof mention?.source !== 'string') {
+    return false;
+  }
+  try {
+    const url = new URL(mention.source);
+    return (url.protocol === 'http:' || url.protocol === 'https:')
+      && PLAUSIBLE_DOMAIN_RE.test(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 function hasUsableHost(mention) {

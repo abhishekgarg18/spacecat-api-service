@@ -87,7 +87,7 @@ test/it/
 | Preflight | `preflight.js` | POST/GET /preflight/jobs | ~10 |
 | Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,daily-metrics,project-events,ai-summary,ai-insights} | ~20 |
 
-**Total**: ~150+ test cases across 16 test suites.
+**Total**: ~170+ test cases across 17 test suites.
 
 ### What Each Test Validates
 
@@ -227,7 +227,7 @@ service at a mock rather than the vendor, but keeps the request real:
 
 | Piece | Where |
 |-------|-------|
-| Mock server | `shared/helpers/brand24-mock.js` — plain `node:http` on `127.0.0.1` |
+| Mock server | `shared/helpers/market-discovery-mock.js` — plain `node:http` on `127.0.0.1` |
 | Port | `IT_BRAND24_MOCK_PORT`, default `8445` (8443/8444 belong to the Semrush mocks) |
 | Lifecycle | `postgres/market-discovery.test.js` `before`/`after` — this is the only suite that needs it, so the harness doesn't own it |
 | Service config | `env.js`: `BRAND24_BASE_URL` → the mock, `BRAND24_API_KEY`, and `BRAND24_PROJECT_IDS` mapping `BRAND_1` to a project id |
@@ -298,7 +298,7 @@ This will:
 1. Start Docker Compose (PostgreSQL + PostgREST on port 3300)
 2. Wait for PostgREST readiness (up to 60s)
 3. Start the dev server on port 3002 with `DATA_SERVICE_PROVIDER=postgres`
-4. Run all 16 test suites
+4. Run all 17 test suites
 5. Tear down Docker Compose and dev server
 
 ### Run a Single Test File

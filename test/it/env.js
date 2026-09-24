@@ -13,10 +13,11 @@
 import { POSTGREST_WRITER_JWT } from './shared/postgrest-jwt.js';
 import { BRAND_1_ID } from './shared/seed-ids.js';
 
-// Market Discovery — Brand24 vendor mock (test/it/shared/helpers/brand24-mock.js). The project
-// id is configuration, so the IT suite maps BRAND_1 to one; every other seeded brand is
-// deliberately unmapped so the "not configured" 404 is exercised too.
+// Market Discovery — vendor mock (test/it/shared/helpers/market-discovery-mock.js). The project id
+// is configuration, so the IT suite maps BRAND_1 to one; every other seeded brand is deliberately
+// unmapped so the "not configured" 404 is exercised too.
 export const IT_BRAND24_PROJECT_ID = '9876543';
+export const IT_BRAND24_API_KEY = 'it-brand24-api-key';
 
 /**
  * Builds the full mandatory env matrix for the IT dev server.
@@ -141,7 +142,7 @@ export function buildEnv(publicKeyB64) {
     // Plain HTTP on localhost — the mock needs no TLS, and the service reads its origin from
     // BRAND24_BASE_URL like any other environment.
     BRAND24_BASE_URL: `http://localhost:${process.env.IT_BRAND24_MOCK_PORT || '8445'}`,
-    BRAND24_API_KEY: 'it-brand24-api-key',
+    BRAND24_API_KEY: IT_BRAND24_API_KEY,
     BRAND24_PROJECT_IDS: JSON.stringify({ [BRAND_1_ID]: IT_BRAND24_PROJECT_ID }),
   };
 }

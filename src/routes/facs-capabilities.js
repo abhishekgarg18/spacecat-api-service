@@ -910,8 +910,8 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId/impact': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'llmo/can_view',
       // Market Discovery (Brand24-backed) — reads of the brand's own mention corpus, same
-      // `can_view` gate as its Brand Presence siblings. The Brand24 project id is resolved from
-      // the brand's domain inside the controller, so `:brandId` is the only resource here.
+      // `can_view` gate as its Brand Presence siblings. The vendor project id comes from
+      // BRAND24_PROJECT_IDS keyed by brand uuid, so `:brandId` is the only resource here.
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': 'llmo/can_view',

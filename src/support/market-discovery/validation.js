@@ -10,18 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function isValidDate(value) {
-  if (!DATE_RE.test(value)) {
-    return false;
-  }
-  const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year
-    && date.getUTCMonth() === month - 1
-    && date.getUTCDate() === day;
-}
+import { isYmdDate } from '../../utils/date-utils.js';
 
 function daysBetweenInclusive(from, to) {
   const start = Date.parse(`${from}T00:00:00Z`);
@@ -44,7 +33,7 @@ export function validateDateRange(from, to, maxDays) {
   if (from === null || to === null) {
     return 'Provide both a start and end date, or neither.';
   }
-  if (!isValidDate(from) || !isValidDate(to)) {
+  if (!isYmdDate(from) || !isYmdDate(to)) {
     return 'Dates must be valid and in YYYY-MM-DD format.';
   }
   if (to < from) {
@@ -52,6 +41,30 @@ export function validateDateRange(from, to, maxDays) {
   }
   if (maxDays !== null && daysBetweenInclusive(from, to) > maxDays) {
     return `Date range must not exceed ${maxDays} days.`;
+  }
+  return null;
+}
+
+/**
+ * Validates a caller-supplied `limit` against the endpoint's own ceiling, so an out-of-range or
+ * non-numeric value is rejected here rather than by spending an upstream call to learn it. The
+ * vendor buffers and this service parses the whole page, so an unbounded `limit` is a memory and
+ * cost problem as much as a correctness one.
+ *
+ * @param {string|number|undefined} value
+ * @param {number|undefined} maxLimit - Absent for an endpoint that takes no `limit`.
+ * @returns {string|null} An error string, or null when absent or valid.
+ */
+export function validateLimit(value, maxLimit) {
+  if (value === undefined || value === null || value === '' || maxLimit === undefined) {
+    return null;
+  }
+  if (!/^\d+$/.test(String(value))) {
+    return 'limit must be a positive integer.';
+  }
+  const parsed = Number(value);
+  if (parsed < 1 || parsed > maxLimit) {
+    return `limit must be between 1 and ${maxLimit}.`;
   }
   return null;
 }

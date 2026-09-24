@@ -15579,28 +15579,47 @@ SuggestionsByUrlResponse:
 MarketDiscoveryMention:
   type: object
   description: |
-    A single mention of the brand. `url` and `host` are always present — a
+    A single mention of the brand. Every field is always present, null when the
+    provider omitted it. `url` and `host` are additionally never null — a
     mention without a usable link or resolvable host is omitted from the
     response entirely.
   readOnly: true
+  required:
+    - date
+    - time
+    - title
+    - content
+    - url
+    - host
+    - category
+    - tags
+    - sentiment
   properties:
     date:
-      type: string
+      type:
+        - string
+        - 'null'
       format: date
       description: Date the mention was published, `YYYY-MM-DD`.
     time:
-      type: string
+      type:
+        - string
+        - 'null'
       description: Time the mention was published, `HH:MM:SS`.
     title:
       type:
         - string
         - 'null'
-      description: Title of the mentioning page or post.
+      description: >-
+        Title of the mentioning page or post, with provider markup stripped.
     content:
       type:
         - string
         - 'null'
-      description: Extract of the mentioning text.
+      description: >-
+        Extract of the mentioning text, with provider markup stripped. Still
+        third-party text from an arbitrary page or post, so escape it on
+        render.
     url:
       type: string
       format: uri
@@ -15630,6 +15649,10 @@ MarketDiscoveryMentions:
   type: object
   description: A page of brand mentions.
   readOnly: true
+  required:
+    - mentions
+    - hasMore
+    - cursor
   properties:
     mentions:
       type: array
@@ -15642,39 +15665,74 @@ MarketDiscoveryMentions:
       type: string
       description: |
         Cursor for the next page, or an empty string when there are none.
-        Always present, never null.
+        Always present, never null. `hasMore` is only true when a cursor was
+        issued, so the two can be trusted together.
 
 MarketDiscoveryDailyMetricDay:
   type: object
-  description: Mention, reach, sentiment and engagement totals for one day.
+  description: |
+    Mention, reach, sentiment and engagement totals for one day. Every field is
+    always present, null when the provider omitted it.
   readOnly: true
+  required:
+    - date
+    - mentionsCount
+    - reachTotal
+    - sentiment
+    - engagement
   properties:
     date:
-      type: string
+      type:
+        - string
+        - 'null'
       format: date
     mentionsCount:
-      type: integer
+      type:
+        - integer
+        - 'null'
     reachTotal:
-      type: integer
+      type:
+        - integer
+        - 'null'
       description: Estimated number of people reached.
     sentiment:
       type: object
+      required:
+        - positive
+        - neutral
+        - negative
       properties:
         positive:
-          type: integer
+          type:
+            - integer
+            - 'null'
         neutral:
-          type: integer
+          type:
+            - integer
+            - 'null'
         negative:
-          type: integer
+          type:
+            - integer
+            - 'null'
     engagement:
       type: object
+      required:
+        - likes
+        - comments
+        - shares
       properties:
         likes:
-          type: integer
+          type:
+            - integer
+            - 'null'
         comments:
-          type: integer
+          type:
+            - integer
+            - 'null'
         shares:
-          type: integer
+          type:
+            - integer
+            - 'null'
 
 MarketDiscoveryEvent:
   type: object
@@ -15682,18 +15740,37 @@ MarketDiscoveryEvent:
     An anomaly detected in the brand's mention volume or reach. The `is*` flags
     say which detectors fired; more than one can be true for the same event.
   readOnly: true
+  required:
+    - date
+    - description
+    - peakMentions
+    - peakReach
+    - isHashtagAnomaly
+    - isUserDiscussionAnomaly
+    - isEmotionalAnomaly
+    - isNewsAnomaly
+    - isSocialMediaAnomaly
+    - isNonSocialMediaAnomaly
   properties:
     date:
-      type: string
+      type:
+        - string
+        - 'null'
       format: date
       description: Date the anomaly was detected.
     description:
-      type: string
+      type:
+        - string
+        - 'null'
       description: Human-readable description, with provider markup stripped.
     peakMentions:
-      type: integer
+      type:
+        - integer
+        - 'null'
     peakReach:
-      type: integer
+      type:
+        - integer
+        - 'null'
     isHashtagAnomaly:
       type: boolean
     isUserDiscussionAnomaly:
@@ -15711,6 +15788,9 @@ MarketDiscoveryEvents:
   type: object
   description: Anomalies detected for the brand in the requested window.
   readOnly: true
+  required:
+    - events
+    - total
   properties:
     events:
       type: array
@@ -15724,6 +15804,8 @@ MarketDiscoveryAiSummary:
   type: object
   description: AI-generated prose summary of the brand's mentions.
   readOnly: true
+  required:
+    - summary
   properties:
     summary:
       type:
@@ -15737,6 +15819,11 @@ MarketDiscoveryAiInsights:
     AI-generated insights for the brand. Every field is null when the provider
     has produced no insights for the window, so the shape never varies.
   readOnly: true
+  required:
+    - headline
+    - trends
+    - insights
+    - recommendations
   properties:
     headline:
       type:

@@ -22,10 +22,11 @@ x-md-brand-id: &brandIdParam
   in: path
   required: true
   description: >-
-    Brand UUID, or the brand's name (case-insensitive). Resolved within
+    Brand ID (UUID-only on the Market Discovery surface). Resolved within
     `spaceCatId`, so a brand belonging to another organization returns 404.
   schema:
     type: string
+    format: uuid
     example: 'b2c3d4e5-6789-01ab-cdef-1234567890ab'
 
 x-md-start-date: &startDateParam
@@ -88,10 +89,14 @@ market-discovery-mentions:
     - name: limit
       in: query
       required: false
-      description: Maximum number of mentions to return in this page.
+      description: >-
+        Maximum number of mentions to return in this page. Values outside the
+        permitted range, or non-integer values, are rejected with a 400 without
+        a call to the provider.
       schema:
         type: integer
         minimum: 1
+        maximum: 500
         example: 50
     - name: cursor
       in: query
@@ -123,7 +128,8 @@ market-discovery-mentions:
       - market-discovery
     summary: List a brand's mentions
     description: >-
-      Returns the brand's mentions for the requested window.
+      Returns the brand's mentions for the requested window, which is capped at
+      **366 days**.
 
 
       Mentions that cannot be presented as a source are omitted: one whose link
@@ -131,6 +137,9 @@ market-discovery-mentions:
       post id in its place), and one with no resolvable host. So
       `mentions[].url` and `mentions[].host` are always populated, and the
       number of mentions returned can be smaller than the requested `limit`.
+      Because filtering happens after the provider paginates, a page can come
+      back empty with `hasMore: true`; paginate on `hasMore` and `cursor` rather
+      than on an empty array.
     operationId: getMarketDiscoveryMentions
     responses:
       '200':
@@ -156,12 +165,6 @@ market-discovery-daily-metrics:
       in: query
       required: false
       description: Restrict the series to a single source type.
-      schema:
-        type: string
-    - name: includeBySource
-      in: query
-      required: false
-      description: Include a per-source breakdown alongside the totals.
       schema:
         type: string
   get:
@@ -204,10 +207,13 @@ market-discovery-project-events:
     - name: limit
       in: query
       required: false
-      description: Maximum number of events to return.
+      description: >-
+        Maximum number of events to return. Values outside the permitted range,
+        or non-integer values, are rejected with a 400.
       schema:
         type: integer
         minimum: 1
+        maximum: 500
   get:
     tags:
       - market-discovery

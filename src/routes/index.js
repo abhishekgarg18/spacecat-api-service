@@ -109,7 +109,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} serenityController - Serenity API controller (prompts + markets).
  * @param {Object} elementsController - Elements API controller (Semrush Elements wrappers).
  * @param {Object} proxyController - URL proxy controller for client-side previews.
- * @param {Object} marketDiscoveryController - Market Discovery data source controller (POC).
+ * @param {Object} marketDiscoveryController - Market Discovery data source controller.
  * @param {Object} taskManagementController - Task-management (Jira ticket creation) controller.
  * @param {Object} onboardingController - Semrush onboarding notification controller.
  * @param {Object} redirectsController - ASO dispatcher redirect-overlay controller.
@@ -270,7 +270,8 @@ export default function getRouteHandlers(
     // Brand-independent global model catalog (add-brand wizard, before a brand exists).
     'GET /v2/orgs/:spaceCatId/serenity/models': serenityController.listOrgModels,
     // Market Discovery (Brand24-backed). Brand-scoped so the routes carry a ReBAC resource; the
-    // Brand24 project id is resolved from the brand's domain server-side and is never in the URL.
+    // vendor project id is read server-side from BRAND24_PROJECT_IDS, keyed by brand uuid, and is
+    // never part of the URL.
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': marketDiscoveryController.getAiSummary,
     // eslint-disable-next-line max-len

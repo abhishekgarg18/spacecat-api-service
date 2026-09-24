@@ -13,10 +13,12 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 
-import { callBrand24Endpoint } from '../../../src/support/brand24/client.js';
+import { callBrand24Endpoint } from '../../../src/support/market-discovery/client.js';
 
 const ENV = {
-  BRAND24_BASE_URL: 'https://api-data.brand24.com',
+  // Synthetic origin: `fetch` is stubbed in every test here, so this only has to parse. The real
+  // origin lives in Vault and is never committed.
+  BRAND24_BASE_URL: 'https://brand24.example.test',
   BRAND24_API_KEY: 'test-api-key',
 };
 
@@ -34,15 +36,13 @@ describe('Brand24 client', () => {
   let fetchStub;
 
   beforeEach(() => {
-    log = { error: sandbox.stub(), warn: sandbox.stub() };
+    log = { error: sandbox.stub(), warn: sandbox.stub(), info: sandbox.stub() };
   });
 
+  // One restore: every stub here is created on the sandbox.
   afterEach(() => {
     sandbox.restore();
-    if (fetchStub) {
-      fetchStub.restore();
-      fetchStub = null;
-    }
+    fetchStub = null;
   });
 
   function stubFetch(body, status = 200) {
@@ -51,10 +51,19 @@ describe('Brand24 client', () => {
   }
 
   describe('configuration', () => {
-    it('returns 500 for an unknown endpoint key', async () => {
+    it('returns 500 for an unknown endpoint key, naming it in the log and not the response', async () => {
       const result = await callBrand24Endpoint({ endpointKey: 'nope', env: ENV, log });
       expect(result).to.deep.include({ ok: false, status: 500 });
-      expect(result.message).to.include('nope');
+      expect(result.message).to.not.include('nope');
+      expect(log.error).to.have.been.calledWithMatch('nope');
+    });
+
+    it('returns 500 for a prototype key, which a plain-object lookup would answer truthily', async () => {
+      for (const key of ['constructor', 'toString', '__proto__']) {
+        // eslint-disable-next-line no-await-in-loop
+        const result = await callBrand24Endpoint({ endpointKey: key, env: ENV, log });
+        expect(result, key).to.deep.include({ ok: false, status: 500 });
+      }
     });
 
     it('returns 500 when the base URL or API key is missing', async () => {
@@ -111,6 +120,81 @@ describe('Brand24 client', () => {
       expect(url).to.not.include('date_from');
     });
 
+    it('returns 400 for an out-of-range or non-integer limit without calling upstream', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      for (const limit of ['0', '501', 'abc', '-5']) {
+        // eslint-disable-next-line no-await-in-loop
+        const result = await callBrand24Endpoint({
+          endpointKey: 'mentions',
+          pathValues: { project_id: 7 },
+          query: { limit },
+          env: ENV,
+          log,
+        });
+        expect(result, limit).to.deep.include({ ok: false, status: 400 });
+      }
+      expect(fetchStub).to.not.have.been.called;
+    });
+
+    it('forwards a limit inside the endpoint ceiling', async () => {
+      stubFetch({ status: 'success', data: {} });
+      await callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, query: { limit: '500' }, env: ENV, log,
+      });
+      expect(fetchStub.firstCall.args[0]).to.include('limit=500');
+    });
+
+    it('rejects a range wider than the mentions cap', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      const result = await callBrand24Endpoint({
+        endpointKey: 'mentions',
+        pathValues: { project_id: 7 },
+        range: { from: '2020-01-01', to: '2026-12-31' },
+        env: ENV,
+        log,
+      });
+      expect(result).to.deep.include({ ok: false, status: 400 });
+      expect(fetchStub).to.not.have.been.called;
+    });
+
+    it('forwards every allow-listed param for each endpoint', async () => {
+      stubFetch({ status: 'success', data: {} });
+      await callBrand24Endpoint({
+        endpointKey: 'mentions',
+        pathValues: { project_id: 7 },
+        query: { category: 'news,facebook', cursor: 'c1' },
+        env: ENV,
+        log,
+      });
+      expect(fetchStub.firstCall.args[0]).to.include('category=news%2Cfacebook');
+      expect(fetchStub.firstCall.args[0]).to.include('cursor=c1');
+
+      fetchStub.restore();
+      stubFetch({ status: 'success', data: {} });
+      await callBrand24Endpoint({
+        endpointKey: 'daily-metrics',
+        pathValues: { project_id: 7 },
+        // `includeBySource` is not allow-listed: it asks for a breakdown the mapping discards.
+        query: { source: 'news', includeBySource: 'true' },
+        env: ENV,
+        log,
+      });
+      expect(fetchStub.firstCall.args[0]).to.include('source=news');
+      expect(fetchStub.firstCall.args[0]).to.not.include('includeBySource');
+
+      fetchStub.restore();
+      stubFetch({ status: 'success', data: {} });
+      await callBrand24Endpoint({
+        endpointKey: 'project-events',
+        pathValues: { project_id: 7 },
+        query: { sort_order: 'desc', limit: '10' },
+        env: ENV,
+        log,
+      });
+      expect(fetchStub.firstCall.args[0]).to.include('sort_order=desc');
+      expect(fetchStub.firstCall.args[0]).to.include('limit=10');
+    });
+
     it('returns 400 for an invalid range without calling upstream', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch');
       const result = await callBrand24Endpoint({
@@ -159,7 +243,11 @@ describe('Brand24 client', () => {
       const call = () => callBrand24Endpoint({
         endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log,
       });
-      const expected = { ok: false, status: 502, message: 'Brand24 request failed' };
+      const expected = {
+        ok: false,
+        status: 502,
+        message: 'The Market Discovery data provider rejected the request',
+      };
 
       expect(await call()).to.deep.equal(expected);
       expect(await call()).to.deep.equal(expected);
@@ -175,8 +263,48 @@ describe('Brand24 client', () => {
       expect(result).to.deep.include({ ok: false, status: 503 });
     });
 
+    it('warns when a collection endpoint answers with a scalar payload instead of an empty page', async () => {
+      // A `message`-only success envelope is legitimate on the AI endpoints and a silent
+      // empty-page signal on the collection ones, so only the latter is worth a log line.
+      stubFetch({ status: 'success', message: 'no data yet' });
+      const result = await callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log,
+      });
+      expect(result).to.deep.equal({ ok: true, data: 'no data yet' });
+      expect(log.warn).to.have.been.calledWithMatch(/non-object payload/);
+
+      // The AI endpoints declare it expected, so they stay quiet.
+      log.warn.resetHistory();
+      fetchStub.restore();
+      stubFetch({ status: 'success', message: 'nothing generated' });
+      await callBrand24Endpoint({
+        endpointKey: 'ai-summary', pathValues: { project_id: 7 }, env: ENV, log,
+      });
+      expect(log.warn).to.not.have.been.called;
+    });
+
+    it('maps an upstream 404 to 502, because a missing project means our mapping is stale', async () => {
+      stubFetch({ status: 'error', message: 'project not found' }, 404);
+      const result = await callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log,
+      });
+      expect(result).to.deep.include({ ok: false, status: 502 });
+      // The caller did nothing wrong, so the vendor's wording stays in the log.
+      expect(result.message).to.not.include('project not found');
+    });
+
     it('maps an upstream 5xx to 502', async () => {
       stubFetch({ status: 'error', message: 'boom' }, 503);
+      const result = await callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log,
+      });
+      expect(result).to.deep.include({ ok: false, status: 502 });
+    });
+
+    it('does not serve an HTTP error as data, even when its body claims success', async () => {
+      // The vendor signals param errors as 200 + {status:"error"}; the inverse must not be
+      // trusted, or a 500 with a stale cached envelope would be published as a real result.
+      stubFetch({ status: 'success', data: { results: [{ title: 'stale' }] } }, 500);
       const result = await callBrand24Endpoint({
         endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log,
       });
@@ -192,7 +320,7 @@ describe('Brand24 client', () => {
         endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log,
       });
       expect(result).to.deep.include({ ok: false, status: 502 });
-      expect(result.message).to.include('Malformed');
+      expect(result.message).to.include('unusable response');
     });
 
     it('maps a transport failure to 502', async () => {

@@ -21,7 +21,9 @@ const BRAND_ID = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
 const PROJECT_ID = '1234567';
 
 const ENV = {
-  BRAND24_BASE_URL: 'https://api-data.brand24.com',
+  // Synthetic origin: `fetch` is stubbed in every test here, so this only has to parse. The real
+  // origin lives in Vault and is never committed.
+  BRAND24_BASE_URL: 'https://brand24.example.test',
   BRAND24_API_KEY: 'test-api-key',
   BRAND24_PROJECT_IDS: JSON.stringify({ [BRAND_ID]: PROJECT_ID }),
 };
@@ -66,7 +68,9 @@ describe('Market Discovery Controller', () => {
   }
 
   beforeEach(() => {
-    log = { error: sandbox.stub(), warn: sandbox.stub() };
+    log = {
+      error: sandbox.stub(), warn: sandbox.stub(), info: sandbox.stub(), debug: sandbox.stub(),
+    };
     mockHasAccess = sandbox.stub().resolves(true);
     sandbox.stub(AccessControlUtil, 'fromContext').returns({ hasAccess: mockHasAccess });
 
@@ -85,10 +89,16 @@ describe('Market Discovery Controller', () => {
   // Restores the fetch stub, the AccessControlUtil stub and the log stubs in one call.
   afterEach(() => sandbox.restore());
 
-  /** A request makes exactly one upstream call: the endpoint's own. */
+  /**
+   * A request makes exactly one upstream call: the endpoint's own.
+   *
+   * `callsFake`, not `resolves`: a `Response` body can only be read once, so a single shared
+   * instance makes every call after the first fail as "unusable response" while a test that only
+   * asserts the recorded URL still passes.
+   */
   function stubUpstream(endpointBody, endpointStatus = 200) {
     fetchStub = sandbox.stub(globalThis, 'fetch')
-      .resolves(jsonResponse(endpointBody, endpointStatus));
+      .callsFake(() => Promise.resolve(jsonResponse(endpointBody, endpointStatus)));
     return fetchStub;
   }
 
@@ -113,6 +123,20 @@ describe('Market Discovery Controller', () => {
         params: { spaceCatId: ORG_ID },
       });
       expect(response.status).to.equal(400);
+    });
+
+    it('returns 400 for a brand id that is not a UUID, so the authorized resource and the served brand cannot diverge', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      for (const brandId of ['all', 'Test Brand']) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await controller.getMentions({
+          ...reqCtx,
+          request: { url: `${BASE_PATH}/mentions` },
+          params: { spaceCatId: ORG_ID, brandId },
+        });
+        expect(response.status, brandId).to.equal(400);
+      }
+      expect(fetchStub).to.not.have.been.called;
     });
 
     it('returns 404 when the organization does not exist', async () => {
@@ -148,6 +172,18 @@ describe('Market Discovery Controller', () => {
       const response = await unmapped.getMentions(requestFor('mentions'));
       expect(response.status).to.equal(404);
       expect(fetchStub).to.not.have.been.called;
+    });
+  });
+
+  describe('unexpected failures', () => {
+    it('returns 500 with Market Discovery context when the data layer throws', async () => {
+      reqCtx.dataAccess.Organization.findById.rejects(new Error('postgrest exploded'));
+
+      const response = await controller.getMentions(requestFor('mentions'));
+      expect(response.status).to.equal(500);
+      // The raw error stays in the log; the client gets no internal detail.
+      expect(await response.json()).to.deep.equal({ message: 'Failed to read Market Discovery data' });
+      expect(log.error).to.have.been.calledWithMatch(/market-discovery.*postgrest exploded/);
     });
   });
 
@@ -223,10 +259,23 @@ describe('Market Discovery Controller', () => {
 
       const response = await controller.getMentions(requestFor('mentions'));
       expect(response.status).to.equal(502);
-      // The upstream message describes our credentials, so it stays in the log.
+      // The upstream message describes our credentials, so it stays in the log, and the
+      // client-facing text never names the provider.
       const body = await response.json();
-      expect(body.message).to.equal('Brand24 request failed');
+      expect(body.message).to.equal('The Market Discovery data provider rejected the request');
+      expect(body.message).to.not.match(/brand24/i);
       expect(log.warn).to.have.been.called;
+    });
+
+    it('returns 502, not 500, when a success envelope carries an unmappable payload', async () => {
+      // `anomalies` as a string would throw inside the mapping; the contract documents 502 for an
+      // unusable provider response, and a generic 500 would hide it from that reading.
+      stubUpstream({ status: 'success', data: { anomalies: 'not-an-array' } });
+
+      const response = await controller.getProjectEvents(requestFor('project-events'));
+      expect(response.status).to.equal(502);
+      expect((await response.json()).message).to.match(/unusable response/);
+      expect(log.error).to.have.been.calledWithMatch(/non-array "anomalies"/);
     });
 
     it('returns 503 when Brand24 rate-limits us', async () => {
@@ -254,16 +303,24 @@ describe('Market Discovery Controller', () => {
   });
 
   describe('getAiSummary/getAiInsights/getProjectEvents', () => {
-    it('each dispatches to its own Brand24 endpoint path', async () => {
+    it('each dispatches to its own Brand24 endpoint path and maps its own response', async () => {
       stubUpstream({ status: 'success', data: {} });
 
-      await controller.getAiSummary(requestFor('ai-summary'));
+      const summary = await controller.getAiSummary(requestFor('ai-summary'));
+      expect(summary.status).to.equal(200);
+      expect(await summary.json()).to.deep.equal({ summary: null });
       expect(fetchStub.getCall(0).args[0]).to.include(`/project/${PROJECT_ID}/ai-summary`);
 
-      await controller.getAiInsights(requestFor('ai-insights'));
+      const insights = await controller.getAiInsights(requestFor('ai-insights'));
+      expect(insights.status).to.equal(200);
+      expect(await insights.json()).to.deep.equal({
+        headline: null, trends: null, insights: null, recommendations: null,
+      });
       expect(fetchStub.getCall(1).args[0]).to.include(`/project/${PROJECT_ID}/ai-insights`);
 
-      await controller.getProjectEvents(requestFor('project-events'));
+      const events = await controller.getProjectEvents(requestFor('project-events'));
+      expect(events.status).to.equal(200);
+      expect(await events.json()).to.deep.equal({ events: [], total: 0 });
       expect(fetchStub.getCall(2).args[0]).to.include(`/project/${PROJECT_ID}/project_events`);
     });
   });

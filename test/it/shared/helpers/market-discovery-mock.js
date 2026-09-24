@@ -123,10 +123,15 @@ const BODY_BY_TAIL = {
  * Starts the mock on `port`.
  *
  * @param {number|string} port
+ * @param {object} [expected] - When given, the mock enforces them: a request for another project
+ *   404s and a request with the wrong key 401s, so addressing and credentials are covered by every
+ *   test rather than only the ones that inspect the recorded request.
+ * @param {string|number} [expected.projectId]
+ * @param {string} [expected.apiKey]
  * @returns {Promise<object>} Control surface: `requests` (recorded calls), `reset()`,
  *   `failWith(status, body)` to make the next responses fail, and `stop()`.
  */
-export async function startBrand24Mock(port) {
+export async function startBrand24Mock(port, { projectId, apiKey } = {}) {
   const state = { requests: [], failure: null };
 
   const server = http.createServer((req, res) => {
@@ -148,8 +153,22 @@ export async function startBrand24Mock(port) {
       return;
     }
 
+    // Strict on both credentials and addressing, so every test in the suite covers them rather
+    // than only the one or two that assert the recorded request.
+    if (apiKey && req.headers['x-api-key'] !== apiKey) {
+      send(401, { status: 'error', message: 'invalid api key' });
+      return;
+    }
+
     // `/api-data/v1/project/{id}/{tail}` — the only shape the service ever requests.
-    const tail = url.pathname.split('/').filter(Boolean).pop();
+    const segments = url.pathname.split('/').filter(Boolean);
+    const tail = segments.pop();
+    const requestedProject = segments.pop();
+    if (projectId && requestedProject !== String(projectId)) {
+      send(404, { status: 'error', message: `unknown project ${requestedProject}` });
+      return;
+    }
+
     const body = BODY_BY_TAIL[tail];
     if (!body) {
       send(404, { status: 'error', message: `unexpected path ${url.pathname}` });
@@ -159,8 +178,12 @@ export async function startBrand24Mock(port) {
   });
 
   await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(Number(port), '127.0.0.1', resolve);
+    const onError = (error) => reject(error);
+    server.once('error', onError);
+    server.listen(Number(port), '127.0.0.1', () => {
+      server.removeListener('error', onError);
+      resolve();
+    });
   });
 
   return {

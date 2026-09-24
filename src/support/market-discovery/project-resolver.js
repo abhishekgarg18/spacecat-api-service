@@ -39,7 +39,7 @@
  * its callers and their contract do not.
  */
 
-import { hasText, isObject } from '@adobe/spacecat-shared-utils';
+import { hasText, isObject, isValidUUID } from '@adobe/spacecat-shared-utils';
 
 export const PROJECT_IDS_ENV_VAR = 'BRAND24_PROJECT_IDS';
 
@@ -51,11 +51,17 @@ const PROJECT_ID_RE = /^\d+$/;
  * Parses `BRAND24_PROJECT_IDS` into a brand-uuid → project-id map, lowercasing keys so a uuid
  * written in either case resolves.
  *
+ * A single unusable entry is skipped rather than rejecting the whole map: the parse runs per
+ * request, so failing the map would take every brand down for one bad hand-edit, where the
+ * persisted mapping this defers to would only ever break the one brand whose row is wrong.
+ * Unparseable JSON still throws, because then there is no map to salvage.
+ *
  * @param {string|undefined} raw
+ * @param {{warn: Function}} [log] - Receives one line per skipped entry.
  * @returns {Record<string, string>} Empty when unset — every brand then resolves to a 404.
- * @throws {Error} When the value is present but not a JSON object, or holds a non-numeric id.
+ * @throws {Error} When the value is present but is not parseable JSON, or is not a JSON object.
  */
-export function parseBrand24ProjectIds(raw) {
+export function parseBrand24ProjectIds(raw, log) {
   // Trim first: `hasText` counts whitespace as text, and a var set to spaces means unset — left
   // untrimmed it would reach `JSON.parse` and fail every request with a 500.
   const value = typeof raw === 'string' ? raw.trim() : raw;
@@ -68,35 +74,65 @@ export function parseBrand24ProjectIds(raw) {
     throw new Error(`${PROJECT_IDS_ENV_VAR} must be a JSON object of brandId → projectId`);
   }
 
-  return Object.entries(parsed).reduce((map, [brandId, projectId]) => {
+  const map = {};
+  for (const [brandId, projectId] of Object.entries(parsed)) {
+    const key = brandId.trim().toLowerCase();
     const id = String(projectId).trim();
-    if (!PROJECT_ID_RE.test(id)) {
-      throw new Error(`${PROJECT_IDS_ENV_VAR} holds a non-numeric project id for brand "${brandId}"`);
+    // Both halves are validated, and a bad entry is skipped rather than fatal: this brand 404s
+    // while every other brand keeps working.
+    if (!isValidUUID(key)) {
+      // The lookup key is always a resolved brand uuid, so a non-uuid key could never match and
+      // would be an invisible typo.
+      log?.warn(`[brand24] ${PROJECT_IDS_ENV_VAR} skipping "${brandId}": key is not a brand uuid`);
+    } else if (!PROJECT_ID_RE.test(id)) {
+      log?.warn(`[brand24] ${PROJECT_IDS_ENV_VAR} skipping brand "${brandId}": project id is not numeric`);
+    } else {
+      // Mutated rather than spread: the map grows with the brand count while it lives in env.
+      map[key] = id;
     }
-    return { ...map, [brandId.trim().toLowerCase()]: id };
-  }, {});
+  }
+  return map;
+}
+
+// The raw env string is stable for a container's lifetime, so parse it once per distinct value.
+// This memo disappears when the mapping moves to a table; it is not a cache to preserve.
+let memo = { raw: undefined, map: undefined };
+
+function projectIdsFor(raw, log) {
+  if (memo.raw !== raw || memo.map === undefined) {
+    memo = { raw, map: parseBrand24ProjectIds(raw, log) };
+  }
+  return memo.map;
+}
+
+/** Exported for unit tests; production code should not call this. */
+export function clearProjectIdsMemo() {
+  memo = { raw: undefined, map: undefined };
 }
 
 /**
  * @param {string} brandUuid - SpaceCat brand uuid.
  * @param {object} args
  * @param {object} args.env - Request env, for `BRAND24_PROJECT_IDS`.
- * @param {{error: Function}} [args.log]
- * @returns {{ok: true, projectId: string} | {ok: false, status: number, message: string}}
+ * @param {{error: Function, warn: Function}} [args.log]
+ * @returns {Promise<{ok: true, projectId: string} | {ok: false, status: number, message: string}>}
  *   404 when the brand has no configured project; 500 when the map itself is malformed, which is
  *   our misconfiguration rather than the caller's problem.
+ *
+ * Async despite doing no I/O today, so the documented move to a persisted mapping stays a
+ * single-module change rather than forcing an `await` on every call site.
  */
-export function resolveBrand24ProjectId(brandUuid, { env, log }) {
+export async function resolveBrand24ProjectId(brandUuid, { env, log }) {
   if (!brandUuid || !hasText(brandUuid)) {
     return { ok: false, status: 400, message: 'A brand id is required' };
   }
 
   let projectIds;
   try {
-    projectIds = parseBrand24ProjectIds(env?.[PROJECT_IDS_ENV_VAR]);
+    projectIds = projectIdsFor(env?.[PROJECT_IDS_ENV_VAR], log);
   } catch (error) {
     log?.error(`[brand24] ${PROJECT_IDS_ENV_VAR} is malformed: ${error.message}`);
-    return { ok: false, status: 500, message: `${PROJECT_IDS_ENV_VAR} is not configured correctly` };
+    return { ok: false, status: 500, message: 'Market Discovery is not configured correctly' };
   }
 
   const projectId = projectIds[brandUuid.toLowerCase()];

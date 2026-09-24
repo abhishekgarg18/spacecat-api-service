@@ -44,6 +44,12 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
     });
 
     describe('mentions', () => {
+      it('returns a private cache header, so a dashboard repaint does not re-spend vendor quota', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('cache-control')).to.match(/^private, max-age=\d+$/);
+      });
+
       it('returns the mapped camelCase shape, dropping mentions with no usable link', async () => {
         const res = await getHttpClient().admin.get(`${base}/mentions?${range}&limit=50`);
 
@@ -57,7 +63,8 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
               date: '2026-01-14',
               time: '09:12:44',
               title: 'Hands-on with the new lineup',
-              content: 'The new lineup is <b>comfortable</b> and easy to reconfigure.',
+              // Provider markup stripped, same as the event description below.
+              content: 'The new lineup is comfortable and easy to reconfigure.',
               url: 'https://example-review.com/hands-on',
               host: 'example-review.com',
               category: 'news',
@@ -85,6 +92,9 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
         const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
         expect(res.status).to.equal(200);
 
+        // Exactly one upstream call: a retry or an accidental double-fetch would otherwise be
+        // invisible to a `lastRequest()` assertion.
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
         const upstream = getBrand24Mock().lastRequest();
         expect(upstream.path).to.equal(`/api-data/v1/project/${IT_BRAND24_PROJECT_ID}/mentions`);
         expect(upstream.apiKey).to.equal('it-brand24-api-key');
@@ -101,6 +111,7 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
         );
         expect(res.status).to.equal(200);
 
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
         expect(getBrand24Mock().lastRequest().query).to.deep.equal({
           limit: '10',
           sentiment: 'positive',
@@ -125,6 +136,7 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
 
         // This endpoint is the one that takes `from`/`to` upstream; sending `date_from` would be
         // silently ignored by the vendor and return its own default window instead.
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
         expect(getBrand24Mock().lastRequest().query).to.deep.equal({
           from: '2026-01-01',
           to: '2026-01-31',
@@ -160,6 +172,7 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
         const res = await getHttpClient().admin.get(`${base}/ai-summary?${range}`);
         expect(res.status).to.equal(200);
         expect(res.body).to.deep.equal({ summary: 'Coverage was largely positive.' });
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
         expect(getBrand24Mock().lastRequest().path)
           .to.equal(`/api-data/v1/project/${IT_BRAND24_PROJECT_ID}/ai-summary`);
       });
@@ -203,6 +216,21 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
         expect(res.status).to.equal(200);
         expect(getBrand24Mock().lastRequest().query).to.deep.equal({});
       });
+
+      it('treats an empty date param as absent, the way a blank form field serializes', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions?startDate=&endDate=`);
+        expect(res.status).to.equal(200);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({});
+      });
+
+      it('rejects a limit outside the published ceiling before calling upstream', async () => {
+        for (const limit of ['0', '501', 'abc']) {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await getHttpClient().admin.get(`${base}/mentions?limit=${limit}`);
+          expect(res.status, limit).to.equal(400);
+        }
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
     });
 
     describe('brand resolution', () => {
@@ -211,6 +239,7 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
           `/v2/orgs/${ORG_1_ID}/brands/${NON_EXISTENT_BRAND_ID}/market-discovery/mentions`,
         );
         expect(res.status).to.equal(404);
+        expect(JSON.stringify(res.body)).to.include('Brand not found');
         expect(getBrand24Mock().requests).to.have.lengthOf(0);
       });
 
@@ -233,6 +262,19 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
           `/v2/orgs/${ORG_1_ID}/brands/${create.body.id}/market-discovery/mentions`,
         );
         expect(res.status).to.equal(404);
+        // Asserted on the message, because "unknown brand" is also a 404 with no upstream call.
+        expect(JSON.stringify(res.body)).to.include('not configured for this brand');
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+
+      it('returns 400 for a non-UUID brand id, including the literal "all"', async () => {
+        for (const brandId of ['all', 'not-a-uuid']) {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await getHttpClient().admin.get(
+            `/v2/orgs/${ORG_1_ID}/brands/${brandId}/market-discovery/mentions`,
+          );
+          expect(res.status, brandId).to.equal(400);
+        }
         expect(getBrand24Mock().requests).to.have.lengthOf(0);
       });
 
@@ -270,8 +312,16 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
 
         const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
         expect(res.status).to.equal(502);
-        // The vendor's own wording never reaches the client.
+        // Neither the vendor's wording nor the vendor's name reaches the client.
         expect(JSON.stringify(res.body)).to.not.include('invalid api key');
+        expect(JSON.stringify(res.body)).to.not.match(/brand24/i);
+      });
+
+      it('maps a vendor 404 to 502, since a missing project means our mapping is stale', async () => {
+        getBrand24Mock().failWith(404, { status: 'error', message: 'unknown project' });
+
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(502);
       });
 
       it('maps a vendor rate limit to 503', async () => {

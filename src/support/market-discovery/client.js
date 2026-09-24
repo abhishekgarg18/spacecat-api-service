@@ -16,13 +16,12 @@
  * date-range validation and envelope unwrapping, so callers only choose an endpoint key and map
  * the result to their own HTTP response.
  *
- * Returns a result object rather than throwing (same shape as `support/semrush/client.js`):
- * every failure carries the status its caller should surface, so the 400-vs-500 distinction is
- * decided here, next to the check that produced it.
+ * Returns a result object rather than throwing: every failure carries the status its caller should
+ * surface, so the 400-vs-5xx distinction is decided here, next to the check that produced it.
  */
 
 import { getBrand24Endpoint, buildBrand24Path } from './endpoints.js';
-import { validateDateRange } from './validation.js';
+import { validateDateRange, validateLimit } from './validation.js';
 
 // A Market Discovery read is one upstream call, so this is the whole request's upstream budget.
 // Kept well under the ~15s Fastly first-byte timeout (the same ceiling
@@ -37,12 +36,16 @@ export const UPSTREAM_TIMEOUT_MS = 8_000;
  * is the caller's problem (400). Everything else is ours and must not be reported as a client
  * error — a bad API key or a vendor outage surfacing as 400 both misdirects the caller and hides
  * the incident from any alerting that watches 5xx.
+ *
+ * 404 is ours too: the project id comes from `BRAND24_PROJECT_IDS`, so "no such project" means
+ * that map is stale, which is the expected drift mode of config-held mappings. Reporting it as
+ * 400 would blame the caller and keep the condition out of every 5xx alarm.
  */
 function statusForUpstream(httpStatus) {
   if (httpStatus === 429) {
     return 503;
   }
-  if (httpStatus === 401 || httpStatus === 403 || httpStatus >= 500) {
+  if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404 || httpStatus >= 500) {
     return 502;
   }
   return 400;
@@ -68,18 +71,25 @@ export async function callBrand24Endpoint({
 }) {
   const endpointDef = getBrand24Endpoint(endpointKey);
   if (!endpointDef) {
-    return { ok: false, status: 500, message: `Unknown Brand24 endpoint "${endpointKey}"` };
+    log?.error(`[brand24] unknown endpoint key "${endpointKey}"`);
+    return { ok: false, status: 500, message: 'Market Discovery is not configured correctly' };
   }
 
   const apiKey = env?.BRAND24_API_KEY;
-  // Required env with no hardcoded default, same convention `SEMRUSH_API_URL` uses in
-  // support/semrush/client.js.
+  // Required env with no hardcoded default, so a missing origin fails loudly at the first call
+  // rather than silently addressing the wrong host.
   const baseUrl = env?.BRAND24_BASE_URL;
   if (!apiKey || !baseUrl) {
-    return { ok: false, status: 500, message: 'BRAND24_BASE_URL/BRAND24_API_KEY are not configured' };
+    log?.error('[brand24] BRAND24_BASE_URL/BRAND24_API_KEY are not configured');
+    return { ok: false, status: 500, message: 'Market Discovery is not configured' };
   }
 
   const [rangeFromParam, rangeToParam] = endpointDef.rangeParamNames;
+
+  const limitError = validateLimit(query.limit, endpointDef.maxLimit);
+  if (limitError) {
+    return { ok: false, status: 400, message: limitError };
+  }
 
   const upstreamQuery = new URLSearchParams();
   for (const queryParam of endpointDef.allowedQuery) {
@@ -113,7 +123,7 @@ export async function callBrand24Endpoint({
     });
   } catch (error) {
     log?.error(`[brand24] request failed for endpoint=${endpointKey} project=${pathValues.project_id}`, error);
-    return { ok: false, status: 502, message: 'Failed to reach Brand24' };
+    return { ok: false, status: 502, message: 'The Market Discovery data provider is unavailable' };
   }
 
   let upstreamBody;
@@ -121,14 +131,22 @@ export async function callBrand24Endpoint({
     upstreamBody = await upstreamResponse.json();
   } catch (error) {
     log?.error(`[brand24] malformed response for endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status}`, error);
-    return { ok: false, status: 502, message: 'Malformed response from Brand24' };
+    return { ok: false, status: 502, message: 'The Market Discovery data provider returned an unusable response' };
   }
 
-  if (upstreamBody?.status === 'success') {
-    return { ok: true, data: upstreamBody.data ?? upstreamBody.message };
+  // Both must agree: the vendor signals param errors as `200` + `{status:"error"}`, but an HTTP
+  // error carrying a `success` envelope is still a failed request and must not be served as data.
+  if (upstreamResponse.ok && upstreamBody?.status === 'success') {
+    const data = upstreamBody.data ?? upstreamBody.message;
+    if (data !== null && typeof data !== 'object' && !endpointDef.acceptsScalarData) {
+      log?.warn(`[brand24] endpoint=${endpointKey} project=${pathValues.project_id} returned a non-object payload; treating as empty`);
+    }
+    return { ok: true, data };
   }
 
-  const upstreamMessage = typeof upstreamBody?.message === 'string' ? upstreamBody.message : 'Brand24 request failed';
+  const upstreamMessage = typeof upstreamBody?.message === 'string'
+    ? upstreamBody.message
+    : 'The Market Discovery data provider rejected the request';
   const status = statusForUpstream(upstreamResponse.status);
   // A 400 here on a well-formed request usually means the project id in `BRAND24_PROJECT_IDS`
   // is stale or mistyped — log it so that is diagnosable without reproducing the request.
@@ -138,5 +156,5 @@ export async function callBrand24Endpoint({
   // the log and the caller gets a generic one.
   return status === 400
     ? { ok: false, status, message: upstreamMessage }
-    : { ok: false, status, message: 'Brand24 request failed' };
+    : { ok: false, status, message: 'The Market Discovery data provider rejected the request' };
 }
