@@ -25,8 +25,12 @@ import { fetchOwnedUrlsTraffic, mergeOwnedUrlsTraffic } from '../support/element
 import { parseAgentTypes } from './llmo/llmo-agent-types.js';
 import { mapWithConcurrency } from '../support/elements/concurrency.js';
 import { addDaysToDate } from '../support/elements/week-utils.js';
-import { normalizeSentimentMetric, SENTIMENT_METRICS } from '../support/elements/definitions/index.js';
-import { resolveElementModels, containsAllModelsToken } from '../support/elements/constants.js';
+import {
+  normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
+} from '../support/elements/definitions/index.js';
+import {
+  resolveElementModels, containsAllModelsToken, DEFAULT_ELEMENT_MODEL,
+} from '../support/elements/constants.js';
 import { resolveBrandWorkspace } from '../support/serenity/workspace-resolver.js';
 import { isSerenityActiveForBrand } from '../support/serenity/serenity-active.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
@@ -698,6 +702,366 @@ function resolveBrandFilterName(brand, log, route) {
     return undefined;
   }
   return name;
+}
+
+/**
+ * Source Analysis (LLMO-7736) — SpaceCat owns Semrush auth, transport, workspace/project
+ * resolution, and the normalized response contracts for four curated GET routes under
+ * `/serenity/source-analysis/*`. No arbitrary element id or raw Semrush filter AST is ever
+ * accepted from a caller.
+ */
+
+const SOURCE_ANALYSIS_MAX_PAGE_SIZE = 100;
+const SOURCE_ANALYSIS_DEFAULT_PAGE_SIZE = 25;
+const SOURCE_ANALYSIS_DASHBOARD_TABLE_LIMIT = 10;
+const SOURCE_ANALYSIS_TREND_TOP_N_DEFAULT = 10;
+const SOURCE_ANALYSIS_TREND_TOP_N_MAX = 25;
+const SOURCE_ANALYSIS_WINDOW_DAYS = 30;
+const SOURCE_ANALYSIS_MAX_RANGE_DAYS = 366;
+const SOURCE_ANALYSIS_MAX_TAG_PATHS = 50;
+const SOURCE_ANALYSIS_MAX_FILTER_VALUES = 50;
+const SOURCE_ANALYSIS_MAX_FILTER_VALUE_LENGTH = 128;
+const SOURCE_ANALYSIS_DEFAULT_BUCKETING = 'date';
+const SOURCE_ANALYSIS_BUCKETINGS = Object.freeze(['date', 'week', 'month']);
+const SOURCE_ANALYSIS_PERFORMANCE_DIMENSIONS = Object.freeze(['domain', 'url', 'prompt', 'topic']);
+
+/**
+ * Clamps a caller-supplied query integer into `[min, max]`, falling back to `fallback` for
+ * absent/non-numeric/negative input. Shared by every Source Analysis pagination param
+ * (`limit`, `offset`, `topDomains`) so the bounds are enforced identically everywhere.
+ *
+ * @param {string|undefined} value - Raw query-string value.
+ * @param {number} fallback
+ * @param {number} min
+ * @param {number} max
+ * @returns {number}
+ */
+function clampSourceAnalysisInt(value, fallback, min, max) {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  const normalized = String(value);
+  if (!/^-?\d+$/u.test(normalized)) {
+    throw new ErrorWithStatusCode('Integer query parameters must be base-10 whole numbers', 400);
+  }
+  const parsed = Number(normalized);
+  return Math.min(max, Math.max(min, parsed));
+}
+
+/**
+ * Inclusive day-span between two YYYY-MM-DD dates (both already validated by the caller).
+ */
+function daysInclusiveSourceAnalysis(startDate, endDate) {
+  const start = Date.parse(`${startDate}T00:00:00Z`);
+  const end = Date.parse(`${endDate}T00:00:00Z`);
+  return Math.round((end - start) / 86400000) + 1;
+}
+
+/**
+ * Parses a caller-provided CSV filter into a bounded list of printable values.
+ *
+ * @param {string|undefined} value
+ * @param {string} label
+ * @returns {string[]}
+ * @throws {ErrorWithStatusCode} 400 when count or value length exceeds the contract.
+ */
+function resolveSourceAnalysisCsvFilter(value, label) {
+  const values = splitCsv(value);
+  if (values.length > SOURCE_ANALYSIS_MAX_FILTER_VALUES) {
+    throw new ErrorWithStatusCode(
+      `${label} supports at most ${SOURCE_ANALYSIS_MAX_FILTER_VALUES} values`,
+      400,
+    );
+  }
+  const containsControlCharacter = (item) => [...item]
+    .some((character) => {
+      const codePoint = character.codePointAt(0);
+      return codePoint < 32 || codePoint === 127;
+    });
+  if (values.some((item) => item.length > SOURCE_ANALYSIS_MAX_FILTER_VALUE_LENGTH
+    || containsControlCharacter(item))) {
+    throw new ErrorWithStatusCode(
+      `${label} values must be at most ${SOURCE_ANALYSIS_MAX_FILTER_VALUE_LENGTH} printable characters`,
+      400,
+    );
+  }
+  return values;
+}
+
+/**
+ * True when `path` is a valid full hierarchical tag path for the Source Analysis
+ * `CBF_tags` filter: 2-3 non-empty `__`-separated segments, rooted at `tag` or `category`
+ * (mirrors the shared `tagFilterParams` validation used by the other Elements endpoints).
+ *
+ * @param {string} path
+ * @returns {boolean}
+ */
+function isValidSourceAnalysisTagPath(path) {
+  const parts = String(path).split('__');
+  return parts.length >= 2
+    && parts.length <= 3
+    && parts.every((part) => part)
+    && ['tag', 'category'].includes(parts[0]);
+}
+
+/**
+ * Resolves the hierarchical tag paths for a Source Analysis request from BOTH accepted
+ * query forms, merged into one deduplicated, validated array:
+ *
+ *  - `tagPath` (repeated, e.g. `?tagPath=category__Brand&tagPath=tag__X`) — the same
+ *    array-style param the other Elements endpoints use.
+ *  - `tagPaths` (a single comma-separated value, e.g. `?tagPaths=category__Brand,tag__X`)
+ *    — a caller-convenience alias added for Source Analysis (LLMO-7736 follow-up), since a
+ *    caller building a simple query string may not want to repeat a key.
+ *
+ * Unlike the shared `tagFilterParams` helper (used by the brand-presence family), this
+ * does NOT require a `tagFilterMode` query param — Source Analysis always applies the one
+ * internal elements-faceted filter engine (`buildFacetedTagFilters`), so there is no mode
+ * for a caller to select and nothing for them to need to know about. Any `tagFilterMode`
+ * value sent is silently ignored on these four routes.
+ *
+ * @param {object} query - Parsed query params (from `extractQuery`).
+ * @returns {string[]} Deduplicated, validated tag paths (possibly empty).
+ * @throws {ErrorWithStatusCode} 400 if the merged set exceeds
+ *   {@link SOURCE_ANALYSIS_MAX_TAG_PATHS} or contains an invalid path.
+ */
+function resolveSourceAnalysisTagPaths(query) {
+  const fromRepeated = Array.isArray(query?.tagPath) ? query.tagPath : [];
+  const fromCsv = splitCsv(query?.tagPaths);
+  const merged = [...new Set(
+    [...fromRepeated, ...fromCsv]
+      .map((path) => String(path).trim())
+      .filter((path) => path.length > 0),
+  )];
+  if (merged.length === 0) {
+    return [];
+  }
+  if (merged.length > SOURCE_ANALYSIS_MAX_TAG_PATHS) {
+    throw new ErrorWithStatusCode(
+      `tagPath/tagPaths supports at most ${SOURCE_ANALYSIS_MAX_TAG_PATHS} values (received ${merged.length})`,
+      400,
+    );
+  }
+  if (merged.some((path) => !isValidSourceAnalysisTagPath(path))) {
+    const error = new ErrorWithStatusCode('tagPath/tagPaths contains an invalid full tag path', 400);
+    error.code = 'invalidTagFilter';
+    throw error;
+  }
+  return merged;
+}
+
+/**
+ * Resolves the Source Analysis request filters from query params, applying the same
+ * defaults as the reference implementation: a trailing 30-day primary window ending today
+ * (when `startDate`/`endDate` are both absent) and a comparison window of equal length
+ * immediately preceding it. Every supplied date is validated as a real `YYYY-MM-DD` date;
+ * the primary window is capped at {@link SOURCE_ANALYSIS_MAX_RANGE_DAYS} days (mirrors the
+ * same cap already enforced on every other date-ranged Elements endpoint in this file).
+ *
+ * Models default to {@link DEFAULT_ELEMENT_MODEL} when omitted — Source Analysis models are
+ * NOT translated from UI platform codes (the filters endpoint hands back the Models filter
+ * element's own catalog of already-valid Semrush model names), so this is a plain CSV parse,
+ * not {@link resolveElementModels}.
+ *
+ * @param {object} query - Parsed query params (from `extractQuery`).
+ * @param {string} projectId - Already-resolved, ownership-checked Semrush project UUID.
+ * @returns {import('../support/elements/definitions/source-analysis.js').SourceAnalysisFilters}
+ * @throws {ErrorWithStatusCode} 400 on a malformed/inverted date or an over-long range.
+ */
+function resolveSourceAnalysisFilters(query, projectId) {
+  const models = resolveSourceAnalysisCsvFilter(query.model || query.models, 'model/models');
+
+  const endDate = hasText(query.endDate) ? query.endDate : new Date().toISOString().slice(0, 10);
+  if (!isYmdDate(endDate)) {
+    throw new ErrorWithStatusCode('endDate must be a valid YYYY-MM-DD date', 400);
+  }
+  const startDate = hasText(query.startDate)
+    ? query.startDate
+    : addDaysToDate(endDate, -(SOURCE_ANALYSIS_WINDOW_DAYS - 1));
+  if (!isYmdDate(startDate)) {
+    throw new ErrorWithStatusCode('startDate must be a valid YYYY-MM-DD date', 400);
+  }
+  if (startDate > endDate) {
+    throw new ErrorWithStatusCode('startDate must not be after endDate', 400);
+  }
+  const spanDays = daysInclusiveSourceAnalysis(startDate, endDate);
+  if (spanDays > SOURCE_ANALYSIS_MAX_RANGE_DAYS) {
+    throw new ErrorWithStatusCode(`Date range must not exceed ${SOURCE_ANALYSIS_MAX_RANGE_DAYS} days`, 400);
+  }
+
+  const comparisonEndDate = hasText(query.comparisonEndDate)
+    ? query.comparisonEndDate
+    : addDaysToDate(startDate, -1);
+  if (!isYmdDate(comparisonEndDate)) {
+    throw new ErrorWithStatusCode('comparisonEndDate must be a valid YYYY-MM-DD date', 400);
+  }
+  const comparisonStartDate = hasText(query.comparisonStartDate)
+    ? query.comparisonStartDate
+    : addDaysToDate(comparisonEndDate, -(spanDays - 1));
+  if (!isYmdDate(comparisonStartDate)) {
+    throw new ErrorWithStatusCode('comparisonStartDate must be a valid YYYY-MM-DD date', 400);
+  }
+  if (comparisonStartDate > comparisonEndDate) {
+    throw new ErrorWithStatusCode('comparisonStartDate must not be after comparisonEndDate', 400);
+  }
+  const comparisonSpanDays = daysInclusiveSourceAnalysis(
+    comparisonStartDate,
+    comparisonEndDate,
+  );
+  if (comparisonSpanDays > SOURCE_ANALYSIS_MAX_RANGE_DAYS) {
+    throw new ErrorWithStatusCode(
+      `Comparison date range must not exceed ${SOURCE_ANALYSIS_MAX_RANGE_DAYS} days`,
+      400,
+    );
+  }
+
+  return {
+    projectId,
+    models: models.length > 0 ? models : [DEFAULT_ELEMENT_MODEL],
+    tagPaths: resolveSourceAnalysisTagPaths(query),
+    sourceTypes: resolveSourceAnalysisCsvFilter(
+      query.sourceType || query.sourceTypes,
+      'sourceType/sourceTypes',
+    ),
+    startDate,
+    endDate,
+    comparisonStartDate,
+    comparisonEndDate,
+  };
+}
+
+/**
+ * Resolves the `limit`/`offset` pagination params shared by the citations and performance
+ * list endpoints, pairing them with the server-owned `sortColumns` allowlist for that page
+ * (never a caller-supplied column — see `performanceSortColumns`/`CITATIONS_SORT_COLUMNS`).
+ *
+ * @param {object} query
+ * @param {string[]} sortColumns - Fixed allowlisted sort for this page.
+ * @param {number} [defaultLimit]
+ * @returns {import('../support/elements/definitions/source-analysis.js').SourceAnalysisPage}
+ */
+function resolveSourceAnalysisPage(
+  query,
+  sortColumns,
+  defaultLimit = SOURCE_ANALYSIS_DEFAULT_PAGE_SIZE,
+) {
+  return {
+    limit: clampSourceAnalysisInt(query.limit, defaultLimit, 1, SOURCE_ANALYSIS_MAX_PAGE_SIZE),
+    offset: clampSourceAnalysisInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+    sortColumns,
+  };
+}
+
+/**
+ * Resolves the `autoBucketing` param for `/source-analysis/dashboard` — the Historical
+ * Trend element's server-side time bucketing. Restricted to the three Semrush-supported
+ * values; defaults to {@link SOURCE_ANALYSIS_DEFAULT_BUCKETING} (`date`) when omitted.
+ *
+ * @param {object} query
+ * @returns {'date'|'week'|'month'}
+ * @throws {ErrorWithStatusCode} 400 for any other value.
+ */
+function resolveSourceAnalysisBucketing(query) {
+  if (!hasText(query.autoBucketing)) {
+    return SOURCE_ANALYSIS_DEFAULT_BUCKETING;
+  }
+  if (!SOURCE_ANALYSIS_BUCKETINGS.includes(query.autoBucketing)) {
+    throw new ErrorWithStatusCode(
+      `autoBucketing must be one of: ${SOURCE_ANALYSIS_BUCKETINGS.join(', ')}`,
+      400,
+    );
+  }
+  return query.autoBucketing;
+}
+
+/**
+ * Builds the shared 400 response for "projectId is required" — used by every Source
+ * Analysis route EXCEPT `/filters`, which returns a 200 `needsProjectSelection` envelope
+ * instead (see `getSourceAnalysisFilters` and `resolveSourceAnalysisMarket`'s doc).
+ *
+ * @param {object[]} markets - Safe choices (project id + geo/language only).
+ * @returns {Response}
+ */
+function sourceAnalysisProjectIdRequiredResponse(markets) {
+  return createResponse({
+    error: 'projectIdRequired',
+    message: 'projectId is required because this brand has multiple Semrush markets',
+    markets,
+  }, 400);
+}
+
+/**
+ * Resolves the single Semrush project (market) a Source Analysis request is scoped to,
+ * from the brand's own authoritative `BrandSemrushProject` rows — never from a Semrush
+ * element call (LLMO-7736). Mirrors `checkProjectIdsOwnership`'s trust boundary but for a
+ * single required project rather than an optional CSV list:
+ *
+ *  - `projectId` supplied → must be a real UUID owned by this brand, or 400/403.
+ *  - `projectId` omitted, brand has exactly one live market → auto-selected.
+ *  - `projectId` omitted, brand has zero markets → 404.
+ *  - `projectId` omitted, brand has multiple markets → `{ needsSelection: true, markets }`.
+ *    This function deliberately does NOT decide the HTTP status for that last case: the
+ *    prior MCP market-selection flow requires `/filters` to answer 200 with a
+ *    `needsProjectSelection` envelope (an ABV client that only surfaces a bounded error
+ *    string on non-2xx responses would otherwise discard the safe market choices), while
+ *    the three data routes (`/dashboard`, `/citations`, `/performance`) still answer 400
+ *    via `sourceAnalysisProjectIdRequiredResponse`. Each caller picks the shape that
+ *    matches its own contract.
+ *
+ * @param {object} ctx - Request context.
+ * @param {object} brand - Brand identity from `authorizeBrandSubWorkspace` (`{ id, name }`).
+ * @param {object} query - Parsed query params.
+ * @returns {Promise<
+ *   {projectId: string, markets: object[]}
+ *   |{needsSelection: true, markets: object[]}
+ *   |{error: Response}
+ * >}
+ */
+async function resolveSourceAnalysisMarket(ctx, brand, query) {
+  const { BrandSemrushProject } = ctx?.dataAccess ?? {};
+  const brandSemrushProjects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+  const markets = brandSemrushProjects
+    .filter((p) => p.deletedAt === null && hasText(p.semrushProjectId))
+    .map((p) => ({
+      projectId: p.semrushProjectId,
+      geoTargetId: p.geoTargetId,
+      languageCode: p.languageCode,
+    }));
+
+  const requested = query.projectId || query.project_id;
+  if (hasText(requested)) {
+    if (!isValidUUID(requested)) {
+      return { error: badRequest('projectId must be a valid UUID') };
+    }
+    const market = markets.find((m) => m.projectId === requested);
+    if (!market) {
+      return { error: forbidden('projectId not owned by this brand') };
+    }
+    return { projectId: requested, markets };
+  }
+  if (markets.length === 0) {
+    return { error: notFound('This brand has no Semrush market projects') };
+  }
+  if (markets.length > 1) {
+    return { needsSelection: true, markets };
+  }
+  return { projectId: markets[0].projectId, markets };
+}
+
+/** Builds the `scope` envelope shared by all four Source Analysis response bodies. */
+function sourceAnalysisScope(projectId, markets, filters) {
+  return {
+    projectId,
+    markets,
+    models: filters.models,
+    tagPaths: filters.tagPaths,
+    sourceTypes: filters.sourceTypes,
+    window: { startDate: filters.startDate, endDate: filters.endDate },
+    comparisonWindow: {
+      startDate: filters.comparisonStartDate,
+      endDate: filters.comparisonEndDate,
+    },
+  };
 }
 
 export default function ElementsController(context, log, env) {
@@ -2621,6 +2985,209 @@ export default function ElementsController(context, log, env) {
     }
   };
 
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters
+   * Returns markets (from this brand's authoritative BrandSemrushProject rows),
+   * models/tags/sourceTypes/availableDates (from the four Source Analysis filter
+   * elements), scoped to a single resolved project (see resolveSourceAnalysisMarket).
+   *
+   * Preserves the prior MCP market-selection flow: when `projectId` is omitted and the
+   * brand has multiple markets, this answers 200 with
+   * `{ needsProjectSelection: true, markets, note }` rather than 400 — the ABV client
+   * only surfaces a bounded error string on a non-2xx response, which would otherwise
+   * discard the safe market choices and break the caller's retry. A malformed `projectId`
+   * is still 400 and an unowned one is still 403 (both handled by
+   * `resolveSourceAnalysisMarket` itself).
+   */
+  /* c8 ignore start -- LLMO-7736 Source Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.source-analysis.test.js */
+  const getSourceAnalysisFilters = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return ok({
+          needsProjectSelection: true,
+          markets: marketRes.markets,
+          note: 'Choose one market projectId, then call this endpoint again.',
+        });
+      }
+      const { projectId, markets } = marketRes;
+      const service = await buildService(ctx);
+      const filters = await service.getSourceAnalysisFilters(workspaceId, projectId);
+      return ok({ projectId, markets, ...filters });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard
+   * Compact initial load: all eight Source Analysis data elements fetched with bounded
+   * concurrency, each capped at SOURCE_ANALYSIS_DASHBOARD_TABLE_LIMIT rows (tables) /
+   * top-N (charts). Returns partial results with a per-block `errors` entry for any
+   * element that failed upstream - never a success-shaped empty dataset for a failed
+   * block (see elements-service.js#getSourceAnalysisDashboard).
+   *
+   * `autoBucketing` (`date`|`week`|`month`, default `date`) controls the Historical
+   * Trend element's server-side time bucketing only — every other block is unaffected.
+   */
+  /* c8 ignore start -- LLMO-7736 Source Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.source-analysis.test.js */
+  const getSourceAnalysisDashboard = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSourceAnalysisFilters(query, projectId);
+      const dashboardPage = (sortColumns) => ({
+        limit: SOURCE_ANALYSIS_DASHBOARD_TABLE_LIMIT,
+        offset: 0,
+        sortColumns,
+      });
+      const pages = {
+        citations: dashboardPage([...CITATIONS_SORT_COLUMNS]),
+        domain: dashboardPage(performanceSortColumns('domain')),
+        url: dashboardPage(performanceSortColumns('url')),
+        prompt: dashboardPage(performanceSortColumns('prompt')),
+        topic: dashboardPage(performanceSortColumns('topic')),
+      };
+      const topDomains = clampSourceAnalysisInt(
+        query.topDomains,
+        SOURCE_ANALYSIS_TREND_TOP_N_DEFAULT,
+        1,
+        SOURCE_ANALYSIS_TREND_TOP_N_MAX,
+      );
+      const bucketing = resolveSourceAnalysisBucketing(query);
+      const service = await buildService(ctx);
+      const result = await service.getSourceAnalysisDashboard(
+        workspaceId,
+        filters,
+        pages,
+        topDomains,
+        bucketing,
+      );
+      return ok({
+        scope: sourceAnalysisScope(projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations
+   * Paginated, normalized All Citations rows. Deterministic default sort (prompt asc,
+   * position asc); `hasMore`/`nextOffset`, never a fabricated `total`.
+   */
+  /* c8 ignore start -- LLMO-7736 Source Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.source-analysis.test.js */
+  const listSourceAnalysisCitations = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSourceAnalysisFilters(query, projectId);
+      const page = resolveSourceAnalysisPage(query, [...CITATIONS_SORT_COLUMNS]);
+      const service = await buildService(ctx);
+      const result = await service.getSourceAnalysisCitations(workspaceId, filters, page);
+      return ok({
+        scope: sourceAnalysisScope(projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance
+   * `dimension` in {domain, url, prompt, topic}. Paginated, normalized rows; server-owned
+   * element mapping and sort allowlist (see performanceElementKey/performanceSortColumns).
+   * Domain/url pages additionally carry `effectiveWindow` when upstream reports one.
+   */
+  /* c8 ignore start -- LLMO-7736 Source Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.source-analysis.test.js */
+  const listSourceAnalysisPerformance = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const { dimension } = query;
+      if (!SOURCE_ANALYSIS_PERFORMANCE_DIMENSIONS.includes(dimension)) {
+        return badRequest(
+          `dimension must be one of: ${SOURCE_ANALYSIS_PERFORMANCE_DIMENSIONS.join(', ')}`,
+        );
+      }
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSourceAnalysisFilters(query, projectId);
+      const page = resolveSourceAnalysisPage(query, performanceSortColumns(dimension));
+      const service = await buildService(ctx);
+      const result = await service.getSourceAnalysisPerformance(
+        workspaceId,
+        dimension,
+        filters,
+        page,
+      );
+      return ok({
+        dimension,
+        scope: sourceAnalysisScope(projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
   return {
     listUrlInspectorFilterDimensions,
     listWeeks,
@@ -2644,5 +3211,9 @@ export default function ElementsController(context, log, env) {
     getCompetitorSummary,
     getKpiHeadlines,
     getSourceVisibilityHeadline,
+    getSourceAnalysisFilters,
+    getSourceAnalysisDashboard,
+    listSourceAnalysisCitations,
+    listSourceAnalysisPerformance,
   };
 }

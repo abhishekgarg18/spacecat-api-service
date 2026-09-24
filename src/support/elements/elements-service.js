@@ -82,6 +82,19 @@ import {
   transformBrandUrlsResponse,
   buildSourceVisibilityPayload,
   transformKpiHeadlineResponse,
+  SOURCE_ANALYSIS_ELEMENTS,
+  SOURCE_ANALYSIS_DATA_ELEMENT_KEYS,
+  SOURCE_ANALYSIS_FILTER_ELEMENTS,
+  SOURCE_ANALYSIS_FILTER_NAMES,
+  performanceElementKey,
+  buildSourceAnalysisPayload,
+  buildSourceAnalysisFilterPayload,
+  normalizeHistoricalTrend,
+  normalizeSourceChanges,
+  normalizeSourceTypes,
+  normalizeCitations,
+  normalizePerformance,
+  normalizeSourceAnalysisFilterRows,
 } from './definitions/index.js';
 
 // Tightened per-call budget for getSourceVisibilityHeadline's two SEQUENTIAL
@@ -105,6 +118,73 @@ const BRAND_CLAIMS_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 // retries the failed page as a separate bounded request.
 const BRAND_CLAIMS_TIMEOUT_MS = 20_000;
 const BRAND_CLAIMS_MAX_RETRIES = 0;
+
+// Source Analysis (LLMO-7736): bounded fan-out width for the eight-element dashboard
+// fetch and the four-element filters fetch. Matches the reference ABV implementation's
+// own concurrency cap for the same fan-outs.
+const SOURCE_ANALYSIS_DASHBOARD_CONCURRENCY = 4;
+const SOURCE_ANALYSIS_FILTERS_CONCURRENCY = 4;
+const SOURCE_ANALYSIS_CALL_TIMEOUT_MS = 12_000;
+const SOURCE_ANALYSIS_CALL_MAX_RETRIES = 0;
+const SOURCE_ANALYSIS_CALL_OPTIONS = Object.freeze({
+  timeoutMs: SOURCE_ANALYSIS_CALL_TIMEOUT_MS,
+  maxRetries: SOURCE_ANALYSIS_CALL_MAX_RETRIES,
+});
+
+/**
+ * Dimension key used to look up a Performance tab's page for the dashboard fetch, keyed
+ * by the SAME element key `SOURCE_ANALYSIS_DATA_ELEMENT_KEYS` enumerates.
+ */
+const SOURCE_ANALYSIS_PERFORMANCE_DIMENSION_BY_ELEMENT = Object.freeze({
+  domainPerformance: 'domain',
+  urlPerformance: 'url',
+  promptPerformance: 'prompt',
+  topicPerformance: 'topic',
+});
+
+/**
+ * Wraps one Source Analysis element fetch so an upstream failure becomes a typed result
+ * instead of an exception — the dashboard fetch fans out across eight independent elements
+ * and must report a per-block error for the ones that fail while still returning the ones
+ * that succeeded (never a success-shaped empty fallback for a failed block). Anything other
+ * than an {@link ElementsTransportError} (a programmer error, e.g. a bad payload) is NOT
+ * swallowed here — it rethrows so it surfaces as a real 500 rather than a silently-partial
+ * dashboard.
+ *
+ * @param {string} workspaceId
+ * @param {string} elementId
+ * @param {object} payload
+ * @returns {Promise<
+ *   {success: true, value: object}
+ *   |{success: false, status: number, message: string}
+ * >}
+ */
+async function fetchSourceAnalysisBlock(
+  transport,
+  workspaceId,
+  elementId,
+  payload,
+) {
+  try {
+    const value = await transport.fetchElement(
+      workspaceId,
+      elementId,
+      payload,
+      SOURCE_ANALYSIS_CALL_OPTIONS,
+    );
+    return { success: true, value };
+  } catch (e) {
+    if (e instanceof ElementsTransportError) {
+      return {
+        success: false,
+        status: e.status,
+        message: 'Upstream request failed',
+        logMessage: e.message,
+      };
+    }
+    throw e;
+  }
+}
 
 /**
  * Creates the Elements service that composes transport calls with per-element
@@ -1255,6 +1335,189 @@ export function createElementsService(transport, log) {
         callOpts,
       );
       return transformKpiHeadlineResponse(raw);
+    },
+
+    /**
+     * Fetches the four Source Analysis filter elements (tags, models, dates, source
+     * types) scoped to one Semrush project, and normalizes them into the curated
+     * `/source-analysis/filters` contract. Markets are NOT fetched here — the caller
+     * supplies the brand's markets separately (from the authoritative BrandSemrushProject
+     * rows), never from a Semrush element (LLMO-7736).
+     *
+     * All-or-nothing: unlike {@link getSourceAnalysisDashboard}, a failed filter-element
+     * call rejects the whole call (mirrors {@link getUrlInspectorFilterDimensions}'s
+     * `Promise.all` fan-out) rather than returning a partial result — the filters payload
+     * is small and has no independently-useful partial shape.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {string} projectId - Semrush project UUID (single resolved market).
+     * @returns {Promise<{
+     *   models: object[], tags: object[], sourceTypes: object[], availableDates: string[]
+     * }>}
+     */
+    async getSourceAnalysisFilters(workspaceId, projectId) {
+      const payload = buildSourceAnalysisFilterPayload(projectId);
+      const results = await mapWithConcurrency(
+        SOURCE_ANALYSIS_FILTER_NAMES,
+        SOURCE_ANALYSIS_FILTERS_CONCURRENCY,
+        async (name) => transport.fetchElement(
+          workspaceId,
+          SOURCE_ANALYSIS_FILTER_ELEMENTS[name],
+          payload,
+          SOURCE_ANALYSIS_CALL_OPTIONS,
+        ),
+      );
+      const byName = new Map(SOURCE_ANALYSIS_FILTER_NAMES.map((name, i) => [name, results[i]]));
+
+      const dates = [
+        ...normalizeSourceAnalysisFilterRows(byName.get('dates'), 'value'),
+        ...normalizeSourceAnalysisFilterRows(byName.get('dates'), 'comparison'),
+      ]
+        .map((row) => (typeof row.value === 'string' ? row.value.slice(0, 10) : ''))
+        .filter((value) => value.length > 0);
+
+      return {
+        models: normalizeSourceAnalysisFilterRows(byName.get('models')).map((row) => ({
+          value: row.value,
+          label: row.label,
+          ...(row.iconName !== undefined ? { iconName: row.iconName } : {}),
+          ...(row.defaultSelected !== undefined ? { defaultSelected: row.defaultSelected } : {}),
+        })),
+        tags: normalizeSourceAnalysisFilterRows(byName.get('tags')).map((row) => ({
+          value: row.value,
+        })),
+        sourceTypes: normalizeSourceAnalysisFilterRows(byName.get('sourceTypes')).map((row) => ({
+          value: row.value,
+        })),
+        availableDates: [...new Set(dates)].sort().reverse(),
+      };
+    },
+
+    /**
+     * Fetches all eight Source Analysis dashboard data elements with bounded
+     * concurrency and normalizes each into its compact contract. Independent per-block
+     * failures are captured (never thrown) so the dashboard returns every block that DID
+     * succeed alongside an `errors` list for the ones that did not — a failed block is
+     * reported as absent (`null` normalized value) plus an error entry, NEVER as a
+     * success-shaped empty dataset (LLMO-7736).
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/source-analysis.js').SourceAnalysisFilters} filters
+     * @param {object} pages - Per-block pagination: `{ citations, domain, url, prompt, topic }`.
+     * @param {number} [topDomains] - Historical Trend top-N (clamped to [1, 25] downstream).
+     * @param {'date'|'week'|'month'} [bucketing] - Historical Trend `auto_bucketing`; only
+     *   that block reads it (see `buildSourceAnalysisPayload`) — every other block ignores it.
+     * @returns {Promise<{
+     *   historicalTrend: object|null, sourceChanges: object|null, citations: object|null,
+     *   sourceTypes: object|null,
+     *   performance: {
+     *     domains: object|null, urls: object|null, prompts: object|null, topics: object|null
+     *   },
+     *   partial: boolean, errors?: Array<{block: string, status: number|null, message: string}>,
+     * }>}
+     */
+    async getSourceAnalysisDashboard(workspaceId, filters, pages, topDomains = 10, bucketing = 'date') {
+      const fetched = await mapWithConcurrency(
+        SOURCE_ANALYSIS_DATA_ELEMENT_KEYS,
+        SOURCE_ANALYSIS_DASHBOARD_CONCURRENCY,
+        async (elementKey) => {
+          const dimension = SOURCE_ANALYSIS_PERFORMANCE_DIMENSION_BY_ELEMENT[elementKey];
+          const page = elementKey === 'citations' ? pages.citations : pages[dimension];
+          const result = await fetchSourceAnalysisBlock(
+            transport,
+            workspaceId,
+            SOURCE_ANALYSIS_ELEMENTS[elementKey],
+            buildSourceAnalysisPayload(elementKey, filters, { page, bucketing }),
+          );
+          return {
+            elementKey, dimension, page, result,
+          };
+        },
+      );
+
+      const errors = [];
+      const valueFor = (elementKey) => {
+        const entry = fetched.find((f) => f.elementKey === elementKey);
+        if (!entry.result.success) {
+          errors.push({
+            block: elementKey,
+            status: entry.result.status ?? null,
+            message: entry.result.message,
+          });
+          if (log?.warn) {
+            log.warn(`Source Analysis dashboard block '${elementKey}' failed`, {
+              status: entry.result.status,
+              message: entry.result.logMessage,
+            });
+          }
+          return undefined;
+        }
+        return entry.result.value;
+      };
+
+      const historicalTrendRaw = valueFor('historicalTrend');
+      const sourceChangesRaw = valueFor('sourceChanges');
+      const citationsRaw = valueFor('citations');
+      const sourceTypesRaw = valueFor('sourceTypes');
+      const domainRaw = valueFor('domainPerformance');
+      const urlRaw = valueFor('urlPerformance');
+      const promptRaw = valueFor('promptPerformance');
+      const topicRaw = valueFor('topicPerformance');
+
+      return {
+        historicalTrend: historicalTrendRaw
+          ? normalizeHistoricalTrend(historicalTrendRaw, topDomains) : null,
+        sourceChanges: sourceChangesRaw ? normalizeSourceChanges(sourceChangesRaw, 25) : null,
+        citations: citationsRaw ? normalizeCitations(citationsRaw, pages.citations) : null,
+        sourceTypes: sourceTypesRaw ? normalizeSourceTypes(sourceTypesRaw) : null,
+        performance: {
+          domains: domainRaw ? normalizePerformance('domain', domainRaw, pages.domain) : null,
+          urls: urlRaw ? normalizePerformance('url', urlRaw, pages.url) : null,
+          prompts: promptRaw ? normalizePerformance('prompt', promptRaw, pages.prompt) : null,
+          topics: topicRaw ? normalizePerformance('topic', topicRaw, pages.topic) : null,
+        },
+        partial: errors.length > 0,
+        ...(errors.length > 0 ? { errors } : {}),
+      };
+    },
+
+    /**
+     * Fetches one page of the All Citations table.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/source-analysis.js').SourceAnalysisFilters} filters
+     * @param {import('./definitions/source-analysis.js').SourceAnalysisPage} page
+     * @returns {Promise<object>} Normalized citations page (see normalizeCitations).
+     */
+    async getSourceAnalysisCitations(workspaceId, filters, page) {
+      const raw = await transport.fetchElement(
+        workspaceId,
+        SOURCE_ANALYSIS_ELEMENTS.citations,
+        buildSourceAnalysisPayload('citations', filters, { page }),
+        SOURCE_ANALYSIS_CALL_OPTIONS,
+      );
+      return normalizeCitations(raw, page);
+    },
+
+    /**
+     * Fetches one page of a Source Analysis Performance tab.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/source-analysis.js').SourceAnalysisPerformanceDimension}
+     *   dimension
+     * @param {import('./definitions/source-analysis.js').SourceAnalysisFilters} filters
+     * @param {import('./definitions/source-analysis.js').SourceAnalysisPage} page
+     * @returns {Promise<object>} Normalized performance page (see normalizePerformance).
+     */
+    async getSourceAnalysisPerformance(workspaceId, dimension, filters, page) {
+      const elementKey = performanceElementKey(dimension);
+      const raw = await transport.fetchElement(
+        workspaceId,
+        SOURCE_ANALYSIS_ELEMENTS[elementKey],
+        buildSourceAnalysisPayload(elementKey, filters, { page }),
+        SOURCE_ANALYSIS_CALL_OPTIONS,
+      );
+      return normalizePerformance(dimension, raw, page);
     },
   };
 }

@@ -642,6 +642,97 @@ const FIXTURES = {
       comparisonValue: 0.4865,
     },
   },
+  // Source Analysis (LLMO-7736) — also served by ElementsController. `proj-1`
+  // (the sole BrandSemrushProject fixture row above) is auto-selected since no
+  // `projectId` is supplied and the brand has exactly one market.
+  getSerenitySourceAnalysisFilters: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getSourceAnalysisFilters',
+    serviceMethod: 'getSourceAnalysisFilters',
+    handlerResult: {
+      models: [{ value: 'search-gpt', label: 'ChatGPT', iconName: 'chatgpt' }],
+      tags: [{ value: 'category__Brand' }],
+      sourceTypes: [{ value: 'Owned' }],
+      availableDates: ['2026-07-30', '2026-07-01'],
+    },
+  },
+  getSerenitySourceAnalysisDashboard: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getSourceAnalysisDashboard',
+    serviceMethod: 'getSourceAnalysisDashboard',
+    handlerResult: {
+      historicalTrend: {
+        series: [{
+          domain: 'a.com', date: '2026-07-01', mentions: 10, promptsWithMentions: 4, totalPrompts: 8, visibility: 0.5,
+        }],
+        domainCount: 1,
+        truncatedDomains: false,
+      },
+      sourceChanges: {
+        sources: [{
+          source: 'a.com', change: -12, currentCitations: 40, urlCount: 3,
+        }],
+      },
+      citations: {
+        rows: [{
+          date: '2026-07-01', model: 'search-gpt', prompt: 'p1', source: 'https://a.com', position: 1, sourceType: 'Owned', projectId: 'proj-1', tags: ['category__Brand'],
+        }],
+        offset: 0,
+        limit: 10,
+        hasMore: false,
+      },
+      sourceTypes: { rows: [{ sourceType: 'Owned', value: 12 }] },
+      performance: {
+        domains: {
+          rows: [{
+            domain: 'a.com', sourceType: 'Owned', citations: 10, citationChange: 2, citationShare: 0.5, citationShareChange: 0.1, averagePosition: 1.5, visibility: 0.7, promptsWithCitations: 4, totalPrompts: 8, urlCount: 3,
+          }],
+          offset: 0,
+          limit: 10,
+          hasMore: false,
+        },
+        urls: null,
+        prompts: null,
+        topics: null,
+      },
+      partial: true,
+      errors: [{ block: 'urlPerformance', status: 502, message: 'upstream failed' }],
+    },
+  },
+  listSerenitySourceAnalysisCitations: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listSourceAnalysisCitations',
+    serviceMethod: 'getSourceAnalysisCitations',
+    handlerResult: {
+      rows: [{
+        date: '2026-07-01', model: 'search-gpt', prompt: 'p1', source: 'https://a.com', position: 1, sourceType: 'Owned', projectId: 'proj-1', tags: [],
+      }],
+      offset: 0,
+      limit: 25,
+      hasMore: true,
+      nextOffset: 25,
+    },
+  },
+  listSerenitySourceAnalysisPerformance: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listSourceAnalysisPerformance',
+    serviceMethod: 'getSourceAnalysisPerformance',
+    // dimension is a required query param with no server-side default.
+    query: { dimension: 'domain' },
+    handlerResult: {
+      rows: [{
+        domain: 'a.com', sourceType: 'Owned', citations: 10, citationChange: 2, citationShare: 0.5, citationShareChange: 0.1, averagePosition: 1.5, visibility: 0.7, promptsWithCitations: 4, totalPrompts: 8, urlCount: 3,
+      }],
+      offset: 0,
+      limit: 25,
+      hasMore: false,
+      effectiveWindow: { startDate: '2026-07-01', endDate: '2026-07-30' },
+    },
+  },
   listSerenityBrandPresenceSentimentOverview: {
     expectedStatus: 200,
     usesElementsController: true,
@@ -1032,6 +1123,79 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     const ids = ops.map((o) => o.operationId).sort();
     const fixtureKeys = Object.keys(FIXTURES).sort();
     expect(ids).to.deep.equal(fixtureKeys);
+  });
+
+  it('getSerenitySourceAnalysisFilters: needsProjectSelection (multi-market) conforms to the 200 schema', async () => {
+    const op = opsByOperationId.get('getSerenitySourceAnalysisFilters');
+    expect(op, 'operation getSerenitySourceAnalysisFilters not found in spec').to.exist;
+
+    // Two BrandSemrushProject rows (unlike the shared single-project fakeContext default)
+    // so resolveSourceAnalysisMarket takes the "multiple markets" branch instead of the
+    // normal filters-lookup path — the service is never even called.
+    const ElementsController = (await esmock(
+      '../../src/controllers/elements.js',
+      {
+        '../../src/support/brands-storage.js': {
+          getBrandIdentity: () => Promise.resolve({ id: BRAND, name: 'Test Brand' }),
+          getBrandBySite: sinon.stub(),
+        },
+        '../../src/support/serenity/workspace-resolver.js': {
+          resolveBrandWorkspace: () => Promise.resolve({
+            mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent-ws',
+          }),
+        },
+        '../../src/support/serenity/serenity-active.js': {
+          isSerenityActiveForBrand: () => Promise.resolve(true),
+          isTagMultiDimensionActiveForBrand: () => Promise.resolve(true),
+        },
+        '../../src/support/access-control-util.js': {
+          default: {
+            fromContext: () => ({ hasAccess: () => Promise.resolve(true) }),
+            isS2SConsumer: () => false,
+          },
+        },
+        '../../src/support/elements/elements-service.js': {
+          createElementsService: () => ({
+            getSourceAnalysisFilters: sinon.stub().rejects(new Error('must not be called')),
+          }),
+        },
+      },
+    )).default;
+
+    const ctx = fakeContext({});
+    ctx.dataAccess.BrandSemrushProject = {
+      allByBrandId: () => Promise.resolve([
+        {
+          getBrandId: () => BRAND,
+          getSemrushProjectId: () => 'proj-1',
+          getGeoTargetId: () => 2840,
+          getLanguageCode: () => 'en',
+        },
+        {
+          getBrandId: () => BRAND,
+          getSemrushProjectId: () => 'proj-2',
+          getGeoTargetId: () => 2276,
+          getLanguageCode: () => 'de',
+        },
+      ]),
+    };
+    const controller = ElementsController(ctx, fakeLog(), { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' });
+    const response = await controller.getSourceAnalysisFilters(ctx);
+
+    expect(response.status).to.equal(200);
+    const body = await readJsonBody(response);
+    expect(body.needsProjectSelection).to.equal(true);
+    expect(body.markets).to.have.lengthOf(2);
+
+    const responseSchema = op.responseSchema(200);
+    const ajv = makeAjv();
+    const validate = ajv.compile(responseSchema);
+    const validBody = validate(body);
+    if (!validBody) {
+      const detail = validate.errors.map((e) => `${e.instancePath || '/'} ${e.message}`).join('\n  ');
+      throw new Error(`AJV validation failed for needsProjectSelection response:\n  ${detail}`);
+    }
+    expect(validBody).to.equal(true);
   });
 
   it('SerenityPromptTag rejects a runtime tag that omits compatibility', () => {
