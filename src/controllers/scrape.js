@@ -19,10 +19,15 @@ import {
   internalServerError,
 } from '@adobe/spacecat-shared-http-utils';
 import { isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
-import { buildS3Prefix, ErrorWithStatusCode } from '../support/utils.js';
+import { buildS3Prefix } from '../support/utils.js';
 import AccessControlUtil from '../support/access-control-util.js';
 
 const PRE_SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days in seconds
+
+// Strips CR/LF/control chars and caps length to prevent log-line injection/forging.
+function sanitizeForLog(value) {
+  return String(value).replace(/[\r\n\t\p{Cc}]/gu, ' ').slice(0, 500);
+}
 
 /**
  * Scrape Controller provides functionality to handle scrape operations.
@@ -31,6 +36,7 @@ const PRE_SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days in seconds
  * @param {object} ctx.s3.s3Client - The S3 client instance.
  * @param {function} ctx.s3.getSignedUrl - The function to generate pre-signed URLs.
  * @param {object} ctx.s3.GetObjectCommand - The S3 GetObjectCommand constructor.
+ * @param {object} ctx.s3.HeadObjectCommand - The S3 HeadObjectCommand constructor.
  * @param {object} ctx.log - The logger instance.
  * @param {object} ctx.env - Environment configuration.
  * @param {string} ctx.env.S3_SCRAPER_BUCKET - The S3 bucket name.
@@ -48,7 +54,9 @@ function ScrapeController(ctx) {
     env,
   } = ctx;
 
-  const { s3Client, getSignedUrl, GetObjectCommand } = s3;
+  const {
+    s3Client, getSignedUrl, GetObjectCommand, HeadObjectCommand,
+  } = s3;
   const { S3_SCRAPER_BUCKET: bucketName } = env;
   const { Site } = dataAccess;
   const accessControlUtil = AccessControlUtil.fromContext(ctx);
@@ -61,7 +69,7 @@ function ScrapeController(ctx) {
    */
   async function getFileByKey(context) {
     const { siteId } = context.params;
-    const { key } = context.data;
+    const { key, verifyKeyExists } = context.data;
 
     const site = await Site.findById(siteId);
     if (!site) {
@@ -73,7 +81,21 @@ function ScrapeController(ctx) {
     }
 
     if (!key) {
-      throw new ErrorWithStatusCode('File key is required', 400);
+      return badRequest('File key is required');
+    }
+
+    // Only HEAD-check existence when opted in, so high-volume background
+    // "file exists?" probes (normal 404s) aren't taxed/logged like this.
+    if (verifyKeyExists === 'true') {
+      try {
+        await s3Client.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }));
+      } catch (err) {
+        if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) {
+          log.error(`FILE_NOT_FOUND siteId=${sanitizeForLog(siteId)} baseURL=${site.getBaseURL()} key=${sanitizeForLog(key)}`);
+          return notFound('File not found');
+        }
+        log.warn(`Failed to verify S3 object existence for key: ${sanitizeForLog(key)}`, err);
+      }
     }
 
     try {
@@ -90,10 +112,7 @@ function ScrapeController(ctx) {
       return found(presignedUrl);
     } catch (err) {
       log.error(`Failed to generate pre-signed S3 URL for key: ${key}`, err);
-      if (err.name === 'NoSuchKey') {
-        throw new ErrorWithStatusCode('File not found', 404);
-      }
-      throw new ErrorWithStatusCode('Error occurred generating a pre-signed URL', 500);
+      return internalServerError('Error occurred generating a pre-signed URL');
     }
   }
 
