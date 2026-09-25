@@ -606,6 +606,27 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(404);
     });
 
+    it('500s and logs once when the brand identity lookup fails', async () => {
+      getBrandIdentityStub.rejects(new Error('brand lookup failed'));
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+
+      const response = await controller.listPrompts(fakeContext());
+
+      expect(response.status).to.equal(500);
+      expect(await readBody(response)).to.deep.equal({
+        error: 'internalServerError',
+        message: 'Internal server error',
+      });
+      expect(log.error).to.have.been.calledOnceWith(
+        'Serenity controller error',
+        sinon.match({
+          reqCtx: sinon.match({ spaceCatId: ORG, brandId: BRAND }),
+          error: sinon.match.instanceOf(Error),
+        }),
+      );
+    });
+
     it('403s when the user has no access to the org', async () => {
       accessControlHasAccessStub.resolves(false);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -1289,7 +1310,8 @@ describe('SerenityController', () => {
 
     it('searchTags 503s without dispatching when the search kill switch is set', async () => {
       handlers.handleSearchTags.resolves({ items: [], cursor: null, complete: true });
-      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
       const ctx = fakeContext({
         env: {
           SERENITY_TAG_SEARCH_DISABLED: 'true',
@@ -1300,6 +1322,19 @@ describe('SerenityController', () => {
       expect(response.status).to.equal(503);
       expect((await readBody(response)).error).to.equal('tagSearchUnavailable');
       expect(handlers.handleSearchTags).not.to.have.been.called;
+      const line = log.info.args
+        .map(([entry]) => entry)
+        .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
+      expect(JSON.parse(line.slice('Serenity tag search '.length))).to.deep.include({
+        event: 'serenity.tag_search.completed',
+        organizationId: ORG,
+        brandId: BRAND,
+        siteId: 'site-uuid-1',
+        workspaceMode: 'flat',
+        outcome: 'server_error',
+        page: 'first',
+        httpStatus: 503,
+      });
     });
 
     it('searchTags stays dark until the multi-dimension brand flag is enabled', async () => {
@@ -1353,12 +1388,26 @@ describe('SerenityController', () => {
 
     it('searchTags returns authorization errors without dispatching', async () => {
       accessControlHasAccessStub.resolves(false);
-      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
       const response = await controller.searchTags(fakeContext());
 
       expect(response.status).to.equal(403);
       expect(handlers.handleSearchTags).not.to.have.been.called;
       expect(handlers.handleSearchTagsSubworkspace).not.to.have.been.called;
+      const line = log.info.args
+        .map(([entry]) => entry)
+        .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
+      expect(JSON.parse(line.slice('Serenity tag search '.length))).to.deep.include({
+        event: 'serenity.tag_search.completed',
+        organizationId: ORG,
+        brandId: null,
+        siteId: null,
+        workspaceMode: 'unknown',
+        outcome: 'client_error',
+        page: 'first',
+        httpStatus: 403,
+      });
     });
 
     it('searchTags maps handler errors through the Serenity error envelope', async () => {
@@ -1375,7 +1424,8 @@ describe('SerenityController', () => {
       error.code = ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED;
       error.details = { budget: 'nodes', maximum: 10_000, internal: 'not-public' };
       handlers.handleSearchTags.rejects(error);
-      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
 
       const response = await controller.searchTags(fakeContext());
 
@@ -1384,6 +1434,15 @@ describe('SerenityController', () => {
         error: ERROR_CODES.TAG_TREE_LIMIT_EXCEEDED,
         message: 'Unable to read the complete tag tree',
         details: { budget: 'nodes', maximum: 10_000 },
+      });
+      const line = log.info.args
+        .map(([entry]) => entry)
+        .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
+      expect(JSON.parse(line.slice('Serenity tag search '.length))).to.deep.include({
+        event: 'serenity.tag_search.completed',
+        workspaceMode: 'flat',
+        outcome: 'server_error',
+        httpStatus: 503,
       });
     });
 
@@ -2705,13 +2764,24 @@ describe('SerenityController', () => {
     });
 
     it('createTag routes to the subworkspace handler in subworkspace mode', async () => {
+      getBrandIdentityStub.resolves({
+        id: BRAND,
+        name: 'Test Brand',
+        baseSiteId: null,
+      });
       handlers.handleCreateTagSubworkspace.resolves({
         status: 201,
         body: {
-          geoTargetId: 2840, languageCode: 'en', type: 'category', name: 'Footwear', tag: 'category:Footwear',
+          geoTargetId: 2840,
+          languageCode: 'en',
+          type: 'category',
+          name: 'Footwear',
+          tag: 'category:Footwear',
+          created: true,
         },
       });
-      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
       // No ctx.data → exercises the `ctx.data || {}` body-defaulting fallback.
       const response = await controller.createTag(fakeContext());
       expect(response.status).to.equal(201);
@@ -2720,6 +2790,21 @@ describe('SerenityController', () => {
       expect(handlers.handleCreateTagSubworkspace.firstCall.args[2]).to.deep.equal({});
       expect(handlers.handleCreateTagSubworkspace.firstCall.args[4]).to.equal(true);
       expect(handlers.handleCreateTag).to.not.have.been.called;
+      const line = log.info.args
+        .map(([entry]) => entry)
+        .find((entry) => (
+          typeof entry === 'string' && entry.startsWith('Serenity custom tag created ')
+        ));
+      expect(JSON.parse(line.slice('Serenity custom tag created '.length))).to.deep.equal({
+        event: 'serenity.custom_tag.created',
+        organizationId: ORG,
+        brandId: BRAND,
+        siteId: null,
+        workspaceMode: 'subworkspace',
+        geoTargetId: 2840,
+        languageCode: 'en',
+        dimension: 'category',
+      });
     });
 
     it('updateTag routes to the subworkspace handler with the brand workspace + tagId', async () => {
@@ -2861,7 +2946,8 @@ describe('SerenityController', () => {
       handlers.handleSearchTagsSubworkspace.resolves({
         items: [], cursor: null, complete: true,
       });
-      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
       const ctx = fakeContext();
       ctx.request = { url: 'https://x?geoTargetId=2840&languageCode=en&q=campaign' };
       const response = await controller.searchTags(ctx);
@@ -2879,6 +2965,19 @@ describe('SerenityController', () => {
       });
       expect(handlers.handleSearchTagsSubworkspace.firstCall.args[5]).to.deep.equal({});
       expect(handlers.handleSearchTags).not.to.have.been.called;
+      const line = log.info.args
+        .map(([entry]) => entry)
+        .find((entry) => typeof entry === 'string' && entry.startsWith('Serenity tag search '));
+      expect(JSON.parse(line.slice('Serenity tag search '.length))).to.deep.include({
+        event: 'serenity.tag_search.completed',
+        organizationId: ORG,
+        brandId: BRAND,
+        siteId: 'site-uuid-1',
+        workspaceMode: 'subworkspace',
+        outcome: 'success',
+        page: 'first',
+        httpStatus: 200,
+      });
     });
 
     it('listModels routes to the subworkspace handler in subworkspace mode', async () => {
