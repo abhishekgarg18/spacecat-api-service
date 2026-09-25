@@ -1,3 +1,10 @@
+## [1.822.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.0...v1.822.1) (2026-09-25)
+
+
+### Bug Fixes
+
+* **organizations:** restrict tenant re-binding (imsOrgId, project organizationId) to admins ([ce755dd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ce755dd9046f3a677029ab0059593f3f5667d278))
+
 # [1.822.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.821.0...v1.822.0) (2026-09-24)
 
 
