@@ -95,3 +95,22 @@ export {
   buildStatsCitationsPayload,
   transformStatsCitationsResponse,
 } from './brand-presence-stats.js';
+export {
+  SOURCE_ANALYSIS_ELEMENTS,
+  SOURCE_ANALYSIS_DATA_ELEMENT_KEYS,
+  SOURCE_ANALYSIS_FILTER_ELEMENTS,
+  SOURCE_ANALYSIS_FILTER_NAMES,
+  CITATIONS_SORT_COLUMNS,
+  performanceElementKey,
+  performanceSortColumns,
+  buildSourceAnalysisPayload,
+  buildSourceAnalysisFilterPayload,
+  dataRows as sourceAnalysisDataRows,
+  pageEnvelope as sourceAnalysisPageEnvelope,
+  normalizeHistoricalTrend,
+  normalizeSourceChanges,
+  normalizeSourceTypes,
+  normalizeCitations,
+  normalizePerformance,
+  normalizeSourceAnalysisFilterRows,
+} from './source-analysis.js';

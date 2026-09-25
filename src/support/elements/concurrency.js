@@ -45,3 +45,40 @@ export async function mapWithConcurrency(items, limit, mapper) {
   return out;
 }
 /* c8 ignore stop */
+
+/**
+ * Creates a request-scoped scheduler that runs at most `limit` async tasks at once.
+ *
+ * Unlike {@link mapWithConcurrency}, callers may submit work incrementally (for example,
+ * pagination follow-ups discovered only after page 0 returns) while sharing one global
+ * upstream-call ceiling.
+ *
+ * @param {number} limit - Max active tasks.
+ * @returns {<T>(task: () => Promise<T>) => Promise<T>}
+ * @template T
+ */
+export function createConcurrencyLimiter(limit) {
+  const maxActive = Math.max(1, limit);
+  let active = 0;
+  const queue = [];
+
+  return (task) => new Promise((resolve, reject) => {
+    const run = async () => {
+      active += 1;
+      try {
+        resolve(await task());
+      } catch (e) {
+        reject(e);
+      } finally {
+        active -= 1;
+        queue.shift()?.();
+      }
+    };
+
+    if (active < maxActive) {
+      run();
+    } else {
+      queue.push(run);
+    }
+  });
+}

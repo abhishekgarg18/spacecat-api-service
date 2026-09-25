@@ -711,13 +711,23 @@ function OrganizationsController(ctx, env) {
       return forbidden('Only users belonging to the organization can update it');
     }
 
+    const imsOrgIdChanged = isString(requestBody.imsOrgId)
+      && requestBody.imsOrgId !== organization.getImsOrgId();
+    // imsOrgId is the org's tenant binding: hasAccess(), FACS and every
+    // downstream membership check key on it. Re-pointing it hands the org to
+    // another IMS tenant and locks every member out, so unlike name it is
+    // admin-only. Checked before any field is mutated.
+    if (imsOrgIdChanged && !accessControlUtil.hasAdminAccess()) {
+      return forbidden('Only admins can change imsOrgId');
+    }
+
     let updates = false;
     if (isString(requestBody.name) && requestBody.name !== organization.getName()) {
       organization.setName(requestBody.name);
       updates = true;
     }
 
-    if (isString(requestBody.imsOrgId) && requestBody.imsOrgId !== organization.getImsOrgId()) {
+    if (imsOrgIdChanged) {
       organization.setImsOrgId(requestBody.imsOrgId);
       updates = true;
     }
