@@ -195,6 +195,21 @@ describe('Brand24 client', () => {
       expect(fetchStub.firstCall.args[0]).to.include('limit=10');
     });
 
+    it('returns 400 for a sort_order outside its documented asc/desc enum, without calling upstream', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      const result = await callBrand24Endpoint({
+        endpointKey: 'project-events',
+        pathValues: { project_id: 7 },
+        query: { sort_order: 'ascending' },
+        env: ENV,
+        log,
+      });
+      expect(result).to.deep.equal({
+        ok: false, status: 400, message: 'sort_order must be one of: asc, desc.',
+      });
+      expect(fetchStub).to.not.have.been.called;
+    });
+
     it('returns 400 for an invalid range without calling upstream', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch');
       const result = await callBrand24Endpoint({
@@ -342,6 +357,20 @@ describe('Brand24 client', () => {
       const { signal } = fetchStub.firstCall.args[1];
       expect(signal).to.be.instanceOf(AbortSignal);
       expect(signal.aborted).to.equal(false);
+    });
+
+    it('maps the abort that a fired timeout produces to a 502, not a hang or an unhandled rejection', async () => {
+      // Waiting out the real 8s `AbortSignal.timeout` isn't worth the wall-clock cost here, so
+      // this drives the exact rejection shape a fired timeout produces through `fetch` — the
+      // same catch branch the generic transport-failure test exercises, pinned to the timeout's
+      // own error shape rather than an arbitrary network error.
+      fetchStub = sandbox.stub(globalThis, 'fetch')
+        .rejects(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      const result = await callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log,
+      });
+      expect(result).to.deep.include({ ok: false, status: 502 });
+      expect(log.error).to.have.been.called;
     });
   });
 });

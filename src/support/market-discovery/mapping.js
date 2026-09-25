@@ -36,7 +36,14 @@ function stripHtmlTags(value) {
   return typeof value === 'string' ? value.replace(/<[^>]*>/g, '') : value ?? null;
 }
 
-/** Maps a raw Brand24 mention to the Market Discovery `Mention` shape. */
+/**
+ * Maps a raw Brand24 mention to the Market Discovery `Mention` shape.
+ *
+ * Callers must run `filterUsableMentions` first — `url`/`host` below are read with no
+ * null-guard, which is only safe because that filter has already dropped every mention whose
+ * `source`/`host` wouldn't survive it. `normalizeMarketDiscoveryData` is the one caller and does
+ * this; if the two ever run independently, this contract breaks silently.
+ */
 function normalizeMention(raw) {
   return {
     date: raw.date ?? null,
@@ -147,11 +154,13 @@ export function normalizeMarketDiscoveryData(endpointKey, data) {
       };
     case 'daily-metrics':
       return (data?.days ?? []).map(normalizeDailyMetricDay);
-    case 'project-events':
-      return {
-        events: (data?.anomalies ?? []).map(normalizeEvent),
-        total: data?.total ?? 0,
-      };
+    case 'project-events': {
+      const events = (data?.anomalies ?? []).map(normalizeEvent);
+      // Falls back to the mapped count, not a bare 0: the vendor omits `total` on some payload
+      // shapes, and hardcoding 0 there would make the envelope internally inconsistent whenever
+      // `anomalies` is non-empty (a `total` of 0 alongside real events).
+      return { events, total: data?.total ?? events.length };
+    }
     // `|| null` throughout, not `??`: the schema says these are null when the provider produced
     // nothing, and the vendor represents "nothing" as an empty string.
     case 'ai-summary':

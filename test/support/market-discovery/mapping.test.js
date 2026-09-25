@@ -239,7 +239,9 @@ describe('Market Discovery mapping', () => {
         isSocialMediaAnomaly: false,
         isNonSocialMediaAnomaly: false,
       });
-      expect(result.total).to.equal(0);
+      // No `total` in the payload, but one real anomaly: falls back to the mapped count, not a
+      // bare 0, so the envelope never claims zero events alongside a non-empty `events` array.
+      expect(result.total).to.equal(1);
     });
 
     it('maps an absent payload to an empty set', () => {

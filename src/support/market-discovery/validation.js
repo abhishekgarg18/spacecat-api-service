@@ -68,3 +68,25 @@ export function validateLimit(value, maxLimit) {
   }
   return null;
 }
+
+/**
+ * Validates a caller-supplied value against a fixed, OpenAPI-documented enum, so a bad value is
+ * rejected here rather than by spending an upstream call to learn it. Only for params with a
+ * genuinely closed, stable set of values (e.g. `sort_order`'s `asc`/`desc`) — `sentiment` and
+ * `category` are open-ended vendor vocabularies with no such list in this repo, so they stay
+ * unvalidated and are forwarded as-is.
+ *
+ * @param {string|undefined} value
+ * @param {string[]|undefined} allowedValues - Absent for a param with no enum to enforce.
+ * @param {string} paramName - Used only in the error message.
+ * @returns {string|null} An error string, or null when absent or valid.
+ */
+export function validateEnum(value, allowedValues, paramName) {
+  if (value === undefined || value === null || value === '' || allowedValues === undefined) {
+    return null;
+  }
+  if (!allowedValues.includes(String(value))) {
+    return `${paramName} must be one of: ${allowedValues.join(', ')}.`;
+  }
+  return null;
+}

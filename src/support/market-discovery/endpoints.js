@@ -73,11 +73,14 @@ const BRAND24_ENDPOINTS = {
     maxLimit: undefined,
     rangeParamNames: ['from', 'to'],
   },
-  'project-events': projectEndpoint('project-events', 'project_events', {
-    extraQuery: ['sort_order', 'limit'],
-    maxRangeDays: 31,
-    maxLimit: 500,
-  }),
+  'project-events': {
+    ...projectEndpoint('project-events', 'project_events', {
+      extraQuery: ['sort_order', 'limit'],
+      maxRangeDays: 31,
+      maxLimit: 500,
+    }),
+    enumQuery: { sort_order: ['asc', 'desc'] },
+  },
 };
 
 export function getBrand24Endpoint(key) {

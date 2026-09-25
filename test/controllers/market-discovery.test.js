@@ -284,6 +284,27 @@ describe('Market Discovery Controller', () => {
       const response = await controller.getMentions(requestFor('mentions'));
       expect(response.status).to.equal(503);
     });
+
+    it('sanitizes a CR/LF-bearing, over-length vendor message before it reaches the x-error header', async () => {
+      // The 400 path is the one branch that echoes the vendor message verbatim (see
+      // `client.js`'s `statusForUpstream`), so it is the only branch that can carry attacker-
+      // influenced text into a header. A CR/LF here would otherwise be response-splitting input;
+      // if `safeError` silently stopped sanitizing, this would surface as a 500 (header
+      // construction throwing on the raw CR/LF) rather than a clean 400.
+      const injected = `${'x'.repeat(600)}\r\nX-Injected: evil`;
+      stubUpstream({ status: 'error', message: injected });
+
+      const response = await controller.getMentions(requestFor('mentions'));
+      expect(response.status).to.equal(400);
+
+      const xError = response.headers.get('x-error');
+      expect(xError).to.not.include('\r');
+      expect(xError).to.not.include('\n');
+      expect(xError.length).to.be.at.most(500);
+
+      const body = await response.json();
+      expect(body.message).to.equal(xError);
+    });
   });
 
   describe('getDailyMetrics', () => {

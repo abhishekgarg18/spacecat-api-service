@@ -12,7 +12,9 @@
 
 import { expect } from 'chai';
 
-import { validateDateRange, validateLimit } from '../../../src/support/market-discovery/validation.js';
+import {
+  validateDateRange, validateLimit, validateEnum,
+} from '../../../src/support/market-discovery/validation.js';
 
 /**
  * These two guards are the reason a malformed request costs nothing upstream, so each rule the
@@ -87,6 +89,28 @@ describe('Market Discovery request validation', () => {
 
     it('ignores a limit for an endpoint that declares no ceiling', () => {
       expect(validateLimit('1000000', undefined)).to.equal(null);
+    });
+  });
+
+  describe('validateEnum', () => {
+    it('accepts an absent value', () => {
+      expect(validateEnum(undefined, ['asc', 'desc'], 'sort_order')).to.equal(null);
+      expect(validateEnum(null, ['asc', 'desc'], 'sort_order')).to.equal(null);
+      expect(validateEnum('', ['asc', 'desc'], 'sort_order')).to.equal(null);
+    });
+
+    it('accepts a value in the allowed set', () => {
+      expect(validateEnum('asc', ['asc', 'desc'], 'sort_order')).to.equal(null);
+      expect(validateEnum('desc', ['asc', 'desc'], 'sort_order')).to.equal(null);
+    });
+
+    it('rejects a value outside the allowed set, naming the param and the allowed values', () => {
+      expect(validateEnum('ascending', ['asc', 'desc'], 'sort_order'))
+        .to.equal('sort_order must be one of: asc, desc.');
+    });
+
+    it('ignores a value for a param that declares no enum', () => {
+      expect(validateEnum('anything', undefined, 'sentiment')).to.equal(null);
     });
   });
 });

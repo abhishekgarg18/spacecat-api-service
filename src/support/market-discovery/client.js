@@ -21,7 +21,7 @@
  */
 
 import { getBrand24Endpoint, buildBrand24Path } from './endpoints.js';
-import { validateDateRange, validateLimit } from './validation.js';
+import { validateDateRange, validateLimit, validateEnum } from './validation.js';
 
 // A Market Discovery read is one upstream call, so this is the whole request's upstream budget.
 // Kept well under the ~15s Fastly first-byte timeout (the same ceiling
@@ -71,7 +71,7 @@ export async function callBrand24Endpoint({
 }) {
   const endpointDef = getBrand24Endpoint(endpointKey);
   if (!endpointDef) {
-    log?.error(`[brand24] unknown endpoint key "${endpointKey}"`);
+    log?.error(`[market-discovery] unknown endpoint key "${endpointKey}"`);
     return { ok: false, status: 500, message: 'Market Discovery is not configured correctly' };
   }
 
@@ -80,7 +80,7 @@ export async function callBrand24Endpoint({
   // rather than silently addressing the wrong host.
   const baseUrl = env?.BRAND24_BASE_URL;
   if (!apiKey || !baseUrl) {
-    log?.error('[brand24] BRAND24_BASE_URL/BRAND24_API_KEY are not configured');
+    log?.error('[market-discovery] BRAND24_BASE_URL/BRAND24_API_KEY are not configured');
     return { ok: false, status: 500, message: 'Market Discovery is not configured' };
   }
 
@@ -89,6 +89,14 @@ export async function callBrand24Endpoint({
   const limitError = validateLimit(query.limit, endpointDef.maxLimit);
   if (limitError) {
     return { ok: false, status: 400, message: limitError };
+  }
+
+  const enumQuery = endpointDef.enumQuery || {};
+  for (const [paramName, allowedValues] of Object.entries(enumQuery)) {
+    const enumError = validateEnum(query[paramName], allowedValues, paramName);
+    if (enumError) {
+      return { ok: false, status: 400, message: enumError };
+    }
   }
 
   const upstreamQuery = new URLSearchParams();
@@ -122,7 +130,7 @@ export async function callBrand24Endpoint({
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch (error) {
-    log?.error(`[brand24] request failed for endpoint=${endpointKey} project=${pathValues.project_id}`, error);
+    log?.error(`[market-discovery] request failed for endpoint=${endpointKey} project=${pathValues.project_id}`, error);
     return { ok: false, status: 502, message: 'The Market Discovery data provider is unavailable' };
   }
 
@@ -130,7 +138,7 @@ export async function callBrand24Endpoint({
   try {
     upstreamBody = await upstreamResponse.json();
   } catch (error) {
-    log?.error(`[brand24] malformed response for endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status}`, error);
+    log?.error(`[market-discovery] malformed response for endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status}`, error);
     return { ok: false, status: 502, message: 'The Market Discovery data provider returned an unusable response' };
   }
 
@@ -139,7 +147,7 @@ export async function callBrand24Endpoint({
   if (upstreamResponse.ok && upstreamBody?.status === 'success') {
     const data = upstreamBody.data ?? upstreamBody.message;
     if (data !== null && typeof data !== 'object' && !endpointDef.acceptsScalarData) {
-      log?.warn(`[brand24] endpoint=${endpointKey} project=${pathValues.project_id} returned a non-object payload; treating as empty`);
+      log?.warn(`[market-discovery] endpoint=${endpointKey} project=${pathValues.project_id} returned a non-object payload; treating as empty`);
     }
     return { ok: true, data };
   }
@@ -150,7 +158,7 @@ export async function callBrand24Endpoint({
   const status = statusForUpstream(upstreamResponse.status);
   // A 400 here on a well-formed request usually means the project id in `BRAND24_PROJECT_IDS`
   // is stale or mistyped — log it so that is diagnosable without reproducing the request.
-  log?.warn(`[brand24] endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status} status=${status} message=${upstreamMessage}`);
+  log?.warn(`[market-discovery] endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status} status=${status} message=${upstreamMessage}`);
   // The upstream message is echoed only when the caller can act on it. For our own failures
   // (credentials, rate limit, vendor outage) it describes Brand24's internals, so it stays in
   // the log and the caller gets a generic one.

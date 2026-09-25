@@ -83,9 +83,9 @@ export function parseBrand24ProjectIds(raw, log) {
     if (!isValidUUID(key)) {
       // The lookup key is always a resolved brand uuid, so a non-uuid key could never match and
       // would be an invisible typo.
-      log?.warn(`[brand24] ${PROJECT_IDS_ENV_VAR} skipping "${brandId}": key is not a brand uuid`);
+      log?.warn(`[market-discovery] ${PROJECT_IDS_ENV_VAR} skipping "${brandId}": key is not a brand uuid`);
     } else if (!PROJECT_ID_RE.test(id)) {
-      log?.warn(`[brand24] ${PROJECT_IDS_ENV_VAR} skipping brand "${brandId}": project id is not numeric`);
+      log?.warn(`[market-discovery] ${PROJECT_IDS_ENV_VAR} skipping brand "${brandId}": project id is not numeric`);
     } else {
       // Mutated rather than spread: the map grows with the brand count while it lives in env.
       map[key] = id;
@@ -131,7 +131,7 @@ export async function resolveBrand24ProjectId(brandUuid, { env, log }) {
   try {
     projectIds = projectIdsFor(env?.[PROJECT_IDS_ENV_VAR], log);
   } catch (error) {
-    log?.error(`[brand24] ${PROJECT_IDS_ENV_VAR} is malformed: ${error.message}`);
+    log?.error(`[market-discovery] ${PROJECT_IDS_ENV_VAR} is malformed: ${error.message}`);
     return { ok: false, status: 500, message: 'Market Discovery is not configured correctly' };
   }
 
