@@ -1678,7 +1678,9 @@ function SerenityController(context, log, env) {
         );
       const response = createResponse(result.body, result.status);
       if (result.status === 201 && result.body?.created === true) {
-        const workspaceMode = auth.mode === 'subworkspace' ? 'subworkspace' : 'flat';
+        const workspaceMode = auth.mode === 'flat' || auth.mode === 'subworkspace'
+          ? auth.mode
+          : 'unknown';
         logCustomTagCreatedEvent(log, {
           organizationId: typeof ctx?.params?.spaceCatId === 'string'
             ? ctx.params.spaceCatId

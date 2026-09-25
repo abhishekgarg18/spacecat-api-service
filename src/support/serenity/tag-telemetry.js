@@ -12,9 +12,18 @@
 
 // @ts-check
 
+import {
+  ALL_DIMENSIONS,
+  isServerOwnedDimension,
+} from './prompt-tags.js';
+
 const CUSTOM_TAG_CREATED_LABEL = 'Serenity custom tag created';
 const TAG_SEARCH_LABEL = 'Serenity tag search';
-const CUSTOMER_AUTHORED_DIMENSIONS = new Set(['category', 'tag']);
+
+function isCustomerAuthoredDimension(dimension) {
+  return (/** @type {readonly string[]} */ (ALL_DIMENSIONS)).includes(dimension)
+    && !isServerOwnedDimension(dimension);
+}
 
 function countBucket(value) {
   if (!Number.isFinite(value) || value < 0) {
@@ -51,13 +60,13 @@ function countBucket(value) {
  * @param {string | null} event.brandId
  * @param {string | null} event.siteId - stable primary SpaceCat Site id,
  *   joinable to the normalized customer domain without logging that domain.
- * @param {'flat' | 'subworkspace'} event.workspaceMode
+ * @param {'flat' | 'subworkspace' | 'unknown'} event.workspaceMode
  * @param {number} event.geoTargetId
  * @param {string} event.languageCode
  * @param {string} event.dimension
  */
 export function logCustomTagCreatedEvent(log, event) {
-  if (!CUSTOMER_AUTHORED_DIMENSIONS.has(event.dimension)) {
+  if (!isCustomerAuthoredDimension(event.dimension)) {
     return;
   }
   const payload = {

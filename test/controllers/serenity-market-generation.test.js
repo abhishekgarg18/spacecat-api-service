@@ -67,9 +67,6 @@ describe('SerenityController — Semrush-market generation endpoints', () => {
           baseSiteId: null,
         }),
       },
-      '../../src/support/prompts-storage.js': {
-        resolveBrandUuid: sinon.stub().resolves(BRAND),
-      },
       '../../src/support/serenity/serenity-active.js': {
         isSerenityActiveForBrand: sinon.stub().resolves(true),
       },

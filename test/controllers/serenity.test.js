@@ -1878,6 +1878,37 @@ describe('SerenityController', () => {
       ))).to.equal(false);
     });
 
+    it('createTag reports an unexpected workspace mode as unknown', async () => {
+      resolveBrandWorkspaceStub.resolves({
+        mode: 'unexpected',
+        workspaceId: WORKSPACE,
+        parentWorkspaceId: WORKSPACE,
+      });
+      handlers.handleCreateTag.resolves({
+        status: 201,
+        body: {
+          geoTargetId: 2840,
+          languageCode: 'en',
+          type: 'tag',
+          created: true,
+        },
+      });
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+
+      const response = await controller.createTag(fakeContext());
+
+      expect(response.status).to.equal(201);
+      const line = log.info.args
+        .map(([entry]) => entry)
+        .find((entry) => (
+          typeof entry === 'string' && entry.startsWith('Serenity custom tag created ')
+        ));
+      expect(JSON.parse(line.slice('Serenity custom tag created '.length))).to.include({
+        workspaceMode: 'unknown',
+      });
+    });
+
     it('createTag returns the authorize() error (403) and does not dispatch when the caller lacks org access', async () => {
       accessControlHasAccessStub.resolves(false);
       const controller = SerenityController({ env: {} }, fakeLog(), {});

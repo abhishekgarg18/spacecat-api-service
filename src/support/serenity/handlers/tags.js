@@ -589,6 +589,14 @@ export async function handleCreateTag(
   );
   const id = byName.get(name);
   const wasCreated = createdNames.includes(name);
+  log?.info?.('handleCreateTag: registered tag', {
+    brandId,
+    geoTargetId,
+    languageCode,
+    type,
+    parentId: targetParentId,
+    created: wasCreated,
+  });
   // eslint-disable-next-line no-use-before-define
   const persisted = await verifyPersistedTag(
     transport,
@@ -716,6 +724,13 @@ export async function handleCreateTagSubworkspace(
   );
   const id = byName.get(name);
   const wasCreated = createdNames.includes(name);
+  log?.info?.('handleCreateTagSubworkspace: registered tag', {
+    geoTargetId,
+    languageCode,
+    type,
+    parentId: targetParentId,
+    created: wasCreated,
+  });
   // eslint-disable-next-line no-use-before-define
   const persisted = await verifyPersistedTag(
     transport,
@@ -1084,7 +1099,7 @@ export async function handleUpdateTag(
     log,
   );
   log?.info?.('handleUpdateTag: updated tag', {
-    brandId, geoTargetId, languageCode, tagId: id, name, parentId: parentIdToSend,
+    brandId, geoTargetId, languageCode, tagId: id, parentId: parentIdToSend,
   });
   // Publish so the rename / re-parent is live rather than a draft.
   await republish(transport, semrushWorkspaceId, projectId, log);
@@ -1203,7 +1218,7 @@ export async function handleUpdateTagSubworkspace(
     log,
   );
   log?.info?.('handleUpdateTagSubworkspace: updated tag', {
-    geoTargetId, languageCode, tagId: id, name, parentId: parentIdToSend,
+    geoTargetId, languageCode, tagId: id, parentId: parentIdToSend,
   });
   // Publish so the rename / re-parent is live rather than a draft.
   await republish(transport, workspaceId, projectId, log);
