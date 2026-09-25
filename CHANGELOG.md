@@ -1,3 +1,10 @@
+## [1.822.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.1...v1.822.2) (2026-09-25)
+
+
+### Bug Fixes
+
+* **preflight:** restore checks property in the response ([fd2728b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fd2728bbfd9b2ce1f2ce33644043f4e81f0bc57d))
+
 ## [1.822.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.0...v1.822.1) (2026-09-25)
 
 
