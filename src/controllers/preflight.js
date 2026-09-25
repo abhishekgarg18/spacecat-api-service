@@ -39,7 +39,7 @@ export const AUDIT_STEP_SUGGEST = 'suggest';
  * allowlist assertion can never drift from the projection.
  */
 export const PREFLIGHT_PAYLOAD_ALLOWLIST = Object.freeze([
-  'step', 'reason', 'errorCode', 'siteId', 'urls',
+  'step', 'reason', 'errorCode', 'siteId', 'urls', 'checks',
 ]);
 
 const ACCESSIBILITY_AUDIT_NAME = 'accessibility';
