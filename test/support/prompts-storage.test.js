@@ -484,6 +484,32 @@ describe('prompts-storage', () => {
       expect(promptAttempt).to.equal(2);
     });
 
+    it('does not retry a 22P02 non-enum error whose literal is expired', async () => {
+      let promptAttempt = 0;
+      const client = {
+        from: (table) => {
+          if (table === 'brands') {
+            return makeChain({ data: { id: BRAND_UUID }, error: null });
+          }
+          promptAttempt += 1;
+          return makeChain({
+            data: null,
+            count: null,
+            error: { code: '22P02', message: 'invalid input syntax for type uuid: "expired"' },
+          });
+        },
+      };
+
+      await expect(listPrompts({
+        organizationId: ORG_ID,
+        brandId: BRAND_UUID,
+        postgrestClient: client,
+        excludeExpired: true,
+      })).to.be.rejectedWith('type uuid');
+
+      expect(promptAttempt).to.equal(1);
+    });
+
     it('does not retry a non-22P02 error that mentions expired', async () => {
       let promptAttempt = 0;
       const client = {
@@ -5498,15 +5524,23 @@ describe('prompts-storage', () => {
         generationStartedAt: GENERATION_STARTED_AT,
         prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
       };
-      const rpcError = { message: 'database boom' };
+      const rpcError = { code: '22023', message: 'database boom' };
       const error = await applyPromptGeneration({
         ...args,
         postgrestClient: makeClient({ data: null, error: rpcError }),
       }).catch((e) => e);
       expect(error).to.be.instanceOf(Error);
-      expect(error.message).to.equal('Failed to apply prompt generation');
+      expect(error.message).to.equal('Failed to apply prompt generation: 22023 database boom');
       expect(error.cause).to.equal(rpcError);
       expect(error.status).to.equal(undefined);
+      await expect(applyPromptGeneration({
+        ...args,
+        postgrestClient: makeClient({ data: null, error: { message: 'no code' } }),
+      })).to.be.rejectedWith(/^Failed to apply prompt generation: no code$/);
+      await expect(applyPromptGeneration({
+        ...args,
+        postgrestClient: makeClient({ data: null, error: {} }),
+      })).to.be.rejectedWith(/^Failed to apply prompt generation: unknown error$/);
       await expect(applyPromptGeneration({
         ...args,
         postgrestClient: makeClient({ data: [], error: null }),

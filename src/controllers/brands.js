@@ -842,6 +842,7 @@ function BrandsController(ctx, log, env) {
       });
 
       if (isGenerationEnvelope) {
+        const canonicalSource = canonicalizeSource(generationSource) ?? generationSource;
         let result;
         try {
           result = await applyPromptGeneration({
@@ -858,7 +859,14 @@ function BrandsController(ctx, log, env) {
           });
         } catch (error) {
           if (error?.status >= 400 && error.status < 500) {
-            log.warn(`Prompt generation request rejected for brand ${brandId} (org ${spaceCatId}): ${error.message}`);
+            log.warn('Prompt generation request rejected', {
+              org: spaceCatId,
+              brand: brandUuid,
+              source: canonicalSource,
+              run_id: generationId,
+              status: error.status,
+              reason: error.message,
+            });
             return createErrorResponse(error, reqCtxOf(context));
           }
           log.error('Prompt generation storage operation failed', error);
@@ -866,7 +874,6 @@ function BrandsController(ctx, log, env) {
           return createErrorResponse(safeError, reqCtxOf(context));
         }
         const { reconciliation } = result;
-        const canonicalSource = canonicalizeSource(generationSource) ?? generationSource;
 
         let outcome = 'completed';
         if (reconciliation.staleGeneration) {

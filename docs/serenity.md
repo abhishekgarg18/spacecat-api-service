@@ -37,7 +37,10 @@ leaves prompts and the generation ledger unchanged. Identify the batch from `org
 `source`, `run_id`, and `generation_started_at`. Do not raise the fraction until the generated
 current set is confirmed. Logs contain identifiers and counts only, never prompt text. The API
 rejects a `generationStartedAt` more than 5 minutes in the future with HTTP `400`, so caller clock
-skew cannot advance the fence past later legitimate runs.
+skew cannot advance the fence past later legitimate runs. `wrpc_apply_prompt_generation` itself
+only rejects values more than 1 day ahead (SQLSTATE `22023`), so a `postgrest_writer` caller that
+bypasses the API can still move the fence up to 1 day ahead. Route every generation write through
+the API.
 
 To stop further generation writes, disable the DRS flag first, wait for in-flight jobs to finish,
 then set `PROMPT_GENERATION_RECONCILIATION_ENABLED=false` in api-service. The API rejects any

@@ -174,7 +174,7 @@ v2-prompts-by-brand:
                     minItems: 1
                     maxItems: 3000
                     items:
-                      $ref: './schemas.yaml#/V2PromptInput'
+                      $ref: './schemas.yaml#/V2PromptGenerationInput'
                   generationId:
                     type: string
                     format: uuid

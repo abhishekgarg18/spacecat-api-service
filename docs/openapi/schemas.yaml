@@ -6886,9 +6886,10 @@ V2PromptInput:
       enum: [active, pending, deleted]
       default: active
       description: >-
-        Client-writable creation status. Generation-envelope prompts accept only
-        `active` and `pending`. `ignored` and `expired` are lifecycle-owned states
-        and cannot be assigned through create/upsert.
+        Client-writable creation status. Generation-envelope prompts use
+        `V2PromptGenerationInput`, which accepts only `active` and `pending`.
+        `ignored` and `expired` are lifecycle-owned states and cannot be assigned
+        through create/upsert.
     origin:
       type: string
       enum: [ai, human]
@@ -6918,6 +6919,19 @@ V2PromptInput:
         input: legacy aliases (`statistical`, `navigational`, `commercial`)
         are accepted and normalized on write.
       example: informational
+
+V2PromptGenerationInput:
+  description: >-
+    Prompt item of a generation envelope. Same fields as `V2PromptInput`, but
+    `status` is limited to `active` and `pending`.
+  allOf:
+    - $ref: '#/V2PromptInput'
+    - type: object
+      properties:
+        status:
+          type: string
+          enum: [active, pending]
+          default: active
 
 V2PromptBulkDeleteRequest:
   type: object

@@ -1486,7 +1486,10 @@ describe('Brands Controller', () => {
       });
       expect(loggerStub.error).to.have.been.calledWith(
         'Prompt generation storage operation failed',
-        sinon.match.instanceOf(Error),
+        sinon.match.instanceOf(Error).and(sinon.match.has(
+          'message',
+          'Failed to apply prompt generation: relation internal_prompt_generation_ledger does not exist',
+        )),
       );
     });
 
@@ -1535,7 +1538,14 @@ describe('Brands Controller', () => {
         expect(await response.json()).to.deep.equal({ message });
         expect(client.rpc).to.not.have.been.called;
         expect(log.error).to.not.have.been.called;
-        expect(log.warn).to.have.been.calledWith(sinon.match(message));
+        expect(log.warn).to.have.been.calledWith('Prompt generation request rejected', {
+          org: ORGANIZATION_ID,
+          brand: BRAND_UUID,
+          source: 'gsc',
+          run_id: GENERATION_ID,
+          status: 400,
+          reason: message,
+        });
       });
     });
 

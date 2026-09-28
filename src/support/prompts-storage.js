@@ -43,7 +43,8 @@ const GENERATION_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\
  * run for the brand and source as stale.
  */
 export const GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
-export const GENERATION_TIMESTAMP_FUTURE_MESSAGE = 'Generation start time must not be more than 5 minutes in the future';
+export const GENERATION_TIMESTAMP_FUTURE_MESSAGE = `Generation start time must not be more than ${
+  GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS / 60_000} minutes in the future`;
 
 /**
  * Generation timestamps participate in durable ordering, so accept only an
@@ -200,7 +201,7 @@ export function isMissingGenerationIdColumnError(error) {
 }
 
 function isPreMigrationExpiredStatusError(error) {
-  return error?.code === '22P02' && /\bexpired\b/i.test(String(error?.message ?? ''));
+  return error?.code === '22P02' && /\benum\b.*"expired"/i.test(String(error?.message ?? ''));
 }
 
 /**
@@ -839,7 +840,8 @@ export async function applyPromptGeneration({
     p_updated_by: updatedBy,
   });
   if (error) {
-    throw new Error('Failed to apply prompt generation', { cause: error });
+    const detail = [error.code, error.message].filter(hasText).join(' ') || 'unknown error';
+    throw new Error(`Failed to apply prompt generation: ${detail}`, { cause: error });
   }
 
   const result = Array.isArray(data) ? data[0] : data;
