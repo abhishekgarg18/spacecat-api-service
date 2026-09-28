@@ -25,7 +25,7 @@ import { auditHostname } from './llmo-utils.js';
 import {
   buildRuleConfig, mergeIntoTree, buildRuleTreePatch, managedRuleNames, managedRuleTree,
   redactSecrets, redactPapiErrors, detectManagedRuleNames, estimateRuleTreeComplexity,
-  getManagedFetcherKey,
+  getManagedFetcherKey, detectExistingOaeRule,
 } from './llmo-akamai-utils.js';
 import { hasSubpath } from '../../support/edge-routing-utils.js';
 
@@ -666,15 +666,6 @@ function LlmoAkamaiController(ctx) {
       return guard;
     }
 
-    const { host, apiKey, error: cfgError } = await resolveRuleConfig(site, context);
-    if (cfgError) {
-      return cfgError;
-    }
-
-    log.info(auditLine(context, 'deploy', 'started', {
-      siteId, host: auditHostname(site), propertyId,
-    }));
-
     // Hoisted so the catch can report it: createVersion may succeed before a later call throws.
     let newVersion;
     try {
@@ -700,6 +691,61 @@ function LlmoAkamaiController(ctx) {
         contractId,
         groupId,
       );
+
+      // Idempotency + multi-tenant safety guard (LLMO-7806). Before minting a version or writing a
+      // wrapper — and BEFORE resolveRuleConfig — check whether an OAE routing rule already exists
+      // on the version we'd build FROM (fresh) or resume INTO (retry). Detection runs on the rule
+      // tree alone (behaviour signature: catches the managed name, a customer's custom name, and
+      // older layouts alike), so it does NOT need the LLMO api-key; running it ahead of
+      // resolveRuleConfig means an already-configured property still returns a clean
+      // `alreadyConfigured` 200 even when its metaconfig/api-key is unavailable — the api-key is
+      // only needed to BUILD a new config. If an OAE rule is present we do NOT create another
+      // version or stack a second wrapper (which, since removal keys off the rule name, could also
+      // strip another domain's OAE rule on a multi-domain property); we report the existing config
+      // so the UI can point the user at it.
+      // Fresh reuses the base tree (no extra GET); retry reads the resume version.
+      const guardVersion = retryVersion ?? baseVersion;
+      const guardTree = retryVersion
+        ? (await client.getRuleTree(propertyId, retryVersion, contractId, groupId)).ruleTree
+        : ruleTree;
+      const existingOae = detectExistingOaeRule(guardTree);
+      if (existingOae.present) {
+        log.info(auditLine(context, 'deploy', 'already-configured', {
+          siteId,
+          host: auditHostname(site),
+          propertyId,
+          version: guardVersion,
+          ruleName: existingOae.ruleName,
+          resumed: retryVersion !== undefined,
+        }));
+        return ok({
+          message: 'Optimize at Edge routing is already configured on this property '
+            + `(rule "${existingOae.ruleName}", version ${guardVersion}). No changes were made.`,
+          alreadyConfigured: true,
+          propertyId,
+          version: guardVersion,
+          ruleName: existingOae.ruleName,
+          // Back-compat: also expose the version as `newVersion` so a UI that predates the
+          // `alreadyConfigured` handling degrades to "deployed version N" (points at the existing
+          // OAE version) instead of an undefined version. Removes any deploy-order dependency
+          // between this change and the elmo-ui update.
+          newVersion: guardVersion,
+        });
+      }
+
+      // Only a fresh deploy that WILL write needs the LLMO api-key + public host. Resolving it
+      // here, after the OAE-present guard, keeps the already-configured path independent of the
+      // metaconfig. resolveRuleConfig returns a Response on failure (never throws), so a direct
+      // return is safe inside this try.
+      const { host, apiKey, error: cfgError } = await resolveRuleConfig(site, context);
+      if (cfgError) {
+        return cfgError;
+      }
+
+      log.info(auditLine(context, 'deploy', 'started', {
+        siteId, host: auditHostname(site), propertyId,
+      }));
+
       const edgeDomain = context.env?.EDGE_OPTIMIZE_EDGE_DOMAIN;
       const { cfg, error: gateError } = buildCfgFromTree(
         host,

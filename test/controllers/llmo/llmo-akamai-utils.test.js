@@ -26,6 +26,7 @@ import {
   buildRuleTreePatch,
   managedRuleNames,
   detectManagedRuleNames,
+  detectExistingOaeRule,
   estimateRuleTreeComplexity,
   getManagedFetcherKey,
   redactSecrets,
@@ -48,8 +49,17 @@ describe('llmo-akamai-utils', () => {
       expect(cfg.match.hostnames).to.deep.equal([HOSTNAME]);
       expect(cfg.match.userAgents).to.deep.equal(EDGE_OPTIMIZE_DEFAULTS.userAgents);
       expect(cfg.incomingRequestHeaders['x-edgeoptimize-api-key']).to.equal(API_KEY);
-      expect(cfg.failover.alternateHostname).to.equal(HOSTNAME);
+      // Site failover recreates for the current request host (built-in var), NOT the site hostname
+      // — so the alternate hostname is always one the property serves (LLMO-7806).
+      expect(cfg.failover.alternateHostname).to.equal('{{builtin.AK_HOST}}');
       expect(cfg.origin.hostname).to.equal('live.edgeoptimize.net');
+    });
+
+    it('sets the site-failover alternate hostname to the request-host built-in, not the site host '
+      + '(LLMO-7806)', () => {
+      const cfg = buildRuleConfig({ hostname: HOSTNAME, apiKey: API_KEY });
+      expect(cfg.failover.alternateHostname).to.equal('{{builtin.AK_HOST}}');
+      expect(cfg.failover.alternateHostname).to.not.equal(HOSTNAME);
     });
 
     it('routes to the given originHostname (env EDGE_OPTIMIZE_EDGE_DOMAIN) over the default', () => {
@@ -235,7 +245,11 @@ describe('llmo-akamai-utils', () => {
       expect(rule.criteriaMustSatisfy).to.equal('any');
       expect(findBehavior(rule, 'advanced')).to.equal(undefined);
       const failAction = findBehavior(rule, 'failAction');
-      expect(failAction.options.contentHostname).to.equal(HOSTNAME);
+      expect(failAction.options.actionType).to.equal('RECREATED_CO');
+      // Recreates for the request host (built-in var), guaranteeing a property-served hostname so
+      // PAPI's "Site Failover hostname must match a configured hostname" check passes (LLMO-7806).
+      expect(failAction.options.contentHostname).to.equal('{{builtin.AK_HOST}}');
+      expect(failAction.options.contentHostname).to.not.equal(HOSTNAME);
       expect(rule.behaviors).to.have.length(1);
     });
   });
@@ -352,6 +366,107 @@ describe('llmo-akamai-utils', () => {
       expect(detectManagedRuleNames(undefined)).to.deep.equal([]);
       expect(detectManagedRuleNames({})).to.deep.equal([]);
       expect(detectManagedRuleNames({ rules: {} })).to.deep.equal([]);
+    });
+  });
+
+  describe('detectExistingOaeRule', () => {
+    const oaeOriginRule = (name) => ({
+      name,
+      behaviors: [{ name: 'origin', options: { hostname: 'live.edgeoptimize.net' } }],
+    });
+
+    it('detects the managed wrapper by its *.edgeoptimize.net origin', () => {
+      const tree = { rules: { children: [{ name: 'Existing' }, oaeOriginRule('ABV - Optimize at Edge')] } };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({
+        present: true, ruleName: 'ABV - Optimize at Edge',
+      });
+    });
+
+    it('detects the OAE rule under a CUSTOM name (signature, not name)', () => {
+      const tree = { rules: { children: [oaeOriginRule('My Own Edge Routing')] } };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({
+        present: true, ruleName: 'My Own Edge Routing',
+      });
+    });
+
+    it('detects by an injected x-edgeoptimize-* request header, even without a visible origin', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Renamed OAE',
+            behaviors: [{
+              name: 'modifyIncomingRequestHeader',
+              options: { action: 'MODIFY', customHeaderName: 'x-edgeoptimize-api-key' },
+            }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: true, ruleName: 'Renamed OAE' });
+    });
+
+    it('detects an ADD-injected x-edgeoptimize-* request header', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Adds Header',
+            behaviors: [{
+              name: 'modifyIncomingRequestHeader',
+              options: { action: 'ADD', customHeaderName: 'x-edgeoptimize-request' },
+            }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: true, ruleName: 'Adds Header' });
+    });
+
+    it('does NOT treat a DELETE-only strip of an x-edgeoptimize-* header as OAE (LLMO-7806)', () => {
+      // A customer may defensively strip x-edgeoptimize-* on incoming requests (anti-spoofing)
+      // without running OAE; a bare strip must not block them from ever onboarding. Only an inject
+      // (ADD/MODIFY) — which a real OAE property always does for the api-key — counts.
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Strips Reserved Headers',
+            behaviors: [{
+              name: 'modifyIncomingRequestHeader',
+              options: { action: 'DELETE', customHeaderName: 'x-edgeoptimize-edge-routed' },
+            }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: false, ruleName: null });
+    });
+
+    it('detects a signature nested deep inside a top-level rule', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Wrapper',
+            behaviors: [],
+            children: [{ name: 'inner', children: [oaeOriginRule('deep')] }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: true, ruleName: 'Wrapper' });
+    });
+
+    it('returns not-present for a tree with only a customer origin and no OAE markers', () => {
+      const tree = {
+        rules: {
+          children: [{
+            name: 'Existing',
+            behaviors: [{ name: 'origin', options: { hostname: 'origin.customer.com' } }],
+          }],
+        },
+      };
+      expect(detectExistingOaeRule(tree)).to.deep.equal({ present: false, ruleName: null });
+    });
+
+    it('is safe on a missing/empty tree', () => {
+      const none = { present: false, ruleName: null };
+      expect(detectExistingOaeRule(undefined)).to.deep.equal(none);
+      expect(detectExistingOaeRule({})).to.deep.equal(none);
+      expect(detectExistingOaeRule({ rules: {} })).to.deep.equal(none);
     });
   });
 

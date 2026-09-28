@@ -284,6 +284,16 @@ const criterionOriginTimeout = () => ({
 
 // "Site Failover" -> Use alternate hostname in this property. Standard/GA behavior — no Advanced
 // Metadata access required, unlike the fail-action2 tag.
+//
+// The alternate hostname is the Akamai built-in {{builtin.AK_HOST}} (the current request's Host
+// header), NOT the site's registered hostname: failover recreates the request for the SAME public
+// host the bot originally hit — always a hostname the property serves (so PAPI's "alternate
+// hostname must match one of the hostnames set up in this configuration" validation passes) and
+// correct for properties that serve several hostnames (e.g. www + regional). Deriving it from the
+// site's registered host broke onboarding whenever that differed from the served host — e.g. a site
+// registered as the apex while the property only serves www. (LLMO-7806).
+const REQUEST_HOST_VARIABLE = '{{builtin.AK_HOST}}';
+
 const behaviorFailActionAlternateHostname = (hostname) => ({
   name: 'failAction',
   options: {
@@ -646,6 +656,57 @@ export function detectManagedRuleNames(ruleTree) {
   return [...new Set(found)];
 }
 
+// OAE routing is uniquely identifiable by BEHAVIOUR, independent of the rule's NAME: a customer may
+// keep the managed "ABV - Optimize at Edge" name, rename it, or run an older layout. Two behaviours
+// only OAE uses: routing an origin to *.edgeoptimize.net, and injecting x-edgeoptimize-* request
+// headers. The deploy guard uses this to refuse to mint another version / stack a second wrapper
+// when the property already has an OAE rule under ANY name (LLMO-7806).
+const OAE_ORIGIN_HOSTNAME_RE = /(^|\.)edgeoptimize\.net$/i;
+const OAE_REQUEST_HEADER_PREFIX = 'x-edgeoptimize-';
+// Only an inject (ADD/MODIFY) of an x-edgeoptimize-* header is an OAE signature. A DELETE-only
+// rule that strips the header is what OUR own Failover-Cleanup does, but it's also what a customer
+// would write defensively to stop clients spoofing the header — treating a bare strip as "OAE
+// present" would falsely block such a property from ever onboarding. A real OAE property always
+// MODIFY-injects the api-key header (and routes to *.edgeoptimize.net), so detection is unaffected.
+const OAE_HEADER_INJECT_ACTIONS = new Set(['ADD', 'MODIFY']);
+
+const behaviorIsOaeSignature = (behavior) => {
+  const opts = behavior?.options || {};
+  if (behavior?.name === 'origin') {
+    return OAE_ORIGIN_HOSTNAME_RE.test(String(opts.hostname || '').trim());
+  }
+  if (behavior?.name === 'modifyIncomingRequestHeader') {
+    return OAE_HEADER_INJECT_ACTIONS.has(String(opts.action || '').toUpperCase())
+      && String(opts.customHeaderName || '').toLowerCase().startsWith(OAE_REQUEST_HEADER_PREFIX);
+  }
+  return false;
+};
+
+const subtreeHasOaeSignature = (rule) => (rule?.behaviors || []).some(behaviorIsOaeSignature)
+  || (rule?.children || []).some(subtreeHasOaeSignature);
+
+/**
+ * Detects whether a rule tree already contains an Optimize at Edge routing rule, by BEHAVIOUR
+ * signature rather than by name — a customer may have renamed the managed wrapper or run an older
+ * layout. A rule counts as OAE if it, or any descendant, routes an origin to *.edgeoptimize.net or
+ * injects an x-edgeoptimize-* request header. Returns the name of the top-level rule that carries
+ * the signature so the caller can point the user at the existing config.
+ * @param {object} ruleTree - a PAPI rule tree ({ rules: {...} })
+ * @returns {{ present: boolean, ruleName: (string|null) }}
+ */
+export function detectExistingOaeRule(ruleTree) {
+  const root = ruleTree?.rules;
+  const match = (root?.children || []).find(subtreeHasOaeSignature);
+  if (match) {
+    return { present: true, ruleName: (match.name ?? '').trim() || null };
+  }
+  // Defensive: a signature sitting directly on the default rule (no wrapper) still counts.
+  if (root && (root.behaviors || []).some(behaviorIsOaeSignature)) {
+    return { present: true, ruleName: (root.name ?? '').trim() || 'default' };
+  }
+  return { present: false, ruleName: null };
+}
+
 /**
  * Builds a JSON Patch (RFC 6902) that inserts the managed "Optimize at Edge" wrapper rule (and its
  * PMUSER cache-key variable) into an existing rule tree WITHOUT re-serialising any existing rule or
@@ -873,8 +934,9 @@ export function estimateRuleTreeComplexity(ruleTree) {
 
 /**
  * Builds the full managed rule config for a site from the service-owned defaults plus the two
- * per-site runtime values: the site's hostname (scopes routing + alternate-hostname failover) and
- * the site's LLMO API key (injected as the x-edgeoptimize-api-key request header).
+ * per-site runtime values: the site's hostname (scopes the routing wrapper's Hostname match; site
+ * failover instead recreates for the request host via REQUEST_HOST_VARIABLE) and the site's LLMO
+ * API key (injected as the x-edgeoptimize-api-key request header).
  *
  * @param {object} params
  * @param {string} params.hostname - the site's (normalized) hostname
@@ -918,7 +980,10 @@ export function buildRuleConfig({
     outgoingRequestHeaders: { ...d.outgoingRequestHeaders },
     removeIncomingResponseHeaders: [...d.removeIncomingResponseHeaders],
     ruleNames: { ...d.ruleNames },
-    failover: { alternateHostname: hostname },
+    // Failover recreates for the current request host (built-in var), not the site's registered
+    // hostname — see REQUEST_HOST_VARIABLE. Guarantees the alternate hostname is one the property
+    // serves (PAPI validation) and stays correct for multi-hostname properties (LLMO-7806).
+    failover: { alternateHostname: REQUEST_HOST_VARIABLE },
     addCaching,
   };
 }
