@@ -1,3 +1,13 @@
+## [1.822.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.2...v1.822.3) (2026-09-28)
+
+
+### Bug Fixes
+
+* **llmo-akamai:** block deploy when an OAE rule already exists (any name) ([d50fe98](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d50fe98a393445cc0dbf57493e60572213c808c5))
+* **llmo-akamai:** expose already-configured version as newVersion (UI back-compat) ([8085125](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/808512575c5c2992edced60572851973e6b2d250))
+* **llmo-akamai:** harden OAE-present guard (review follow-ups) ([bcf450f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bcf450f7445001d03c154652c73e046a928099c0))
+* **llmo-akamai:** use request-host built-in for Site Failover alternate hostname ([897aad4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/897aad463f1e516bb34e992da271011174f28ddb))
+
 ## [1.822.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.1...v1.822.2) (2026-09-25)
 
 
