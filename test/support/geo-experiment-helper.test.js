@@ -22,6 +22,8 @@ import {
   getImpactMeasurementOutcome,
   getInsightsEntries,
   getLatestResultsEntry,
+  getLatestEntryOfType,
+  getInsightsEntryType,
   loadInsightsDocument,
   IMPACT_MEASUREMENT_OUTCOME,
   INSIGHTS_TYPES,
@@ -454,6 +456,38 @@ describe('geo-experiment-helper', () => {
     it('returns undefined when only a baseline exists', () => {
       expect(getLatestResultsEntry([{ window: 0, location: 'a' }])).to.equal(undefined);
       expect(getLatestResultsEntry([])).to.equal(undefined);
+    });
+  });
+
+  describe('getInsightsEntryType', () => {
+    it('returns the stored type when present', () => {
+      expect(getInsightsEntryType({ window: 5, type: 'baseline' })).to.equal('baseline');
+    });
+
+    it('classifies an untyped entry by its window', () => {
+      expect(getInsightsEntryType({ window: 0 })).to.equal('baseline');
+      expect(getInsightsEntryType({ window: 1 })).to.equal('post_analysis');
+      expect(getInsightsEntryType({ window: 2 })).to.equal('extension');
+    });
+  });
+
+  describe('getLatestEntryOfType', () => {
+    const entries = [
+      { window: 0, type: 'baseline', location: 'a' },
+      { window: 1, location: 'b' },
+      { window: 2, type: 'extension', location: 'c' },
+      { window: 3, location: 'd' },
+    ];
+
+    it('returns the latest entry of the type', () => {
+      expect(getLatestEntryOfType(entries, 'baseline').location).to.equal('a');
+      expect(getLatestEntryOfType(entries, 'post_analysis').location).to.equal('b');
+      expect(getLatestEntryOfType(entries, 'extension').location).to.equal('d');
+    });
+
+    it('returns undefined when there is no entry of the type', () => {
+      expect(getLatestEntryOfType(entries.slice(1), 'baseline')).to.equal(undefined);
+      expect(getLatestEntryOfType([], 'extension')).to.equal(undefined);
     });
   });
 

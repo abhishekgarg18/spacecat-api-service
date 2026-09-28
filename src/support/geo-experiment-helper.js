@@ -68,6 +68,37 @@ export function getLatestResultsEntry(entries) {
   return entries.filter((entry) => entry.window >= POST_ANALYSIS_WINDOW).at(-1);
 }
 
+/**
+ * An insights entry's type. An entry written without `type` is classified by its window
+ * (0 = baseline, 1 = post-analysis, 2+ = extension).
+ *
+ * @param {Object} entry - an entry from getInsightsEntries.
+ * @returns {string} one of INSIGHTS_TYPES.
+ */
+export function getInsightsEntryType(entry) {
+  if (hasText(entry.type)) {
+    return entry.type;
+  }
+  if (entry.window === 0) {
+    return INSIGHTS_TYPES.BASELINE;
+  }
+  return entry.window === POST_ANALYSIS_WINDOW
+    ? INSIGHTS_TYPES.POST_ANALYSIS
+    : INSIGHTS_TYPES.EXTENSION;
+}
+
+/**
+ * The latest entry of an insights type (`baseline`, `post_analysis`, `extension`), e.g. the
+ * most recent extension run. Returns undefined when there is none.
+ *
+ * @param {Array<Object>} entries - output of getInsightsEntries.
+ * @param {string} type - one of INSIGHTS_TYPES.
+ * @returns {Object|undefined}
+ */
+export function getLatestEntryOfType(entries, type) {
+  return entries.filter((entry) => getInsightsEntryType(entry) === type).at(-1);
+}
+
 // Phases at which the experiment has reached (or passed) post-analysis, i.e. there is DRS
 // post-analysis data for Mystique to measure. Earlier phases have nothing to measure yet.
 const MEASUREMENT_ELIGIBLE_PHASES = [

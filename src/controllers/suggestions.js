@@ -60,6 +60,9 @@ import {
   presignInsightsRawData,
   getInsightsEntries,
   getLatestResultsEntry,
+  getLatestEntryOfType,
+  getInsightsEntryType,
+  INSIGHTS_TYPES,
   loadInsightsDocument,
   isImpactMeasurementEligible,
 } from '../support/geo-experiment-helper.js';
@@ -3008,10 +3011,10 @@ function SuggestionsController(ctx, sqs, env) {
     if (!isValidUUID(geoExperimentId)) {
       return badRequest('GeoExperiment ID required');
     }
-    const windowParam = context.data?.window;
-    const hasWindowParam = windowParam !== undefined && windowParam !== null;
-    if (hasWindowParam && !/^\d+$/.test(String(windowParam))) {
-      return badRequest('window must be a non-negative integer');
+    const typeParam = context.data?.type;
+    const hasTypeParam = typeParam !== undefined && typeParam !== null;
+    if (hasTypeParam && !Object.values(INSIGHTS_TYPES).includes(typeParam)) {
+      return badRequest(`type must be one of: ${Object.values(INSIGHTS_TYPES).join(', ')}`);
     }
 
     const site = await Site.findById(siteId);
@@ -3032,10 +3035,10 @@ function SuggestionsController(ctx, sqs, env) {
       + `(phase '${geoExperiment.getPhase()}', status '${geoExperiment.getStatus()}'). `
       + 'Impact measurement has not produced insights.';
 
-    // Without ?window, the latest post-deployment window (a baseline alone is not a result).
+    // Without ?type, the latest post-deployment window (a baseline alone is not a result).
     const entries = getInsightsEntries(geoExperiment);
-    const resultsEntry = hasWindowParam
-      ? entries.find((entry) => entry.window === Number(windowParam))
+    const resultsEntry = hasTypeParam
+      ? getLatestEntryOfType(entries, typeParam)
       : getLatestResultsEntry(entries);
     const { S3_MYSTIQUE_BUCKET: mystiqueBucket } = context.env;
     if (!resultsEntry || !mystiqueBucket) {
@@ -3061,6 +3064,7 @@ function SuggestionsController(ctx, sqs, env) {
       status: geoExperiment.getStatus(),
       phase: geoExperiment.getPhase(),
       window: resultsEntry.window,
+      type: getInsightsEntryType(resultsEntry),
       insights,
     });
   };

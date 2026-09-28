@@ -12089,7 +12089,7 @@ describe('Suggestions Controller', () => {
       expect(context.s3.s3Client.send.called).to.equal(false);
     });
 
-    it('serves the requested window, including the baseline, when ?window is set', async () => {
+    it('serves the baseline when ?type=baseline', async () => {
       const baselineKey = `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json`;
       mockGeoExperiment.getInsightsLocation = () => undefined;
       mockGeoExperiment.getInsightsList = () => [
@@ -12100,34 +12100,57 @@ describe('Suggestions Controller', () => {
       });
       const response = await suggestionsController.getGeoExperimentResults({
         ...context,
-        data: { window: '0' },
+        data: { type: 'baseline' },
         params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
       });
       expect(response.status).to.equal(200);
       const body = await response.json();
+      expect(body.type).to.equal('baseline');
       expect(body.window).to.equal(0);
       expect(body.insights).to.deep.equal({ stage: 'baseline' });
       expect(context.s3.s3Client.send.firstCall.args[0].Key).to.equal(baselineKey);
     });
 
-    it('returns 404 when the requested window does not exist', async () => {
+    it('serves the latest entry of the type, classifying untyped entries by window', async () => {
+      const latestExtensionKey = `geo-experiments/${GEO_EXP_ID}/insights/window-3/insights.json`;
+      mockGeoExperiment.getInsightsList = () => [
+        { window: 0, location: `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json` },
+        { window: 1, location: INSIGHTS_KEY },
+        { window: 2, location: `geo-experiments/${GEO_EXP_ID}/insights/window-2/insights.json` },
+        { window: 3, type: 'extension', location: latestExtensionKey },
+      ];
+      context.s3.s3Client.send.resolves({
+        Body: { transformToString: sandbox.stub().resolves('{}') },
+      });
       const response = await suggestionsController.getGeoExperimentResults({
         ...context,
-        data: { window: '3' },
+        data: { type: 'extension' },
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      expect((await response.json()).window).to.equal(3);
+      expect(context.s3.s3Client.send.firstCall.args[0].Key).to.equal(latestExtensionKey);
+    });
+
+    it('returns 404 when the experiment has no entry of the requested type', async () => {
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        data: { type: 'baseline' },
         params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
       });
       expect(response.status).to.equal(404);
       expect(context.s3.s3Client.send.called).to.equal(false);
     });
 
-    ['-1', '1.5', 'abc', ''].forEach((window) => {
-      it(`returns 400 for an invalid window ${JSON.stringify(window)}`, async () => {
+    ['0', 'BASELINE', 'window', ''].forEach((type) => {
+      it(`returns 400 for an invalid type ${JSON.stringify(type)}`, async () => {
         const response = await suggestionsController.getGeoExperimentResults({
           ...context,
-          data: { window },
+          data: { type },
           params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
         });
         expect(response.status).to.equal(400);
+        expect(response.headers.get('x-error')).to.include('type must be one of: baseline, post_analysis, extension');
       });
     });
   });
