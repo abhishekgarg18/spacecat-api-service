@@ -1,3 +1,11 @@
+## [1.825.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.825.0...v1.825.1) (2026-09-28)
+
+
+### Bug Fixes
+
+* **auth:** restrict scoped API keys to allowlisted orgs (SITES-52228 phase 1) ([9393a68](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9393a68a352b420d3c1f924039a2fbefc1a362b0)), closes [#9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/9)
+* **auth:** scoped API keys are not admin ([ff9751e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ff9751e7ca0f03ee0ef14a0c30fd0c103c0314dc))
+
 # [1.825.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.2...v1.825.0) (2026-09-28)
 
 
