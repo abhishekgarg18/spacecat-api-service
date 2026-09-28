@@ -228,6 +228,9 @@ api-keys:
       This endpoint can be used to create a new API key with a set of scopes. The scoped API key will be
       returned in the response only once. The scoped API key can be used to authenticate the Spacecat APIs by
       including it in the x-api-key header.
+
+      API keys can only be created for, and used by, organizations that are enabled for scoped API keys
+      (Import as a Service). Requests for any other organization are rejected with 403.
     operationId: createApiKey
     security:
       - session_token: [ ]
