@@ -18,7 +18,6 @@ export {
 } from './content-types.js';
 export {
   buildTopicsPayload,
-  transformTopicsForFilterDimensions,
   transformCategoriesToFilterDimensions,
   transformIntentsToFilterDimensions,
   transformOriginsToFilterDimensions,

@@ -13,7 +13,6 @@
 import { expect } from 'chai';
 import {
   buildTopicsPayload,
-  transformTopicsForFilterDimensions,
   transformCategoriesToFilterDimensions,
   transformIntentsToFilterDimensions,
   transformOriginsToFilterDimensions,
@@ -136,72 +135,6 @@ describe('topics definitions', () => {
     it('filters on CBF_model column', () => {
       const payload = buildTopicsPayload();
       expect(payload.filters.advanced.filters[0].col).to.equal('CBF_model');
-    });
-  });
-
-  describe('transformTopicsForFilterDimensions', () => {
-    it('returns an empty array when raw is null', () => {
-      expect(transformTopicsForFilterDimensions(null)).to.deep.equal([]);
-    });
-
-    it('ignores the bare "topic" prefix declaration and returns only topic__-prefixed entries', () => {
-      const result = transformTopicsForFilterDimensions(RAW_MIXED);
-      expect(result).to.deep.equal([
-        { id: 'topic__SEO', label: 'SEO' },
-        { id: 'topic__AI', label: 'AI' },
-        {
-          id: 'topic__Furniture__Compact Shippable Furniture',
-          label: 'Compact Shippable Furniture',
-          parent_id: 'topic__Furniture',
-          parent_label: 'Furniture',
-        },
-      ]);
-    });
-
-    it('adds parent_id/parent_label when the value contains a double underscore', () => {
-      const raw = { blocks: { value: [{ value: 'topic__Furniture__Sofas' }] } };
-      const [item] = transformTopicsForFilterDimensions(raw);
-      expect(item).to.deep.equal({
-        id: 'topic__Furniture__Sofas',
-        label: 'Sofas',
-        parent_id: 'topic__Furniture',
-        parent_label: 'Furniture',
-      });
-    });
-
-    it('splits only on the first double underscore after the prefix', () => {
-      const raw = { blocks: { value: [{ value: 'topic__A__B__C' }] } };
-      const [item] = transformTopicsForFilterDimensions(raw);
-      expect(item).to.deep.equal({
-        id: 'topic__A__B__C',
-        label: 'B__C',
-        parent_id: 'topic__A',
-        parent_label: 'A',
-      });
-    });
-
-    it('sets id to the original tag value (including prefix) for each entry', () => {
-      const raw = { blocks: { value: [{ value: 'topic__SEO' }] } };
-      const [item] = transformTopicsForFilterDimensions(raw);
-      expect(item.id).to.equal('topic__SEO');
-    });
-
-    it('strips the topic__ prefix from the label', () => {
-      const raw = { blocks: { value: [{ value: 'topic__Machine Learning' }] } };
-      const [item] = transformTopicsForFilterDimensions(raw);
-      expect(item.label).to.equal('Machine Learning');
-    });
-
-    it('excludes non-topic entries', () => {
-      const raw = { blocks: { value: [{ value: 'category__Firefly' }, { value: 'topic__SEO' }] } };
-      const result = transformTopicsForFilterDimensions(raw);
-      expect(result).to.have.length(1);
-      expect(result[0].label).to.equal('SEO');
-    });
-
-    it('ignores a bare "topic" declaration with no value', () => {
-      const raw = { blocks: { value: [{ value: 'topic' }] } };
-      expect(transformTopicsForFilterDimensions(raw)).to.deep.equal([]);
     });
   });
 

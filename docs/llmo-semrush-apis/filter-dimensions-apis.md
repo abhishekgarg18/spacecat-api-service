@@ -56,7 +56,7 @@ A single object with six dimension arrays, each shaped for direct use as filter 
 
 - **`brands`** — workspace brands enriched with `spacecat_brand_id` via case-insensitive name match against SpaceCat brands
 - **`regions`** — all workspace markets enriched with `spacecat_brand_id`, `geoTargetId`, `languageCode` from `brand_to_semrush_projects`
-- **`topics`** — distinct prompt topic names from the `prompt_topic` field returned by `PROMPTS_BY_TOPIC`, matching the `/topics` endpoint. Each option uses the topic name for both `id` and `label`.
+- **`topics`** — distinct, non-blank prompt topic names from the `prompt_topic` field returned by `PROMPTS_BY_TOPIC`, matching the `/topics` endpoint. Each option uses the topic name for both `id` and `label`; options are ordered by aggregate prompt volume, descending. A failed prompt-element request logs a warning and returns an empty `topics` array while preserving the other dimensions.
 - **`categories`** — tags prefixed `category:` from the Topics element
 - **`page_intents`** — tags prefixed `intent:`; `id` is uppercased, `label` is kept as-is from Semrush
 - **`origins`** — tags prefixed `source:` from the Topics element

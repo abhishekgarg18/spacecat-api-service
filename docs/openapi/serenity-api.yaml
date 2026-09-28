@@ -1826,20 +1826,22 @@ v2-serenity-url-inspector-filter-dimensions:
     description: |
       Returns the option universe for the URL Inspector Brand/Region/Topic/
       Category/Intent/Origin/Content-Type filter dropdowns, sourced from the
-      Semrush Brands, Markets, Topics, and Content Types elements (not from
-      Adobe Postgres). Unlike the cascading `/brand-presence/filter-dimensions`
+      Semrush Brands, Markets, Topics, Content Types, and PROMPTS_BY_TOPIC
+      elements (not from Adobe Postgres). Unlike the cascading `/brand-presence/filter-dimensions`
       endpoint, this read is not itself filtered by any of the dimensions it
       returns — it defines what those dropdowns can show.
 
-      `topics`/`categories`/`page_intents`/`origins` are derived from the same
-      underlying Topics element response, split apart by their `topic__`/
-      `category__`/`$abv_tags$intent__`/`source__` tag prefix. A tag prefix is the
-      name of the dimension's root tag. Any other tag prefix Semrush
+      `topics` are distinct prompt topic names from the `prompt_topic` field in
+      PROMPTS_BY_TOPIC; each option uses the bare topic name for both `id` and
+      `label`, with no parent fields. `categories`/`page_intents`/`origins` are
+      derived from the Topics element response, split apart by their
+      `category__`/`$abv_tags$intent__`/`source__` tag prefix. A tag prefix is
+      the name of the dimension's root tag. Any other tag prefix Semrush
       introduces later (e.g. `type__branded`) surfaces automatically as an extra
       array property keyed by that prefix. Bare prefix declarations with no
       value (e.g. a lone `category` row) are ignored. `content_types` is
       sourced from a separate Content Types element (Semrush `domain_type`
-      values) scoped to the same `model`/date window — see
+      values) — see
       `SerenityUrlInspectorFilterDimensions`.
     operationId: listSerenityUrlInspectorFilterDimensions
     security:
@@ -1880,9 +1882,10 @@ v2-serenity-url-inspector-filter-dimensions:
         in: query
         required: false
         description: |
-          Comma-separated Semrush project UUIDs to scope the Topics element to
-          (e.g. `projectId=<uuid1>,<uuid2>`). Alias `project_id`. Omitted →
-          the Topics element is unscoped. Maximum 8 ids; each must be a valid UUID (400 otherwise).
+          Comma-separated Semrush project UUIDs to scope prompt topics and
+          tag-backed dimensions to (e.g. `projectId=<uuid1>,<uuid2>`). Alias
+          `project_id`. Omitted → those elements are unscoped. Maximum 8 ids;
+          each must be a valid UUID (400 otherwise).
         schema: { type: string, pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(,[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}){0,7}$' }
       - name: project_id
         in: query
@@ -1893,15 +1896,16 @@ v2-serenity-url-inspector-filter-dimensions:
         in: query
         required: false
         description: |
-          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date window.
-          Defaults to 28 days before `endDate`.
+          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date
+          window. Prompt topics are not date-filtered. Defaults to 28 days
+          before `endDate`.
         schema: { type: string, format: date }
       - name: endDate
         in: query
         required: false
         description: |
-          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date window.
-          Defaults to today.
+          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date
+          window. Prompt topics are not date-filtered. Defaults to today.
         schema: { type: string, format: date }
     responses:
       '200':

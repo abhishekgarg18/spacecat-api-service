@@ -82,20 +82,23 @@ const RAW_CONTENT_TYPES = {
 const RAW_PROMPTS_BY_TOPIC = {
   blocks: {
     data: [
-      { prompt_topic: 'AI Visibility' },
-      { prompt_topic: 'AI Visibility' },
-      { prompt_topic: 'Content Strategy' },
+      { prompt_topic: 'AI Visibility', volume: 4 },
+      { prompt_topic: 'AI Visibility', volume: 6 },
+      { prompt_topic: 'Content Strategy', volume: 20 },
+      { prompt_topic: '  ', volume: 100 },
     ],
   },
 };
 
 describe('createElementsService', () => {
   let transport;
+  let serviceLog;
   let service;
 
   beforeEach(() => {
     transport = { fetchElement: sinon.stub() };
-    service = createElementsService(transport);
+    serviceLog = { warn: sinon.stub() };
+    service = createElementsService(transport, serviceLog);
   });
 
   describe('getUrlInspectorFilterDimensions', () => {
@@ -214,32 +217,56 @@ describe('createElementsService', () => {
       expect(result.regions[0].label).to.equal('US-en');
     });
 
-    it('topics are derived from distinct prompt_topic values, not topic tags', async () => {
+    it('returns non-blank prompt_topic values in descending aggregate volume order', async () => {
       const result = await service.getUrlInspectorFilterDimensions('ws-1', {});
       expect(result.topics).to.deep.equal([
-        { id: 'AI Visibility', label: 'AI Visibility' },
         { id: 'Content Strategy', label: 'Content Strategy' },
+        { id: 'AI Visibility', label: 'AI Visibility' },
       ]);
     });
 
-    it('passes the brand and project filters to the prompt topic element', async () => {
+    it('passes only model, brand and project filters to the prompt topic element', async () => {
       await service.getUrlInspectorFilterDimensions('ws-1', {
+        model: 'gpt-5',
+        platform: 'openai',
         brandName: 'Adobe',
         projectIds: ['project-1', 'project-2'],
+        startDate: '2026-09-01',
+        endDate: '2026-09-28',
+        category: 'category__Firefly',
+        tagPaths: ['category__Firefly'],
       });
       const promptCall = transport.fetchElement.getCalls()
         .find((call) => call.args[1] === ELEMENT_IDS.PROMPTS_BY_TOPIC);
-      expect(promptCall.args[2].filters.advanced.filters).to.deep.include({
-        op: 'or',
-        filters: [{ op: 'eq', val: 'Adobe', col: 'CBF_brand' }],
-      });
-      expect(promptCall.args[2].filters.advanced.filters).to.deep.include({
-        op: 'or',
-        filters: [
-          { op: 'eq', val: 'project-1', col: 'CBF_project' },
-          { op: 'eq', val: 'project-2', col: 'CBF_project' },
-        ],
-      });
+      expect(promptCall.args[2].filters.advanced.filters).to.deep.equal([
+        { op: 'or', filters: [{ op: 'eq', val: 'gpt-5', col: 'CBF_model' }] },
+        { op: 'or', filters: [{ op: 'eq', val: 'Adobe', col: 'CBF_brand' }] },
+        {
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'project-1', col: 'CBF_project' },
+            { op: 'eq', val: 'project-2', col: 'CBF_project' },
+          ],
+        },
+      ]);
+      expect(promptCall.args[2].filters).to.not.have.property('simple');
+    });
+
+    it('logs prompt-topic fetch failures and returns other filter dimensions', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .rejects(new Error('prompt element unavailable'));
+
+      const result = await service.getUrlInspectorFilterDimensions('ws-1', {});
+
+      expect(result.topics).to.deep.equal([]);
+      expect(result.brands).to.have.length(2);
+      expect(result.regions).to.have.length(2);
+      expect(result.categories).to.deep.equal([{ id: 'category__Firefly', label: 'Firefly' }]);
+      expect(serviceLog.warn).to.have.been.calledOnceWith(
+        'url-inspector-filter-dimensions: PROMPTS_BY_TOPIC failed; returning empty topics',
+        { error: 'prompt element unavailable' },
+      );
     });
 
     it('categories contains only category__-prefixed entries', async () => {

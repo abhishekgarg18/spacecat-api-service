@@ -211,6 +211,24 @@ export function createElementsService(transport, log) {
     return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
   }
 
+  async function fetchFilterDimensionTopics(workspaceId, params) {
+    const topicParams = {
+      model: params?.model,
+      platform: params?.platform,
+      projectIds: params?.projectIds,
+      brandName: params?.brandName,
+    };
+    try {
+      return await fetchTopicsFromPromptElement(workspaceId, topicParams);
+    } catch (error) {
+      log?.warn?.(
+        'url-inspector-filter-dimensions: PROMPTS_BY_TOPIC failed; returning empty topics',
+        { error: error?.message },
+      );
+      return [];
+    }
+  }
+
   return {
     /**
      * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
@@ -238,7 +256,7 @@ export function createElementsService(transport, log) {
           ELEMENT_IDS.CONTENT_TYPES,
           buildContentTypesPayload(params),
         ),
-        fetchTopicsFromPromptElement(workspaceId, params),
+        fetchFilterDimensionTopics(workspaceId, params),
       ]);
       const result = {
         brands: transformBrandsToFilterDimensions(rawBrands, spacecatBrands),

@@ -14052,12 +14052,28 @@ SerenityFilterDimensionItem:
     parent_id: { type: string }
     parent_label: { type: string }
 
+SerenityPromptTopicFilterItem:
+  type: object
+  description: |
+    A topic option derived from the `prompt_topic` field returned by the
+    PROMPTS_BY_TOPIC element. `id` and `label` are both the bare topic name;
+    prompt topic options do not include tag prefixes or parent fields. Blank
+    topic names are omitted; options are ordered by aggregate prompt volume,
+    descending.
+  required: [id, label]
+  properties:
+    id: { type: string }
+    label: { type: string }
+  additionalProperties: false
+
 SerenityUrlInspectorFilterDimensions:
   type: object
   description: |
     Filter dimensions for the Serenity (Semrush Elements-backed) URL Inspector
-    dashboard, sourced from the Semrush Brands, Markets, Topics, and Content
-    Types elements.
+    dashboard. Brands, regions, categories, intents, origins, and other tag
+    dimensions are sourced from the Semrush Brands, Markets, Topics, and Content
+    Types elements. Topic options are sourced separately from PROMPTS_BY_TOPIC
+    and contain bare `prompt_topic` names without parent fields.
 
     `brands`, `regions`, `topics`, `categories`, `page_intents`, `origins`,
     `content_types`, and `tags` are always present (empty array when Semrush
@@ -14100,8 +14116,8 @@ SerenityUrlInspectorFilterDimensions:
           languageCode: { type: [string, 'null'] }
     topics:
       type: array
-      description: Distinct `topic__`-prefixed tags.
-      items: { $ref: '#/SerenityFilterDimensionItem' }
+      description: Distinct non-blank bare `prompt_topic` names, ordered by aggregate prompt volume descending.
+      items: { $ref: '#/SerenityPromptTopicFilterItem' }
     categories:
       type: array
       description: Distinct `category__`-prefixed tags.
