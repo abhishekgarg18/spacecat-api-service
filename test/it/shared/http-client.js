@@ -100,7 +100,7 @@ export function createHttpClient(baseUrl, tokens) {
     });
 
     const options = {
-      method, headers, ...fetchOptions,
+      ...fetchOptions, method, headers,
     };
     if (body !== null && body !== undefined) {
       options.body = JSON.stringify(body);
