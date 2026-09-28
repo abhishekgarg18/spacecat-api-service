@@ -70,7 +70,7 @@ function copyLevels() {
 function makeTransport({ persistCreatedTags = true } = {}) {
   const levels = copyLevels();
   const promptWrites = [];
-  let publishStatus = 'draft';
+  let publishStatus = 'running';
 
   const listProjectTags = sinon.stub().callsFake(async (
     _workspaceId,
@@ -129,8 +129,10 @@ function makeTransport({ persistCreatedTags = true } = {}) {
         })),
       };
     }),
-    getProjectStatus: sinon.stub().callsFake(async () => ({
-      publish_status: publishStatus,
+    getPublishStatus: sinon.stub().callsFake(async () => ({
+      status: publishStatus,
+      started_at: '2026-09-28T00:00:00Z',
+      ...(publishStatus === 'done' ? { finished_at: '2026-09-28T00:00:01Z' } : {}),
     })),
     listProjectTags,
     listPromptsByTags: sinon.stub().resolves({
@@ -140,7 +142,7 @@ function makeTransport({ persistCreatedTags = true } = {}) {
     }),
     promptWrites,
     publishProject: sinon.stub().callsFake(async () => {
-      publishStatus = 'live';
+      publishStatus = 'done';
     }),
   };
 }

@@ -1,0 +1,28 @@
+# Extends the published Project Engine mock with the standalone async AIO publish contract.
+# The client package's current OpenAPI image predates these two routes. The POST rewrites to the
+# mock's stateful legacy publish handler so project/prompt state still changes; status completes
+# immediately because the mock applies that state transition synchronously.
+{
+	auto_https off
+	admin off
+}
+
+https://:8443 {
+	tls /etc/tls/cert.pem /etc/tls/key.pem
+
+	@aio_publish_status path_regexp aio_publish_status ^/enterprise/projects/api/v2/workspaces/([^/]+)/projects/([^/]+)/aio/publish/status$
+	handle @aio_publish_status {
+		header Content-Type application/json
+		respond `{"status":"done","started_at":"2026-09-28T00:00:00Z","finished_at":"2026-09-28T00:00:01Z"}` 200
+	}
+
+	@aio_publish path_regexp aio_publish ^/enterprise/projects/api/v2/workspaces/([^/]+)/projects/([^/]+)/aio/publish$
+	handle @aio_publish {
+		rewrite * /enterprise/projects/api/v1/workspaces/{re.aio_publish.1}/projects/{re.aio_publish.2}/publish
+		reverse_proxy 127.0.0.1:4010
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:4010
+	}
+}
