@@ -562,6 +562,80 @@ describe('Index Tests', () => {
     expect(context.dataAccess.Audit.findBySiteIdAndAuditTypeAndAuditedAt).to.have.been.calledOnce;
   });
 
+  describe('GET /sites/:siteId/files via main()', () => {
+    const siteId = 'e730ec12-4325-4bdd-ac71-0f4aa5b18cff';
+    const fileKey = 'scrapes/e730ec12-4325-4bdd-ac71-0f4aa5b18cff/foo/file.txt';
+    let hasAccessStub;
+
+    beforeEach(() => {
+      hasAccessStub = sinon.stub(AccessControlUtil.prototype, 'hasAccess').resolves(true);
+      context.pathInfo.suffix = `/sites/${siteId}/files`;
+      context.env.S3_SCRAPER_BUCKET = 'test-scraper-bucket';
+      context.log = {
+        info: sinon.stub(),
+        warn: sinon.stub(),
+        error: sinon.stub(),
+      };
+      context.dataAccess.Site.findById.resolves({
+        getBaseURL: () => 'https://example.com',
+      });
+      context.s3 = {
+        s3Client: {
+          send: sinon.stub(),
+        },
+        getSignedUrl: sinon.stub().resolves('https://signed.example.com/file.txt'),
+        GetObjectCommand: function GetObjectCommand(input) {
+          this.input = input;
+        },
+        HeadObjectCommand: function HeadObjectCommand(input) {
+          this.input = input;
+        },
+      };
+    });
+
+    afterEach(() => {
+      hasAccessStub.restore();
+    });
+
+    it('returns 404 for a confirmed missing S3 object when verifyKeyExists=true', async () => {
+      const error = new Error('Not Found');
+      error.name = 'NotFound';
+      context.s3.s3Client.send.rejects(error);
+      request = new Request(`${baseUrl}/sites/${siteId}/files?key=${encodeURIComponent(fileKey)}&verifyKeyExists=true`, {
+        headers: { 'x-api-key': apiKey },
+      });
+
+      const resp = await main(request, context);
+
+      expect(resp.status).to.equal(404);
+      expect(resp.headers.plain()['x-error']).to.equal('File not found');
+      expect(context.s3.s3Client.send).to.have.been.calledOnce;
+      expect(context.s3.s3Client.send.firstCall.args[0].input).to.deep.equal({
+        Bucket: 'test-scraper-bucket',
+        Key: fileKey,
+      });
+      expect(context.s3.getSignedUrl).to.not.have.been.called;
+      expect(context.log.error).to.have.been.calledWith(
+        `SCRAPED_FILE_NOT_FOUND siteId=${siteId} baseURL=https://example.com key=${fileKey}`,
+      );
+    });
+
+    it('falls back to redirecting when the HEAD check fails unexpectedly', async () => {
+      context.s3.s3Client.send.rejects(new Error('Unexpected error'));
+      request = new Request(`${baseUrl}/sites/${siteId}/files?key=${encodeURIComponent(fileKey)}&verifyKeyExists=true`, {
+        headers: { 'x-api-key': apiKey },
+      });
+
+      const resp = await main(request, context);
+
+      expect(resp.status).to.equal(302);
+      expect(resp.headers.get('Location')).to.equal('https://signed.example.com/file.txt');
+      expect(context.s3.s3Client.send).to.have.been.calledOnce;
+      expect(context.s3.getSignedUrl).to.have.been.calledOnce;
+      expect(context.log.warn).to.have.been.calledOnce;
+    });
+  });
+
   it('wires readOnlyAdminWrapper with routeCapabilities and internalRoutes', async () => {
     let capturedOpts;
     const { main: testMain } = await esmock('../src/index.js', {
