@@ -20,6 +20,7 @@ import AccessControlUtil from '../../src/support/access-control-util.js';
 const TEST_SITE = {
   id: '0b4dcf79-fe5f-410b-b11f-641f0bf56da3',
   name: 'Test Site',
+  getBaseURL: () => 'https://example.com',
 };
 
 const TEST_FILE = {
@@ -60,9 +61,10 @@ describe('ScrapeController', () => {
 
     mockS3 = {
       s3Client: {
-        send: sandbox.stub(),
+        send: sandbox.stub().resolves({}),
       },
       GetObjectCommand: sandbox.stub(),
+      HeadObjectCommand: sandbox.stub(),
       ListObjectsV2Command: sandbox.stub().callsFake((params) => ({ input: params })),
       getSignedUrl: sandbox.stub(),
     };
@@ -73,6 +75,7 @@ describe('ScrapeController', () => {
       s3: mockS3,
       log: {
         info: sandbox.stub(),
+        warn: sandbox.stub(),
         error: sandbox.stub(),
       },
       env: {
@@ -117,7 +120,7 @@ describe('ScrapeController', () => {
   });
 
   describe('getFileByKey', () => {
-    it('should return a found response with a pre-signed URL', async () => {
+    it('should return a found response with a pre-signed URL without a HEAD check by default', async () => {
       const presignedUrl = 'https://test-bucket.s3.amazonaws.com/test/path/file.txt?signed=true';
       mockS3.getSignedUrl.resolves(presignedUrl);
 
@@ -125,6 +128,28 @@ describe('ScrapeController', () => {
 
       expect(response.status).to.equal(302);
       expect(response.headers.get('Location')).to.equal(presignedUrl);
+      // Default (non-opt-in) callers - e.g. background "does this file exist yet"
+      // probes - must not pay for the extra S3 round trip.
+      expect(mockS3.s3Client.send).to.not.have.been.called;
+      expect(mockS3.GetObjectCommand).to.have.been.calledWith({
+        Bucket: 'test-bucket',
+        Key: 'test/path/file.txt',
+      });
+    });
+
+    it('should HEAD-check the object and return a found response when verifyKeyExists=true', async () => {
+      requestContext.data.verifyKeyExists = 'true';
+      const presignedUrl = 'https://test-bucket.s3.amazonaws.com/test/path/file.txt?signed=true';
+      mockS3.getSignedUrl.resolves(presignedUrl);
+
+      const response = await scrapeController.getFileByKey(requestContext);
+
+      expect(response.status).to.equal(302);
+      expect(response.headers.get('Location')).to.equal(presignedUrl);
+      expect(mockS3.HeadObjectCommand).to.have.been.calledWith({
+        Bucket: 'test-bucket',
+        Key: 'test/path/file.txt',
+      });
       expect(mockS3.GetObjectCommand).to.have.been.calledWith({
         Bucket: 'test-bucket',
         Key: 'test/path/file.txt',
@@ -175,6 +200,62 @@ describe('ScrapeController', () => {
       }
 
       expect(mockContext.log.error).to.have.been.calledOnce;
+    });
+
+    it('should return 404 when file does not exist and verifyKeyExists=true', async () => {
+      requestContext.data.verifyKeyExists = 'true';
+      const error = new Error('Not Found');
+      error.name = 'NotFound';
+      mockS3.s3Client.send.rejects(error);
+
+      const response = await scrapeController.getFileByKey(requestContext);
+      expect(response.status).to.equal(404);
+      const body = await response.json();
+      expect(body.message).to.equal('File not found');
+
+      expect(mockContext.log.error).to.have.been.calledOnceWith(
+        `FILE_NOT_FOUND siteId=${TEST_SITE.id} baseURL=${TEST_SITE.getBaseURL()} key=${requestContext.data.key}`,
+      );
+      expect(mockS3.getSignedUrl).to.not.have.been.called;
+    });
+
+    it('should return 404 when HEAD check fails with a 404 status code but a different error name', async () => {
+      requestContext.data.verifyKeyExists = 'true';
+      const error = new Error('Not Found');
+      error.name = 'SomeOtherErrorName';
+      error.$metadata = { httpStatusCode: 404 };
+      mockS3.s3Client.send.rejects(error);
+
+      const response = await scrapeController.getFileByKey(requestContext);
+      expect(response.status).to.equal(404);
+    });
+
+    it('should strip control characters from key before logging (log injection guard)', async () => {
+      requestContext.data.verifyKeyExists = 'true';
+      requestContext.data.key = 'scrapes/foo\r\nFAKE_LOG_LINE injected=true\tbar';
+      const error = new Error('Not Found');
+      error.name = 'NotFound';
+      mockS3.s3Client.send.rejects(error);
+
+      await scrapeController.getFileByKey(requestContext);
+
+      expect(mockContext.log.error).to.have.been.calledOnceWith(
+        `FILE_NOT_FOUND siteId=${TEST_SITE.id} baseURL=${TEST_SITE.getBaseURL()} key=scrapes/foo  FAKE_LOG_LINE injected=true bar`,
+      );
+    });
+
+    it('should log a warning and still return a pre-signed URL when the HEAD check fails for an unexpected reason and verifyKeyExists=true', async () => {
+      requestContext.data.verifyKeyExists = 'true';
+      mockS3.s3Client.send.rejects(new Error('Unexpected error'));
+      const presignedUrl = 'https://test-bucket.s3.amazonaws.com/test/path/file.txt?signed=true';
+      mockS3.getSignedUrl.resolves(presignedUrl);
+
+      const response = await scrapeController.getFileByKey(requestContext);
+
+      expect(response.status).to.equal(302);
+      expect(response.headers.get('Location')).to.equal(presignedUrl);
+      expect(mockContext.log.warn).to.have.been.calledOnce;
+      expect(mockS3.getSignedUrl).to.have.been.called;
     });
 
     it('should throw 500 error on unexpected errors', async () => {
