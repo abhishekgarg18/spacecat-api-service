@@ -1,3 +1,12 @@
+## [1.824.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.1...v1.824.2) (2026-09-28)
+
+
+### Bug Fixes
+
+* handle prompt topic filter failures ([fa7757c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fa7757c6bdd28d837a57b5581e47cabb17d50248))
+* populate topic filter from prompt data ([55d0e7f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/55d0e7f4ddfa14ff2f699bdabfa409bef448d8cb))
+* refine filter dimension topic options ([d674d97](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d674d979b4e0d7465fd66928b01eba02c9fe0aaf))
+
 ## [1.824.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.0...v1.824.1) (2026-09-28)
 
 
