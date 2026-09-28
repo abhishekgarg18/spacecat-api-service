@@ -79,11 +79,13 @@ export default function scrapeFilesTests(getHttpClient) {
 
     it('existing key + verifyKeyExists=true → 302 redirect to a pre-signed URL', async () => {
       const http = getHttpClient();
-      const res = await http.user.get(
+      const res = await http.user.getNoRedirect(
         `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(EXISTING_KEY)}&verifyKeyExists=true`,
       );
       expect(res.status).to.equal(302);
-      expect(res.headers.get('location')).to.be.a('string').and.not.empty;
+      const location = new URL(res.headers.get('location'));
+      expect(location.pathname).to.include(`/${SCRAPER_BUCKET}/${EXISTING_KEY}`);
+      expect(location.searchParams.has('X-Amz-Signature')).to.be.true;
     });
 
     it('missing key + verifyKeyExists=true → 404 File not found', async () => {
@@ -97,11 +99,13 @@ export default function scrapeFilesTests(getHttpClient) {
 
     it('missing key without verifyKeyExists → 302 (unverified, legacy behavior)', async () => {
       const http = getHttpClient();
-      const res = await http.user.get(
+      const res = await http.user.getNoRedirect(
         `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(MISSING_KEY)}`,
       );
       expect(res.status).to.equal(302);
-      expect(res.headers.get('location')).to.be.a('string').and.not.empty;
+      const location = new URL(res.headers.get('location'));
+      expect(location.pathname).to.include(`/${SCRAPER_BUCKET}/${MISSING_KEY}`);
+      expect(location.searchParams.has('X-Amz-Signature')).to.be.true;
     });
 
     it('no key param → 500 (pre-existing behavior, unrelated to this change)', async () => {
