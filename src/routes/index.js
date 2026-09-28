@@ -109,6 +109,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} serenityController - Serenity API controller (prompts + markets).
  * @param {Object} elementsController - Elements API controller (Semrush Elements wrappers).
  * @param {Object} proxyController - URL proxy controller for client-side previews.
+ * @param {Object} marketDiscoveryController - Market Discovery data source controller.
  * @param {Object} taskManagementController - Task-management (Jira ticket creation) controller.
  * @param {Object} onboardingController - Semrush onboarding notification controller.
  * @param {Object} redirectsController - ASO dispatcher redirect-overlay controller.
@@ -182,6 +183,7 @@ export default function getRouteHandlers(
   serenityController,
   elementsController,
   proxyController,
+  marketDiscoveryController,
   taskManagementController,
   onboardingController,
   redirectsController,
@@ -267,6 +269,19 @@ export default function getRouteHandlers(
     'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': serenityController.updateModels,
     // Brand-independent global model catalog (add-brand wizard, before a brand exists).
     'GET /v2/orgs/:spaceCatId/serenity/models': serenityController.listOrgModels,
+    // Market Discovery (Brand24-backed). Brand-scoped so the routes carry a ReBAC resource; the
+    // vendor project id is read server-side from BRAND24_PROJECT_IDS, keyed by brand uuid, and is
+    // never part of the URL.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': marketDiscoveryController.getAiSummary,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights': marketDiscoveryController.getAiInsights,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': marketDiscoveryController.getDailyMetrics,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': marketDiscoveryController.getProjectEvents,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': marketDiscoveryController.getMentions,
     // Serenity: Semrush Elements APIs Wrappers wiki https://wiki.corp.adobe.com/spaces/AEMSites/pages/3928196548/Project+Serenity+LLMO+x+Semrush+API+for+Brand+Presence+Data
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': elementsController.listUrlInspectorFilterDimensions,

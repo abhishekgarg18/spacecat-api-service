@@ -909,6 +909,14 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/search': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/tags/:tagId/impact': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': 'llmo/can_view',
+      // Market Discovery (Brand24-backed) — reads of the brand's own mention corpus, same
+      // `can_view` gate as its Brand Presence siblings. The vendor project id comes from
+      // BRAND24_PROJECT_IDS keyed by brand uuid, so `:brandId` is the only resource here.
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': 'llmo/can_view',
       // Org-level Serenity catalog reads (no brandId).
       'GET /v2/orgs/:spaceCatId/serenity/models': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/serenity/languages': 'llmo/can_view',

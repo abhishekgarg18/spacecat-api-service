@@ -122,6 +122,7 @@ import AuditPolicyController from './controllers/audit-policy.js';
 import SerenityController from './controllers/serenity.js';
 import ElementsController from './controllers/elements.js';
 import ProxyController from './controllers/proxy.js';
+import MarketDiscoveryController from './controllers/market-discovery.js';
 import OnboardingController from './controllers/onboarding.js';
 import GitHubWebhookHmacHandler from './support/github-webhook-hmac-handler.js';
 import { slackSignatureWrapper } from './support/slack/signature-wrapper.js';
@@ -306,6 +307,7 @@ async function run(request, context) {
     const serenityController = SerenityController(context, log, context.env);
     const elementsController = ElementsController(context, log, context.env);
     const proxyController = ProxyController();
+    const marketDiscoveryController = MarketDiscoveryController(context, log, context.env);
     const taskManagementController = TaskManagementController(context);
     const onboardingController = OnboardingController(context, log, context.env);
     const promptSuggestionSchedulesController = PromptSuggestionSchedulesController(context);
@@ -375,6 +377,7 @@ async function run(request, context) {
       serenityController,
       elementsController,
       proxyController,
+      marketDiscoveryController,
       taskManagementController,
       onboardingController,
       redirectsController,
