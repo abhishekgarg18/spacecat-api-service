@@ -16112,6 +16112,383 @@ SourceAnalysisCitationsPageResponse:
       properties:
         scope: { $ref: '#/SourceAnalysisScope' }
 
+SentimentAnalysisBrand:
+  type: object
+  required: [id, name]
+  properties:
+    id: { type: string, format: uuid }
+    name: { type: string, maxLength: 500 }
+
+SentimentAnalysisFilterScope:
+  type: object
+  required: [organizationId, brand, projectId, markets]
+  properties:
+    organizationId: { type: string, format: uuid }
+    brand: { $ref: '#/SentimentAnalysisBrand' }
+    projectId: { type: string }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+
+SentimentAnalysisScope:
+  allOf:
+    - $ref: '#/SentimentAnalysisFilterScope'
+    - type: object
+      required: [brands, tags, products, models, window, comparisonWindow]
+      properties:
+        brands:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        tags:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        products:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        models:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        window: { $ref: '#/SourceAnalysisEffectiveWindow' }
+        comparisonWindow: { $ref: '#/SourceAnalysisEffectiveWindow' }
+
+SentimentAnalysisFilterOption:
+  type: object
+  required: [value, label]
+  properties:
+    value: { type: string, maxLength: 500 }
+    label: { type: string, maxLength: 500 }
+    iconName: { type: string, maxLength: 500 }
+    faviconDomain: { type: string, maxLength: 500 }
+    defaultSelected: { type: boolean }
+    count: { type: number }
+
+SentimentAnalysisFilterPage:
+  type: object
+  required: [rows, offset, limit, hasMore]
+  properties:
+    rows:
+      type: array
+      maxItems: 100
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    offset: { type: integer, minimum: 0 }
+    limit: { type: integer, minimum: 1, maximum: 100 }
+    hasMore: { type: boolean }
+    nextOffset: { type: integer, minimum: 0 }
+
+SentimentAnalysisFiltersResponse:
+  type: object
+  required: [scope]
+  properties:
+    scope: { $ref: '#/SentimentAnalysisFilterScope' }
+    models:
+      type: array
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    tags:
+      type: array
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    availableDates:
+      type: array
+      items: { type: string, format: date }
+    brands: { $ref: '#/SentimentAnalysisFilterPage' }
+    products: { $ref: '#/SentimentAnalysisFilterPage' }
+
+SentimentAnalysisMarketChoices:
+  type: object
+  required: [error, message, markets]
+  properties:
+    error: { type: string, enum: [projectIdRequired] }
+    message: { type: string }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+
+SentimentAnalysisNeedsProjectSelection:
+  type: object
+  required: [needsProjectSelection, markets, note]
+  properties:
+    needsProjectSelection: { type: boolean, enum: [true] }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+    note: { type: string }
+
+SentimentAnalysisPageEnvelope:
+  type: object
+  required: [offset, limit, hasMore]
+  properties:
+    offset: { type: integer, minimum: 0 }
+    limit: { type: integer, minimum: 1, maximum: 100 }
+    hasMore: { type: boolean }
+    nextOffset: { type: integer, minimum: 0 }
+
+SentimentAnalysisChangeRow:
+  type: object
+  required: [brandName, concept, prompt, model, sentimentStart, sentimentEnd, sentimentChange, product, value]
+  properties:
+    brandName: { type: [string, 'null'], maxLength: 500 }
+    concept: { type: [string, 'null'], maxLength: 500 }
+    prompt: { type: [string, 'null'], maxLength: 2000 }
+    model: { type: [string, 'null'], maxLength: 500 }
+    sentimentStart: { type: [string, 'null'], maxLength: 500 }
+    sentimentEnd: { type: [string, 'null'], maxLength: 500 }
+    sentimentChange: { type: [string, 'null'], maxLength: 500 }
+    product: { type: [string, 'null'], maxLength: 500 }
+    value: { type: [number, 'null'] }
+
+SentimentAnalysisProductRow:
+  type: object
+  required: [product, positive, neutral, negative]
+  properties:
+    product: { type: [string, 'null'], maxLength: 500 }
+    positive: { type: [number, 'null'] }
+    neutral: { type: [number, 'null'] }
+    negative: { type: [number, 'null'] }
+
+SentimentAnalysisTagRow:
+  type: object
+  required: [tag, positive, neutral, negative]
+  properties:
+    tag: { type: [string, 'null'], maxLength: 500 }
+    positive: { type: [number, 'null'] }
+    neutral: { type: [number, 'null'] }
+    negative: { type: [number, 'null'] }
+
+SentimentAnalysisConceptRow:
+  type: object
+  required: [concept, date, model, prompt, quote, sentiment, brandName, product]
+  properties:
+    concept: { type: [string, 'null'], maxLength: 500 }
+    date: { type: string, format: date }
+    model: { type: [string, 'null'], maxLength: 500 }
+    prompt: { type: [string, 'null'], maxLength: 2000 }
+    quote: { type: [string, 'null'], maxLength: 4000 }
+    sentiment: { type: [string, 'null'], maxLength: 500 }
+    brandName: { type: [string, 'null'], maxLength: 500 }
+    product: { type: [string, 'null'], maxLength: 500 }
+
+SentimentAnalysisChangesPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisChangeRow' }
+
+SentimentAnalysisProductSentimentPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisProductRow' }
+
+SentimentAnalysisTagSentimentPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisTagRow' }
+
+SentimentAnalysisConceptsPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisConceptRow' }
+
+SentimentAnalysisChangesPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisChangesPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisProductSentimentPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisProductSentimentPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisTagSentimentPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisTagSentimentPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisConceptsPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisConceptsPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisMetric:
+  type: object
+  required: [value]
+  properties:
+    value: { type: number }
+
+SentimentAnalysisMentions:
+  type: object
+  required: [positive, neutral, negative, total]
+  properties:
+    positive: { type: number }
+    neutral: { type: number }
+    negative: { type: number }
+    total: { type: number }
+
+SentimentAnalysisLeaderboardRow:
+  type: object
+  required: [brand, positive, neutral, negative, total]
+  properties:
+    brand: { type: string, maxLength: 500 }
+    positive: { type: number }
+    neutral: { type: number }
+    negative: { type: number }
+    total: { type: number }
+
+SentimentAnalysisLeaderboard:
+  type: object
+  required: [rows, limit]
+  properties:
+    rows:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/SentimentAnalysisLeaderboardRow' }
+    limit: { type: integer, enum: [25] }
+
+SentimentAnalysisTimePoint:
+  type: object
+  required: [date, positive, neutral, negative, total]
+  properties:
+    date: { type: string, format: date }
+    positive: { type: number }
+    neutral: { type: number }
+    negative: { type: number }
+    total: { type: number }
+
+SentimentAnalysisNote:
+  type: object
+  required: [date, title, description, icon, externalLink]
+  properties:
+    date: { type: string, format: date }
+    title: { type: [string, 'null'], maxLength: 500 }
+    description: { type: [string, 'null'], maxLength: 500 }
+    icon: { type: [string, 'null'], maxLength: 500 }
+    externalLink: { type: [string, 'null'], maxLength: 500 }
+
+SentimentAnalysisOverTime:
+  type: object
+  required: [granularity, points, notes]
+  properties:
+    granularity: { type: string, enum: [day, week, month] }
+    points:
+      type: array
+      maxItems: 366
+      items: { $ref: '#/SentimentAnalysisTimePoint' }
+    notes:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/SentimentAnalysisNote' }
+
+SentimentAnalysisBlockError:
+  type: object
+  required: [block, status, message]
+  properties:
+    block:
+      type: string
+      enum:
+        - sentimentChanges
+        - productSentiment
+        - neutral
+        - tagSentiment
+        - negative
+        - positive
+        - leaderboard
+        - overTime
+        - mentions
+        - concepts
+    status: { type: [integer, 'null'] }
+    message: { type: string }
+
+SentimentAnalysisDashboard:
+  type: object
+  required: [scope, metrics, sentimentChanges, productSentiment, tagSentiment, concepts, leaderboard, overTime, partial]
+  properties:
+    scope: { $ref: '#/SentimentAnalysisScope' }
+    metrics:
+      type: object
+      required: [positive, neutral, negative, mentions]
+      properties:
+        positive:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMetric'
+            - type: 'null'
+        neutral:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMetric'
+            - type: 'null'
+        negative:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMetric'
+            - type: 'null'
+        mentions:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMentions'
+            - type: 'null'
+    sentimentChanges:
+      oneOf:
+        - $ref: '#/SentimentAnalysisChangesPage'
+        - type: 'null'
+    productSentiment:
+      oneOf:
+        - $ref: '#/SentimentAnalysisProductSentimentPage'
+        - type: 'null'
+    tagSentiment:
+      oneOf:
+        - $ref: '#/SentimentAnalysisTagSentimentPage'
+        - type: 'null'
+    concepts:
+      oneOf:
+        - $ref: '#/SentimentAnalysisConceptsPage'
+        - type: 'null'
+    leaderboard:
+      oneOf:
+        - $ref: '#/SentimentAnalysisLeaderboard'
+        - type: 'null'
+    overTime:
+      oneOf:
+        - $ref: '#/SentimentAnalysisOverTime'
+        - type: 'null'
+    partial: { type: boolean }
+    errors:
+      type: array
+      items: { $ref: '#/SentimentAnalysisBlockError' }
 MarketDiscoveryMention:
   type: object
   description: |

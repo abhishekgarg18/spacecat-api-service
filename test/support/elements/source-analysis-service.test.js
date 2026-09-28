@@ -264,6 +264,23 @@ describe('createElementsService — Source Analysis (LLMO-7736)', () => {
       ).to.be.rejectedWith('boom');
     });
 
+    it('treats a malformed successful response as a safe block failure', async () => {
+      stubAllElements({ sourceTypes: null });
+      const result = await service.getSourceAnalysisDashboard(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        dashboardPages(),
+        10,
+      );
+      expect(result.partial).to.equal(true);
+      expect(result.sourceTypes).to.equal(null);
+      expect(result.errors).to.deep.include({
+        block: 'sourceTypes',
+        status: null,
+        message: 'Upstream response was empty or malformed',
+      });
+    });
+
     it('never fabricates data for a failing block (all eight fail => every block null, still 200-shaped)', async () => {
       for (const elementId of [
         ELEMENT_IDS.SOURCE_ANALYSIS_HISTORICAL_TREND,

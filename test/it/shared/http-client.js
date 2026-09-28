@@ -72,14 +72,14 @@ function detectProduct(method, path) {
  *   delegatedUser: string,
  *   delegatedUserTruncated: string, delegatedUserNoSource: string,
  *   readOnlyAdmin: string,
- *   s2sConsumerReadOnly: string, s2sConsumerReadAll: string,
+ *   s2sConsumerReadOnly: string, s2sConsumerReadAll: string, s2sSentimentRead: string,
  *   s2sConsumerUnknown: string }} tokens - JWT tokens
  * @returns {{ admin: object, user: object, trialUser: object, llmoAdmin: object,
  *   enterpriseUser: object,
  *   delegatedUser: object,
  *   delegatedUserTruncated: object, delegatedUserNoSource: object,
  *   readOnlyAdmin: object,
- *   s2sConsumerReadOnly: object, s2sConsumerReadAll: object,
+ *   s2sConsumerReadOnly: object, s2sConsumerReadAll: object, s2sSentimentRead: object,
  *   s2sConsumerUnknown: object }}
  */
 export function createHttpClient(baseUrl, tokens) {
@@ -152,6 +152,7 @@ export function createHttpClient(baseUrl, tokens) {
     facsManager: makeMethods(tokens.facsManager),
     s2sConsumerReadOnly: makeMethods(tokens.s2sConsumerReadOnly),
     s2sConsumerReadAll: makeMethods(tokens.s2sConsumerReadAll),
+    s2sSentimentRead: makeMethods(tokens.s2sSentimentRead),
     s2sConsumerUnknown: makeMethods(tokens.s2sConsumerUnknown),
   };
 }

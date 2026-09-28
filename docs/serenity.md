@@ -527,6 +527,19 @@ Two **org-level** catalogue routes are brand-independent (prefixed with `/v2/org
 | GET | `/serenity/models` | Global AI-model catalog (`GET /v1/ai_models`) | `listSerenityOrgModels` |
 | GET | `/serenity/languages` | Supported Semrush language catalog (`GET /v1/languages`) | `listSerenityOrgLanguages` |
 
+### Sentiment Analysis dashboard (LLMO-7837)
+
+Six curated, read-only routes back the Semrush Enterprise Sentiment Analysis dashboard — an Elements POC, following the same pattern as Source Analysis (LLMO-7736). All are prefixed `/v2/orgs/:spaceCatId/brands/:brandId`. `tagPath`/`tagPaths` use the same tag grammar as Source Analysis: no `tagFilterMode` is required or read, and all selected tags are ORed in one flat `CBF_tags` group. See `docs/specs/LLMO-7837-sentiment-analysis-dashboard.md` for the full request/response contract.
+
+| Method | Path | Purpose | OperationId |
+|---|---|---|---|
+| GET | `/serenity/sentiment-analysis/filters` | Sentiment Analysis filter dimensions for a brand: markets (from `BrandSemrushProject`, never a Semrush element call), models/tags/availableDates, and bounded, searchable Brand/Product pages, scoped to one resolved Semrush project. Omitted `projectId` on a multi-market brand answers 200 with `needsProjectSelection: true`, never 400. | `getSerenitySentimentAnalysisFilters` |
+| GET | `/serenity/sentiment-analysis/dashboard` | Compact Sentiment Analysis dashboard: all ten data elements (Sentiment Change, Sentiments Over Product, Neutral/Negative/Positive Sentiment, Sentiment by Tag, Brand Sentiment Leaderboard, Sentiment Over Time, Mentions by sentiment, Concept Sentiment Explained) fetched with bounded concurrency, each table capped at 5 rows, the leaderboard capped at 25, and Sentiment Over Time aggregated to day/week/month buckets. Independent per-block failures are reported via `errors`/`partial` — a failed block is `null`, never a success-shaped empty dataset. | `getSerenitySentimentAnalysisDashboard` |
+| GET | `/serenity/sentiment-analysis/sentiment-changes` | Paginated Sentiment Change rows for a brand. `sortBy`/`sortDirection` select from a server-owned allowlist plus a deterministic tie-breaker; reports `hasMore`/`nextOffset`, never a fabricated `total`. | `listSerenitySentimentAnalysisChanges` |
+| GET | `/serenity/sentiment-analysis/product-sentiment` | Paginated Sentiments Over Product rows for a brand, same pagination/sort contract as Sentiment Change. | `listSerenitySentimentAnalysisProductSentiment` |
+| GET | `/serenity/sentiment-analysis/tag-sentiment` | Paginated Sentiment by Tag rows for a brand, same pagination/sort contract as Sentiment Change. | `listSerenitySentimentAnalysisTagSentiment` |
+| GET | `/serenity/sentiment-analysis/concepts` | Paginated Concept Sentiment Explained rows for a brand (a very large table for the current scope); `hasMore` is derived from the raw upstream page length rather than an exact total. | `listSerenitySentimentAnalysisConcepts` |
+
 ### S2S brand markets read (`GET /v2/orgs/:spaceCatId/brands/:brandId/markets`)
 
 A separate, S2S-authenticated route reads a brand's markets straight from the `brand_to_semrush_projects` table (`BrandSemrushProject.allByBrandId`), bypassing the IMS-gated `/serenity/*` surface above entirely. It exists for consumers that need a brand's configured markets without an IMS user token — DRS is the first caller. The response is `{ markets: [{ region, languageCode, geoTargetId }] }`; a row whose `geoTargetId` isn't a whole country, or whose `languageCode` is blank, is skipped rather than mislabeled.

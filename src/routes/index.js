@@ -336,6 +336,21 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': elementsController.listSourceAnalysisCitations,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': elementsController.listSourceAnalysisPerformance,
+    // Sentiment Analysis (LLMO-7837): six curated GET routes wrapping Semrush's own
+    // Enterprise "Sentiment Analysis" dashboard elements. No arbitrary element id or raw
+    // Semrush filter AST is ever exposed - see elements.js's Sentiment Analysis section.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters': elementsController.getSentimentAnalysisFilters,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/dashboard': elementsController.getSentimentAnalysisDashboard,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/sentiment-changes': elementsController.listSentimentChanges,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/product-sentiment': elementsController.listProductSentiment,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment': elementsController.listTagSentiment,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts': elementsController.listConcepts,
     // Brand-independent Semrush language catalog (add-brand wizard language picker).
     'GET /v2/orgs/:spaceCatId/serenity/languages': serenityController.listOrgLanguages,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': serenityController.activate,

@@ -387,6 +387,16 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'brand:read',
+  // Sentiment Analysis (LLMO-7837) - same brand:read pattern as the sibling
+  // Source Analysis routes above.
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/dashboard': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/sentiment-changes': 'brand:read',
+  // eslint-disable-next-line max-len
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/product-sentiment': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate': 'organization:write',
   'GET /v2/orgs/:spaceCatId/sites/:siteId/brand': 'organization:read',
