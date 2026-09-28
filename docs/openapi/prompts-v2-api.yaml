@@ -54,7 +54,7 @@ v2-prompts-by-brand:
       schema:
         type: string
         enum: [active, pending, deleted, expired]
-      description: Filter by status; default excludes deleted and, when reconciliation is enabled, expired
+      description: Filter by status; default excludes deleted and expired
     - name: search
       in: query
       required: false
@@ -146,6 +146,7 @@ v2-prompts-by-brand:
       successful generation for the organization, brand, and canonical source, then applies every
       prompt upsert and stale expiry in one database transaction. A stale generation or configured
       fraction-guard refusal returns 409 with no prompt or generation-ledger mutation.
+      `generationStartedAt` more than 5 minutes in the future is rejected with 400.
 
       If a matched prompt has status `deleted` or `expired`, it is reactivated to `active` and
       counted as updated. Prompts with status `ignored` remain unchanged. A generation-aware
@@ -183,7 +184,8 @@ v2-prompts-by-brand:
                     format: date-time
                     description: >-
                       Durable job submission timestamp used to order generations across retries and
-                      delayed deliveries. Retries of the same job must reuse this value.
+                      delayed deliveries. Retries of the same job must reuse this value. Must not be
+                      more than 5 minutes in the future.
                   source:
                     type: string
                     description: Registered generating pipeline source.
@@ -203,9 +205,17 @@ v2-prompts-by-brand:
                   type: integer
                 updated:
                   type: integer
+                skipped:
+                  type: integer
+                  description: >-
+                    Prompts that were not written (duplicates of another prompt in the request, or
+                    matches of a prompt that keeps its current status).
                 prompts:
                   type: array
-                  description: Simplified prompt objects (no uuid, category, or topic — use GET to fetch full details)
+                  description: >-
+                    Simplified prompt objects (no uuid, category, or topic — use GET to fetch full
+                    details). Always empty for generation-envelope requests: the database resolves
+                    prompt identity and status, so read persisted prompts with GET.
                   items:
                     type: object
                     properties:
@@ -283,8 +293,12 @@ v2-prompts-by-brand:
         description: Organization or brand not found
       '409':
         description: >-
-          No writes were applied because the generation was older than the latest
-          successful generation or the configured expiry-fraction guard refused it.
+          Generation-envelope requests only. No prompt or generation-ledger writes were applied
+          because the generation was older than the latest successful generation
+          (`reconciliation.staleGeneration: true`) or the configured expiry-fraction guard refused
+          it (`reconciliation.refused: true`). Callers should treat `staleGeneration` as a terminal
+          no-op (a newer generation already won; do not retry) and `refused` as a permanent
+          failure that needs investigation; retrying the same generation returns the same result.
         content:
           application/json:
             schema:
@@ -295,8 +309,12 @@ v2-prompts-by-brand:
                   type: integer
                 updated:
                   type: integer
+                skipped:
+                  type: integer
                 prompts:
                   type: array
+                  maxItems: 0
+                  description: Always empty.
                   items:
                     type: object
                     properties:
@@ -351,7 +369,10 @@ v2-prompts-by-brand:
                       format: date-time
                       description: Null only when the first generation is refused before any ledger entry exists.
       '503':
-        description: PostgREST unavailable or generation writes disabled
+        description: >-
+          PostgREST unavailable, or generation writes are disabled by the
+          `PROMPT_GENERATION_RECONCILIATION_ENABLED` kill switch. Nothing was written; callers may
+          retry the same generation later.
       '500':
         $ref: './responses.yaml#/500'
 

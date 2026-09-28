@@ -34,6 +34,8 @@ import {
   getIntentsByPromptIds,
   deriveV2PromptOrigin,
   isServicePrincipal,
+  isGenerationTimestampTooFarInFuture,
+  GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS,
 } from '../../src/support/prompts-storage.js';
 
 use(chaiAsPromised);
@@ -375,7 +377,7 @@ describe('prompts-storage', () => {
       expect(result.page).to.equal(1);
     });
 
-    it('excludes deleted and expired prompts by default when reconciliation is enabled', async () => {
+    it('excludes deleted and expired prompts when excludeExpired is set', async () => {
       const neq = sinon.spy();
       const client = {
         from: (table) => {
@@ -448,6 +450,64 @@ describe('prompts-storage', () => {
       expect(filtersByAttempt[0]).to.deep.include(['status', 'expired']);
       expect(filtersByAttempt[1]).to.not.deep.include(['status', 'expired']);
       expect(filtersByAttempt[1]).to.deep.include(['status', 'deleted']);
+    });
+
+    it('retries without expired filtering for any 22P02 wording that names expired', async () => {
+      let promptAttempt = 0;
+      const client = {
+        from: (table) => {
+          if (table === 'brands') {
+            return makeChain({ data: { id: BRAND_UUID }, error: null });
+          }
+          const chain = makeChain({ data: [], error: null, count: 0 });
+          chain.range = () => {
+            promptAttempt += 1;
+            return thenable(promptAttempt === 1
+              ? {
+                data: null,
+                count: null,
+                error: { code: '22P02', message: 'invalid input value for enum prompt_status: "Expired"' },
+              }
+              : { data: [], error: null, count: 0 });
+          };
+          return chain;
+        },
+      };
+
+      await listPrompts({
+        organizationId: ORG_ID,
+        brandId: BRAND_UUID,
+        postgrestClient: client,
+        excludeExpired: true,
+      });
+
+      expect(promptAttempt).to.equal(2);
+    });
+
+    it('does not retry a non-22P02 error that mentions expired', async () => {
+      let promptAttempt = 0;
+      const client = {
+        from: (table) => {
+          if (table === 'brands') {
+            return makeChain({ data: { id: BRAND_UUID }, error: null });
+          }
+          promptAttempt += 1;
+          return makeChain({
+            data: null,
+            count: null,
+            error: { code: '42501', message: 'permission denied while reading expired prompts' },
+          });
+        },
+      };
+
+      await expect(listPrompts({
+        organizationId: ORG_ID,
+        brandId: BRAND_UUID,
+        postgrestClient: client,
+        excludeExpired: true,
+      })).to.be.rejectedWith('permission denied');
+
+      expect(promptAttempt).to.equal(1);
     });
 
     it('does not retry unrelated enum failures without expired filtering', async () => {
@@ -1176,6 +1236,50 @@ describe('prompts-storage', () => {
       expect(result.created).to.equal(1);
       expect(result.updated).to.equal(0);
       expect(result.prompts).to.have.lengthOf(1);
+    });
+
+    it('accepts legacy status deleted, as the pre-envelope contract did', async () => {
+      const insertStub = sinon.stub().returns({
+        select: () => thenable({ data: [{ prompt_id: 'new-1' }], error: null }),
+      });
+      const client = {
+        from: (table) => {
+          if (table === 'prompts') {
+            return {
+              select: () => ({ eq: () => ({ eq: () => thenable({ data: [], error: null }) }) }),
+              insert: insertStub,
+              update: () => ({ eq: () => thenable({ error: null }) }),
+            };
+          }
+          return makeChain({});
+        },
+      };
+
+      const result = await upsertPrompts({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        prompts: [{ prompt: 'Retired prompt', regions: ['us'], status: 'deleted' }],
+        postgrestClient: client,
+      });
+
+      expect(result.created).to.equal(1);
+      expect(insertStub.firstCall.args[0][0].status).to.equal('deleted');
+    });
+
+    ['expired', 'ignored'].forEach((status) => {
+      it(`rejects legacy lifecycle-owned status '${status}' with a 400 before any write`, async () => {
+        const from = sinon.spy(() => makeChain({}));
+        const error = await upsertPrompts({
+          organizationId: ORG_ID,
+          brandUuid: BRAND_UUID,
+          prompts: [{ prompt: 'P', regions: ['us'], status }],
+          postgrestClient: { from },
+        }).catch((e) => e);
+
+        expect(error.status).to.equal(400);
+        expect(error.message).to.equal('Prompt status must be active, pending, or deleted');
+        expect(from).not.to.have.been.called;
+      });
     });
 
     it('treats same text+regions with a DIFFERENT source as a new row (SITES-47870)', async () => {
@@ -4913,6 +5017,77 @@ describe('prompts-storage', () => {
       expect(neq).to.have.been.calledWith('status', 'expired');
     });
 
+    it('retries without expired filtering when the pre-migration enum rejects it', async () => {
+      const filtersByAttempt = [];
+      const client = {
+        from: () => {
+          const filters = [];
+          filtersByAttempt.push(filters);
+          const chain = {
+            select: () => chain,
+            eq: () => chain,
+            neq: (...args) => {
+              filters.push(args);
+              return chain;
+            },
+            limit: () => Promise.resolve(filtersByAttempt.length === 1
+              ? {
+                data: null,
+                error: {
+                  code: '22P02',
+                  message: 'invalid input value for enum reference_status: "expired"',
+                },
+              }
+              : { data: [{ id: 'p1', regions: ['DE'] }], error: null }),
+          };
+          return chain;
+        },
+      };
+
+      const result = await findPromptsBlockingRegionRemoval({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        oldRegions: ['US', 'DE'],
+        newRegions: ['US'],
+        postgrestClient: client,
+        excludeExpired: true,
+      });
+
+      expect(result).to.deep.equal({ de: 1 });
+      expect(filtersByAttempt).to.have.length(2);
+      expect(filtersByAttempt[0]).to.deep.include(['status', 'expired']);
+      expect(filtersByAttempt[1]).to.deep.equal([['status', 'deleted']]);
+    });
+
+    it('does not retry an unrelated enum failure during the region check', async () => {
+      const from = sinon.spy(() => {
+        const chain = {
+          select: () => chain,
+          eq: () => chain,
+          neq: () => chain,
+          limit: () => Promise.resolve({
+            data: null,
+            error: {
+              code: '22P02',
+              message: 'invalid input value for enum reference_status: "future-status"',
+            },
+          }),
+        };
+        return chain;
+      });
+
+      await expect(findPromptsBlockingRegionRemoval({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        oldRegions: ['US', 'DE'],
+        newRegions: ['US'],
+        postgrestClient: { from },
+        excludeExpired: true,
+      })).to.be.rejectedWith('future-status');
+
+      expect(from.callCount).to.equal(1);
+    });
+
     it('counts prompts still using a removed region (incl. multi-market prompts)', async () => {
       const result = await findPromptsBlockingRegionRemoval({
         organizationId: ORG_ID,
@@ -5058,7 +5233,7 @@ describe('prompts-storage', () => {
         appliedGenerationId: APPLIED_GENERATION_ID,
         appliedGenerationStartedAt: GENERATION_STARTED_AT,
       });
-      expect(result.prompts).to.have.length(1);
+      expect(result.prompts).to.deep.equal([]);
       expect(client.rpc).to.have.been.calledOnceWith('wrpc_apply_prompt_generation', {
         p_organization_id: ORG_ID,
         p_brand_id: BRAND_UUID,
@@ -5240,8 +5415,81 @@ describe('prompts-storage', () => {
       expect(client.rpc).not.to.have.been.called;
     });
 
+    it('rejects a generation start time beyond the future skew with a 400', async () => {
+      const client = makeClient({ data: [], error: null });
+      const error = await applyPromptGeneration({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        source: 'gsc',
+        generationId: GENERATION_ID,
+        generationStartedAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
+        postgrestClient: client,
+      }).catch((e) => e);
+
+      expect(error.status).to.equal(400);
+      expect(error.message).to.equal(
+        'Generation start time must not be more than 5 minutes in the future',
+      );
+      expect(client.from).not.to.have.been.called;
+      expect(client.rpc).not.to.have.been.called;
+    });
+
+    it('accepts a generation start time within the future skew', async () => {
+      const client = makeClient({
+        data: [{
+          stale_generation: false,
+          refused: false,
+          created_count: 1,
+          updated_count: 0,
+          skipped_count: 0,
+          candidate_count: 0,
+          expired_count: 0,
+          active_after: 1,
+          expire_fraction: 0,
+          applied_generation_id: GENERATION_ID,
+          applied_generation_started_at: GENERATION_STARTED_AT,
+        }],
+        error: null,
+      });
+      const generationStartedAt = new Date(Date.now() + 60 * 1000).toISOString();
+
+      await applyPromptGeneration({
+        organizationId: ORG_ID,
+        brandUuid: BRAND_UUID,
+        source: 'gsc',
+        generationId: GENERATION_ID,
+        generationStartedAt,
+        prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
+        postgrestClient: client,
+      });
+
+      expect(client.rpc.firstCall.args[1].p_generation_started_at).to.equal(generationStartedAt);
+    });
+
+    ['deleted', 'expired', 'ignored'].forEach((status) => {
+      it(`rejects envelope prompt status '${status}' with a 400 before any write`, async () => {
+        const client = makeClient({ data: [], error: null });
+        const error = await applyPromptGeneration({
+          organizationId: ORG_ID,
+          brandUuid: BRAND_UUID,
+          source: 'gsc',
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          prompts: [{
+            id: PROMPT_ID, prompt: 'P', source: 'gsc', status,
+          }],
+          postgrestClient: client,
+        }).catch((e) => e);
+
+        expect(error.status).to.equal(400);
+        expect(error.message).to.equal('Prompt status must be active or pending');
+        expect(client.from).not.to.have.been.called;
+        expect(client.rpc).not.to.have.been.called;
+      });
+    });
+
     it('fails explicitly when the RPC errors or returns no result', async () => {
-      const log = { error: sandbox.spy() };
       const args = {
         organizationId: ORG_ID,
         brandUuid: BRAND_UUID,
@@ -5249,19 +5497,16 @@ describe('prompts-storage', () => {
         generationId: GENERATION_ID,
         generationStartedAt: GENERATION_STARTED_AT,
         prompts: [{ id: PROMPT_ID, prompt: 'P', source: 'gsc' }],
-        log,
       };
-      await expect(applyPromptGeneration({
+      const rpcError = { message: 'database boom' };
+      const error = await applyPromptGeneration({
         ...args,
-        postgrestClient: makeClient({
-          data: null,
-          error: { message: 'database boom' },
-        }),
-      })).to.be.rejectedWith('Failed to apply prompt generation');
-      expect(log.error).to.have.been.calledWith(
-        'Prompt generation RPC failed',
-        { message: 'database boom' },
-      );
+        postgrestClient: makeClient({ data: null, error: rpcError }),
+      }).catch((e) => e);
+      expect(error).to.be.instanceOf(Error);
+      expect(error.message).to.equal('Failed to apply prompt generation');
+      expect(error.cause).to.equal(rpcError);
+      expect(error.status).to.equal(undefined);
       await expect(applyPromptGeneration({
         ...args,
         postgrestClient: makeClient({ data: [], error: null }),
@@ -5320,6 +5565,33 @@ describe('prompts-storage', () => {
           error: null,
         }),
       })).to.be.rejectedWith('invalid applied generation metadata');
+    });
+  });
+
+  describe('isGenerationTimestampTooFarInFuture', () => {
+    const NOW = Date.parse('2026-09-28T12:00:00Z');
+
+    it('allows past timestamps without a lower bound', () => {
+      expect(isGenerationTimestampTooFarInFuture('2000-01-01T00:00:00Z', NOW)).to.equal(false);
+    });
+
+    it('allows a timestamp exactly at the maximum future skew', () => {
+      const atLimit = new Date(NOW + GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS).toISOString();
+      expect(isGenerationTimestampTooFarInFuture(atLimit, NOW)).to.equal(false);
+    });
+
+    it('rejects a timestamp just past the maximum future skew', () => {
+      const pastLimit = new Date(NOW + GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS + 1).toISOString();
+      expect(isGenerationTimestampTooFarInFuture(pastLimit, NOW)).to.equal(true);
+    });
+
+    it('compares offset timestamps by instant', () => {
+      expect(isGenerationTimestampTooFarInFuture('2026-09-28T14:04:00+02:00', NOW)).to.equal(false);
+      expect(isGenerationTimestampTooFarInFuture('2026-09-28T14:06:00+02:00', NOW)).to.equal(true);
+    });
+
+    it('uses a five-minute skew', () => {
+      expect(GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS).to.equal(5 * 60 * 1000);
     });
   });
 });

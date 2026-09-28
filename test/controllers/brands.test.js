@@ -1191,6 +1191,68 @@ describe('Brands Controller', () => {
       });
     });
 
+    it('rejects a generation start time beyond the future skew before organization lookup', async () => {
+      mockDataAccess.Organization.findById.rejects(new Error('must not query organization'));
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        attributes: { authInfo: serviceAuthInfo(true) },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+          source: 'gsc',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message)
+        .to.equal('Generation start time must not be more than 5 minutes in the future');
+      expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+    });
+
+    it('checks promptGeneration:write before validating envelope details', async () => {
+      const consumer = {
+        getId: () => 'consumer-1',
+        getCapabilities: () => [],
+        getStatus: () => 'ACTIVE',
+        isRevoked: () => false,
+      };
+      const generationContext = {
+        ...context,
+        attributes: { authInfo: serviceAuthInfo(false) },
+        s2sConsumer: {
+          getClientId: () => 'drs-client',
+          getImsOrgId: () => IMS_ORG_ID,
+        },
+        dataAccess: {
+          ...mockDataAccess,
+          Consumer: {
+            findByClientIdAndImsOrgId: sandbox.stub().resolves(consumer),
+          },
+        },
+      };
+      const controller = BrandsController(generationContext, loggerStub, mockEnv);
+
+      const response = await controller.createPromptsByBrand({
+        ...generationContext,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: 'not-a-uuid',
+          generationStartedAt: 'not-a-timestamp',
+          source: 'unregistered-source',
+          reconcile: true,
+        },
+      });
+
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.equal('Prompt generation capability required');
+    });
+
     it('rejects an unregistered generation source before organization lookup', async () => {
       mockDataAccess.Organization.findById.rejects(new Error('must not query organization'));
 
@@ -1229,7 +1291,8 @@ describe('Brands Controller', () => {
       });
 
       expect(response.status).to.equal(400);
-      expect((await response.json()).message).to.include('Prompt status must be active or pending');
+      expect((await response.json()).message)
+        .to.equal('Prompt status must be active, pending, or deleted');
     });
 
     it('rejects generation writes without touching storage when the kill switch is disabled', async () => {
@@ -1427,7 +1490,57 @@ describe('Brands Controller', () => {
       );
     });
 
+    [
+      {
+        label: 'duplicate prompt IDs',
+        prompts: [
+          { id: 'dup-1', prompt: 'First', regions: ['us'] },
+          { id: 'dup-1', prompt: 'Second', regions: ['de'] },
+        ],
+        message: 'Generation prompts must have unique prompt IDs',
+      },
+      {
+        label: "lifecycle status 'expired'",
+        prompts: [{ prompt: 'P', regions: ['us'], status: 'expired' }],
+        message: 'Prompt status must be active or pending',
+      },
+    ].forEach(({ label, prompts, message }) => {
+      it(`returns 400, not 500, for a generation envelope with ${label}`, async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+        const log = {
+          info: sandbox.stub(),
+          warn: sandbox.stub(),
+          error: sandbox.stub(),
+          debug: sandbox.stub(),
+        };
+        const controller = BrandsController(context, log, mockEnv);
+
+        const response = await controller.createPromptsByBrand({
+          ...context,
+          env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' },
+          attributes: { authInfo: serviceAuthInfo(true) },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: {
+            prompts,
+            generationId: GENERATION_ID,
+            generationStartedAt: GENERATION_STARTED_AT,
+            source: 'gsc',
+            reconcile: true,
+          },
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(400);
+        expect(await response.json()).to.deep.equal({ message });
+        expect(client.rpc).to.not.have.been.called;
+        expect(log.error).to.not.have.been.called;
+        expect(log.warn).to.have.been.calledWith(sinon.match(message));
+      });
+    });
+
     it('returns 409 without prompt rows when an older generation is rejected', async () => {
+      const logSpy = sandbox.stub(console, 'log');
       const appliedGenerationId = '33333333-3333-4333-b333-333333333333';
       const appliedGenerationStartedAt = '2026-09-18T09:30:00Z';
       const client = makeGenerationClient(generationOutcome({
@@ -1449,7 +1562,7 @@ describe('Brands Controller', () => {
           prompts: [{ prompt: 'P', regions: ['us'], origin: 'human' }],
           generationId: GENERATION_ID,
           generationStartedAt: GENERATION_STARTED_AT,
-          source: 'gsc',
+          source: 'citation_attempt',
           reconcile: true,
         },
         dataAccess: mockDataAccess,
@@ -1464,7 +1577,15 @@ describe('Brands Controller', () => {
         appliedGenerationId,
         appliedGenerationStartedAt,
       });
-      expect(loggerStub.warn).to.have.been.calledWith('Stale prompt generation rejected');
+      expect(loggerStub.warn).to.have.been.calledWith(
+        'Stale prompt generation rejected',
+        sinon.match({ source: 'citation-attempt' }),
+      );
+      const staleMetric = logSpy.getCalls()
+        .map((call) => call.args[0])
+        .find((line) => typeof line === 'string' && line.includes('StalePromptGenerationRejected'));
+      expect(staleMetric, 'expected a stale-generation EMF line').to.be.a('string');
+      expect(JSON.parse(staleMetric).Source).to.equal('citation-attempt');
     });
 
     it('reports successful enabled reconciliation and warns on an invalid fraction override', async () => {
@@ -1507,7 +1628,10 @@ describe('Brands Controller', () => {
       });
 
       expect(response.status).to.equal(201);
-      expect((await response.json()).reconciliation).to.deep.equal({
+      const successBody = await response.json();
+      expect(successBody).to.include({ created: 0, updated: 1, skipped: 0 });
+      expect(successBody.prompts).to.deep.equal([]);
+      expect(successBody.reconciliation).to.deep.equal({
         staleGeneration: false,
         refused: false,
         candidateCount: 1,

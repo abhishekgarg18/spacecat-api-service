@@ -55,7 +55,10 @@ import {
   deriveV2PromptOrigin,
   isServicePrincipal,
   isValidGenerationTimestamp,
+  isGenerationTimestampTooFarInFuture,
+  GENERATION_TIMESTAMP_FUTURE_MESSAGE,
 } from '../support/prompts-storage.js';
+import { canonicalizeSource } from '../support/serenity/prompt-tags.js';
 import { CAP_PROMPT_GENERATION_WRITE } from '../routes/capability-constants.js';
 import { assertPermittedSource } from '../support/prompt-sources.js';
 import {
@@ -741,21 +744,6 @@ function BrandsController(ctx, log, env) {
       if (isGenerationEnvelope && !servicePrincipal) {
         return badRequest('Prompt generation reconciliation is available to service principals only');
       }
-      if (isGenerationEnvelope && !hasText(generationSource)) {
-        return badRequest('Prompt source required for generation-aware writes');
-      }
-      if (isGenerationEnvelope) {
-        assertPermittedSource(generationSource);
-      }
-      if (isGenerationEnvelope && !isValidUUID(generationId)) {
-        return badRequest('Generation ID must be a valid UUID');
-      }
-      if (isGenerationEnvelope && !isValidGenerationTimestamp(generationStartedAt)) {
-        return badRequest('Generation start time must be a valid timestamp');
-      }
-      if (isGenerationEnvelope && !reconcile) {
-        return badRequest('Generation-aware writes must request reconciliation');
-      }
       if (isGenerationEnvelope) {
         const hasServiceAdminAccess = accessControlUtil.hasAdminAccess()
           || authInfo?.isS2SAdmin?.() === true;
@@ -774,6 +762,24 @@ function BrandsController(ctx, log, env) {
             return forbidden('Prompt generation capability required');
           }
         }
+      }
+      if (isGenerationEnvelope && !hasText(generationSource)) {
+        return badRequest('Prompt source required for generation-aware writes');
+      }
+      if (isGenerationEnvelope) {
+        assertPermittedSource(generationSource);
+      }
+      if (isGenerationEnvelope && !isValidUUID(generationId)) {
+        return badRequest('Generation ID must be a valid UUID');
+      }
+      if (isGenerationEnvelope && !isValidGenerationTimestamp(generationStartedAt)) {
+        return badRequest('Generation start time must be a valid timestamp');
+      }
+      if (isGenerationEnvelope && isGenerationTimestampTooFarInFuture(generationStartedAt)) {
+        return badRequest(GENERATION_TIMESTAMP_FUTURE_MESSAGE);
+      }
+      if (isGenerationEnvelope && !reconcile) {
+        return badRequest('Generation-aware writes must request reconciliation');
       }
       if (isGenerationEnvelope
         && !isPromptGenerationReconciliationEnabled(context.env || env)) {
@@ -849,14 +855,18 @@ function BrandsController(ctx, log, env) {
             updatedBy,
             maxExpireFraction: promptGenerationMaxExpireFraction(context.env || env, log),
             classifyIntent: classifyIntent ?? undefined,
-            log,
           });
         } catch (error) {
+          if (error?.status >= 400 && error.status < 500) {
+            log.warn(`Prompt generation request rejected for brand ${brandId} (org ${spaceCatId}): ${error.message}`);
+            return createErrorResponse(error, reqCtxOf(context));
+          }
           log.error('Prompt generation storage operation failed', error);
           const safeError = new ErrorWithStatusCode('Prompt generation request failed', 500);
           return createErrorResponse(safeError, reqCtxOf(context));
         }
         const { reconciliation } = result;
+        const canonicalSource = canonicalizeSource(generationSource) ?? generationSource;
 
         let outcome = 'completed';
         if (reconciliation.staleGeneration) {
@@ -864,7 +874,7 @@ function BrandsController(ctx, log, env) {
         } else if (reconciliation.refused) {
           outcome = 'refused';
         }
-        const metricDimensions = { Source: generationSource, Outcome: outcome };
+        const metricDimensions = { Source: canonicalSource, Outcome: outcome };
         emitMetric(
           {
             name: 'ExpiredPromptCount',
@@ -882,7 +892,7 @@ function BrandsController(ctx, log, env) {
             {
               name: 'StalePromptGenerationRejected',
               value: 1,
-              dimensions: { Source: generationSource },
+              dimensions: { Source: canonicalSource },
             },
             {
               environment: resolveEnvironment(context.env || env),
@@ -892,7 +902,7 @@ function BrandsController(ctx, log, env) {
           log.warn('Stale prompt generation rejected', {
             org: spaceCatId,
             brand: brandUuid,
-            source: generationSource,
+            source: canonicalSource,
             run_id: generationId,
             generation_started_at: generationStartedAt,
             applied_generation_id: reconciliation.appliedGenerationId,
@@ -905,7 +915,7 @@ function BrandsController(ctx, log, env) {
             {
               name: 'PromptGenerationReconciliationRefused',
               value: 1,
-              dimensions: { Source: generationSource },
+              dimensions: { Source: canonicalSource },
             },
             {
               environment: resolveEnvironment(context.env || env),
@@ -915,7 +925,7 @@ function BrandsController(ctx, log, env) {
           log.warn('Prompt generation reconciliation refused by fraction guard', {
             org: spaceCatId,
             brand: brandUuid,
-            source: generationSource,
+            source: canonicalSource,
             run_id: generationId,
             candidate_count: reconciliation.candidateCount,
             active_after: reconciliation.activeAfter,
@@ -926,7 +936,7 @@ function BrandsController(ctx, log, env) {
         log.info('Prompt generation reconciliation completed', {
           org: spaceCatId,
           brand: brandUuid,
-          source: generationSource,
+          source: canonicalSource,
           run_id: generationId,
           generation_started_at: generationStartedAt,
           expired_count: reconciliation.expiredCount,

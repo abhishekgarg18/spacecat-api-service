@@ -6883,11 +6883,12 @@ V2PromptInput:
       type: string
     status:
       type: string
-      enum: [active, pending]
+      enum: [active, pending, deleted]
       default: active
       description: >-
-        Client-writable creation status. `ignored`, `deleted`, and `expired` are
-        lifecycle-owned states and cannot be assigned through create/upsert.
+        Client-writable creation status. Generation-envelope prompts accept only
+        `active` and `pending`. `ignored` and `expired` are lifecycle-owned states
+        and cannot be assigned through create/upsert.
     origin:
       type: string
       enum: [ai, human]

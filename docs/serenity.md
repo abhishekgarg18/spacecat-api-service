@@ -35,7 +35,9 @@ An HTTP `409` generation response means either the fraction guard refused the ex
 job token was older than the latest successful generation. In both cases the atomic transaction
 leaves prompts and the generation ledger unchanged. Identify the batch from `org`, `brand`,
 `source`, `run_id`, and `generation_started_at`. Do not raise the fraction until the generated
-current set is confirmed. Logs contain identifiers and counts only, never prompt text.
+current set is confirmed. Logs contain identifiers and counts only, never prompt text. The API
+rejects a `generationStartedAt` more than 5 minutes in the future with HTTP `400`, so caller clock
+skew cannot advance the fence past later legitimate runs.
 
 To stop further generation writes, disable the DRS flag first, wait for in-flight jobs to finish,
 then set `PROMPT_GENERATION_RECONCILIATION_ENABLED=false` in api-service. The API rejects any

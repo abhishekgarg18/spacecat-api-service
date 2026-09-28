@@ -32,7 +32,18 @@ export { INTENT_VALUES, normalizeIntent };
 export const V2_PROMPT_ORIGINS = Object.freeze(['ai', 'human']);
 const DEFAULT_ORIGIN = 'human';
 const V2_PROMPT_WRITABLE_STATUSES = new Set(['active', 'pending']);
+// The legacy bare-array contract predates lifecycle-owned statuses and has always
+// accepted `deleted`; only the generation envelope is restricted to active/pending.
+const V2_LEGACY_PROMPT_WRITABLE_STATUSES = new Set(['active', 'pending', 'deleted']);
 const GENERATION_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * How far into the future a generation start time may be. The value becomes the
+ * durable generation fence, so a far-future timestamp would reject every later
+ * run for the brand and source as stale.
+ */
+export const GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+export const GENERATION_TIMESTAMP_FUTURE_MESSAGE = 'Generation start time must not be more than 5 minutes in the future';
 
 /**
  * Generation timestamps participate in durable ordering, so accept only an
@@ -45,6 +56,15 @@ export function isValidGenerationTimestamp(value) {
   return typeof value === 'string'
     && GENERATION_TIMESTAMP_PATTERN.test(value)
     && !Number.isNaN(Date.parse(value));
+}
+
+/**
+ * @param {string} value - a timestamp already accepted by {@link isValidGenerationTimestamp}
+ * @param {number} [nowMs=Date.now()]
+ * @returns {boolean} true when the timestamp exceeds the allowed future skew
+ */
+export function isGenerationTimestampTooFarInFuture(value, nowMs = Date.now()) {
+  return Date.parse(value) - nowMs > GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS;
 }
 
 /**
@@ -180,8 +200,7 @@ export function isMissingGenerationIdColumnError(error) {
 }
 
 function isPreMigrationExpiredStatusError(error) {
-  return error?.code === '22P02'
-    && error?.message === 'invalid input value for enum reference_status: "expired"';
+  return error?.code === '22P02' && /\bexpired\b/i.test(String(error?.message ?? ''));
 }
 
 /**
@@ -674,10 +693,15 @@ async function preparePromptGenerationRows({
     };
   });
 
-  const duplicatePromptIds = rows
-    .map((row) => row.prompt_id)
-    .filter((promptId, index, values) => values.indexOf(promptId) !== index);
-  if (duplicatePromptIds.length > 0) {
+  const seenPromptIds = new Set();
+  const hasDuplicatePromptId = rows.some((row) => {
+    if (seenPromptIds.has(row.prompt_id)) {
+      return true;
+    }
+    seenPromptIds.add(row.prompt_id);
+    return false;
+  });
+  if (hasDuplicatePromptId) {
     const error = new Error('Generation prompts must have unique prompt IDs');
     error.status = 400;
     throw error;
@@ -742,7 +766,9 @@ async function preparePromptGenerationRows({
  * @param {((text: string) => Promise<string|null>)} [params.classifyIntent] -
  *   Optional best-effort intent classifier for prompts without an explicit intent
  * @param {number} [params.classifyIntentBatchTimeoutMs=8000] - Classifier batch timeout
- * @param {object} [params.log] - Logger for server-side storage diagnostics
+ * @returns {Promise<{created: number, updated: number, skipped: number, prompts: [],
+ *   reconciliation: object}>} counts and reconciliation outcome; `prompts` is always
+ *   empty because the RPC owns identity matching and lifecycle transitions
  */
 export async function applyPromptGeneration({
   organizationId,
@@ -756,7 +782,6 @@ export async function applyPromptGeneration({
   maxExpireFraction = 0.9,
   classifyIntent,
   classifyIntentBatchTimeoutMs = 8000,
-  log,
 }) {
   if (!postgrestClient?.from || !postgrestClient?.rpc) {
     throw new Error('PostgREST client is required for prompt generation');
@@ -774,6 +799,11 @@ export async function applyPromptGeneration({
   }
   if (!isValidGenerationTimestamp(generationStartedAt)) {
     const error = new Error('Generation start time must be a valid timestamp');
+    error.status = 400;
+    throw error;
+  }
+  if (isGenerationTimestampTooFarInFuture(generationStartedAt)) {
+    const error = new Error(GENERATION_TIMESTAMP_FUTURE_MESSAGE);
     error.status = 400;
     throw error;
   }
@@ -809,8 +839,7 @@ export async function applyPromptGeneration({
     p_updated_by: updatedBy,
   });
   if (error) {
-    log?.error?.('Prompt generation RPC failed', error);
-    throw new Error('Failed to apply prompt generation');
+    throw new Error('Failed to apply prompt generation', { cause: error });
   }
 
   const result = Array.isArray(data) ? data[0] : data;
@@ -839,23 +868,13 @@ export async function applyPromptGeneration({
     throw new Error('Prompt generation RPC returned invalid applied generation metadata');
   }
 
+  // The RPC can keep an existing prompt_id on a natural-key match and preserve a
+  // pending status, so the prepared rows are not what was persisted.
   return {
     created,
     updated,
     skipped,
-    prompts: staleGeneration || refused
-      ? []
-      : prepared.rows.map((row) => ({
-        id: row.prompt_id,
-        prompt: row.text,
-        regions: row.regions,
-        status: row.status,
-        origin: row.origin,
-        source: canonicalizeSource(row.source) ?? row.source,
-        generationId: row.generation_id,
-        intent: row.intent,
-        updatedBy: row.updated_by,
-      })),
+    prompts: [],
     reconciliation: {
       staleGeneration,
       refused,
@@ -1209,8 +1228,8 @@ export async function upsertPrompts({
   // rejected. Fail the whole batch first, cleanly.
   for (const p of prompts) {
     assertPermittedSource(p.source || 'config');
-    if (p.status !== undefined && !V2_PROMPT_WRITABLE_STATUSES.has(p.status)) {
-      const error = new Error('Prompt status must be active or pending');
+    if (p.status !== undefined && !V2_LEGACY_PROMPT_WRITABLE_STATUSES.has(p.status)) {
+      const error = new Error('Prompt status must be active, pending, or deleted');
       error.status = 400;
       throw error;
     }
@@ -1673,15 +1692,21 @@ export async function findPromptsBlockingRegionRemoval({
   // hundred prompts in practice; cap the read and warn (never silently truncate)
   // if a brand somehow exceeds it so the operator knows the check was partial.
   const READ_CAP = 5000;
-  let query = postgrestClient
-    .from('prompts')
-    .select('id, regions')
-    .eq('organization_id', organizationId)
-    .eq('brand_id', brandUuid);
-  query = excludeExpired
-    ? query.neq('status', 'deleted').neq('status', 'expired')
-    : query.neq('status', 'deleted');
-  const { data, error } = await query.limit(READ_CAP);
+  const run = (excludeExpiredStatus) => {
+    const query = postgrestClient
+      .from('prompts')
+      .select('id, regions')
+      .eq('organization_id', organizationId)
+      .eq('brand_id', brandUuid);
+    return (excludeExpiredStatus
+      ? query.neq('status', 'deleted').neq('status', 'expired')
+      : query.neq('status', 'deleted')).limit(READ_CAP);
+  };
+  let queryResult = await run(excludeExpired);
+  if (excludeExpired && isPreMigrationExpiredStatusError(queryResult.error)) {
+    queryResult = await run(false);
+  }
+  const { data, error } = queryResult;
 
   if (error) {
     throw new Error(`Failed to read prompts for region consistency check: ${error.message}`);
