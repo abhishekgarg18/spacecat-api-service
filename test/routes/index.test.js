@@ -640,6 +640,14 @@ describe('getRouteHandlers', () => {
     getPreview: sinon.stub(),
   };
 
+  const mockMarketDiscoveryController = {
+    getAiSummary: sinon.stub(),
+    getAiInsights: sinon.stub(),
+    getDailyMetrics: sinon.stub(),
+    getProjectEvents: sinon.stub(),
+    getMentions: sinon.stub(),
+  };
+
   const mockTaskManagementController = {
     listConnections: sinon.stub(),
     getConnection: sinon.stub(),
@@ -749,6 +757,7 @@ describe('getRouteHandlers', () => {
       mockSerenityController,
       mockElementsController,
       mockProxyController,
+      mockMarketDiscoveryController,
       mockTaskManagementController,
       mockOnboardingController,
       mockRedirectsController,
@@ -1296,6 +1305,11 @@ describe('getRouteHandlers', () => {
       'GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType',
       'GET /tools/scrape/jobs/by-url/:url/:processingType',
       'GET /tools/scrape/jobs/by-url/:url',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions',
       'GET /sites/:siteId/fixes',
       'GET /sites/:siteId/deployed-opportunities',
       'GET /sites/:siteId/opportunities/:opportunityId/fixes',
@@ -1676,6 +1690,16 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /tools/scrape/jobs/by-base-url/:baseURL'].paramNames).to.deep.equal(['baseURL']);
     expect(dynamicRoutes['GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType'].handler).to.equal(mockScrapeJobController.getScrapeJobsByBaseURL);
     expect(dynamicRoutes['GET /tools/scrape/jobs/by-base-url/:baseURL/by-processingtype/:processingType'].paramNames).to.deep.equal(['baseURL', 'processingType']);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary'].handler).to.equal(mockMarketDiscoveryController.getAiSummary);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights'].handler).to.equal(mockMarketDiscoveryController.getAiInsights);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics'].handler).to.equal(mockMarketDiscoveryController.getDailyMetrics);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events'].handler).to.equal(mockMarketDiscoveryController.getProjectEvents);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions'].handler).to.equal(mockMarketDiscoveryController.getMentions);
+    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['PATCH /sites/:siteId/config/cdn-logs'].handler).to.equal(mockSitesController.updateCdnLogsConfig);
     expect(dynamicRoutes['PATCH /sites/:siteId/config/cdn-logs'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['GET /sites/:siteId/config/scraper'].handler).to.equal(mockSitesController.getScraperConfig);

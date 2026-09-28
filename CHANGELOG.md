@@ -1,3 +1,21 @@
+# [1.823.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.3...v1.823.0) (2026-09-28)
+
+
+### Bug Fixes
+
+* **market-discovery:** error statuses, contract gaps, false-green test ([438f6c5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/438f6c504a1202f50672b306fdfa7f9e2d969d59))
+
+
+### Features
+
+* **llmo-7064:** Add market discovery ([b551775](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b551775b72f277d06883479fa3c4536f7e9e7bca))
+* **LLMO-7064:** Brand24 Proxy ([2cc4c31](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2cc4c315d8e842bf7ac0d799d925a0c3906617ad))
+* **market-discovery:** Add back deleted files, cleanup in progress ([b5b500f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b5b500f54c0e9a9862ee749f7ff7d4cbf135eefb))
+* **market-discovery:** Address review issues ([1e65aac](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1e65aac5e70cc671e7277fdca71bde94921b667b))
+* **market-discovery:** brand-scoped endpoints backed by Brand24 ([1c483d6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1c483d6821de9c8cb88b4e75dd5268a93ac8868e))
+* **market-discovery:** classify routes, add controller unit tests ([3a88725](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3a887257a4ec053de775b7b485fa83b544901ec0)), closes [#3261](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3261)
+* **market-discovery:** Cleanup and match UI ([6581635](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6581635b1fe032fecf737b12f0741fc45d657bcd))
+
 ## [1.822.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.2...v1.822.3) (2026-09-28)
 
 

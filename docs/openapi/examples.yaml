@@ -1256,3 +1256,87 @@ BrandClaimsFeedbackResponse:
   summary: Feedback accepted
   value:
     id: 33333333-3333-4333-8333-333333333333
+
+market-discovery-mentions:
+  summary: A page of brand mentions
+  value:
+    mentions:
+      - date: '2026-01-14'
+        time: '09:12:44'
+        title: Hands-on with the new lineup
+        content: The new lineup is comfortable and surprisingly easy to reconfigure.
+        url: https://example-review.com/hands-on-new-lineup
+        host: example-review.com
+        category: news
+        tags:
+          - review
+        sentiment: positive
+      - date: '2026-01-13'
+        time: '17:40:02'
+        title: Anyone else tried these?
+        content: Ordered last week, delivery took three days.
+        url: https://forum.example.net/threads/anyone-else
+        host: forum.example.net
+        category: forum
+        tags: []
+        sentiment: neutral
+    hasMore: true
+    cursor: eyJvZmZzZXQiOjUwfQ
+
+market-discovery-daily-metrics:
+  summary: Two days of metrics
+  value:
+    - date: '2026-01-13'
+      mentionsCount: 42
+      reachTotal: 128400
+      sentiment:
+        positive: 25
+        neutral: 14
+        negative: 3
+      engagement:
+        likes: 310
+        comments: 48
+        shares: 17
+    - date: '2026-01-14'
+      mentionsCount: 57
+      reachTotal: 201750
+      sentiment:
+        positive: 31
+        neutral: 20
+        negative: 6
+      engagement:
+        likes: 505
+        comments: 73
+        shares: 29
+
+market-discovery-project-events:
+  summary: One detected anomaly
+  value:
+    events:
+      - date: '2026-01-14'
+        description: Mention volume rose sharply following coverage on a major news site.
+        peakMentions: 57
+        peakReach: 201750
+        isHashtagAnomaly: false
+        isUserDiscussionAnomaly: false
+        isEmotionalAnomaly: false
+        isNewsAnomaly: true
+        isSocialMediaAnomaly: false
+        isNonSocialMediaAnomaly: true
+    total: 1
+
+market-discovery-ai-summary:
+  summary: A generated summary
+  value:
+    summary: >-
+      Coverage over the period was largely positive, driven by product reviews
+      praising comfort and modularity. Negative mentions were few and centred on
+      delivery times.
+
+market-discovery-ai-insights:
+  summary: Generated insights
+  value:
+    headline: Positive review coverage outpaced delivery complaints
+    trends: Mention volume grew 36% week over week, concentrated in news and review sites.
+    insights: Comfort and reconfigurability are the two attributes reviewers name most often.
+    recommendations: Address delivery-time expectations directly in post-purchase messaging.

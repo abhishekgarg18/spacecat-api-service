@@ -184,6 +184,15 @@ export const INTERNAL_ROUTES = [
   // LaunchDarkly flags summary - admin-only via hasAdminAccess(); internal tooling
   // endpoint, not for S2S consumers
   'GET /tools/launchdarkly/flags',
+  // Market Discovery (Brand24-backed) - UI-only, no S2S consumer. Customer access is granted
+  // through FACS (`llmo/can_view`, see routes/facs-capabilities.js) with an org-access check in
+  // the controller; deliberately NOT mapped to brand:read, which would additionally admit S2S
+  // consumers this surface has no caller for.
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions',
   // Insights orchestration - admin-only via hasAdminAccess(); not for S2S consumers
   'POST /ephemeral-run/batch',
   'GET /ephemeral-run/batch/:batchId/status',

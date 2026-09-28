@@ -15993,3 +15993,269 @@ SourceAnalysisCitationsPageResponse:
       required: [scope]
       properties:
         scope: { $ref: '#/SourceAnalysisScope' }
+
+MarketDiscoveryMention:
+  type: object
+  description: |
+    A single mention of the brand. Every field is always present, null when the
+    provider omitted it. `url` and `host` are additionally never null — a
+    mention without a usable link or resolvable host is omitted from the
+    response entirely.
+  readOnly: true
+  required:
+    - date
+    - time
+    - title
+    - content
+    - url
+    - host
+    - category
+    - tags
+    - sentiment
+  properties:
+    date:
+      type:
+        - string
+        - 'null'
+      format: date
+      description: Date the mention was published, `YYYY-MM-DD`.
+    time:
+      type:
+        - string
+        - 'null'
+      description: Time the mention was published, `HH:MM:SS`.
+    title:
+      type:
+        - string
+        - 'null'
+      description: >-
+        Title of the mentioning page or post, with provider markup stripped.
+    content:
+      type:
+        - string
+        - 'null'
+      description: >-
+        Extract of the mentioning text, with provider markup stripped. Still
+        third-party text from an arbitrary page or post, so escape it on
+        render.
+    url:
+      type: string
+      format: uri
+      description: Link to the mention. Always an `http(s)` URL.
+    host:
+      type: string
+      description: Host the mention was found on.
+    category:
+      type:
+        - string
+        - 'null'
+      description: Source category, e.g. `news`, `facebook`, `tiktok`.
+    tags:
+      type: array
+      description: Provider-assigned tags. Empty when none.
+      items:
+        type: string
+    sentiment:
+      type: string
+      enum:
+        - positive
+        - neutral
+        - negative
+      description: Sentiment of the mention. Defaults to `neutral` when unscored.
+
+MarketDiscoveryMentions:
+  type: object
+  description: A page of brand mentions.
+  readOnly: true
+  required:
+    - mentions
+    - hasMore
+    - cursor
+  properties:
+    mentions:
+      type: array
+      items:
+        $ref: '#/MarketDiscoveryMention'
+    hasMore:
+      type: boolean
+      description: Whether further pages exist.
+    cursor:
+      type: string
+      description: |
+        Cursor for the next page, or an empty string when there are none.
+        Always present, never null. `hasMore` is only true when a cursor was
+        issued, so the two can be trusted together.
+
+MarketDiscoveryDailyMetricDay:
+  type: object
+  description: |
+    Mention, reach, sentiment and engagement totals for one day. Every field is
+    always present, null when the provider omitted it.
+  readOnly: true
+  required:
+    - date
+    - mentionsCount
+    - reachTotal
+    - sentiment
+    - engagement
+  properties:
+    date:
+      type:
+        - string
+        - 'null'
+      format: date
+    mentionsCount:
+      type:
+        - integer
+        - 'null'
+    reachTotal:
+      type:
+        - integer
+        - 'null'
+      description: Estimated number of people reached.
+    sentiment:
+      type: object
+      required:
+        - positive
+        - neutral
+        - negative
+      properties:
+        positive:
+          type:
+            - integer
+            - 'null'
+        neutral:
+          type:
+            - integer
+            - 'null'
+        negative:
+          type:
+            - integer
+            - 'null'
+    engagement:
+      type: object
+      required:
+        - likes
+        - comments
+        - shares
+      properties:
+        likes:
+          type:
+            - integer
+            - 'null'
+        comments:
+          type:
+            - integer
+            - 'null'
+        shares:
+          type:
+            - integer
+            - 'null'
+
+MarketDiscoveryEvent:
+  type: object
+  description: |
+    An anomaly detected in the brand's mention volume or reach. The `is*` flags
+    say which detectors fired; more than one can be true for the same event.
+  readOnly: true
+  required:
+    - date
+    - description
+    - peakMentions
+    - peakReach
+    - isHashtagAnomaly
+    - isUserDiscussionAnomaly
+    - isEmotionalAnomaly
+    - isNewsAnomaly
+    - isSocialMediaAnomaly
+    - isNonSocialMediaAnomaly
+  properties:
+    date:
+      type:
+        - string
+        - 'null'
+      format: date
+      description: Date the anomaly was detected.
+    description:
+      type:
+        - string
+        - 'null'
+      description: Human-readable description, with provider markup stripped.
+    peakMentions:
+      type:
+        - integer
+        - 'null'
+    peakReach:
+      type:
+        - integer
+        - 'null'
+    isHashtagAnomaly:
+      type: boolean
+    isUserDiscussionAnomaly:
+      type: boolean
+    isEmotionalAnomaly:
+      type: boolean
+    isNewsAnomaly:
+      type: boolean
+    isSocialMediaAnomaly:
+      type: boolean
+    isNonSocialMediaAnomaly:
+      type: boolean
+
+MarketDiscoveryEvents:
+  type: object
+  description: Anomalies detected for the brand in the requested window.
+  readOnly: true
+  required:
+    - events
+    - total
+  properties:
+    events:
+      type: array
+      items:
+        $ref: '#/MarketDiscoveryEvent'
+    total:
+      type: integer
+      description: Total number of anomalies in the window, ignoring `limit`.
+
+MarketDiscoveryAiSummary:
+  type: object
+  description: AI-generated prose summary of the brand's mentions.
+  readOnly: true
+  required:
+    - summary
+  properties:
+    summary:
+      type:
+        - string
+        - 'null'
+      description: Null when the provider has generated no summary for the window.
+
+MarketDiscoveryAiInsights:
+  type: object
+  description: |
+    AI-generated insights for the brand. Every field is null when the provider
+    has produced no insights for the window, so the shape never varies.
+  readOnly: true
+  required:
+    - headline
+    - trends
+    - insights
+    - recommendations
+  properties:
+    headline:
+      type:
+        - string
+        - 'null'
+    trends:
+      type:
+        - string
+        - 'null'
+    insights:
+      type:
+        - string
+        - 'null'
+    recommendations:
+      type:
+        - string
+        - 'null'
