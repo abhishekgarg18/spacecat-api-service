@@ -12088,6 +12088,48 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(404);
       expect(context.s3.s3Client.send.called).to.equal(false);
     });
+
+    it('serves the requested window, including the baseline, when ?window is set', async () => {
+      const baselineKey = `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json`;
+      mockGeoExperiment.getInsightsLocation = () => undefined;
+      mockGeoExperiment.getInsightsList = () => [
+        { window: 0, type: 'baseline', location: baselineKey },
+      ];
+      context.s3.s3Client.send.resolves({
+        Body: { transformToString: sandbox.stub().resolves(JSON.stringify({ stage: 'baseline' })) },
+      });
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        data: { window: '0' },
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.window).to.equal(0);
+      expect(body.insights).to.deep.equal({ stage: 'baseline' });
+      expect(context.s3.s3Client.send.firstCall.args[0].Key).to.equal(baselineKey);
+    });
+
+    it('returns 404 when the requested window does not exist', async () => {
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        data: { window: '3' },
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(404);
+      expect(context.s3.s3Client.send.called).to.equal(false);
+    });
+
+    ['-1', '1.5', 'abc', ''].forEach((window) => {
+      it(`returns 400 for an invalid window ${JSON.stringify(window)}`, async () => {
+        const response = await suggestionsController.getGeoExperimentResults({
+          ...context,
+          data: { window },
+          params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+        });
+        expect(response.status).to.equal(400);
+      });
+    });
   });
 
   describe('patchGeoExperiment', () => {

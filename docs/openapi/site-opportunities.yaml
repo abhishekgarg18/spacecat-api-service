@@ -872,10 +872,21 @@ site-geo-experiment-results:
       already-computed report rather than asking the engine to (re-)run measurement. The
       insights JSON is produced by the experimentation engine once impact measurement
       completes; each analysis's rawDataUrl is presigned so detail blobs can be downloaded
-      directly. Serves the latest post-deployment window (window ≥ 1); a baseline alone is
-      not a result. Returns 404 when the experiment has no such insights yet.
+      directly. Serves the latest post-deployment window (window ≥ 1) by default; a baseline
+      alone is not a result. Pass `window` to fetch a specific window from `insightsList`,
+      including the baseline (0). Returns 404 when the experiment has no such insights yet.
     tags:
       - geo-experiments
+    parameters:
+      - name: window
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+        description: |
+          The `insightsList` window to serve (0 = baseline, 1 = post-analysis, 2+ = extension
+          runs). Omit for the latest post-deployment window.
     responses:
       '200':
         description: Geo experiment impact-measurement results
@@ -893,6 +904,9 @@ site-geo-experiment-results:
                 phase:
                   type: string
                   description: Detailed lifecycle phase at the time of the read
+                window:
+                  type: integer
+                  description: The `insightsList` window the insights belong to
                 insights:
                   type: object
                   description: |

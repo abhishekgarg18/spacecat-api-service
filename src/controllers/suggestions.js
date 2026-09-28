@@ -3008,6 +3008,11 @@ function SuggestionsController(ctx, sqs, env) {
     if (!isValidUUID(geoExperimentId)) {
       return badRequest('GeoExperiment ID required');
     }
+    const windowParam = context.data?.window;
+    const hasWindowParam = windowParam !== undefined && windowParam !== null;
+    if (hasWindowParam && !/^\d+$/.test(String(windowParam))) {
+      return badRequest('window must be a non-negative integer');
+    }
 
     const site = await Site.findById(siteId);
     if (!site) {
@@ -3027,8 +3032,11 @@ function SuggestionsController(ctx, sqs, env) {
       + `(phase '${geoExperiment.getPhase()}', status '${geoExperiment.getStatus()}'). `
       + 'Impact measurement has not produced insights.';
 
-    // The latest post-deployment window (baseline alone is not a result).
-    const resultsEntry = getLatestResultsEntry(getInsightsEntries(geoExperiment));
+    // Without ?window, the latest post-deployment window (a baseline alone is not a result).
+    const entries = getInsightsEntries(geoExperiment);
+    const resultsEntry = hasWindowParam
+      ? entries.find((entry) => entry.window === Number(windowParam))
+      : getLatestResultsEntry(entries);
     const { S3_MYSTIQUE_BUCKET: mystiqueBucket } = context.env;
     if (!resultsEntry || !mystiqueBucket) {
       return notFound(notReadyMessage);
@@ -3052,6 +3060,7 @@ function SuggestionsController(ctx, sqs, env) {
       geoExperimentId,
       status: geoExperiment.getStatus(),
       phase: geoExperiment.getPhase(),
+      window: resultsEntry.window,
       insights,
     });
   };
