@@ -156,13 +156,16 @@ describe('ScrapeController', () => {
       });
     });
 
-    it('should return 400 when key is missing', async () => {
+    it('should throw 400 error when key is missing', async () => {
       requestContext.data.key = null;
 
-      const response = await scrapeController.getFileByKey(requestContext);
-      expect(response.status).to.equal(400);
-      const error = await response.json();
-      expect(error.message).to.equal('File key is required');
+      try {
+        await scrapeController.getFileByKey(requestContext);
+        expect.fail('Should have thrown an error');
+      } catch (err) {
+        expect(err.message).to.equal('File key is required');
+        expect(err.status).to.equal(400);
+      }
     });
 
     it('should throw 404 error when site is not found', async () => {
@@ -181,6 +184,22 @@ describe('ScrapeController', () => {
       expect(response.status).to.equal(403);
       const error = await response.json();
       expect(error.message).to.equal('Only users belonging to the organization can get files');
+    });
+
+    it('should throw 404 error when file does not exist', async () => {
+      const error = new Error('File not found');
+      error.name = 'NoSuchKey';
+      mockS3.getSignedUrl.rejects(error);
+
+      try {
+        await scrapeController.getFileByKey(requestContext);
+        expect.fail('Should have thrown an error');
+      } catch (err) {
+        expect(err.message).to.equal('File not found');
+        expect(err.status).to.equal(404);
+      }
+
+      expect(mockContext.log.error).to.have.been.calledOnce;
     });
 
     it('should return 404 when file does not exist and verifyKeyExists=true', async () => {
@@ -239,13 +258,16 @@ describe('ScrapeController', () => {
       expect(mockS3.getSignedUrl).to.have.been.called;
     });
 
-    it('should return 500 on unexpected errors', async () => {
+    it('should throw 500 error on unexpected errors', async () => {
       mockS3.getSignedUrl.rejects(new Error('Unexpected error'));
 
-      const response = await scrapeController.getFileByKey(requestContext);
-      expect(response.status).to.equal(500);
-      const error = await response.json();
-      expect(error.message).to.equal('Error occurred generating a pre-signed URL');
+      try {
+        await scrapeController.getFileByKey(requestContext);
+        expect.fail('Should have thrown an error');
+      } catch (err) {
+        expect(err.message).to.equal('Error occurred generating a pre-signed URL');
+        expect(err.status).to.equal(500);
+      }
 
       expect(mockContext.log.error).to.have.been.calledOnce;
     });

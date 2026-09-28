@@ -19,7 +19,7 @@ import {
   internalServerError,
 } from '@adobe/spacecat-shared-http-utils';
 import { isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
-import { buildS3Prefix } from '../support/utils.js';
+import { buildS3Prefix, ErrorWithStatusCode } from '../support/utils.js';
 import AccessControlUtil from '../support/access-control-util.js';
 
 const PRE_SIGNED_URL_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days in seconds
@@ -81,7 +81,7 @@ function ScrapeController(ctx) {
     }
 
     if (!key) {
-      return badRequest('File key is required');
+      throw new ErrorWithStatusCode('File key is required', 400);
     }
 
     // Only HEAD-check existence when opted in, so high-volume background
@@ -112,7 +112,10 @@ function ScrapeController(ctx) {
       return found(presignedUrl);
     } catch (err) {
       log.error(`Failed to generate pre-signed S3 URL for key: ${key}`, err);
-      return internalServerError('Error occurred generating a pre-signed URL');
+      if (err.name === 'NoSuchKey') {
+        throw new ErrorWithStatusCode('File not found', 404);
+      }
+      throw new ErrorWithStatusCode('Error occurred generating a pre-signed URL', 500);
     }
   }
 
