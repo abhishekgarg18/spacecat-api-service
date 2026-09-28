@@ -195,7 +195,7 @@ describe('ScrapeController', () => {
       expect(body.message).to.equal('File not found');
 
       expect(mockContext.log.error).to.have.been.calledOnceWith(
-        `SCRAPED_FILE_NOT_FOUND siteId=${TEST_SITE.id} baseURL=${TEST_SITE.getBaseURL()} key=${requestContext.data.key}`,
+        `FILE_NOT_FOUND siteId=${TEST_SITE.id} baseURL=${TEST_SITE.getBaseURL()} key=${requestContext.data.key}`,
       );
       expect(mockS3.getSignedUrl).to.not.have.been.called;
     });
@@ -221,7 +221,7 @@ describe('ScrapeController', () => {
       await scrapeController.getFileByKey(requestContext);
 
       expect(mockContext.log.error).to.have.been.calledOnceWith(
-        `SCRAPED_FILE_NOT_FOUND siteId=${TEST_SITE.id} baseURL=${TEST_SITE.getBaseURL()} key=scrapes/foo  FAKE_LOG_LINE injected=true bar`,
+        `FILE_NOT_FOUND siteId=${TEST_SITE.id} baseURL=${TEST_SITE.getBaseURL()} key=scrapes/foo  FAKE_LOG_LINE injected=true bar`,
       );
     });
 

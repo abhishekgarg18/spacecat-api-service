@@ -91,7 +91,7 @@ function ScrapeController(ctx) {
         await s3Client.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }));
       } catch (err) {
         if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) {
-          log.error(`SCRAPED_FILE_NOT_FOUND siteId=${sanitizeForLog(siteId)} baseURL=${site.getBaseURL()} key=${sanitizeForLog(key)}`);
+          log.error(`FILE_NOT_FOUND siteId=${sanitizeForLog(siteId)} baseURL=${site.getBaseURL()} key=${sanitizeForLog(key)}`);
           return notFound('File not found');
         }
         log.warn(`Failed to verify S3 object existence for key: ${sanitizeForLog(key)}`, err);

@@ -616,7 +616,7 @@ describe('Index Tests', () => {
       });
       expect(context.s3.getSignedUrl).to.not.have.been.called;
       expect(context.log.error).to.have.been.calledWith(
-        `SCRAPED_FILE_NOT_FOUND siteId=${siteId} baseURL=https://example.com key=${fileKey}`,
+        `FILE_NOT_FOUND siteId=${siteId} baseURL=https://example.com key=${fileKey}`,
       );
     });
 
