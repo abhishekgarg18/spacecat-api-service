@@ -23,6 +23,7 @@ import {
   STATUS_UNAUTHORIZED, STATUS_NOT_FOUND,
 } from '../utils/constants.js';
 import { ApiKeyDto } from '../dto/api-key.js';
+import { isScopedApiKeyOrgAllowed } from '../support/scoped-api-key-allowlist.js';
 
 /**
  * ApiKey Controller. Provides methods for managing API keys such as create, delete, and get.
@@ -36,6 +37,8 @@ import { ApiKeyDto } from '../dto/api-key.js';
  * @param {object} context - The context of the universal serverless function.
  * @param {object} context.env - Environment details.
  * @param {object} context.env.API_KEY_CONFIGURATION - Configuration for the API key controller.
+ * @param {string} context.env.SCOPED_API_KEY_ALLOWED_IMS_ORGS - Comma-separated IMS org IDs
+ *   allowed to create scoped API keys (fail-closed when unset).
  * @param {DataAccess} context.dataAccess - Data access.
  * @param {Logger} context.log - Logger.
  * @param {object} context.attributes - Attributes that include the user's authInfo.
@@ -170,6 +173,15 @@ function ApiKeyController(context) {
       // unauthenticated requests avoids leaking the expected request shape
       // to anonymous callers.
       const { imsUserId } = resolveCaller(imsOrgId);
+
+      // SITES-52228: scoped API keys are an Import-as-a-Service credential and
+      // may only be created for allowlisted orgs. No admin exemption - an admin
+      // minting a key for a non-allowlisted org is the escalation being closed.
+      if (!isScopedApiKeyOrgAllowed(imsOrgId, env)) {
+        log.warn(`Scoped API key creation denied: org ${imsOrgId} is not allowlisted`);
+        throw new ErrorWithStatusCode('Forbidden: API key creation is not enabled for this organization', STATUS_FORBIDDEN);
+      }
+
       validateRequestData(data);
 
       // Check if the domains are within the limit. Currently, we only allow one domain per API key.

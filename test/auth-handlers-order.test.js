@@ -48,7 +48,7 @@ describe('src/index.js authHandlers order contract', () => {
 
     // Path-agnostic handlers must come after the path-scoped HMAC handler so
     // webhook requests do not reach them and fail with a misleading 401.
-    ['JwtHandler', 'ScopedApiKeyHandler'].forEach((name) => {
+    ['JwtHandler', 'AllowlistedScopedApiKeyHandler'].forEach((name) => {
       const idx = order.indexOf(name);
       expect(idx).to.be.greaterThan(-1, `${name} must be in AUTH_HANDLERS`);
       expect(ghIdx).to.be.lessThan(idx, `GitHubWebhookHmacHandler must come before ${name}`);
@@ -63,7 +63,7 @@ describe('src/index.js authHandlers order contract', () => {
     // Like the webhook handler, this is path-scoped to GET /config/.../redirects.txt
     // and must run before the path-agnostic handlers so an overlay request does not
     // reach JwtHandler and fail with a misleading 401.
-    ['JwtHandler', 'ScopedApiKeyHandler'].forEach((name) => {
+    ['JwtHandler', 'AllowlistedScopedApiKeyHandler'].forEach((name) => {
       const idx = order.indexOf(name);
       expect(idx).to.be.greaterThan(-1, `${name} must be in AUTH_HANDLERS`);
       expect(asoIdx).to.be.lessThan(idx, `AsoOverlayKeyHandler must come before ${name}`);
@@ -101,5 +101,22 @@ describe('src/index.js authHandlers order contract', () => {
 
     expect(scopedIdx).to.be.greaterThan(-1, 'RouteScopedLegacyApiKeyHandler must remain in AUTH_HANDLERS');
     expect(legacyIdx).to.equal(-1, 'LegacyApiKeyHandler must NOT be in AUTH_HANDLERS (removed: SITES-34224)');
+  });
+
+  it('uses AllowlistedScopedApiKeyHandler and NOT the bare ScopedApiKeyHandler (SITES-52228)', () => {
+    // The bare shared ScopedApiKeyHandler grants path-agnostic access to any
+    // self-service key. Phase 1 of SITES-52228 replaces it with the subclass
+    // that denies keys from non-allowlisted orgs and invalid (expired/revoked/
+    // deleted) keys. Re-adding the bare handler would reopen the vulnerability.
+    const order = parseAuthHandlersOrder();
+    expect(order.indexOf('AllowlistedScopedApiKeyHandler')).to.be.greaterThan(
+      -1,
+      'AllowlistedScopedApiKeyHandler must be in AUTH_HANDLERS',
+    );
+    expect(order.indexOf('ScopedApiKeyHandler')).to.equal(
+      -1,
+      'ScopedApiKeyHandler must NOT be in AUTH_HANDLERS (SITES-52228)',
+    );
+    expect(source).to.not.match(/import\s*\{[^}]*\bScopedApiKeyHandler\b[^}]*\}\s*from\s*'@adobe\/spacecat-shared-http-utils'/);
   });
 });
