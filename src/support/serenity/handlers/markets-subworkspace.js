@@ -16,7 +16,7 @@ import { hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import {
-  ERROR_CODES, isUpstreamGone, isMeteredQuota, toQuotaExceededError,
+  ERROR_CODES, isUpstreamGone, isPublishQuotaExceeded, toQuotaExceededError,
 } from '../errors.js';
 import { alertQuotaRejection } from '../quota-alerts.js';
 import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
@@ -533,9 +533,7 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   existing/auto-generated list before publish. Best-effort: a failed sync is
  *   logged (non-fatal) and never aborts the create.
  * @param {'require'|'skip'} [options.publishMode='require'] - how to publish:
- *   `require` throws on failure (the default markets endpoint, and — since
- *   SITES-49206 — every create, including an empty-units project: Semrush no
- *   longer enforces AI limits, so there is no quota 405 left to tolerate);
+ *   `require` submits the dedicated async AIO publish and throws on rejection;
  *   `skip` does not publish at all (LLMO-5492 defer-publish). The main-brand
  *   benchmark invariant (LLMO-7421) still runs regardless of `publishMode` —
  *   see the `assertMainBrandBenchmark` call below — but only confirms the
@@ -698,10 +696,9 @@ export async function handleCreateMarketSubworkspace(
   // exactly the six dimension roots, whether or not it has prompts yet.
   const provisioned = await provisionDimensionTree(transport, workspaceId, projectId, log);
 
-  // Attach the selected AI models (LLMs) to the project before populating /
-  // publishing — a project with no models can't track anything. Stage only
-  // (publish: false): the single best-effort publish below commits models +
-  // prompts together, so a quota 405 can't escape mid-flow.
+  // Attach the selected AI models before populating/publishing. Stage only (`publish: false`):
+  // the single async AIO publish below commits models and prompts together, and its contractual
+  // 429 limit response is handled at that one publish boundary.
   if (Array.isArray(modelIds) && modelIds.length > 0) {
     await syncModelsForProject(
       transport,
@@ -857,27 +854,19 @@ export async function handleCreateMarketSubworkspace(
     });
   }
 
-  // Publish per mode. SITES-49206: Semrush no longer enforces AI project/prompt limits for
-  // proxy-routed LLMO workspaces (confirmed live, including a direct empty-units publish probe
-  // against a throwaway workspace, 2026-08-17), so there is no longer a 'best-effort' mode that
-  // tolerates a quota 405 by leaving an empty-units project a draft — every publish (including an
-  // empty one) now always runs this same 'require' path. A 405 here would mean Semrush is
-  // enforcing again, which is exactly what this classify-and-throw exists to catch.
+  // Publish per mode. The dedicated async AIO publish endpoint reports project or prompt limit
+  // exhaustion as 429. Every required publish surfaces that contractual limit through the stable
+  // quotaExceeded response instead of leaving a staged project silently unpublished.
   let published = false;
   if (publishMode === 'require') {
     try {
       await transport.publishProject(workspaceId, projectId);
       published = true;
     } catch (e) {
-      // Case 1 (serenity-docs#72 §2): the upstream refused the publish with the
-      // disguised quota 405. Classify via `isMeteredQuota` (body-SHAPE check, not bare
-      // status — MysticatBot review) so a genuine app-level 405 Method-Not-Allowed (JSON body)
-      // is never mistaken for a quota rejection and hidden behind the wrong error token; this
-      // also gives the shared `MeteredQuotaClassifier` metric (LLMO-6191) a live call site.
-      // Surface a real quota match as the stable `quotaExceeded` 409 token instead of letting it
-      // fall through mapError's generic `serenityUpstreamError` 502 — a caller can then show the
-      // contractual-limit message and never retry a rejection that can't succeed.
-      if (isMeteredQuota(e)) {
+      // The async publish contract reserves 429 for project/prompt limits. Convert that
+      // endpoint-specific signal to the stable quotaExceeded 409 token; unrelated errors retain
+      // their original classification.
+      if (isPublishQuotaExceeded(e)) {
         log?.warn?.('handleCreateMarketSubworkspace: publish rejected — quota exceeded', {
           workspaceId, projectId,
         });

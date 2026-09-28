@@ -13,46 +13,33 @@
 // @ts-check
 
 /**
- * LLMO-5492 / AC3 — publish-completion status reading.
+ * Publish-completion status reading for the dedicated asynchronous AIO publish API.
  *
- * Semrush publishes a project asynchronously: POST .../publish returns 202 and
- * the project's `publish_status` attribute transitions in the background, with
- * no completion webhook. Completion is therefore observed by re-reading the
- * project (transport.getProjectStatus) and inspecting `publish_status`.
+ * POST .../aio/publish returns 202 when work is accepted. Completion is observed through
+ * GET .../aio/publish/status, whose latest-attempt status is:
+ *   running | done | failed | timed_out
  *
- * This module is the reusable read/classify/poll mechanism. Two consumers:
- *   - finalize.js does a BOUNDED, best-effort confirm within the Lambda's wall
- *     budget (one or a few reads) to catch an early hard failure.
- *   - the DRS/audit worker (a separate repo, SQS-driven, ≤900s) drives the
- *     UNBOUNDED long-poll using the same classify logic.
- *
- * Enum (serenity-docs §6):
- *   draft | publishing | initial_publish_failed | live | live_with_unpublished_updates
+ * This module is the reusable read/classify/poll mechanism. finalize.js does a bounded,
+ * best-effort confirmation inside the Lambda wall budget; longer reconciliation belongs to the
+ * worker.
  */
 
 export const PUBLISH_STATUS = {
-  DRAFT: 'draft',
-  PUBLISHING: 'publishing',
-  INITIAL_PUBLISH_FAILED: 'initial_publish_failed',
-  LIVE: 'live',
-  LIVE_WITH_UNPUBLISHED_UPDATES: 'live_with_unpublished_updates',
+  RUNNING: 'running',
+  DONE: 'done',
+  FAILED: 'failed',
+  TIMED_OUT: 'timed_out',
 };
 
-// "Published" = the project is live to consumers, whether or not it carries
-// later unpublished draft edits.
-const PUBLISHED_STATES = new Set([
-  PUBLISH_STATUS.LIVE,
-  PUBLISH_STATUS.LIVE_WITH_UNPUBLISHED_UPDATES,
+const FAILED_STATES = new Set([
+  PUBLISH_STATUS.FAILED,
+  PUBLISH_STATUS.TIMED_OUT,
 ]);
-
-// Terminal failure of the FIRST publish. `publishing` is in-progress (not a
-// failure); only `initial_publish_failed` is terminal-bad.
-const FAILED_STATES = new Set([PUBLISH_STATUS.INITIAL_PUBLISH_FAILED]);
 
 /**
  * Outcome buckets returned by classifyPublishStatus / pollProjectPublished.
- * `pending` covers draft, publishing, and any unknown/absent status — i.e.
- * "not yet confirmed live, not yet confirmed failed".
+ * Unknown or absent statuses stay pending so an unrecognized upstream value is never reported as
+ * a successful publish.
  */
 export const PUBLISH_OUTCOME = {
   PUBLISHED: 'published',
@@ -68,23 +55,22 @@ const defaultSleep = (ms) => new Promise((resolve) => {
 });
 
 /**
- * Reads `publish_status` off a project payload, tolerating both the upstream
- * snake_case form and a normalised camelCase form.
- * @param {object} project - Raw project JSON from getProjectStatus.
+ * Reads the dedicated status field from an async-publish status response.
+ * @param {object} response - Raw payload from getPublishStatus.
  * @returns {string|null}
  */
-export function readPublishStatus(project) {
-  return project?.publish_status ?? project?.publishStatus ?? null;
+export function readPublishStatus(response) {
+  return response?.status ?? null;
 }
 
 /**
- * Maps a project payload to a PUBLISH_OUTCOME (`published`|`failed`|`pending`).
- * @param {object} project - Raw project JSON from getProjectStatus.
+ * Maps an async-publish status payload to published, failed, or pending.
+ * @param {object} response - Raw payload from getPublishStatus.
  * @returns {string}
  */
-export function classifyPublishStatus(project) {
-  const status = readPublishStatus(project);
-  if (status && PUBLISHED_STATES.has(status)) {
+export function classifyPublishStatus(response) {
+  const status = readPublishStatus(response);
+  if (status === PUBLISH_STATUS.DONE) {
     return PUBLISH_OUTCOME.PUBLISHED;
   }
   if (status && FAILED_STATES.has(status)) {
@@ -94,15 +80,11 @@ export function classifyPublishStatus(project) {
 }
 
 /**
- * Polls getProjectStatus until the project is confirmed live or confirmed
- * failed, or the attempt budget is exhausted. A status-read error is non-fatal
- * to the poll (logged, retried, and reported as `pending` if it persists) —
- * the caller decides how to treat an unconfirmed publish.
+ * Polls getPublishStatus until the latest publish is done or terminally failed, or the attempt
+ * budget is exhausted. A status-read error is non-fatal to the poll: it is logged, retried, and
+ * reported as pending if it persists, leaving the caller to decide how to reconcile it.
  *
- * Bounded by `attempts`/`intervalMs`. finalize uses a tiny budget (the long
- * ≤900s reconcile loop is the worker's job); the worker passes a large one.
- *
- * @param {object} transport - Serenity REST transport (needs getProjectStatus).
+ * @param {object} transport - Serenity REST transport (needs getPublishStatus).
  * @param {string} semrushWorkspaceId
  * @param {string} projectId
  * @param {object} [opts]
@@ -110,8 +92,8 @@ export function classifyPublishStatus(project) {
  * @param {number} [opts.intervalMs=0] - Delay between reads.
  * @param {object} [opts.log] - Logger.
  * @param {function} [opts.sleep] - Injectable delay (tests pass a no-op).
- * @returns {Promise<{outcome:string, status:(string|null), publishedAt:(string|null),
- *   failedReason:(string|null), attempts:number, error?:string}>}
+ * @returns {Promise<{outcome:string, status:(string|null), startedAt:(string|null),
+ *   finishedAt:(string|null), attempts:number, error?:string}>}
  */
 export async function pollProjectPublished(
   transport,
@@ -125,22 +107,22 @@ export async function pollProjectPublished(
   } = {},
 ) {
   const total = Math.max(1, attempts);
-  /** @type {{outcome:string, status:(string|null), publishedAt:(string|null),
-   *   failedReason:(string|null), attempts:number, error?:string}} */
+  /** @type {{outcome:string, status:(string|null), startedAt:(string|null),
+   *   finishedAt:(string|null), attempts:number, error?:string}} */
   let last = {
     outcome: PUBLISH_OUTCOME.PENDING,
     status: null,
-    publishedAt: null,
-    failedReason: null,
+    startedAt: null,
+    finishedAt: null,
     attempts: 0,
   };
 
   for (let i = 0; i < total; i += 1) {
-    let project;
+    let response;
     let readError;
     try {
       // eslint-disable-next-line no-await-in-loop
-      project = await transport.getProjectStatus(semrushWorkspaceId, projectId);
+      response = await transport.getPublishStatus(semrushWorkspaceId, projectId);
     } catch (e) {
       readError = e;
       log?.warn?.('pollProjectPublished: status read failed', {
@@ -149,12 +131,12 @@ export async function pollProjectPublished(
     }
 
     if (!readError) {
-      const status = readPublishStatus(project);
+      const status = readPublishStatus(response);
       last = {
-        outcome: classifyPublishStatus(project),
+        outcome: classifyPublishStatus(response),
         status,
-        publishedAt: project?.published_at ?? project?.publishedAt ?? null,
-        failedReason: project?.publishing_failed_reason ?? project?.publishingFailedReason ?? null,
+        startedAt: response?.started_at ?? null,
+        finishedAt: response?.finished_at ?? null,
         attempts: i + 1,
       };
       if (last.outcome !== PUBLISH_OUTCOME.PENDING) {

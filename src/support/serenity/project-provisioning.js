@@ -15,6 +15,7 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ensureOwnBrandBenchmark, assertMainBrandBenchmark } from './brand-urls.js';
+import { isPublishQuotaExceeded, toQuotaExceededError } from './errors.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -255,7 +256,7 @@ export async function createProvisionAndPublishProject(
   try {
     await transport.publishProject(semrushWorkspaceId, semrushProjectId);
   } catch (e) {
-    await cleanupAndRethrow(e);
+    await cleanupAndRethrow(isPublishQuotaExceeded(e) ? toQuotaExceededError() : e);
   }
 
   return semrushProjectId;

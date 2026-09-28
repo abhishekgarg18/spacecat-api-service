@@ -214,10 +214,10 @@ describe('propagateSiteUrlToSemrush', () => {
     expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'proj-1');
   });
 
-  it('propagates a quotaExceeded 409 when republish 405s on quota (SITES-49206), not swallowed', async () => {
+  it('maps the async publish 429 limit response to quotaExceeded 409', async () => {
     const transport = makeTransport({ benchmarks: [] });
     transport.publishProject.rejects(
-      new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+      new SerenityTransportError(429, 'limit exceeded'),
     );
     const rows = [fakeRow('proj-1')];
 

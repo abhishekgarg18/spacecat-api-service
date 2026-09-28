@@ -12539,19 +12539,19 @@ SerenityFinalizeSliceResult:
     languageCode: { type: string }
     outcome:
       type: string
-      enum: [alreadyPublished, published, pending, failed]
+      enum: [published, pending, failed]
       description: >
-        `alreadyPublished`: the project was already live with no pending
-        draft — no-op. `published`: a pending draft was published and
-        CONFIRMED live within the bounded confirm budget. `pending`: publish
-        was accepted (or was already in progress) but not confirmed live
-        within budget — poll again later; never treat as live. `failed`: a
-        terminal publish failure (including a permanent quota rejection), an
-        upstream read failure, or the slice could not be resolved to a
-        project (`code: marketNotFound`).
+        `published`: the dedicated async-publish status endpoint reported
+        `done` within the bounded confirmation budget. `pending`: the publish
+        is `running`, its start returned a retryable conflict, or status could
+        not be confirmed in budget; never treat it as live. `failed`: the
+        attempt reported `failed`/`timed_out`, a permanent limit rejection
+        occurred, another upstream failure occurred, or the slice could not be
+        resolved (`code: marketNotFound`).
     publishStatus:
       type: [string, 'null']
-      description: The raw upstream `publish_status` observed, when available.
+      enum: [running, done, failed, timed_out, null]
+      description: The latest dedicated async-publish status observed, when available.
     error: { type: string }
     code: { type: string }
     permanent:

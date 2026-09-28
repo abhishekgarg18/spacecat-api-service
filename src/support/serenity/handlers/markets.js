@@ -16,7 +16,8 @@ import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import {
-  ERROR_CODES, isMeteredQuota, isUpstreamGone, isSemrushTransportError, toQuotaExceededError,
+  ERROR_CODES, isPublishQuotaExceeded, isUpstreamGone, isSemrushTransportError,
+  toQuotaExceededError,
 } from '../errors.js';
 import { normalizeLanguageCode, normalizeGeoTargetId } from '../validation.js';
 import { resolveLocation } from '../locations.js';
@@ -1486,11 +1487,10 @@ export async function syncModelsForProject(
     try {
       await wrapPublish(() => transport.publishProject(semrushWorkspaceId, projectId));
     } catch (e) {
-      // serenity-docs#72 §4.1: a model-set-change publish is a metered write too — a residual
-      // disguised-405 quota rejection (after wrapPublish's own retry, when wired) must surface as
-      // the stable 409 quotaExceeded token, never propagate raw into mapError's generic 502. This
-      // is the shared core for BOTH the flat and sub-workspace PUT /models callers.
-      if (isMeteredQuota(e)) {
+      // The async AIO publish endpoint reports project/prompt limits as 429. Convert that
+      // publish-specific signal to the stable 409 quotaExceeded token; the shared core covers
+      // both flat and sub-workspace model updates.
+      if (isPublishQuotaExceeded(e)) {
         log?.warn?.('handleUpdateModels: publish rejected — quota exceeded', {
           ...ctx, semrushWorkspaceId, projectId,
         });

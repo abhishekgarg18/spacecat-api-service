@@ -694,14 +694,10 @@ describe('prompts-subworkspace handlers', () => {
       expect(result.failed[0].message).to.match(/^publish:/);
     });
 
-    // serenity-docs#72 §4.1: a residual disguised-405 quota rejection on the publish leg must
-    // surface as the stable 409 quotaExceeded token, never the generic embedded `publish:`
-    // record — and (§4.1 atomicity) the staged prompt must be rolled back (deleted), never left
-    // as an unpublished draft.
-    it('rolls back the staged prompt and appends a 409 quotaExceeded failure for a disguised quota 405', async () => {
+    it('rolls back a staged prompt when async publish returns its 429 limit response', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(
-          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+          new SerenityTransportError(429, 'limit exceeded'),
         ),
       });
       const result = await handleCreatePromptsSubworkspace(transport, WS, {
@@ -725,7 +721,7 @@ describe('prompts-subworkspace handlers', () => {
     it('still appends the 409 quotaExceeded failure when the rollback delete itself fails', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(
-          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+          new SerenityTransportError(429, 'limit exceeded'),
         ),
         deletePromptsByIds: sinon.stub().rejects(new Error('delete boom')),
       });
@@ -1206,12 +1202,10 @@ describe('prompts-subworkspace handlers', () => {
       expect(result.failed.some((f) => /^publish:/.test(f.message))).to.equal(true);
     });
 
-    // serenity-docs#72 §4.1: same requirement as the create path — the post-delete republish's
-    // residual disguised-405 must not land as a generic embedded `publish:` 502 record.
-    it('appends a 409 quotaExceeded failure (not a generic publish: record) for a disguised quota 405', async () => {
+    it('maps a post-delete async publish 429 to quotaExceeded', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(
-          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+          new SerenityTransportError(429, 'limit exceeded'),
         ),
       });
       const result = await handleBulkDeletePromptsSubworkspace(transport, WS, {

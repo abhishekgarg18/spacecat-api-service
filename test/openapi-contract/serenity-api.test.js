@@ -182,7 +182,7 @@ const FIXTURES = {
     handlerResult: {
       slices: [
         {
-          geoTargetId: 2840, languageCode: 'en', outcome: 'published', publishStatus: 'live',
+          geoTargetId: 2840, languageCode: 'en', outcome: 'published', publishStatus: 'done',
         },
         {
           geoTargetId: 2276,

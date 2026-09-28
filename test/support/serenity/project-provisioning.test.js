@@ -19,6 +19,7 @@ import {
   primaryUrlPatchBody,
 } from '../../../src/support/serenity/project-provisioning.js';
 import { MainBrandBenchmarkInvariantError } from '../../../src/support/serenity/errors.js';
+import { SerenityTransportError } from '../../../src/support/serenity/serenity-transport-error.js';
 
 const WS = 'workspace-1';
 const CREATE_BODY = {
@@ -147,6 +148,18 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
       primaryUrl: 'nba.com/kings', log,
     })).to.be.rejectedWith('upstream 503');
 
+    expect(transport.deleteProject).to.have.been.calledOnceWith(WS, 'proj-1');
+  });
+
+  it('cleans up and maps the async publish 429 limit response to quotaExceeded', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(429, 'limit exceeded'));
+
+    const error = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
+      primaryUrl: 'nba.com/kings', log,
+    }).catch((e) => e);
+
+    expect(error.status).to.equal(409);
+    expect(error.code).to.equal('quotaExceeded');
     expect(transport.deleteProject).to.have.been.calledOnceWith(WS, 'proj-1');
   });
 

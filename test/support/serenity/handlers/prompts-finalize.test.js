@@ -41,141 +41,116 @@ const row = (semrushProjectId, geoTargetId, languageCode) => ({
   getLanguageCode: () => languageCode,
 });
 
-describe('finalizeProjectPublish (LLMO-7533 / serenity-docs#472 §4)', () => {
+describe('finalizeProjectPublish (async AIO publish)', () => {
   afterEach(() => sinon.restore());
 
-  it('is a no-op for an already-live project', async () => {
+  it('starts a publish and reports published when status is done', async () => {
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'live' }),
       publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
-    expect(result.outcome).to.equal(FINALIZE_OUTCOME.ALREADY_PUBLISHED);
-    expect(transport.publishProject).to.not.have.been.called;
-  });
-
-  it('publishes a draft project and confirms it live', async () => {
-    const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'draft' }),
-      publishProject: sinon.stub().resolves(),
-    };
-    const result = await finalizeProjectPublish(transport, WS, 'proj-1', {
-      confirmAttempts: 1, log: noopLog,
-    });
     expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'proj-1');
-    expect(result.outcome).to.equal(FINALIZE_OUTCOME.PENDING);
+    expect(transport.getPublishStatus).to.have.been.calledOnceWith(WS, 'proj-1');
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PUBLISHED, publishStatus: 'done' });
   });
 
-  it('publishes a live_with_unpublished_updates project and reports published '
-    + 'once the confirm read observes live', async () => {
+  it('reports pending while the accepted publish is running', async () => {
     const transport = {
-      getProjectStatus: sinon.stub()
-        .onFirstCall().resolves({ publish_status: 'live_with_unpublished_updates' })
-        .onSecondCall()
-        .resolves({ publish_status: 'live' }),
       publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub().resolves({ status: 'running', started_at: 'T0' }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', {
       confirmAttempts: 1, log: noopLog,
     });
-    expect(transport.publishProject).to.have.been.calledOnce;
-    expect(result.outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'running' });
   });
 
-  it('redacts the raw upstream failedReason from a post-publish confirm-poll failure — '
-    + 'logs it, never returns it', async () => {
-    const errorLog = sinon.stub();
+  it('reports failed when the accepted publish reaches failed', async () => {
     const transport = {
-      getProjectStatus: sinon.stub()
-        .onFirstCall().resolves({ publish_status: 'draft' })
-        .onSecondCall()
-        .resolves({
-          publish_status: 'initial_publish_failed',
-          publishing_failed_reason: 'raw upstream secret detail',
-        }),
       publishProject: sinon.stub().resolves(),
-    };
-    const result = await finalizeProjectPublish(transport, WS, 'proj-1', {
-      confirmAttempts: 1, log: { ...noopLog, error: errorLog },
-    });
-    expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
-    expect(result.error).to.not.include('raw upstream secret detail');
-    expect(result.error).to.equal('initial_publish_failed');
-    expect(errorLog).to.have.been.calledWithMatch(
-      sinon.match.string,
-      sinon.match({
-        failedReason: 'raw upstream secret detail',
-        failedReasonLength: 'raw upstream secret detail'.length,
+      getPublishStatus: sinon.stub().resolves({
+        status: 'failed', started_at: 'T0', finished_at: 'T1',
       }),
-    );
+    };
+    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
+    expect(result).to.deep.equal({
+      outcome: FINALIZE_OUTCOME.FAILED,
+      publishStatus: 'failed',
+      error: 'failed',
+    });
   });
 
-  it('bounds an oversized publishStatus value echoed back to the caller', async () => {
-    const hugeStatus = `draft-${'x'.repeat(500)}`;
+  it('reports timed_out as a failed attempt that a later finalize may retry', async () => {
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: hugeStatus }),
       publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'timed_out', started_at: 'T0', finished_at: 'T1',
+      }),
+    };
+    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
+    expect(result).to.include({
+      outcome: FINALIZE_OUTCOME.FAILED,
+      publishStatus: 'timed_out',
+      error: 'timed_out',
+    });
+  });
+
+  it('bounds an unknown publish status echoed back to the caller', async () => {
+    const hugeStatus = `unknown-${'x'.repeat(500)}`;
+    const transport = {
+      publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub().resolves({ status: hugeStatus, started_at: 'T0' }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', {
       confirmAttempts: 1, log: noopLog,
     });
-    expect(result.publishStatus).to.have.lengthOf(200);
+    expect(result.outcome).to.equal(FINALIZE_OUTCOME.PENDING);
     expect(result.publishStatus).to.equal(hugeStatus.slice(0, 200));
   });
 
-  it('does NOT resend publish for a project already publishing — polls instead', async () => {
+  it('reports pending when async publish returns 409 so a later call can retry', async () => {
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'publishing' }),
-      publishProject: sinon.stub().resolves(),
-    };
-    const result = await finalizeProjectPublish(transport, WS, 'proj-1', {
-      confirmAttempts: 1, log: noopLog,
-    });
-    expect(transport.publishProject).to.not.have.been.called;
-    expect(result.outcome).to.equal(FINALIZE_OUTCOME.PENDING);
-  });
-
-  it('reports a terminal failure for initial_publish_failed without resending publish', async () => {
-    const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'initial_publish_failed' }),
-      publishProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'already running')),
+      getPublishStatus: sinon.stub(),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
-    expect(transport.publishProject).to.not.have.been.called;
-    expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
-    expect(result.error).to.equal('initial_publish_failed');
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: null });
+    expect(transport.getPublishStatus).to.not.have.been.called;
   });
 
-  it('reports failed with a redacted message when the status read itself fails', async () => {
+  it('classifies the async publish 429 limit response as a permanent quota failure', async () => {
     const transport = {
-      getProjectStatus: sinon.stub().rejects(Object.assign(new Error('boom'), { status: 502 })),
-      publishProject: sinon.stub().resolves(),
-    };
-    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
-    expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
-    expect(transport.publishProject).to.not.have.been.called;
-  });
-
-  it('classifies a disguised-405 publish rejection as a permanent quota failure', async () => {
-    const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'draft' }),
-      publishProject: sinon.stub().rejects(
-        new SerenityTransportError(405, 'nope', '<html>method not allowed</html>'),
-      ),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(429, 'limit exceeded')),
+      getPublishStatus: sinon.stub(),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
     expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
     expect(result.code).to.equal(ERROR_CODES.PUBLISH_QUOTA_EXHAUSTED);
     expect(result.permanent).to.equal(true);
+    expect(transport.getPublishStatus).to.not.have.been.called;
   });
 
-  it('reports failed when the publish call itself throws non-quota', async () => {
+  it('reports failed when the publish start throws a non-contractual error', async () => {
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'draft' }),
       publishProject: sinon.stub().rejects(Object.assign(new Error('upstream 500'), { status: 500 })),
+      getPublishStatus: sinon.stub(),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
     expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
+    expect(transport.getPublishStatus).to.not.have.been.called;
+  });
+
+  it('keeps an accepted publish pending when its status read fails', async () => {
+    const transport = {
+      publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub().rejects(new Error('status unavailable')),
+    };
+    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
+    expect(result.outcome).to.equal(FINALIZE_OUTCOME.PENDING);
+    expect(result.publishStatus).to.equal(null);
   });
 });
 
@@ -195,7 +170,9 @@ describe('handleFinalizePrompts (flat mode)', () => {
       BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
     };
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'live' }),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      }),
       publishProject: sinon.stub().resolves(),
     };
     const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
@@ -204,7 +181,7 @@ describe('handleFinalizePrompts (flat mode)', () => {
 
     expect(result.slices).to.have.lengthOf(1);
     expect(result.slices[0]).to.include({
-      geoTargetId: 2840, languageCode: 'en', outcome: FINALIZE_OUTCOME.ALREADY_PUBLISHED,
+      geoTargetId: 2840, languageCode: 'en', outcome: FINALIZE_OUTCOME.PUBLISHED,
     });
   });
 
@@ -214,7 +191,9 @@ describe('handleFinalizePrompts (flat mode)', () => {
       BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('real-proj', 2840, 'en')]) },
     };
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'live' }),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      }),
       publishProject: sinon.stub().resolves(),
     };
     await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
@@ -223,7 +202,7 @@ describe('handleFinalizePrompts (flat mode)', () => {
       }],
     }, noopLog);
 
-    expect(transport.getProjectStatus).to.have.been.calledOnceWith(WS, 'real-proj');
+    expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'real-proj');
   });
 
   it('marketNotFound when a slice has no project, independent of other slices', async () => {
@@ -231,7 +210,9 @@ describe('handleFinalizePrompts (flat mode)', () => {
       BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
     };
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'live' }),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      }),
       publishProject: sinon.stub().resolves(),
     };
     const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
@@ -241,7 +222,7 @@ describe('handleFinalizePrompts (flat mode)', () => {
       ],
     }, noopLog);
 
-    expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.ALREADY_PUBLISHED);
+    expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
     expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.FAILED);
     expect(result.slices[1].code).to.equal(ERROR_CODES.MARKET_NOT_FOUND);
   });
@@ -251,7 +232,9 @@ describe('handleFinalizePrompts (flat mode)', () => {
       BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
     };
     const transport = {
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'live' }),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      }),
       publishProject: sinon.stub().resolves(),
     };
     const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
@@ -299,7 +282,9 @@ describe('handleFinalizePrompts (flat mode)', () => {
         },
       };
       const transport = {
-        getProjectStatus: sinon.stub().resolves({ publish_status: 'live' }),
+        getPublishStatus: sinon.stub().resolves({
+          status: 'done', started_at: 'T0', finished_at: 'T1',
+        }),
         publishProject: sinon.stub().resolves(),
       };
 
@@ -310,10 +295,11 @@ describe('handleFinalizePrompts (flat mode)', () => {
         ],
       }, noopLog);
 
-      expect(transport.getProjectStatus).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+      expect(transport.getPublishStatus).to.have.been.calledOnce;
       expect(result.slices).to.have.lengthOf(2);
-      expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.ALREADY_PUBLISHED);
-      expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.ALREADY_PUBLISHED);
+      expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
+      expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
     },
   );
 });
@@ -328,7 +314,7 @@ describe('handleFinalizePromptsSubworkspace', () => {
   it('resolves the project per slice from one live listing and finalizes it', async () => {
     const transport = {
       listProjects: sinon.stub().resolves({ items: [proj('sub-proj-1', 2840, 'en')] }),
-      getProjectStatus: sinon.stub().resolves({ publish_status: 'draft' }),
+      getPublishStatus: sinon.stub().resolves({ status: 'running', started_at: 'T0' }),
       publishProject: sinon.stub().resolves(),
     };
     const result = await handleFinalizePromptsSubworkspace(transport, WS, {
@@ -386,7 +372,10 @@ describe('handleFinalizePromptsSubworkspace', () => {
         listProjects: sinon.stub().resolves({
           items: [proj('shared-sub-proj', 2840, 'en')],
         }),
-        getProjectStatus: sinon.stub().resolves({ publish_status: 'live' }),
+        publishProject: sinon.stub().resolves(),
+        getPublishStatus: sinon.stub().resolves({
+          status: 'done', started_at: 'T0', finished_at: 'T1',
+        }),
       };
 
       // Both slices resolve to the same subworkspace project because the fixture
@@ -399,10 +388,11 @@ describe('handleFinalizePromptsSubworkspace', () => {
         ],
       }, noopLog);
 
-      expect(transport.getProjectStatus).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+      expect(transport.getPublishStatus).to.have.been.calledOnce;
       expect(result.slices).to.have.lengthOf(2);
-      expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.ALREADY_PUBLISHED);
-      expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.ALREADY_PUBLISHED);
+      expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
+      expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
     },
   );
 });

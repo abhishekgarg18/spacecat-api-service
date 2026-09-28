@@ -2112,10 +2112,7 @@ describe('handlers/markets.js — handleUpdateModels', () => {
     expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-1');
   });
 
-  // aenascut review, PR #2889: syncModelsForProject's publish 405→409 classification (shared by
-  // handleUpdateModels and handleUpdateModelsSubworkspace) had no direct test — prompts.test.js
-  // covers the analogous create/publish paths, this is the model-update path's equivalent.
-  it('throws a 409 quotaExceeded ErrorWithStatusCode when the model-set-change publish 405s as a disguised quota rejection', async () => {
+  it('throws quotaExceeded 409 when the model-set async publish hits its 429 limit', async () => {
     const project = makeProject({ semrushProjectId: 'proj-1', geoTargetId: 2840, languageCode: 'en' });
     const da = makeDataAccess([]);
     da.BrandSemrushProject.findBySlice.resolves(project);
@@ -2129,7 +2126,7 @@ describe('handlers/markets.js — handleUpdateModels', () => {
       }],
     });
     transport.publishProject = sinon.stub().rejects(
-      new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+      new SerenityTransportError(429, 'limit exceeded'),
     );
 
     const p = handleUpdateModels(

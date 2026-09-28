@@ -20,6 +20,7 @@ import {
   isUpstreamGone,
   ERROR_CODES,
   isMeteredQuota,
+  isPublishQuotaExceeded,
   isRateLimited,
   toQuotaExceededError,
   isSemrushTransportError,
@@ -181,6 +182,14 @@ describe('serenity error classification', () => {
         isMeteredQuotaMocked(err(405, { message: 'Method Not Allowed' }));
         expect(recordMeteredQuotaClassifier).to.have.been.calledOnceWith(false);
       });
+    });
+
+    it('isPublishQuotaExceeded: matches only typed 429 errors at async publish call sites', () => {
+      expect(isPublishQuotaExceeded(err(429, null))).to.be.true;
+      expect(isPublishQuotaExceeded(peErr(429, { message: 'limit exceeded' }))).to.be.true;
+      expect(isPublishQuotaExceeded(err(405, '<html>405</html>'))).to.be.false;
+      expect(isPublishQuotaExceeded(err(503, null))).to.be.false;
+      expect(isPublishQuotaExceeded({ status: 429 })).to.be.false;
     });
 
     it('isRateLimited: a 429', () => {

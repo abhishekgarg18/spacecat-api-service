@@ -1251,8 +1251,8 @@ function SerenityController(context, log, env) {
         // likely other markets) already exists — mirror whichever models those
         // markets already track, falling back to the canonical net-new default
         // only if none of them has any (see resolveDefaultModelIds). Without
-        // this, "Add Market" on an active brand attached zero models and the
-        // subsequent publish 405'd as a disguised empty-units quota rejection.
+        // this, "Add Market" on an active brand attached zero models and its publish hit the
+        // upstream project/prompt limit contract.
         const newMarketModelIds = await resolveDefaultModelIds(
           transport,
           /** @type {string} */ (auth.workspaceId),

@@ -143,8 +143,8 @@ export async function propagateSiteUrlToSemrush({
         });
       }
 
-      // NEW convention (SITES-49206): a real quota 405 now throws toQuotaExceededError()
-      // instead of silently leaving the project draft. Let it propagate.
+      // The async AIO publish endpoint's contractual 429 limit response becomes the stable
+      // quotaExceeded error in republish; let it propagate so the site update is not persisted.
       // eslint-disable-next-line no-await-in-loop
       await republish(transport, workspaceId, projectId, log);
     } catch (e) {

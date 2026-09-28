@@ -15,7 +15,8 @@
 import { hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils';
 
 import {
-  isSemrushTransportError, isMeteredQuota, toQuotaExceededError, MainBrandBenchmarkInvariantError,
+  isSemrushTransportError, isPublishQuotaExceeded, toQuotaExceededError,
+  MainBrandBenchmarkInvariantError,
 } from './errors.js';
 import { benchmarkAliases } from './aliases.js';
 import { resolveProjects } from './resolve-projects.js';
@@ -668,23 +669,16 @@ export async function attachBrandUrlsToProject(
 }
 
 // Republish after an edit-time change so the live view reflects it. Shared by the brand-URL,
-// CI-competitor, and tag edit re-syncs.
-//
-// SITES-49206: this used to swallow a quota 405 (publishing an empty-units child 405s as a
-// disguised quota rejection) and leave the project a draft instead of failing the edit. Semrush
-// no longer enforces AI project/prompt limits for proxy-routed LLMO workspaces (confirmed live,
-// including a direct empty-units publish probe against a throwaway workspace, 2026-08-17) — a
-// quota 405 here would mean Semrush is enforcing again, which every OTHER publish call site in
-// this codebase already treats as a real, surfaced error (classify via `isMeteredQuota`, throw
-// `toQuotaExceededError()`) rather than something to tolerate silently. This function now matches
-// that convention instead of being the one place a live re-enforcement would go unnoticed.
+// CI-competitor, and tag edit re-syncs. The dedicated async AIO publish endpoint reports project
+// or prompt limits as 429; convert that endpoint-specific signal to the stable public
+// quotaExceeded error instead of exposing an upstream status.
 /** @param {SerenityTransport} transport */
 export async function republish(transport, workspaceId, projectId, log) {
   try {
     await transport.publishProject(workspaceId, projectId);
   } catch (e) {
-    if (isMeteredQuota(e)) {
-      log?.warn?.('republish: quota exceeded — Semrush is enforcing AI limits again (see ADR-009)', {
+    if (isPublishQuotaExceeded(e)) {
+      log?.warn?.('republish: async publish rejected — project or prompt limit exceeded', {
         workspaceId, projectId,
       });
       throw toQuotaExceededError();

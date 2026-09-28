@@ -495,15 +495,10 @@ export async function handleCreatePromptsSubworkspace(
     };
   }
 
-  // Publish each affected project, bounded so the request returns before the edge
-  // proxy timeout (~15s Fastly); a slow publish finishes best-effort in the
-  // background. serenity-docs#72 §4.1 (quota-rejected rollback) and serenity-docs#472
-  // §6 / LLMO-7533 (`published` false on any publish failure) run inside
-  // publishAffectedWithinBudget's publish+reconcile task and hold as before ON THE
-  // IN-BUDGET PATH; on the publishPending path the returned created/failed are a
-  // provisional pre-reconcile snapshot (client reconciles from publish_status).
-  // See the flat-mode twin handleCreatePrompts (LLMO brand-presence incident,
-  // 2026-09-22).
+  // Submit async publish for each affected project, bounded so the request returns before the edge
+  // proxy timeout. Quota-rejected rollback runs inside the same task. On publishPending the
+  // returned created/failed arrays are provisional because an acceptance request is still
+  // outstanding; a later finalize call reconciles the staged writes.
   const alertContext = { orgId, brandId, env };
   const { published, publishPending } = await publishAffectedWithinBudget({
     transport,
@@ -538,12 +533,10 @@ export async function handleCreatePromptsSubworkspace(
     // reconcile on the publishPending path keeps mutating the handler's arrays, so a
     // by-reference `failed` could race a background push into the emitted body.
     failed: [...failed],
-    // serenity-docs#472 §6 / LLMO-7533: false whenever ANY affected project
-    // failed to publish — see the flat-mode twin handleCreatePrompts.
+    // True when every async-publish start request was accepted within budget; completion remains
+    // asynchronous and is not implied here.
     published,
-    // Additive (LLMO brand-presence incident 2026-09-22): present only when the
-    // inline publish budget elapsed and publish is completing in the background;
-    // the client can poll publish_status. Omitted on the normal fast path.
+    // Present only while an async-publish start request is still outstanding.
     ...(publishPending ? { publishPending: true } : {}),
   };
 }

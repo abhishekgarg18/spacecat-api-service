@@ -171,7 +171,7 @@ describe('Semrush REST transport', () => {
       await transport.publishProject(WORKSPACE_ID, PROJECT_ID);
 
       const call = await callOf(fetchStub);
-      expect(call.url).to.match(/^https:\/\/override\.semrush\.com\/enterprise\/projects\/api\/v1\//);
+      expect(call.url).to.match(/^https:\/\/override\.semrush\.com\/enterprise\/projects\/api\/v2\//);
       expect(call.url).to.not.include('/some/path');
       expect(call.url).to.not.include('x=1');
       expect(call.url).to.not.include('#frag');
@@ -311,9 +311,9 @@ describe('Semrush REST transport', () => {
     });
 
     it('preserves a non-abort fetch error (network error, not timeout) as the PE facade cause', async () => {
-      // createTimeoutFetch re-throws a non-AbortError verbatim; on a PE call (publishProject) the
-      // facade then surfaces it as a status-undefined ProjectEngineApiError carrying the original
-      // network error as `.cause` (LLMO-6386), rather than the raw error escaping directly.
+      // createTimeoutFetch re-throws a non-AbortError verbatim; the supplemental async-publish
+      // wrapper preserves the facade contract by surfacing a status-less ProjectEngineApiError
+      // carrying the original network error as `.cause`.
       const netErr = Object.assign(new Error('ECONNRESET'), { code: 'ECONNRESET' });
       fetchStub.rejects(netErr);
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
@@ -346,7 +346,7 @@ describe('Semrush REST transport', () => {
         // before the transport's timeout setTimeout is registered, so the clock
         // must interleave microtasks to let that timer be scheduled before it
         // fires. A synchronous tick would fire against a not-yet-registered timer.
-        await clock.tickAsync(30_000); // safely past the 28s publishProject timeout
+        await clock.tickAsync(20_000); // safely past the 15s Project Engine timeout
         const err = await promise.catch((e) => e);
         // PE path: createTimeoutFetch's 504 SerenityTransportError is the facade's `.cause`.
         expect(err).to.be.instanceOf(ProjectEngineApiError);
@@ -606,7 +606,7 @@ describe('Semrush REST transport', () => {
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       const promise = transport.publishProject(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
-      await clock.tickAsync(30_000); // past the 28s publishProject per-attempt timeout, once
+      await clock.tickAsync(20_000); // past the 15s POST timeout, once
       const err = await promise;
 
       // PE path: the 504 SerenityTransportError is carried as the facade error's `.cause`.
@@ -1030,8 +1030,8 @@ describe('Semrush REST transport', () => {
   });
 
   describe('publishProject', () => {
-    it('POSTs to /v1/workspaces/{ws}/projects/{pid}/publish with no body', async () => {
-      fetchStub.resolves(fetchOk({ status: 'accepted' }));
+    it('POSTs to /v2/workspaces/{ws}/projects/{pid}/aio/publish with no body', async () => {
+      fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       await transport.publishProject(WORKSPACE_ID, PROJECT_ID);
@@ -1039,30 +1039,37 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('POST');
       expect(call.url).to.match(
-        new RegExp(`/v1/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/publish$`),
+        new RegExp(`/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/publish$`),
       );
       expect(call.body).to.equal(undefined);
     });
-  });
 
-  describe('getProjectStatus', () => {
-    // LLMO-5492 / AC3 — the publish-completion read. Uses the draft view
-    // (draft=true) so a never-published project's `publish_status` is echoed
-    // faithfully (the live view empties a never-published draft, serenity-docs #12 §10).
-    it('GETs /v1/workspaces/{ws}/projects/{pid} with draft=true and no body', async () => {
-      fetchStub.resolves(fetchOk({ id: PROJECT_ID, publish_status: 'live' }));
+    it('does not retry the endpoint-specific 429 project/prompt limit response', async () => {
+      fetchStub.resolves(fetchFail(429, { message: 'limit exceeded' }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
-      const out = await transport.getProjectStatus(WORKSPACE_ID, PROJECT_ID);
+      const error = await transport.publishProject(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
+
+      expect(error).to.be.instanceOf(ProjectEngineApiError);
+      expect(error.status).to.equal(429);
+      expect(fetchStub).to.have.been.calledOnce;
+    });
+  });
+
+  describe('getPublishStatus', () => {
+    it('GETs /v2/workspaces/{ws}/projects/{pid}/aio/publish/status with no body', async () => {
+      fetchStub.resolves(fetchOk({ status: 'done', started_at: 'T0', finished_at: 'T1' }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      const out = await transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID);
 
       const call = await callOf(fetchStub);
       expect(call.method).to.equal('GET');
       expect(call.url).to.match(
-        new RegExp(`/v1/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}\\?`),
+        new RegExp(`/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/publish/status$`),
       );
-      expect(call.url).to.include('draft=true');
       expect(call.body).to.equal(undefined);
-      expect(out.publish_status).to.equal('live');
+      expect(out).to.deep.equal({ status: 'done', started_at: 'T0', finished_at: 'T1' });
     });
   });
 

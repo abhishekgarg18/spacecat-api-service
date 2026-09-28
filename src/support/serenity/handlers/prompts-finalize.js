@@ -14,11 +14,11 @@
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import { redactUpstreamMessage } from '../rest-transport.js';
-import { ERROR_CODES, isMeteredQuota } from '../errors.js';
-import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
 import {
-  PUBLISH_STATUS, PUBLISH_OUTCOME, readPublishStatus, pollProjectPublished,
-} from './publish-status.js';
+  ERROR_CODES, isPublishQuotaExceeded, isSemrushTransportError,
+} from '../errors.js';
+import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
+import { PUBLISH_OUTCOME, pollProjectPublished } from './publish-status.js';
 import { buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
 import { mapLimit, BULK_CREATE_CONCURRENCY } from './prompts.js';
 
@@ -27,30 +27,19 @@ import { mapLimit, BULK_CREATE_CONCURRENCY } from './prompts.js';
 /**
  * POST .../serenity/prompts/finalize (serenity-docs#472 §4 / LLMO-7533).
  *
- * Short-term recovery surface for the CSV-import path: the browser-orchestrated
- * import writes deferred-publish (draft) batches, and reaching the ORIGINAL
- * final batch was previously the only way to publish them. A failure,
- * cancellation, or rejected row anywhere in the run left acknowledged draft
- * writes stranded — visible to nobody until the customer's NEXT import. This
- * endpoint publishes whatever a set of (geoTargetId, languageCode) slices is
- * currently owed, independent of how the import that staged them ended.
+ * Recovery surface for CSV imports that staged deferred-publish batches. Each resolved project is
+ * submitted through the dedicated async AIO publish endpoint, then bounded-confirmed through its
+ * status endpoint. Repeating the finalize call is safe: a 409 (publish already running or project
+ * paused) returns `pending`, while a later call can start a fresh publish after the in-flight
+ * attempt settles. `failed` and `timed_out` are terminal for one attempt but safe to retry with a
+ * new finalize call.
  *
- * Idempotent per slice by construction — the state read on each call decides
- * the action, never the caller:
- *   - `live` (no unpublished draft)         → no-op, `alreadyPublished`.
- *   - `draft` / `live_with_unpublished_updates` → publish, then bounded-confirm.
- *   - `publishing`                          → do NOT resend publish; poll only.
- *   - `initial_publish_failed`              → terminal `failed` (no retry here).
- *
- * A slice is resolved to its project through the SAME org/brand/workspace
- * authorization the caller already applied to reach this handler (the flat
- * twin via `BrandSemrushProject.allByBrandId`, the subworkspace twin via
- * {@link buildSliceProjectMap}) — the request body carries only
- * (geoTargetId, languageCode), never a caller-supplied project or workspace id.
+ * A slice is resolved to its project through the same org/brand/workspace authorization the
+ * caller already passed. The request body carries only (geoTargetId, languageCode), never a
+ * caller-supplied project or workspace id.
  */
 
 export const FINALIZE_OUTCOME = {
-  ALREADY_PUBLISHED: 'alreadyPublished',
   PUBLISHED: 'published',
   PENDING: 'pending',
   FAILED: 'failed',
@@ -112,16 +101,11 @@ function assertSlices(rawSlices) {
 }
 
 /**
- * @param {{outcome: string, status: (string|null), failedReason: (string|null)}} confirm
- * @param {any} [log]
+ * @param {{outcome: string, status: (string|null)}} confirm
  */
-function outcomeFromConfirm(confirm, log) {
-  // `confirm.status` is Semrush's raw `publish_status` string, echoed to the
-  // caller as diagnostic context (the ticket's acceptance criteria explicitly
-  // calls for surfacing "the observed upstream status", so this deliberately
-  // is NOT collapsed to a closed enum the way `outcome` already is) — length-
-  // bounded the same way an unresolvable slice's caller-supplied fields are,
-  // since it is still upstream-controlled content.
+function outcomeFromConfirm(confirm) {
+  // Echo the observed upstream status as bounded diagnostic context; `outcome` remains the closed
+  // public classification.
   const publishStatus = typeof confirm.status === 'string'
     ? confirm.status.slice(0, MAX_ECHO_LEN)
     : confirm.status;
@@ -129,25 +113,12 @@ function outcomeFromConfirm(confirm, log) {
     return { outcome: FINALIZE_OUTCOME.PUBLISHED, publishStatus };
   }
   if (confirm.outcome === PUBLISH_OUTCOME.FAILED) {
-    // `confirm.failedReason` is Semrush's raw `publishing_failed_reason` text —
-    // logged server-side only, never returned to the caller verbatim (matches
-    // the redaction discipline `finalizeProjectPublish`'s other failure branches
-    // use via redactUpstreamMessage). Length is logged alongside it so an
-    // unusually large upstream payload is visible without printing it.
-    if (confirm.failedReason) {
-      log?.error?.('finalizeProjectPublish: publish reported failed by upstream', {
-        publishStatus,
-        failedReason: confirm.failedReason,
-        failedReasonLength: confirm.failedReason.length,
-      });
-    }
     return {
       outcome: FINALIZE_OUTCOME.FAILED,
       publishStatus,
-      error: publishStatus || 'initial_publish_failed',
+      error: publishStatus || 'publish_failed',
     };
   }
-  // PENDING — accepted (or already publishing), not confirmed live within budget.
   return { outcome: FINALIZE_OUTCOME.PENDING, publishStatus };
 }
 
@@ -158,7 +129,7 @@ function outcomeFromConfirm(confirm, log) {
  * @param {string} semrushWorkspaceId
  * @param {string} projectId
  * @param {object} [options]
- * @param {number} [options.confirmAttempts=1] - bounded getProjectStatus reads
+ * @param {number} [options.confirmAttempts=1] - bounded getPublishStatus reads
  *   after a publish this call issues (the unbounded reconcile is the worker's job).
  * @param {number} [options.confirmIntervalMs=0]
  * @param {any} [options.log]
@@ -173,45 +144,27 @@ export async function finalizeProjectPublish(
 ) {
   const { confirmAttempts = 1, confirmIntervalMs = 0, log } = options;
 
-  let currentProject;
-  try {
-    currentProject = await transport.getProjectStatus(semrushWorkspaceId, projectId);
-  } catch (e) {
-    log?.error?.('finalizeProjectPublish: status read failed', { projectId, error: e.message });
-    return { outcome: FINALIZE_OUTCOME.FAILED, error: redactUpstreamMessage(e) };
-  }
-  const status = readPublishStatus(currentProject);
-
-  if (status === PUBLISH_STATUS.LIVE) {
-    return { outcome: FINALIZE_OUTCOME.ALREADY_PUBLISHED, publishStatus: status };
-  }
-  if (status === PUBLISH_STATUS.INITIAL_PUBLISH_FAILED) {
-    return { outcome: FINALIZE_OUTCOME.FAILED, publishStatus: status, error: status };
-  }
-  if (status === PUBLISH_STATUS.PUBLISHING) {
-    // Already in flight from an earlier publish — poll, never resend.
-    const confirm = await pollProjectPublished(transport, semrushWorkspaceId, projectId, {
-      attempts: confirmAttempts, intervalMs: confirmIntervalMs, log,
-    });
-    return outcomeFromConfirm(confirm, log);
-  }
-
-  // draft, live_with_unpublished_updates, or unknown/absent status → publish.
   try {
     await transport.publishProject(semrushWorkspaceId, projectId);
   } catch (e) {
-    if (isMeteredQuota(e)) {
+    if (isPublishQuotaExceeded(e)) {
       log?.error?.(
-        'finalizeProjectPublish: publish rejected — workspace has no ai.projects quota '
+        'finalizeProjectPublish: async publish rejected — project or prompt limit exceeded '
         + '(PERMANENT, not retried)',
         { projectId, code: ERROR_CODES.PUBLISH_QUOTA_EXHAUSTED },
       );
       return {
         outcome: FINALIZE_OUTCOME.FAILED,
-        error: 'publish rejected: workspace has no ai.projects quota',
+        error: 'publish rejected: project or prompt limit exceeded',
         code: ERROR_CODES.PUBLISH_QUOTA_EXHAUSTED,
         permanent: true,
       };
+    }
+    if (isSemrushTransportError(e) && e.status === 409) {
+      log?.info?.('finalizeProjectPublish: async publish is already running or project is paused', {
+        projectId,
+      });
+      return { outcome: FINALIZE_OUTCOME.PENDING, publishStatus: null };
     }
     log?.error?.('finalizeProjectPublish: publish failed', { projectId, error: e.message });
     return { outcome: FINALIZE_OUTCOME.FAILED, error: redactUpstreamMessage(e) };
@@ -220,7 +173,7 @@ export async function finalizeProjectPublish(
   const confirm = await pollProjectPublished(transport, semrushWorkspaceId, projectId, {
     attempts: confirmAttempts, intervalMs: confirmIntervalMs, log,
   });
-  return outcomeFromConfirm(confirm, log);
+  return outcomeFromConfirm(confirm);
 }
 
 /**

@@ -1138,11 +1138,7 @@ describe('brand-urls helpers', () => {
       expect(result).to.deep.equal({ markets: 0, created: 0, deleted: 0 });
     });
 
-    it('propagates a quotaExceeded 409 when republish 405s on quota (SITES-49206)', async () => {
-      // Pinned disguised-405 shape (LLMO-6190, live-verified): a bare string/HTML body, never
-      // JSON — isMeteredQuota keys on this SHAPE, not the bare status. Semrush no longer enforces
-      // AI limits, so this used-to-be-tolerated case now means it's enforcing again and must
-      // surface, not get swallowed.
+    it('maps the async publish 429 limit response to quotaExceeded 409', async () => {
       const sources = { urls: ['https://acme.com'] };
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
@@ -1151,7 +1147,7 @@ describe('brand-urls helpers', () => {
         createBrandUrls: sandbox.stub().resolves({}),
         deleteBrandUrls: sandbox.stub().resolves({}),
         publishProject: sandbox.stub().rejects(
-          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+          new SerenityTransportError(429, 'limit exceeded'),
         ),
       };
       const err = await syncBrandUrlsAcrossMarkets(transport, sources, WS, undefined)
@@ -1161,12 +1157,7 @@ describe('brand-urls helpers', () => {
       expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
     });
 
-    it('propagates a genuine JSON-bodied 405 through republish (not misclassified as quota)', async () => {
-      // isMeteredQuota keys on body SHAPE (string = disguised quota, JSON = a genuine app-level
-      // error), so a real "Method Not Allowed" (JSON body) must NOT be swallowed or misclassified
-      // as quotaExceeded — it must propagate as the ordinary 405 upstream error. This boundary was
-      // previously pinned in markets-subworkspace.test.js's now-deleted best-effort suite; this is
-      // the equivalent coverage for the shared `republish` function (SITES-49206).
+    it('propagates a non-429 publish error without misclassifying it as quota', async () => {
       const sources = { urls: ['https://acme.com'] };
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),

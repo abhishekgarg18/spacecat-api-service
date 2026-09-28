@@ -62,7 +62,9 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     handleUpdateModels = sandbox.stub().resolves({ items: [{ id: 'm1' }] });
     transport = {
       publishProject: sandbox.stub().resolves(),
-      getProjectStatus: sandbox.stub().resolves({ publish_status: 'live' }),
+      getPublishStatus: sandbox.stub().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      }),
     };
     dataAccess = {
       BrandSemrushProject: {
@@ -86,7 +88,7 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     ).to.be.rejectedWith(ErrorWithStatusCode, 'semrushWorkspaceId is required');
   });
 
-  it('populates then publishes and confirms live → published', async () => {
+  it('populates, starts an async publish, and confirms done', async () => {
     const classify = sandbox.stub();
     const body = {
       prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
@@ -172,8 +174,8 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(transport.publishProject).to.not.have.been.called;
   });
 
-  it('classifies a metered-quota publish rejection (405 + text body) as permanent publishFailed', async () => {
-    transport.publishProject.rejects(new SerenityTransportError(405, 'nope', '<html>method not allowed</html>'));
+  it('classifies the async publish 429 limit response as permanent publishFailed', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(429, 'limit exceeded'));
     const body = {
       prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
       models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
@@ -200,30 +202,32 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(out.publishFailed[0].permanent).to.be.undefined;
   });
 
-  it('reports publishPending when the publish is accepted but not confirmed live in budget', async () => {
-    transport.getProjectStatus.resolves({ publish_status: 'publishing' });
+  it('reports publishPending when the accepted publish remains running in budget', async () => {
+    transport.getPublishStatus.resolves({ status: 'running', started_at: 'T0' });
     const body = {
       prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
       models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
     };
     const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, body, noopLog);
     expect(out.published).to.be.empty;
-    expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'publishing' }]);
+    expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'running' }]);
   });
 
-  it('reports publishFailed when upstream confirms initial_publish_failed', async () => {
-    transport.getProjectStatus.resolves({ publish_status: 'initial_publish_failed', publishing_failed_reason: 'nginx 500' });
+  it('reports publishFailed when the async status is failed', async () => {
+    transport.getPublishStatus.resolves({
+      status: 'failed', started_at: 'T0', finished_at: 'T1',
+    });
     const body = {
       prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
       models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
     };
     const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, body, noopLog);
     expect(out.publishFailed).to.have.lengthOf(1);
-    expect(out.publishFailed[0]).to.include({ projectId: 'proj-1', error: 'nginx 500' });
+    expect(out.publishFailed[0]).to.include({ projectId: 'proj-1', error: 'failed' });
   });
 
-  it('reports publishPending when the transport cannot confirm (no getProjectStatus)', async () => {
-    delete transport.getProjectStatus;
+  it('reports publishPending when the transport cannot confirm (no getPublishStatus)', async () => {
+    delete transport.getPublishStatus;
     const body = {
       prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
       models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
@@ -287,8 +291,7 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
   });
 
   it('caps the per-project confirm poll at 3 reads regardless of confirmAttempts', async () => {
-    // never reports live → the poll would run for the full attempt budget.
-    transport.getProjectStatus.resolves({ publish_status: 'publishing' });
+    transport.getPublishStatus.resolves({ status: 'running', started_at: 'T0' });
     const body = {
       prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
       models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
@@ -303,8 +306,7 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
       undefined,
       { confirmAttempts: 10, confirmIntervalMs: 0 },
     );
-    // one publishable project; poll hard-capped at 3 reads (not 10).
-    expect(transport.getProjectStatus.callCount).to.equal(3);
-    expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'publishing' }]);
+    expect(transport.getPublishStatus.callCount).to.equal(3);
+    expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'running' }]);
   });
 });

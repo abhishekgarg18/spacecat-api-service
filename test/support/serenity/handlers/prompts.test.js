@@ -1603,11 +1603,7 @@ describe('handlers/prompts.js — handleCreatePrompts', () => {
     });
   });
 
-  // serenity-docs#72 §4.1: a residual quota rejection on the publish leg (a disguised-405 that
-  // survived any retry) must surface as the stable 409 quotaExceeded token, never as a generic
-  // embedded `publish: <message>` 502 record. §4.1 atomicity also requires the prompt this
-  // request staged to be rolled back (deleted) — never left as an unpublished draft.
-  it('rolls back the staged prompt and appends a 409 quotaExceeded failure (not a generic 502) when publishProject 405s as a disguised quota rejection', async () => {
+  it('rolls back a staged prompt and maps async publish 429 to quotaExceeded', async () => {
     const project = makeProject({
       semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en',
     });
@@ -1619,7 +1615,7 @@ describe('handlers/prompts.js — handleCreatePrompts', () => {
         page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'ok' }],
       }),
       publishProject: sinon.stub().rejects(
-        new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        new SerenityTransportError(429, 'limit exceeded'),
       ),
       deletePromptsByIds: sinon.stub().resolves(),
     };
@@ -1653,7 +1649,7 @@ describe('handlers/prompts.js — handleCreatePrompts', () => {
         page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'ok' }],
       }),
       publishProject: sinon.stub().rejects(
-        new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        new SerenityTransportError(429, 'limit exceeded'),
       ),
       deletePromptsByIds: sinon.stub().rejects(new Error('delete boom')),
     };
@@ -2707,9 +2703,7 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     });
   });
 
-  // serenity-docs#72 §4.1: same 409 quotaExceeded requirement as the create path — a residual
-  // disguised-405 on the post-delete republish must not be a generic embedded 502 record.
-  it('appends a 409 quotaExceeded failed entry when publishProject 405s as a disguised quota rejection', async () => {
+  it('maps a post-delete async publish 429 to a quotaExceeded failed entry', async () => {
     const project = makeProject({
       semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en',
     });
@@ -2717,7 +2711,7 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     const transport = {
       deletePromptsByIds: sinon.stub().resolves(),
       publishProject: sinon.stub().rejects(
-        new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        new SerenityTransportError(429, 'limit exceeded'),
       ),
     };
 

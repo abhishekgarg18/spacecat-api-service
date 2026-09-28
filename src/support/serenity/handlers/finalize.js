@@ -15,7 +15,7 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
-import { ERROR_CODES, isMeteredQuota } from '../errors.js';
+import { ERROR_CODES, isPublishQuotaExceeded } from '../errors.js';
 import { handleCreatePrompts, resolveCallerId } from './prompts.js';
 import { handleUpdateModels } from './markets.js';
 import { pollProjectPublished, PUBLISH_OUTCOME } from './publish-status.js';
@@ -57,12 +57,11 @@ const sliceKey = (geoTargetId, languageCode) => `${Number(geoTargetId)}::${Strin
  * and logged) rather than published with an arbitrary default. So an empty
  * `body.models` publishes nothing — the gate enforcing the contract.
  *
- * PUBLISH IS ASYNC (202 "accepted" != "observed live"). The bounded confirm only
- * promotes a project to `published` when `publish_status` is read back as live.
- * A 202 we could not confirm live in-budget goes to `publishPending` (NOT
- * `published`) for the worker reconcile to resolve — consumers must not read a
- * pending publish as live. A zero-`ai.projects`-quota rejection (405 + text/html)
- * is a PERMANENT failure: `publishFailed` with `permanent: true` (alert, no retry).
+ * PUBLISH IS ASYNC (202 "accepted" != "done"). The bounded confirm only promotes a project to
+ * `published` when GET .../aio/publish/status reports `done`. A 202 that cannot be confirmed in
+ * budget goes to `publishPending` for worker reconciliation. `failed` and `timed_out` are terminal
+ * for the accepted attempt. The publish endpoint's contractual 429 limit rejection is permanent:
+ * `publishFailed` with `permanent: true`.
  *
  * Retry semantics differ per step. Model sync (diff-based) and publish are
  * idempotent. Prompt push is idempotent too, as of the create-endpoint upsert:
@@ -84,7 +83,7 @@ const sliceKey = (geoTargetId, languageCode) => `${Number(geoTargetId)}::${Strin
  *   classifier (handleCreatePrompts); omitted → intents default to Informational.
  * @param {number} [options.writeDeadline] - Epoch-ms deadline for that intent
  *   classification; omitted → unbounded within the classifier's own budget.
- * @param {number} [options.confirmAttempts=1] - Max getProjectStatus reads per
+ * @param {number} [options.confirmAttempts=1] - Max getPublishStatus reads per
  *   project after publish, hard-capped at 3 regardless of caller input (the
  *   unbounded ≤900s reconcile loop is the DRS/worker's job, not this Lambda's).
  * @param {number} [options.confirmIntervalMs=0] - Delay between confirm reads.
@@ -288,21 +287,19 @@ export async function finalizeSerenityProjects(
     }
   }
 
-  // 3. Publish once per publishable project. Publish is async (202) with no
-  //    completion webhook; after it is accepted we do a BOUNDED confirm via the
-  //    project's `publish_status` (the unbounded ≤900s reconcile is the worker's
-  //    job). Bucketing — note `published` means CONFIRMED LIVE only:
-  //      - confirmed live                → published
-  //      - initial_publish_failed        → publishFailed (terminal)
-  //      - 405 + text/html (no quota)    → publishFailed { permanent } (alert, no retry)
-  //      - other publish error           → publishFailed (transient; retry/reconcile)
-  //      - accepted but not confirmed live in-budget, OR status unreadable, OR
-  //        no getProjectStatus            → publishPending (worker reconciles) —
-  //        we never report an unconfirmed 202 as live.
+  // 3. Publish once per publishable project. A 202 acknowledges the asynchronous operation; the
+  //    dedicated status endpoint confirms its latest attempt. Bucketing — `published` means the
+  //    status endpoint reported done:
+  //      - done                              → published
+  //      - failed / timed_out                → publishFailed (terminal attempt)
+  //      - 429 project/prompt limit          → publishFailed { permanent }
+  //      - other publish error               → publishFailed (transient; retry/reconcile)
+  //      - running, unreadable, or no status → publishPending (worker reconciles)
+  //    An unconfirmed 202 is never reported as published.
   const {
     confirmAttempts = 1, confirmIntervalMs = 0, deadlineMs,
   } = options;
-  const canConfirm = typeof transport.getProjectStatus === 'function';
+  const canConfirm = typeof transport.getPublishStatus === 'function';
   // Bound the per-project confirm poll regardless of caller input — even a large
   // confirmAttempts can't make one project's poll run away (the worker reconcile
   // resolves anything still pending after the cap). Complements the deadlineMs
@@ -333,15 +330,15 @@ export async function finalizeSerenityProjects(
       // eslint-disable-next-line no-await-in-loop
       await transport.publishProject(semrushWorkspaceId, projectId);
     } catch (e) {
-      if (isMeteredQuota(e)) {
+      if (isPublishQuotaExceeded(e)) {
         log?.error?.(
-          'finalizeSerenityProjects: publish rejected — workspace has no ai.projects quota '
+          'finalizeSerenityProjects: async publish rejected — project or prompt limit exceeded '
           + '(PERMANENT, alert; not retried)',
           { brandId, projectId, code: ERROR_CODES.PUBLISH_QUOTA_EXHAUSTED },
         );
         publishFailed.push({
           projectId,
-          error: 'publish rejected: workspace has no ai.projects quota',
+          error: 'publish rejected: project or prompt limit exceeded',
           code: ERROR_CODES.PUBLISH_QUOTA_EXHAUSTED,
           permanent: true,
         });
@@ -373,15 +370,14 @@ export async function finalizeSerenityProjects(
     if (confirm.outcome === PUBLISH_OUTCOME.PUBLISHED) {
       published.push(projectId);
     } else if (confirm.outcome === PUBLISH_OUTCOME.FAILED) {
-      log?.error?.('finalizeSerenityProjects: publish reported failed by upstream', {
+      log?.error?.('finalizeSerenityProjects: async publish reported terminal failure', {
         brandId,
         projectId,
         publishStatus: confirm.status,
-        failedReason: confirm.failedReason,
       });
       publishFailed.push({
         projectId,
-        error: confirm.failedReason || confirm.status || 'initial_publish_failed',
+        error: confirm.status || 'publish_failed',
         publishStatus: confirm.status,
       });
     } else {

@@ -16,7 +16,9 @@ import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode, resolveCallerImsUserId } from '../../utils.js';
 import { redactUpstreamMessage } from '../rest-transport.js';
-import { ERROR_CODES, isMeteredQuota, isUpstreamGone } from '../errors.js';
+import {
+  ERROR_CODES, isMeteredQuota, isPublishQuotaExceeded, isUpstreamGone,
+} from '../errors.js';
 import { alertQuotaRejection, alertRollbackFailure } from '../quota-alerts.js';
 import {
   normalizeGeoTargetId, normalizeLanguageCode, isValidTagIdFormat, hasDisallowedControlChars,
@@ -66,18 +68,11 @@ export const MAX_TAG_IDS = MAX_PROMPT_TAG_IDS;
 // limits — the prior `serenity` testing exhausted Semrush's shared limit
 // with higher concurrency.
 export const BULK_CREATE_CONCURRENCY = 8;
-// Hotfix (LLMO brand-presence incident 2026-09-22): the create endpoint MUST
-// return before the CDN/edge first-byte proxy timeout (~15s Fastly) even when
-// Semrush publish is slow for a large project. The handler waits for publish
-// only up to the time remaining under this soft cap (measured from the request
-// start); if publish runs longer it returns a fast 2xx (prompts already
-// persisted) and the publish finishes best-effort in the background — the
-// client observes completion via publish_status. Kept a few seconds under the
-// ~15s edge timeout to leave margin for classify + write + response flush.
-// Ordering the timeouts respect: inline budget (12s) < publish call ceiling
-// (PUBLISH_TIMEOUT_MS 28s, rest-transport.js) — the request stops WAITING at 12s
-// but the publish CALL is allowed to finish (inline up to the budget, then in the
-// background) — and 12s sits a few seconds under the ~15s edge first-byte timeout.
+// Caps the inline wait below the CDN/edge first-byte timeout (~15s Fastly). The dedicated async
+// AIO publish endpoint normally returns 202 quickly, but a slow network or gateway must not hold
+// the create response to the edge deadline. When this soft cap wins, the acceptance request keeps
+// running best-effort and the client observes completion through the dedicated publish-status
+// endpoint.
 export const PUBLISH_INLINE_SOFT_CAP_MS = 12_000;
 // Matches the OpenAPI declaration (`maxItems: 500` on
 // SerenityCreatePromptsRequest.prompts and SerenityBulkDeletePromptsRequest.prompts).
@@ -924,19 +919,13 @@ export async function listFacetedPrompts(
  * @param {string[]} projectIds
  * @param {object} log
  * @param {(fn: () => Promise<any>) => Promise<any>} [wrapPublish] - wraps each project's
- *   `publishProject` call (default identity — a plain call, byte-for-byte the pre-existing
- *   behavior). Retained as a per-project injection seam for a future publish-retry wrapper
- *   (§10.3); no caller passes a non-identity wrapper today, so every publish is a plain call.
+ *   `publishProject` call (default identity).
  * @param {{ env?: object | null, orgId?: string | null, brandId?: string | null } | null}
- *   [alertContext] - serenity-docs#72 §5: when supplied, fires the (deduplicated, fire-and-forget)
- *   Slack quota-rejection alert for a classified disguised-405 — every prior caller omitted this,
- *   so alerting existed nowhere on the prompt create/delete publish leg. Omit to skip alerting
- *   (byte-for-byte prior behavior).
+ *   [alertContext] - when supplied, fires the deduplicated quota-rejection alert for an async
+ *   publish 429. Omit to skip alerting.
  * @returns {Promise<Array<{ projectId: string, message: string, code?: string }>>} `code` is set
- *   to `ERROR_CODES.QUOTA_EXCEEDED` when the residual publish failure (after any retry
- *   `wrapPublish` already attempted) is a classified disguised-quota 405 (`isMeteredQuota`,
- *   serenity-docs#72 §4.1) — callers use this to surface the stable 409 token instead of a
- *   generic embedded `publish: <message>` failure record.
+ *   to `ERROR_CODES.QUOTA_EXCEEDED` when the async publish endpoint rejects the project or prompt
+ *   limit with 429.
  */
 export async function publishAffected(
   transport,
@@ -950,13 +939,12 @@ export async function publishAffected(
   const errors = [];
   await Promise.all(unique.map(async (pid) => {
     try {
-      // wrapPublish is nested INSIDE this per-project try so each project's publish (and its
-      // bounded retry, when wired) fails independently — a surviving 405 after the retry still
-      // lands in `errors` for this pid rather than aborting the whole Promise.all fan-out.
+      // Keep each project's asynchronous publish independent: one rejection never aborts the
+      // remaining project fan-out.
       await wrapPublish(() => transport.publishProject(semrushWorkspaceId, pid));
     } catch (e) {
       log?.warn?.('publishProject failed', { projectId: pid, error: e.message });
-      const quota = isMeteredQuota(e);
+      const quota = isPublishQuotaExceeded(e);
       if (quota && alertContext) {
         // MysticatBot review, PR #2889: NOT awaited — alertQuotaRejection is documented
         // fire-and-forget (never throws), so awaiting it here would add Slack-post latency to
@@ -1174,27 +1162,15 @@ export async function reconcilePublishErrors(
 }
 
 /**
- * Publishes the affected projects WITHOUT ever blocking the response past the
- * edge (Fastly/API-GW) first-byte proxy timeout (~15s). It waits for publish
- * only up to the time remaining under {@link PUBLISH_INLINE_SOFT_CAP_MS} (an
- * absolute deadline measured from `startedAt`, with NO lower floor, so it never
- * schedules the response past the edge cap even when little budget remains); if the
- * publish is still running when that budget elapses, it returns and the publish
- * finishes best-effort in the background (the prompts are already persisted
- * upstream and Semrush publish is idempotent, so the client can poll
- * `publish_status`). This deliberately trades a guaranteed edge-safe response
- * for eventual publish on large/slow projects, instead of blocking the request
- * until the proxy returns a 503 (LLMO brand-presence incident, 2026-09-22).
- *
- * Background caveat: on Lambda the execution environment freezes once the
- * handler responds, so a still-running background publish only continues if the
- * container is reused; the write has already landed regardless, and a later
- * publish (next create, or finalize) reconciles it. Publish is idempotent, so a
- * duplicate publish is harmless.
+ * Starts async publish for the affected projects without blocking the response past the edge
+ * first-byte timeout. It waits for the publish-acceptance calls only up to the time remaining under
+ * {@link PUBLISH_INLINE_SOFT_CAP_MS}. A call still outstanding at that deadline continues
+ * best-effort in the background; the prompt writes have already landed, and a later finalize call
+ * safely submits another publish if the acceptance request is lost when Lambda freezes.
  *
  * @param {object} args
  * @param {SerenityTransport} args.transport
- * @param {string} args.workspaceId - semrush workspace id.
+ * @param {string} args.workspaceId - Semrush workspace id.
  * @param {string[]} args.projectIds - affected project ids to publish.
  * @param {object[]} args.created - this request's created rows (for reconcile rollback).
  * @param {object[]} args.failed - this request's failed rows (reconcile appends here).
@@ -1202,16 +1178,12 @@ export async function reconcilePublishErrors(
  * @param {object} args.alertContext - `{ orgId, brandId, env }` for quota alerts.
  * @param {number} args.startedAt - request start epoch ms (for the budget calc).
  *
- * When it returns on the budget (publish still running), the caller's
- * `created`/`failed` are a PRE-reconcile snapshot: a still-outstanding quota
- * rollback may later move a `created` row to `failed`, so the caller marks them
- * provisional via `publishPending` and the client reconciles from `publish_status`.
+ * When the budget wins, `created`/`failed` are a provisional snapshot because the outstanding
+ * acceptance request can still reject and trigger rollback. `published` means every start request
+ * was accepted within budget with zero errors; it does not claim the asynchronous operation has
+ * reached `done`. `publishPending` means at least one start request was still outstanding.
  *
- * @returns {Promise<{ published: boolean, publishPending: boolean }>} `published`
- *   is true only when publish completed within budget with zero errors.
- *   `publishPending` is true ONLY when publish is genuinely still running at
- *   return (budget elapsed); a publish that already threw is reported
- *   `published:false, publishPending:false` — it failed, it is not pending.
+ * @returns {Promise<{ published: boolean, publishPending: boolean }>}
  */
 export async function publishAffectedWithinBudget({
   transport, workspaceId, projectIds, created, failed, log, alertContext, startedAt,
@@ -2718,16 +2690,11 @@ export async function handleCreatePrompts(
   let publishPending = false;
   if (publish) {
     const alertContext = { orgId, brandId, env };
-    // serenity-docs#72 §4.1 atomicity (quota-rejected rollback) and serenity-docs#472
-    // §6 / LLMO-7533 (`published` is false whenever ANY affected project failed to
-    // publish) run inside publishAffectedWithinBudget's publish+reconcile task.
-    // They hold as before ON THE IN-BUDGET PATH. On the publishPending path (LLMO
-    // brand-presence incident, 2026-09-22) the response returns before reconcile
-    // settles, so the returned `created`/`failed` are a provisional pre-reconcile
-    // snapshot (a slow quota rollback may still move a `created` row to `failed`
-    // afterward); the client treats them as provisional when publishPending and
-    // reconciles from publish_status. Publish is idempotent and the write already
-    // persisted, so the upstream state is still eventually consistent.
+    // Quota rollback runs inside publishAffectedWithinBudget's publish+reconcile task. On the
+    // publishPending path the response returns before the async-publish acceptance request settles,
+    // so `created`/`failed` are a provisional snapshot; a later rejection may still move a created
+    // row to failed. The staged write is durable and a later finalize call can safely submit a new
+    // publish.
     ({ published, publishPending } = await publishAffectedWithinBudget({
       transport,
       workspaceId: semrushWorkspaceId,
@@ -2770,9 +2737,8 @@ export async function handleCreatePrompts(
     // view (see publishAffectedWithinBudget).
     failed: [...failed],
     published,
-    // Additive (LLMO brand-presence incident 2026-09-22): present only when the
-    // inline publish budget elapsed and publish is completing in the background;
-    // the client can poll publish_status. Omitted on the normal fast path.
+    // Present only when the inline budget elapsed while the async-publish start request was still
+    // outstanding. The client can call the finalize endpoint to reconcile it.
     ...(publishPending ? { publishPending: true } : {}),
   };
 }

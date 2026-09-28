@@ -230,25 +230,22 @@ v2-serenity-prompts-finalize:
         format: uuid
   post:
     tags: [serenity]
-    summary: Finalize (publish) pending draft prompts for a set of slices
+    summary: Finalize (publish) deferred prompts for a set of slices
     description: |
-      serenity-docs#472 §4 / LLMO-7533 — short-term recovery surface for the
-      browser-orchestrated CSV-import path. A chunked import writes
-      deferred-publish (draft) batches (`deferPublish: true`); if a later
-      batch fails, is cancelled, or the browser never reaches the original
-      final batch, the earlier acknowledged writes stay unpublished until
-      something calls this endpoint.
+      Recovery surface for the browser-orchestrated CSV-import path. A chunked
+      import writes deferred-publish batches; if a later batch fails, is
+      cancelled, or never reaches its final chunk, earlier writes remain staged.
 
-      Idempotent per slice: the upstream `publish_status` observed at call
-      time decides the action, never the caller — `live` is a no-op,
-      `draft`/`live_with_unpublished_updates` are published (then
-      bounded-confirmed), `publishing` is polled without issuing a second
-      publish request, and `initial_publish_failed` is a terminal failure.
+      Each resolved project is submitted through the dedicated async AIO publish
+      endpoint and bounded-confirmed through its paired status endpoint. `done`
+      is published; `running` is pending; `failed` and `timed_out` fail the
+      current attempt but are safe to retry with a later finalize call. A 409
+      publish-start conflict is pending so callers can retry after an in-flight
+      operation settles.
 
-      The project for each slice is resolved through the same org/brand/
-      workspace authorization used by prompt creation — the body carries only
-      (geoTargetId, languageCode) slices, never a caller-supplied project or
-      workspace id.
+      The project for each slice is resolved through the same org/brand/workspace
+      authorization used by prompt creation. The body carries only
+      (geoTargetId, languageCode), never a caller-supplied project or workspace id.
     operationId: finalizeSerenityPrompts
     security:
       - session_token: []

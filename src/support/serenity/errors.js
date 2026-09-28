@@ -21,10 +21,10 @@ import { recordMeteredQuotaClassifier, recordRejection } from './allocation-metr
  * The single type guard every Semrush error classifier gates on. A failing Semrush call now
  * surfaces as ONE of two typed errors, and both carry the same classification-relevant fields
  * (`.status` — number|undefined — and `.body`):
- *   - Project Engine calls (the ~28 project/prompt/benchmark ops routed through the shared facade)
- *     throw `ProjectEngineApiError` directly (LLMO-6386, retiring the old adaptPE boundary);
- *   - the User Manager (`users.*`) sub-workspace lifecycle calls and the raw `brand-topics`
- *     (`projectsRaw`) call still throw the transport's own `SerenityTransportError` (via `unwrap`).
+ *   - Project Engine facade calls and the supplemental async-publish raw-client calls throw
+ *     `ProjectEngineApiError`;
+ *   - User Manager lifecycle calls and the raw `brand-topics`/tag-delete calls still throw the
+ *     transport's own `SerenityTransportError` through `unwrap`.
  * Every classifier below keys ONLY on `.status`/`.body`, never on the concrete type, so widening
  * the guard here recognises both without changing a single classification outcome.
  * @param {unknown} e
@@ -114,6 +114,18 @@ export function isMeteredQuota(e) {
 }
 
 /**
+ * Recognises the dedicated async AIO publish endpoint's contractual limit response. Unlike the
+ * legacy publish route's disguised HTML 405, POST .../aio/publish explicitly reserves 429 for a
+ * project or prompt limit rejection. Keep this classifier scoped to publish catches: other Project
+ * Engine endpoints can use 429 for transient rate limiting.
+ * @param {unknown} e
+ * @returns {boolean}
+ */
+export function isPublishQuotaExceeded(e) {
+  return isSemrushTransportError(e) && e.status === 429;
+}
+
+/**
  * Upstream rate limiting (`429`) — retryable with backoff rather than the generic 502.
  * @param {unknown} e
  * @returns {boolean}
@@ -168,12 +180,11 @@ export const ERROR_CODES = Object.freeze({
   LINKED_SUBWORKSPACES: 'linkedSubworkspaces',
   SUBWORKSPACE_CREATION_FAILED: 'subworkspaceCreationFailed',
   SUBWORKSPACE_CREATION_TIMEOUT: 'subworkspaceCreationTimeout',
-  // Publish-after-populate (LLMO-5492): a publish rejected because the workspace
-  // has no `ai.projects` quota (Semrush's disguised metered 405). PERMANENT —
-  // alert, do not retry — distinct from the transient publish failures.
+  // Publish-after-populate: the dedicated async AIO publish endpoint rejected project/prompt
+  // limits with its contractual 429. Permanent until allocation/configuration changes.
   PUBLISH_QUOTA_EXHAUSTED: 'publishQuotaExhausted',
-  // Case-1 quota rejection (serenity-docs#72 §2): the disguised-405 signal classified by
-  // isMeteredQuota, surfaced via toQuotaExceededError.
+  // Stable public quota token used by both legacy metered-write 405 classification and async AIO
+  // publish 429 classification.
   QUOTA_EXCEEDED: 'quotaExceeded',
   // LLMO-7421: the blocking main-brand benchmark provisioning invariant (exactly one
   // main_brand:true) could not be established. Surfaced via
