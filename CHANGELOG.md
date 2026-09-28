@@ -1,3 +1,18 @@
+# [1.825.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.2...v1.825.0) (2026-09-28)
+
+
+### Bug Fixes
+
+* **geo-experiments:** keep includeInsights response unchanged ([90a28a5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/90a28a571b16d0eb0e6f93dc202981097af57e36))
+* **geo-experiments:** normalize insights entries, trust only known types, and keep the legacy window 1 next to the list ([69f1e99](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/69f1e99dfd814fd47b6ecd520e270a81fbad2d05))
+
+
+### Features
+
+* **geo-experiments:** expose per-window insights as insightsList, keeping insightsLocation unchanged ([5a873bf](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5a873bf19ed25f679ff5fc2805d7631f69403fd7))
+* **geo-experiments:** select results by insights type instead of window ([c35892e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c35892ecdac5098ba1569084b34e25c6c4f8b1bc))
+* **geo-experiments:** serve a chosen insights window via /results?window=N ([55d0e48](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/55d0e48f6e27d0739831bf1f78b4655e7e4b3070))
+
 ## [1.824.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.1...v1.824.2) (2026-09-28)
 
 
