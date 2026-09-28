@@ -60,6 +60,7 @@ import {
   buildTopicPromptsPayload,
   transformTopicPromptsResponse,
   aggregateTopicsFromPrompts,
+  transformPromptTopicsToFilterDimensions,
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
   buildOwnedUrlsStatsPayload,
@@ -216,10 +217,14 @@ export function createElementsService(transport, log) {
       model: params?.model,
       platform: params?.platform,
       projectIds: params?.projectIds,
-      brandName: params?.brandName,
     };
     try {
-      return await fetchTopicsFromPromptElement(workspaceId, topicParams);
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPTS_BY_TOPIC,
+        buildTopicPromptsPayload(topicParams),
+      );
+      return transformPromptTopicsToFilterDimensions(raw);
     } catch (error) {
       log?.warn?.(
         'url-inspector-filter-dimensions: PROMPTS_BY_TOPIC failed; returning empty topics',
@@ -232,11 +237,12 @@ export function createElementsService(transport, log) {
   return {
     /**
      * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
-     * from the same PROMPTS_BY_TOPIC aggregation as getTopics; other tag dimensions
-     * continue to come from the TOPICS element.
+     * from PROMPTS_BY_TOPIC; other tag dimensions continue to come from the TOPICS
+     * element. The prompt-topic options are unscoped by date/tags but retain model
+     * and project scoping.
      *
      * @param {string} workspaceId - Semrush workspace UUID.
-     * @param {object} params - Query parameters (startDate, endDate, model, brandName, etc.).
+     * @param {object} params - Query parameters (model, platform, projectIds, etc.).
      * @param {Array<{id: string, name: string}>} [spacecatBrands=[]] - SpaceCat brands for the org,
      *   used to resolve `spacecat_brand_id` on each brand entry by name match.
      * @returns {Promise<object>}
@@ -261,7 +267,7 @@ export function createElementsService(transport, log) {
       const result = {
         brands: transformBrandsToFilterDimensions(rawBrands, spacecatBrands),
         regions: transformMarketsToFilterDimensions(rawMarkets, brandSemrushProjects),
-        topics: promptTopics.map(({ topic }) => ({ id: topic, label: topic })),
+        topics: promptTopics,
         categories: transformCategoriesToFilterDimensions(rawTopics),
         page_intents: transformIntentsToFilterDimensions(rawTopics),
         origins: transformOriginsToFilterDimensions(rawTopics),

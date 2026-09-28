@@ -1827,14 +1827,18 @@ v2-serenity-url-inspector-filter-dimensions:
       Returns the option universe for the URL Inspector Brand/Region/Topic/
       Category/Intent/Origin/Content-Type filter dropdowns, sourced from the
       Semrush Brands, Markets, Topics, Content Types, and PROMPTS_BY_TOPIC
-      elements (not from Adobe Postgres). Unlike the cascading `/brand-presence/filter-dimensions`
-      endpoint, this read is not itself filtered by any of the dimensions it
-      returns — it defines what those dropdowns can show.
+      elements (not from Adobe Postgres). It applies the requested model and
+      project scope, but is not scoped by the date or tag filters accepted by
+      `/topics`; it defines the topic options for the workspace rather than
+      only topics with measurable presence for this brand.
 
       `topics` are distinct prompt topic names from the `prompt_topic` field in
-      PROMPTS_BY_TOPIC; each option uses the bare topic name for both `id` and
-      `label`, with no parent fields. `categories`/`page_intents`/`origins` are
-      derived from the Topics element response, split apart by their
+      PROMPTS_BY_TOPIC; each option uses the exact source topic name as `id`
+      (for exact `CBF_topic` lookups) and a whitespace-trimmed name as `label`,
+      with no parent fields. Exact IDs differing only by surrounding whitespace
+      remain distinct and may have the same label. Options are ordered by
+      aggregate prompt volume descending. `categories`/`page_intents`/`origins`
+      are derived from the Topics element response, split apart by their
       `category__`/`$abv_tags$intent__`/`source__` tag prefix. A tag prefix is
       the name of the dimension's root tag. Any other tag prefix Semrush
       introduces later (e.g. `type__branded`) surfaces automatically as an extra
@@ -1851,7 +1855,7 @@ v2-serenity-url-inspector-filter-dimensions:
         in: query
         required: false
         description: |
-          AI model to scope brands/topics to. Accepts a Semrush Elements model
+          AI model to scope brands and topic options to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
           server-side). Defaults to `search-gpt` when omitted or unrecognized.
         schema:
@@ -1882,10 +1886,10 @@ v2-serenity-url-inspector-filter-dimensions:
         in: query
         required: false
         description: |
-          Comma-separated Semrush project UUIDs to scope prompt topics and
-          tag-backed dimensions to (e.g. `projectId=<uuid1>,<uuid2>`). Alias
-          `project_id`. Omitted → those elements are unscoped. Maximum 8 ids;
-          each must be a valid UUID (400 otherwise).
+          Comma-separated Semrush project UUIDs to scope prompt topic options
+          and tag-backed dimensions to (e.g. `projectId=<uuid1>,<uuid2>`).
+          Alias `project_id`. Omitted → those elements are unscoped. Maximum 8
+          ids; each must be a valid UUID (400 otherwise).
         schema: { type: string, pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(,[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}){0,7}$' }
       - name: project_id
         in: query

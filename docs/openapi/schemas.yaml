@@ -14056,10 +14056,12 @@ SerenityPromptTopicFilterItem:
   type: object
   description: |
     A topic option derived from the `prompt_topic` field returned by the
-    PROMPTS_BY_TOPIC element. `id` and `label` are both the bare topic name;
-    prompt topic options do not include tag prefixes or parent fields. Blank
-    topic names are omitted; options are ordered by aggregate prompt volume,
-    descending.
+    PROMPTS_BY_TOPIC element. `id` is the exact source topic name for exact
+    `CBF_topic` lookup; `label` is the topic name with surrounding whitespace
+    trimmed. Prompt topic options do not include tag prefixes or parent fields.
+    Blank topic names are omitted. Exact IDs differing only by surrounding
+    whitespace remain distinct and may have the same label. Options are ordered
+    by aggregate prompt volume descending.
   required: [id, label]
   properties:
     id: { type: string }
@@ -14073,7 +14075,9 @@ SerenityUrlInspectorFilterDimensions:
     dashboard. Brands, regions, categories, intents, origins, and other tag
     dimensions are sourced from the Semrush Brands, Markets, Topics, and Content
     Types elements. Topic options are sourced separately from PROMPTS_BY_TOPIC
-    and contain bare `prompt_topic` names without parent fields.
+    and contain exact `prompt_topic` names as IDs without parent fields. Topic
+    options use model and optional project scope, but are not scoped by date or
+    tags.
 
     `brands`, `regions`, `topics`, `categories`, `page_intents`, `origins`,
     `content_types`, and `tags` are always present (empty array when Semrush
@@ -14116,7 +14120,7 @@ SerenityUrlInspectorFilterDimensions:
           languageCode: { type: [string, 'null'] }
     topics:
       type: array
-      description: Distinct non-blank bare `prompt_topic` names, ordered by aggregate prompt volume descending.
+      description: Distinct non-blank exact `prompt_topic` names, with trimmed labels, ordered by aggregate prompt volume descending.
       items: { $ref: '#/SerenityPromptTopicFilterItem' }
     categories:
       type: array

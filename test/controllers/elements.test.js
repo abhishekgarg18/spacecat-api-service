@@ -2435,7 +2435,7 @@ describe('ElementsController', () => {
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       await ctrl.listUrlInspectorFilterDimensions(ctx);
       const [, params] = serviceStub.getUrlInspectorFilterDimensions.firstCall.args;
-      expect(params).to.deep.equal({ projectIds: [], brandName: 'Adobe Brand' });
+      expect(params).to.deep.equal({ projectIds: [] });
     });
 
     it('returns empty params (plus an empty projectIds) when request URL is invalid', async () => {
@@ -2443,7 +2443,7 @@ describe('ElementsController', () => {
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       await ctrl.listUrlInspectorFilterDimensions(ctx);
       const [, params] = serviceStub.getUrlInspectorFilterDimensions.firstCall.args;
-      expect(params).to.deep.equal({ projectIds: [], brandName: 'Adobe Brand' });
+      expect(params).to.deep.equal({ projectIds: [] });
     });
 
     it('captures multiple query params', async () => {
@@ -2455,7 +2455,7 @@ describe('ElementsController', () => {
       const [, params] = serviceStub.getUrlInspectorFilterDimensions.firstCall.args;
       expect(params.model).to.equal('gpt-5');
       expect(params.foo).to.equal('bar');
-      expect(params.brandName).to.equal('Adobe Brand');
+      expect(params).to.not.have.property('brandName');
     });
   });
 

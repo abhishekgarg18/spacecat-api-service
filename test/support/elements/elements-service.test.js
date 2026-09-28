@@ -225,11 +225,10 @@ describe('createElementsService', () => {
       ]);
     });
 
-    it('passes only model, brand and project filters to the prompt topic element', async () => {
+    it('passes only model and project filters to the prompt topic element', async () => {
       await service.getUrlInspectorFilterDimensions('ws-1', {
         model: 'gpt-5',
         platform: 'openai',
-        brandName: 'Adobe',
         projectIds: ['project-1', 'project-2'],
         startDate: '2026-09-01',
         endDate: '2026-09-28',
@@ -240,7 +239,6 @@ describe('createElementsService', () => {
         .find((call) => call.args[1] === ELEMENT_IDS.PROMPTS_BY_TOPIC);
       expect(promptCall.args[2].filters.advanced.filters).to.deep.equal([
         { op: 'or', filters: [{ op: 'eq', val: 'gpt-5', col: 'CBF_model' }] },
-        { op: 'or', filters: [{ op: 'eq', val: 'Adobe', col: 'CBF_brand' }] },
         {
           op: 'or',
           filters: [
