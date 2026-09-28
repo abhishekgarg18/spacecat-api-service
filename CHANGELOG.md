@@ -1,3 +1,10 @@
+## [1.824.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.0...v1.824.1) (2026-09-28)
+
+
+### Bug Fixes
+
+* **ci:** skip dry release after branch deletion ([#46](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/46)) ([d287be0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d287be0fc21025fdc7dc86e684a2d5052203ba24))
+
 # [1.824.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.823.1...v1.824.0) (2026-09-28)
 
 
