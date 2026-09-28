@@ -1,3 +1,119 @@
+## [1.823.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.823.0...v1.823.1) (2026-09-28)
+
+
+### Bug Fixes
+
+* address scrape review feedback ([4ee7c43](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4ee7c43752651154b6f1c9bead20790151e28b6b))
+* detect purged/missing S3 content before redirecting to a stale pre-signed URL ([679a0e5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/679a0e51ce35153636e1d97b7038270524f85c9d)), closes [hi#volume](https://github.com/hi/issues/volume) [hi#volume](https://github.com/hi/issues/volume)
+* keep default (verifyKeyExists unset) path byte-for-byte identical to main ([898027e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/898027e597806bad530454e68c93135cf23b099f))
+* keep generic FILE_NOT_FOUND log tag (revert bot's SCRAPED_FILE_NOT_FOUND) ([f92f36e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f92f36ecb54c23b55fd7c6d0267de82bd87084a8))
+* revert baseURL sanitization, inconsistent with codebase convention ([aced45b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/aced45bfaf97769d391d1b5e4e7f1d7f0363bee8))
+* sanitize baseURL in log line and protect auth headers from override ([80f66f7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/80f66f71f0c0ad953d369cb7f92ac945344eac5c))
+
+# [1.823.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.3...v1.823.0) (2026-09-28)
+
+
+### Bug Fixes
+
+* **market-discovery:** error statuses, contract gaps, false-green test ([438f6c5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/438f6c504a1202f50672b306fdfa7f9e2d969d59))
+
+
+### Features
+
+* **llmo-7064:** Add market discovery ([b551775](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b551775b72f277d06883479fa3c4536f7e9e7bca))
+* **LLMO-7064:** Brand24 Proxy ([2cc4c31](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2cc4c315d8e842bf7ac0d799d925a0c3906617ad))
+* **market-discovery:** Add back deleted files, cleanup in progress ([b5b500f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b5b500f54c0e9a9862ee749f7ff7d4cbf135eefb))
+* **market-discovery:** Address review issues ([1e65aac](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1e65aac5e70cc671e7277fdca71bde94921b667b))
+* **market-discovery:** brand-scoped endpoints backed by Brand24 ([1c483d6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1c483d6821de9c8cb88b4e75dd5268a93ac8868e))
+* **market-discovery:** classify routes, add controller unit tests ([3a88725](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3a887257a4ec053de775b7b485fa83b544901ec0)), closes [#3261](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3261)
+* **market-discovery:** Cleanup and match UI ([6581635](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6581635b1fe032fecf737b12f0741fc45d657bcd))
+
+## [1.822.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.2...v1.822.3) (2026-09-28)
+
+
+### Bug Fixes
+
+* **llmo-akamai:** block deploy when an OAE rule already exists (any name) ([d50fe98](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d50fe98a393445cc0dbf57493e60572213c808c5))
+* **llmo-akamai:** expose already-configured version as newVersion (UI back-compat) ([8085125](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/808512575c5c2992edced60572851973e6b2d250))
+* **llmo-akamai:** harden OAE-present guard (review follow-ups) ([bcf450f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bcf450f7445001d03c154652c73e046a928099c0))
+* **llmo-akamai:** use request-host built-in for Site Failover alternate hostname ([897aad4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/897aad463f1e516bb34e992da271011174f28ddb))
+
+## [1.822.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.1...v1.822.2) (2026-09-25)
+
+
+### Bug Fixes
+
+* **preflight:** restore checks property in the response ([fd2728b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fd2728bbfd9b2ce1f2ce33644043f4e81f0bc57d))
+
+## [1.822.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.0...v1.822.1) (2026-09-25)
+
+
+### Bug Fixes
+
+* **organizations:** restrict tenant re-binding (imsOrgId, project organizationId) to admins ([ce755dd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ce755dd9046f3a677029ab0059593f3f5667d278))
+
+# [1.822.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.821.0...v1.822.0) (2026-09-24)
+
+
+### Bug Fixes
+
+* address MysticatBot blocking issues ([db4a128](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/db4a128c8190ef36c28f6d225d963270926e4d46))
+* **serenity:** allow bounded all-market pagination ([2e0aa79](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2e0aa79408cca17ef018444bfac7974659484011))
+* **serenity:** bound URL Inspector pagination ([fb2e211](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fb2e211eda8e60c10ed9c51f9a718867abce9aed))
+* **serenity:** drop unknown model CSV members; doc caveats (PR [#3322](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3322) review) ([45d62b5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/45d62b523490dab7e2db39086d2cc843bfafb4fb))
+* **serenity:** extend Stats-per-URL safety budgets to weekly/trend reads ([10c743f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/10c743f27a458bf5329be0507c004707ddb59ab4))
+* **serenity:** paginate URL Inspector stats per URL ([398bc40](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/398bc40dc218cdfc0bc3c2f84de0ddd7d0f21088))
+* **serenity:** peak-preserve getDomainUrls concurrency + document weeklyCitations trend cap ([c20fab0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c20fab09d247b2d55e58a6eefe2d863eaab21736))
+* **serenity:** preserve high-market URL trends ([1b8c0bd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1b8c0bd93b52eab62eec37af9faa6a8a4f45ae95)), closes [hi#market](https://github.com/hi/issues/market)
+* **serenity:** reserve URL Inspector aggregate capacity ([51a6e31](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/51a6e3170798fb7b426f1fa2e7ebc45474ac40d3))
+
+
+### Features
+
+* **serenity:** multi-model + all-models platform on URL Inspector endpoints ([e8bb372](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e8bb3722bb0206d00248246ee0cc18b8707083ee))
+
+# [1.821.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.820.0...v1.821.0) (2026-09-24)
+
+
+### Features
+
+* expose Source Analysis through SpaceCat API ([#11](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/11)) ([05fcb55](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/05fcb5510ec6156fe00b1dc1531b487606d0b5e7))
+
+# [1.820.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.819.0...v1.820.0) (2026-09-23)
+
+
+### Bug Fixes
+
+* **ci:** bump mysticat-ci to v3.5.1 + repoint cm-* to Adobe-AEM-Sites ([#5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/5)) ([129c657](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/129c6571c3b39b90530eff93976602ee3ed179bc))
+* make Serenity bulk tag idempotency atomic ([#3311](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3311)) ([dd02d06](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dd02d06dbf06b14558acfa7d30c44477ee463ea5))
+* migrate CI/CD to Adobe-AEM-Sites org (EMU) ([#3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3)) ([624ea05](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/624ea0551d7d43f30b4b60d8cb586b6533af8daf))
+* normalize Serenity tag names ([#3319](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3319)) ([cd8006a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/cd8006a48348af87f2228373022b4383cd74eee0))
+* **redirects:** fall back to deliveryConfig JSONB lookup when external look up misses ([#3316](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3316)) ([32692ac](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/32692ac6162d50ed156b1b8d429b7f5260e6c011))
+* scope sites-resolve waiting-IP gate to the requested site (SITES-52047) ([#3326](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3326)) ([2dafab2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2dafab21ac235e593b33f981792084308d82c8bc)), closes [Hi#level](https://github.com/Hi/issues/level) [throu#API](https://github.com/throu/issues/API) [throu#API](https://github.com/throu/issues/API)
+* **serenity:** [CSO hotfix] raise Semrush client timeout 15s→28s to survive large-project publish ([#3328](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3328)) ([4e30e2b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4e30e2b490be6d0e580e009a6ab7a0ef27f8cb50)), closes [Hi#level](https://github.com/Hi/issues/level) [#809](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/809) [#809](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/809)
+* **serenity:** bound inline publish so prompt create returns before the edge timeout ([#3330](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3330)) ([8aaff27](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8aaff27bcde271e9da98d828f78dd0020bf28161)), closes [#3328](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3328) [Hi#level](https://github.com/Hi/issues/level) [#809](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/809) [#809](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/809)
+* **serenity:** scope create-path dedup to input via search, add fixed-walk fallback ([#3304](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3304)) ([a7e2ee4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a7e2ee47decfc15086d54668c9df13c18229c410)), closes [#3285](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3285) [#3288](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3288) [3283/#3287](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3287) [Hi#level](https://github.com/Hi/issues/level) [#3279](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3279) [#3283](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3283) [#3287](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3287) [#3285](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3285) [#3288](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3288) [adobe/project-elmo-ui#3185](https://github.com/adobe/project-elmo-ui/issues/3185)
+* **serenity:** scope owned-urls agentic traffic join to URL Inspector's agent-type allowlist ([#3286](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3286)) ([3b7288f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3b7288f1f110aaa59148c676eea7c2e0d796393b)), closes [adobe/project-elmo-ui#3186](https://github.com/adobe/project-elmo-ui/issues/3186)
+* **serenity:** use strict base64url search cursors ([#3302](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3302)) ([e539cec](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e539cecb23b17ddfc947dbd4c97ce38c182cd80f))
+* surface revoke-entitlement-imsorg errors to Slack ([#3305](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3305)) ([1f76244](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1f762447ac31bf15be04afd7ee57a194067e6bef))
+* unify multi-level tag rollout flag ([#3318](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3318)) ([64221a9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/64221a90588e0baa73bf90812268abfb62cf28e0))
+
+
+### Features
+
+* add claim-scoped Brand Claims feedback | LLMO-7665 ([#3315](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3315)) ([86bd569](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/86bd569d441d161348fa9731965a883d2b65e294)), closes [adobe/project-elmo-ui#3193](https://github.com/adobe/project-elmo-ui/issues/3193)
+* **ai-visibility:** scope handlers to subpaths via SUBFOLDER ([#3273](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3273)) ([b8e7e53](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b8e7e534c3fc503822f0f95d6bffc756eb864c65)), closes [Hi#level](https://github.com/Hi/issues/level) [adobe-rnd/llmo-data-retrieval-service#3241](https://github.com/adobe-rnd/llmo-data-retrieval-service/issues/3241) [adobe/project-elmo-ui#3168](https://github.com/adobe/project-elmo-ui/issues/3168)
+* cancel an ongoing exp ([#3160](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3160)) ([265ce2a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/265ce2ad757441e510a0c9ddf418451cc132f225))
+* **facs:** store site-level caps on a dedicated (scope,'site') row ([#3303](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3303)) ([453599c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/453599c94e16ee8270607832165ecbd0baec415a)), closes [OneAdobe/experience-success-studio-ui#2228](https://github.com/OneAdobe/experience-success-studio-ui/issues/2228)
+* GET /sites/:siteId/deployed-opportunities (deployed-opportunities timeline) | LLMO-7669 ([#3299](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3299)) ([8b26421](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8b26421754927da43b66867124bba253865e1ce6)), closes [#2501](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2501)
+* **llmo:** accept promptIds filter on URL Inspector cited-domains ([#3301](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3301)) ([9609df8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9609df80ed784d06517ce11722c76a22fb687507))
+* **serenity:** multi-model + all-models platform on URL Inspector endpoints | LLMO-7732 ([#3322](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3322)) ([3553442](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3553442b4c7310422dac5b29cfd138ef36b1c4d3)), closes [#3272](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3272)
+* **sites:** add excludeBranded option to keyword-cpc endpoint ([#3312](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3312)) ([af4ec25](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/af4ec25c6435c1497b45b7de9112bb470a21f7b1)), closes [#3293](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3293) [#3144](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3144) [#3144](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3144)
+* **sites:** add keyword-cpc endpoint for per-topic CPC ([#3293](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3293)) ([aabafab](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/aabafab06a6b3e2245efbc646e532a7e68420b83))
+* store Brand Claims feedback | LLMO-7665 ([#3297](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3297)) ([8f64f33](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8f64f339a976ff73f4c7eb4a3d9f07e1c3b5af2d))
+* support GitHub Copilot traffic filters ([#3308](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3308)) ([b640315](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b6403159cc322ddc3cba7e66499ac998e724e0eb)), closes [Hi#level](https://github.com/Hi/issues/level) [adobe/spacecat-audit-worker#2991](https://github.com/adobe/spacecat-audit-worker/issues/2991) [adobe/project-elmo-ui#3201](https://github.com/adobe/project-elmo-ui/issues/3201) [adobe/spacecat-audit-worker#2991](https://github.com/adobe/spacecat-audit-worker/issues/2991) [adobe/project-elmo-ui#3201](https://github.com/adobe/project-elmo-ui/issues/3201)
+* support Meta agentic traffic filters ([#3306](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3306)) ([592a818](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/592a818dfbfcd622bc629f3782f0384b415a1dc9)), closes [adobe/spacecat-audit-worker#2986](https://github.com/adobe/spacecat-audit-worker/issues/2986) [Hi#level](https://github.com/Hi/issues/level) [adobe/spacecat-audit-worker#2986](https://github.com/adobe/spacecat-audit-worker/issues/2986) [adobe/project-elmo-ui#3201](https://github.com/adobe/project-elmo-ui/issues/3201) [adobe/spacecat-audit-worker#2986](https://github.com/adobe/spacecat-audit-worker/issues/2986) [adobe/spacecat-audit-worker#2986](https://github.com/adobe/spacecat-audit-worker/issues/2986) [adobe/project-elmo-ui#3201](https://github.com/adobe/project-elmo-ui/issues/3201)
+
 ## [1.829.2](https://github.com/adobe/spacecat-api-service/compare/v1.829.1...v1.829.2) (2026-09-22)
 
 

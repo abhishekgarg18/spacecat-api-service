@@ -581,6 +581,44 @@ describe('Organizations Controller', () => {
     expect(error).to.have.property('message', 'Only admins can set semrushWorkspaceId');
   });
 
+  it('PATCH organization imsOrgId is forbidden for non-admin org members', async () => {
+    // 2026-09 pentest: an org member re-pointed Pentest Org 8 to
+    // ATTACKER@AdobeOrg and locked every member out.
+    context.attributes.authInfo.withProfile({ is_admin: false });
+    organizations[0].save = sinon.stub().resolves(organizations[0]);
+    mockDataAccess.Organization.findById.resolves(organizations[0]);
+    sandbox.stub(AccessControlUtil.prototype, 'hasAccess').returns(true);
+    const nameBefore = organizations[0].getName();
+    const response = await organizationsController.updateOrganization({
+      params: { organizationId: '9033554c-de8a-44ac-a356-09b51af8cc28' },
+      data: { name: 'Renamed', imsOrgId: 'ATTACKER@AdobeOrg' },
+      ...context,
+    });
+
+    expect(organizations[0].save).to.not.have.been.called;
+    expect(organizations[0].getName()).to.equal(nameBefore);
+    expect(response.status).to.equal(403);
+    const error = await response.json();
+    expect(error).to.have.property('message', 'Only admins can change imsOrgId');
+  });
+
+  it('PATCH organization with unchanged imsOrgId succeeds for non-admin org members', async () => {
+    context.attributes.authInfo.withProfile({ is_admin: false });
+    organizations[1].save = sinon.stub().resolves(organizations[1]);
+    sandbox.spy(organizations[1], 'setImsOrgId');
+    mockDataAccess.Organization.findById.resolves(organizations[1]);
+    sandbox.stub(AccessControlUtil.prototype, 'hasAccess').returns(true);
+    const response = await organizationsController.updateOrganization({
+      params: { organizationId: '9033554c-de8a-44ac-a356-09b51af8cc28' },
+      data: { name: 'Renamed Org 2', imsOrgId: organizations[1].getImsOrgId() },
+      ...context,
+    });
+
+    expect(organizations[1].setImsOrgId).to.not.have.been.called;
+    expect(organizations[1].save).to.have.been.calledOnce;
+    expect(response.status).to.equal(200);
+  });
+
   it('returns bad request when updating an organization if id not provided', async () => {
     organizations[0].save = sinon.stub().resolves(organizations[0]);
     mockDataAccess.Organization.findById.resolves(organizations[0]);

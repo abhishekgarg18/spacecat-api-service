@@ -12,25 +12,41 @@
 
 // @ts-check
 
-import { createSerenityTransport } from '../rest-transport.js';
+import { createSerenityTransport, redactUpstreamMessage } from '../rest-transport.js';
 import { createAndEnqueueJob } from '../async-job-runner.js';
 import { brandNeedles, classifyBrandedTag } from '../branded-classifier.js';
 import { marketForGeoTargetId } from '../locations.js';
 import { getBrandAliases } from '../../brands-storage.js';
 import { classifyPromptIntentsUnbounded } from '../async-intent-classification.js';
+import { classifyPromptIntents } from '../intent-classification.js';
 import { invalidateTagCacheForProject } from './markets.js';
 import {
   normalizePromptInput,
+  promptTextRejectionReason,
   createOnePrompt,
+  buildCreateMetadata,
   makePromptTagInjector,
   makeIntentInjector,
   mapLimit,
   publishAffected,
+  buildPromptIndexByProject,
+  findStoredPrompt,
+  isIndexError,
+  applyUpsertTagWrites,
   BULK_CREATE_CONCURRENCY,
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
 import { resolveIntentValueInjection } from '../tag-tree.js';
 import { buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
+import {
+  loadPromptImportCsv,
+  resolveCsvPromptTags,
+} from '../prompt-import.js';
+import {
+  PUBLISH_STATUS,
+  readPublishStatus,
+} from './publish-status.js';
+import { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -38,7 +54,7 @@ import { buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
  * Job type dispatched to {@link classifyPromptsHandler} by the runner
  * (`src/serenity-prompt-classification/index.js`).
  */
-export const CLASSIFY_PROMPTS_JOB_TYPE = 'serenity-classify-prompts';
+export { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
 
 /**
  * Hard cap on self-requeue depth. Each requeue only carries forward prompts still
@@ -49,6 +65,828 @@ export const CLASSIFY_PROMPTS_JOB_TYPE = 'serenity-classify-prompts';
  * rather than requeuing forever.
  */
 const MAX_REQUEUE_DEPTH = 5;
+const PROMPT_IMPORT_SHUTDOWN_RESERVE_MS = 60_000;
+const PROMPT_IMPORT_MAX_WORK_MS = 840_000;
+const PROMPT_CREATE_BATCH_SIZE = 100;
+const PROMPT_CREATE_BATCH_CONCURRENCY = 4;
+const PUBLISH_POLL_INTERVAL_MS = 5_000;
+// Leave enough of the worker budget to start async publish and observe several status polls.
+const PUBLISH_CONFIRM_RESERVE_MS = 330_000;
+const WRITE_STAGE_RESERVE_MS = 30_000;
+const PROMPT_WRITE_RETRY_DELAY_MS = 250;
+const TRANSIENT_WRITE_CODES = new Set([
+  'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+
+function isTransientWriteError(error) {
+  let current = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    if (current.status === 429 || current.status >= 500
+      || current.name === 'AbortError' || current.name === 'TimeoutError'
+      || TRANSIENT_WRITE_CODES.has(current.code)) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
+async function retryReplaceWrite(operation, deadline) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!isTransientWriteError(error) || Date.now() + PROMPT_WRITE_RETRY_DELAY_MS >= deadline) {
+      throw error;
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, PROMPT_WRITE_RETRY_DELAY_MS);
+    });
+    return operation();
+  }
+}
+
+/**
+ * Computes the earliest safe stop across the accepted contract, worker cap,
+ * and the current Lambda invocation's remaining budget.
+ *
+ * @param {object} context - Worker context, optionally exposing Lambda remaining time.
+ * @param {object} metadata - Prompt-import job metadata.
+ * @returns {number} Absolute work deadline in epoch milliseconds.
+ */
+export function promptImportWorkDeadline(context, metadata) {
+  const acceptedDeadline = Date.parse(metadata.deadlineAt || '');
+  const acceptedWorkDeadline = Number.isFinite(acceptedDeadline)
+    ? acceptedDeadline - PROMPT_IMPORT_SHUTDOWN_RESERVE_MS
+    : Number.POSITIVE_INFINITY;
+  const maxWorkDeadline = Date.now() + PROMPT_IMPORT_MAX_WORK_MS;
+  let runtimeDeadline = Number.POSITIVE_INFINITY;
+  if (typeof context.getRemainingTimeInMillis === 'function') {
+    const remainingTime = Number(context.getRemainingTimeInMillis());
+    if (Number.isFinite(remainingTime)) {
+      runtimeDeadline = Date.now() + remainingTime - PROMPT_IMPORT_SHUTDOWN_RESERVE_MS;
+    }
+  }
+  return Math.min(acceptedWorkDeadline, maxWorkDeadline, runtimeDeadline);
+}
+
+function deadlineFailure(
+  entry,
+  message = 'Prompt import deadline exhausted before processing',
+  rowNumber = entry?.rowNumber,
+) {
+  return {
+    text: entry?.text ?? '',
+    geoTargetId: entry?.geoTargetId,
+    languageCode: entry?.languageCode,
+    rowNumber,
+    status: 503,
+    message,
+  };
+}
+
+function chunk(items, size) {
+  const result = [];
+  for (let index = 0; index < items.length; index += size) {
+    result.push(items.slice(index, index + size));
+  }
+  return result;
+}
+
+function tagSetKey(projectId, tagIds) {
+  return `${projectId}:${[...tagIds].sort().join(',')}`;
+}
+
+function isPermanentPublishError(error) {
+  return Number.isInteger(error?.status)
+    && error.status >= 400 && error.status < 500 && error.status !== 409;
+}
+
+/**
+ * Starts an asynchronous AIO publish and polls its dedicated status endpoint until done, failed,
+ * or out of budget. A 409 may mean another publish is running: wait for that attempt to settle,
+ * then submit this import's publish once so its staged writes cannot be mistaken for the earlier
+ * attempt's result.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {number} deadline
+ * @param {object} log
+ * @returns {Promise<{published: boolean, publishStatus: string|null, errorStatus?: number}>}
+ */
+async function confirmPublished(transport, workspaceId, projectId, deadline, log) {
+  let status = null;
+  let accepted = false;
+  let waitingForConflictingPublish = false;
+  let startAttempts = 0;
+
+  const start = async () => {
+    startAttempts += 1;
+    try {
+      await transport.publishProject(workspaceId, projectId);
+      accepted = true;
+      waitingForConflictingPublish = false;
+      return null;
+    } catch (error) {
+      if (error?.status === 409 && startAttempts === 1) {
+        waitingForConflictingPublish = true;
+        log?.info?.('serenity prompt import: publish already running; waiting before retry', {
+          projectId,
+        });
+        return null;
+      }
+      if (isPermanentPublishError(error) || error?.status === 409) {
+        log?.error?.('serenity prompt import: permanent publish start error', {
+          projectId, status: error.status,
+        });
+        return { published: false, publishStatus: status, errorStatus: error.status };
+      }
+      log?.warn?.('serenity prompt import: publish start failed', {
+        projectId, error: error.message,
+      });
+      return {
+        published: false,
+        publishStatus: status,
+        errorStatus: Number.isInteger(error?.status) ? error.status : 503,
+      };
+    }
+  };
+
+  const startFailure = await start();
+  if (startFailure) {
+    return startFailure;
+  }
+
+  while (Date.now() < deadline) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const response = await transport.getPublishStatus(workspaceId, projectId);
+      status = readPublishStatus(response);
+
+      if (waitingForConflictingPublish) {
+        if (status !== PUBLISH_STATUS.RUNNING) {
+          // The earlier attempt settled. Start this import's publish now; a second 409 is terminal
+          // for this invocation so a paused project cannot spin until the worker deadline.
+          // eslint-disable-next-line no-await-in-loop
+          const retryFailure = await start();
+          if (retryFailure) {
+            return retryFailure;
+          }
+          // The retry was accepted; observe its own status immediately rather than sleeping on
+          // the previous attempt's terminal response.
+          // eslint-disable-next-line no-continue
+          continue;
+        }
+      } else if (accepted) {
+        if (status === PUBLISH_STATUS.DONE) {
+          return { published: true, publishStatus: status };
+        }
+        if (status === PUBLISH_STATUS.FAILED || status === PUBLISH_STATUS.TIMED_OUT) {
+          return { published: false, publishStatus: status };
+        }
+      }
+    } catch (error) {
+      if (isPermanentPublishError(error)) {
+        log?.error?.('serenity prompt import: permanent publish status error', {
+          projectId, status: error.status,
+        });
+        return { published: false, publishStatus: status, errorStatus: error.status };
+      }
+      log?.warn?.('serenity prompt import: publish status read failed', {
+        projectId, error: error.message,
+      });
+    }
+
+    if (Date.now() + PUBLISH_POLL_INTERVAL_MS >= deadline) {
+      break;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, PUBLISH_POLL_INTERVAL_MS);
+    });
+  }
+
+  return { published: false, publishStatus: status };
+}
+
+async function projectResolver(context, transport, metadata) {
+  if (metadata.authMode === 'subworkspace') {
+    const projectsBySlice = await buildSliceProjectMap(
+      transport,
+      metadata.semrushWorkspaceId,
+      context.log,
+    );
+    return (geoTargetId, languageCode) => {
+      const project = projectsBySlice.get(sliceKey(geoTargetId, languageCode));
+      return project ? String(project.id) : null;
+    };
+  }
+  const projects = await context.dataAccess.BrandSemrushProject.allByBrandId(metadata.brandId);
+  const projectsBySlice = new Map();
+  for (const project of projects || []) {
+    projectsBySlice.set(
+      `${project.getGeoTargetId()}:${project.getLanguageCode()}`,
+      project.getSemrushProjectId(),
+    );
+  }
+  return (geoTargetId, languageCode) => (
+    projectsBySlice.get(`${geoTargetId}:${languageCode}`) ?? null
+  );
+}
+
+async function preparePromptImportInputs(context, transport, metadata, resolveProjectId, deadline) {
+  let rawInputs = [];
+  if (metadata.input?.kind === 'csv') {
+    rawInputs = await loadPromptImportCsv(context, metadata);
+  } else if (Array.isArray(metadata.input?.prompts)) {
+    rawInputs = metadata.input.prompts;
+  }
+  const tagCache = new Map();
+  const rootsByProject = new Map();
+  const results = await mapLimit(rawInputs, BULK_CREATE_CONCURRENCY, async (raw, index) => {
+    if (Date.now() >= deadline) {
+      return { failed: deadlineFailure(raw, undefined, metadata.input?.kind === 'csv' ? raw?.rowNumber : index + 1) };
+    }
+    if (metadata.input?.kind !== 'csv') {
+      const normalized = normalizePromptInput(raw);
+      if (normalized.value) {
+        return {
+          input: normalized.value,
+          projectId: resolveProjectId(
+            normalized.value.geoTargetId,
+            normalized.value.languageCode,
+          ),
+          rowNumber: index + 1,
+        };
+      }
+      return {
+        skipped: {
+          text: String(raw?.text || ''),
+          reason: normalized.reason,
+          rowNumber: index + 1,
+        },
+      };
+    }
+
+    const text = String(raw.text || '').trim();
+    if (!text) {
+      return {
+        skipped: {
+          text: '',
+          reason: 'prompt is required',
+          rowNumber: raw.rowNumber,
+        },
+      };
+    }
+    const textReason = promptTextRejectionReason(text);
+    if (textReason) {
+      return { skipped: { text, reason: textReason, rowNumber: raw.rowNumber } };
+    }
+    const projectId = resolveProjectId(raw.geoTargetId, raw.languageCode);
+    if (!projectId) {
+      return {
+        skipped: {
+          text,
+          reason: `No market for slice (${raw.geoTargetId}, ${raw.languageCode})`,
+          rowNumber: raw.rowNumber,
+        },
+      };
+    }
+    const cacheKey = JSON.stringify([
+      projectId, raw.category, raw.subcategory, raw.tags,
+    ]);
+    let pending = tagCache.get(cacheKey);
+    if (!pending) {
+      pending = resolveCsvPromptTags(
+        transport,
+        metadata.semrushWorkspaceId,
+        projectId,
+        raw,
+        context.log,
+        deadline,
+        rootsByProject,
+      );
+      tagCache.set(cacheKey, pending);
+    }
+    try {
+      const tagIds = await pending;
+      const normalized = normalizePromptInput({
+        text,
+        geoTargetId: raw.geoTargetId,
+        languageCode: raw.languageCode,
+        tagIds,
+      });
+      return normalized.value
+        ? { input: normalized.value, projectId, rowNumber: raw.rowNumber }
+        : {
+          skipped: {
+            text,
+            reason: normalized.reason,
+            rowNumber: raw.rowNumber,
+          },
+        };
+    } catch (error) {
+      return {
+        failed: {
+          text,
+          geoTargetId: raw.geoTargetId,
+          languageCode: raw.languageCode,
+          rowNumber: raw.rowNumber,
+          status: error.status || 500,
+          message: redactUpstreamMessage(error),
+        },
+      };
+    }
+  });
+  return results;
+}
+
+/**
+ * Runs a durable prompt import through parse, tag resolution, upsert, and
+ * confirmed publication within the accepted and runtime deadlines.
+ *
+ * @param {object} context - Worker context with data access, environment, logging, and S3.
+ * @param {SerenityTransport} transport - Authenticated upstream transport for prompt writes.
+ * @param {object} metadata - Prompt-import job metadata.
+ * @returns {Promise<object>} Terminal prompt-import result.
+ */
+async function runPromptImport(context, transport, metadata) {
+  const {
+    dataAccess, env, log,
+  } = context;
+  const deadline = promptImportWorkDeadline(context, metadata);
+  const skipped = [];
+  const failed = [];
+  if (Date.now() >= deadline) {
+    return {
+      outcome: 'FAILED',
+      created: [],
+      updated: [],
+      skipped,
+      failed: [deadlineFailure({}, 'Prompt import expired in the queue')],
+      published: false,
+    };
+  }
+
+  const resolveProjectId = await projectResolver(context, transport, metadata);
+  const prepared = await preparePromptImportInputs(
+    context,
+    transport,
+    metadata,
+    resolveProjectId,
+    deadline,
+  );
+  const uniqueByProjectAndText = new Map();
+  for (const entry of prepared) {
+    if (entry.skipped) {
+      skipped.push(entry.skipped);
+    } else if (entry.failed) {
+      failed.push(entry.failed);
+    } else if (!entry.projectId) {
+      skipped.push({
+        text: entry.input.text,
+        reason: `No market for slice (${entry.input.geoTargetId}, ${entry.input.languageCode})`,
+        rowNumber: entry.rowNumber,
+      });
+    } else {
+      const key = `${entry.projectId}:${entry.input.text.toLowerCase()}`;
+      if (uniqueByProjectAndText.has(key)) {
+        const previous = uniqueByProjectAndText.get(key);
+        skipped.push({
+          text: previous.input.text,
+          reason: 'duplicate prompt in submission; last row wins',
+          rowNumber: previous.rowNumber,
+        });
+      }
+      uniqueByProjectAndText.set(key, entry);
+    }
+  }
+  const inputs = [...uniqueByProjectAndText.values()];
+  if (inputs.length === 0) {
+    return {
+      outcome: failed.length > 0 ? 'FAILED' : 'SUCCEEDED',
+      created: [],
+      updated: [],
+      skipped,
+      failed,
+      published: false,
+    };
+  }
+
+  // eslint-disable-next-line no-use-before-define
+  const classifyPromptType = await buildPromptTypeClassifier(dataAccess, metadata.brandId);
+  const injectComputedTags = makePromptTagInjector(
+    transport,
+    metadata.semrushWorkspaceId,
+    classifyPromptType,
+    log,
+    {
+      originValue: metadata.originValue ?? ORIGIN_VALUE.HUMAN,
+      sourceValue: PROXY_CREATE_SOURCE_VALUE,
+      normalizeCustomerTags: true,
+    },
+  );
+  const injectStoredTags = makePromptTagInjector(
+    transport,
+    metadata.semrushWorkspaceId,
+    classifyPromptType,
+    log,
+  );
+  const classificationDeadline = Math.max(
+    Date.now(),
+    deadline - PUBLISH_CONFIRM_RESERVE_MS - WRITE_STAGE_RESERVE_MS,
+  );
+  const intentByText = await classifyPromptIntents(
+    inputs.map(({ input }) => input.text),
+    {
+      env,
+      log,
+      deadline: classificationDeadline,
+      writePath: metadata.input?.kind === 'csv' ? 'csv' : 'create',
+      workspaceId: metadata.semrushWorkspaceId,
+    },
+  );
+  const injectComputedIntent = makeIntentInjector(
+    transport,
+    metadata.semrushWorkspaceId,
+    intentByText,
+    log,
+  );
+  const promptIndexByProject = await buildPromptIndexByProject(
+    transport,
+    metadata.semrushWorkspaceId,
+    inputs.map(({ projectId, input }) => ({ projectId, text: input.text })),
+    log,
+    { targeted: true, writeDeadline: deadline },
+  );
+
+  const operations = await mapLimit(inputs, BULK_CREATE_CONCURRENCY, async (entry) => {
+    if (Date.now() >= deadline) {
+      return { failed: deadlineFailure(entry.input, undefined, entry.rowNumber) };
+    }
+    const projectIndex = promptIndexByProject.get(entry.projectId);
+    if (isIndexError(projectIndex)) {
+      return {
+        failed: {
+          text: entry.input.text,
+          geoTargetId: entry.input.geoTargetId,
+          languageCode: entry.input.languageCode,
+          rowNumber: entry.rowNumber,
+          status: projectIndex.indexErrorStatus,
+          message: projectIndex.indexError,
+        },
+      };
+    }
+    const stored = findStoredPrompt(projectIndex, entry.input.text);
+    try {
+      if (stored) {
+        const { source: _, ...editable } = entry.input;
+        let typed = await injectStoredTags(entry.projectId, {
+          ...editable,
+          tagIds: [...new Set([...entry.input.tagIds, ...stored.carryOverTagIds])],
+        });
+        typed = await injectComputedIntent(entry.projectId, typed);
+        return {
+          kind: 'update',
+          projectId: entry.projectId,
+          semrushPromptId: stored.semrushPromptId,
+          input: typed,
+          rowNumber: entry.rowNumber,
+        };
+      }
+      let typed = await injectComputedTags(entry.projectId, entry.input);
+      typed = await injectComputedIntent(entry.projectId, typed);
+      return {
+        kind: 'create',
+        projectId: entry.projectId,
+        input: typed,
+        rowNumber: entry.rowNumber,
+      };
+    } catch (error) {
+      return {
+        failed: {
+          text: entry.input.text,
+          geoTargetId: entry.input.geoTargetId,
+          languageCode: entry.input.languageCode,
+          rowNumber: entry.rowNumber,
+          status: error.status || 500,
+          message: redactUpstreamMessage(error),
+        },
+      };
+    }
+  });
+
+  const createsByTagSet = new Map();
+  const updatesByProject = new Map();
+  for (const operation of operations) {
+    if (operation.failed) {
+      failed.push(operation.failed);
+    } else if (operation.kind === 'create') {
+      const key = tagSetKey(operation.projectId, operation.input.tagIds);
+      const group = createsByTagSet.get(key) ?? {
+        projectId: operation.projectId,
+        tagIds: operation.input.tagIds,
+        operations: [],
+      };
+      group.operations.push(operation);
+      createsByTagSet.set(key, group);
+    } else {
+      const group = updatesByProject.get(operation.projectId) ?? [];
+      group.push(operation);
+      updatesByProject.set(operation.projectId, group);
+    }
+  }
+
+  const created = [];
+  const updated = [];
+  const affectedProjectIds = new Set();
+  const ambiguousCreates = new Map();
+  const recordCreated = (operation, semrushPromptId) => {
+    created.push({
+      semrushPromptId,
+      geoTargetId: operation.input.geoTargetId,
+      languageCode: operation.input.languageCode,
+      text: operation.input.text,
+      tagIds: operation.input.tagIds,
+      rowNumber: operation.rowNumber,
+    });
+  };
+  const failCreateBatch = (batch, error) => {
+    failed.push(...batch.map((operation) => ({
+      text: operation.input.text,
+      geoTargetId: operation.input.geoTargetId,
+      languageCode: operation.input.languageCode,
+      rowNumber: operation.rowNumber,
+      status: error.status || 500,
+      message: redactUpstreamMessage(error),
+    })));
+  };
+  const failExpiredCreateBatch = (batch) => {
+    failed.push(...batch.map(
+      ({ input, rowNumber }) => deadlineFailure(input, undefined, rowNumber),
+    ));
+  };
+  const reconcileCreatedBatches = async (projectId, batches) => {
+    if (Date.now() >= deadline) {
+      batches.forEach(({ batch }) => failExpiredCreateBatch(batch));
+      return [];
+    }
+    let lookup;
+    try {
+      lookup = await buildPromptIndexByProject(
+        transport,
+        metadata.semrushWorkspaceId,
+        batches.flatMap(({ batch }) => batch.map(({ input }) => ({ projectId, text: input.text }))),
+        log,
+        { targeted: true, writeDeadline: deadline },
+      );
+    } catch (error) {
+      batches.forEach(({ batch }) => failCreateBatch(batch, error));
+      return [];
+    }
+    const index = lookup.get(projectId);
+    if (!index || isIndexError(index)) {
+      batches.forEach(({ batch, error }) => failCreateBatch(batch, error));
+      return [];
+    }
+    const missing = [];
+    for (const { tagIds, batch, error } of batches) {
+      const absent = [];
+      for (const operation of batch) {
+        const stored = findStoredPrompt(index, operation.input.text);
+        if (stored) {
+          recordCreated(operation, stored.semrushPromptId);
+        } else {
+          absent.push(operation);
+        }
+      }
+      if (absent.length > 0) {
+        missing.push({ tagIds, batch: absent, error });
+      }
+    }
+    return missing;
+  };
+  await mapLimit(
+    [...createsByTagSet.values()],
+    PROMPT_CREATE_BATCH_CONCURRENCY,
+    async (group) => {
+      for (const batch of chunk(group.operations, PROMPT_CREATE_BATCH_SIZE)) {
+        if (Date.now() >= deadline) {
+          failed.push(...batch.map(
+            ({ input, rowNumber }) => deadlineFailure(input, undefined, rowNumber),
+          ));
+        } else {
+          try {
+          // eslint-disable-next-line no-await-in-loop
+            const response = await transport.createPromptsWithMetadata(
+              metadata.semrushWorkspaceId,
+              group.projectId,
+              batch.map(({ input }) => ({
+                name: input.text,
+                metadata: buildCreateMetadata(metadata.callerId ?? 'unknown'),
+              })),
+              group.tagIds,
+            );
+            const responseItems = Array.isArray(response?.items) ? response.items : [];
+            batch.forEach((operation, index) => {
+              recordCreated(operation, String(responseItems[index]?.id ?? ''));
+            });
+            affectedProjectIds.add(group.projectId);
+          } catch (error) {
+            if (isTransientWriteError(error)) {
+              // A failed response does not prove the vendor did not stage the batch.
+              // Publish before reading or retrying: listPromptsByTags only sees live rows.
+              const pending = ambiguousCreates.get(group.projectId) ?? [];
+              pending.push({ tagIds: group.tagIds, batch, error });
+              ambiguousCreates.set(group.projectId, pending);
+              affectedProjectIds.add(group.projectId);
+            } else {
+              failCreateBatch(batch, error);
+            }
+          }
+        }
+      }
+    },
+  );
+
+  await mapLimit(
+    [...updatesByProject.entries()],
+    PROMPT_CREATE_BATCH_CONCURRENCY,
+    async ([projectId, operationsForProject]) => {
+      for (const batch of chunk(operationsForProject, PROMPT_CREATE_BATCH_SIZE)) {
+        if (Date.now() >= deadline) {
+          failed.push(...batch.map(
+            ({ input, rowNumber }) => deadlineFailure(input, undefined, rowNumber),
+          ));
+        } else {
+          try {
+            const replacements = batch.map((operation) => ({
+              semrushPromptId: operation.semrushPromptId,
+              tagIds: operation.input.tagIds,
+            }));
+            // Replace-mode writes are idempotent even if the first response is lost.
+            // eslint-disable-next-line no-await-in-loop
+            await retryReplaceWrite(() => applyUpsertTagWrites(
+              transport,
+              metadata.semrushWorkspaceId,
+              projectId,
+              replacements,
+              metadata.callerId ?? 'unknown',
+              log,
+            ), deadline);
+            batch.forEach((operation) => {
+              updated.push({
+                semrushPromptId: operation.semrushPromptId,
+                geoTargetId: operation.input.geoTargetId,
+                languageCode: operation.input.languageCode,
+                text: operation.input.text,
+                tagIds: operation.input.tagIds,
+                rowNumber: operation.rowNumber,
+              });
+            });
+            affectedProjectIds.add(projectId);
+          } catch (error) {
+            const status = error.status || 500;
+            const message = redactUpstreamMessage(error);
+            failed.push(...batch.map((operation) => ({
+              text: operation.input.text,
+              geoTargetId: operation.input.geoTargetId,
+              languageCode: operation.input.languageCode,
+              rowNumber: operation.rowNumber,
+              status,
+              message,
+            })));
+          }
+        }
+      }
+    },
+  );
+
+  for (const projectId of affectedProjectIds) {
+    invalidateTagCacheForProject(metadata.semrushWorkspaceId, projectId);
+  }
+
+  const publishResults = [];
+  if (affectedProjectIds.size > 0 && Date.now() < deadline) {
+    for (const projectId of affectedProjectIds) {
+      // Publish is intentionally sequential: Semrush shares capacity at the
+      // workspace level and one import normally affects exactly one project.
+      // eslint-disable-next-line no-await-in-loop
+      let result = await confirmPublished(
+        transport,
+        metadata.semrushWorkspaceId,
+        projectId,
+        deadline,
+        log,
+      );
+      const uncertain = ambiguousCreates.get(projectId) ?? [];
+      if (uncertain.length > 0) {
+        if (!result.published) {
+          uncertain.forEach(({ batch, error }) => failCreateBatch(batch, error));
+        } else {
+          // Draft writes are invisible to the prompt index. After publication,
+          // only genuinely absent rows can safely be sent as a new create.
+          // eslint-disable-next-line no-await-in-loop
+          const missing = await reconcileCreatedBatches(projectId, uncertain);
+          const secondPass = [];
+          for (const { tagIds, batch, error } of missing) {
+            if (Date.now() >= deadline) {
+              failExpiredCreateBatch(batch);
+            } else {
+              try {
+                // eslint-disable-next-line no-await-in-loop
+                await transport.createPromptsWithMetadata(
+                  metadata.semrushWorkspaceId,
+                  projectId,
+                  batch.map(({ input }) => ({
+                    name: input.text,
+                    metadata: buildCreateMetadata(metadata.callerId ?? 'unknown'),
+                  })),
+                  tagIds,
+                );
+                secondPass.push({ tagIds, batch, error });
+              } catch (retryError) {
+                if (isTransientWriteError(retryError)) {
+                  secondPass.push({ tagIds, batch, error: retryError });
+                } else {
+                  failCreateBatch(batch, retryError);
+                }
+              }
+            }
+          }
+          if (secondPass.length > 0) {
+            if (Date.now() < deadline) {
+              // eslint-disable-next-line no-await-in-loop
+              result = await confirmPublished(
+                transport,
+                metadata.semrushWorkspaceId,
+                projectId,
+                deadline,
+                log,
+              );
+            } else {
+              result = { published: false, publishStatus: null };
+            }
+            if (result.published) {
+              // eslint-disable-next-line no-await-in-loop
+              const stillMissing = await reconcileCreatedBatches(projectId, secondPass);
+              stillMissing.forEach(({ batch, error }) => failCreateBatch(batch, error));
+            } else {
+              secondPass.forEach(({ batch, error }) => failCreateBatch(batch, error));
+            }
+          }
+        }
+      }
+      publishResults.push({ projectId, ...result });
+    }
+  }
+  const publishedProjectIds = new Set(publishResults.map(({ projectId }) => projectId));
+  for (const [projectId, uncertain] of ambiguousCreates) {
+    if (!publishedProjectIds.has(projectId)) {
+      uncertain.forEach(({ batch }) => failExpiredCreateBatch(batch));
+    }
+  }
+  const published = affectedProjectIds.size > 0
+    && publishResults.length === affectedProjectIds.size
+    && publishResults.every((result) => result.published);
+  if (affectedProjectIds.size > 0 && !published) {
+    const attemptedProjectIds = new Set(publishResults.map((result) => result.projectId));
+    for (const projectId of affectedProjectIds) {
+      if (!attemptedProjectIds.has(projectId)) {
+        publishResults.push({
+          projectId,
+          published: false,
+          publishStatus: null,
+        });
+      }
+    }
+  }
+  let outcome = 'SUCCEEDED';
+  if (failed.length > 0 || (affectedProjectIds.size > 0 && !published)) {
+    outcome = created.length + updated.length > 0 ? 'PARTIAL_FAILURE' : 'FAILED';
+  }
+  const result = {
+    outcome,
+    created,
+    updated,
+    skipped,
+    failed,
+    published,
+    publishResults,
+  };
+  log?.info?.('serenity prompt import completed', {
+    jobId: metadata.jobId,
+    outcome,
+    created: created.length,
+    updated: updated.length,
+    skipped: skipped.length,
+    failed: failed.length,
+    published,
+    elapsedSinceAcceptanceMs: Date.now() - Date.parse(metadata.acceptedAt || ''),
+  });
+  return result;
+}
 
 /**
  * Builds the same server-side `branded`/`non-branded` `type`-value classifier
@@ -433,6 +1271,9 @@ export async function classifyPromptsHandler(context, job, accessToken) {
 
   if (metadata.mode === 'reclassify') {
     return reclassifyExisting(context, job, transport, metadata);
+  }
+  if (metadata.mode === 'promptImport') {
+    return runPromptImport(context, transport, metadata);
   }
   return createAndClassify(context, job, transport, metadata);
 }

@@ -1,0 +1,214 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { expect } from 'chai';
+import { ELEMENT_IDS } from '../../../../src/support/elements/element-ids.js';
+import {
+  ORG_1_ID,
+  BRAND_1_ID,
+  SERENITY_MOCK_WORKSPACE_ID,
+} from '../seed-ids.js';
+
+const ROUTES = [
+  'filters',
+  'dashboard',
+  'sentiment-changes',
+  'product-sentiment',
+  'tag-sentiment',
+  'concepts',
+];
+
+function defaultElementResponses() {
+  return new Map([
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_BRAND_FILTER, {
+      blocks: { value: [{ value: 'Test Brand', label: 'Test Brand', brand_count: 1 }] },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_TAGS_FILTER, {
+      blocks: { value: [{ value: 'category__Brand', label: 'Brand' }] },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_PRODUCT_FILTER, {
+      blocks: { value: [{ value: 'Widget', label: 'Widget' }] },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_MODEL_FILTER, {
+      blocks: { value: [{ value: 'search-gpt', label: 'ChatGPT' }] },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_DATES_FILTER, {
+      blocks: {
+        value: [{ value: '2026-09-28T00:00:00Z' }],
+        comparison: [{ value: '2026-08-29T00:00:00Z' }],
+      },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_SENTIMENT_CHANGE, {
+      blocks: {
+        data: [{
+          brand_name: 'Test Brand',
+          concept: 'quality',
+          prompt: 'Is Test Brand good?',
+          model: 'ChatGPT',
+          sentiment_start: 'neutral',
+          sentiment_end: 'positive',
+          sentiment_change: 'new positive',
+          product: 'Widget',
+          value: 1,
+        }],
+      },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_PRODUCT_SENTIMENT, {
+      blocks: {
+        data: [{
+          product: 'Widget', positive: 4, neutral: 2, negative: 1,
+        }],
+      },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_NEUTRAL, {
+      blocks: { firstSectionMainValue: [{ firstSectionMainValue: 2 }] },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_TAG_SENTIMENT, {
+      blocks: {
+        data: [{
+          tag: 'category__Brand', positive: 4, neutral: 2, negative: 1,
+        }],
+      },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_NEGATIVE, {
+      blocks: { firstSectionMainValue: [{ firstSectionMainValue: 1 }] },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_POSITIVE, {
+      blocks: { firstSectionMainValue: [{ firstSectionMainValue: 4 }] },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_LEADERBOARD, {
+      blocks: {
+        data: [
+          { bar: 'Test Brand', legend: 'Positive', value: 4 },
+          { bar: 'Test Brand', legend: 'Neutral', value: 2 },
+          { bar: 'Test Brand', legend: 'Negative', value: 1 },
+        ],
+      },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_OVER_TIME, {
+      blocks: {
+        data: [
+          { bar: '2026-09-28', legend: 'Positive', value: 4 },
+          { bar: '2026-09-28', legend: 'Neutral', value: 2 },
+          { bar: '2026-09-28', legend: 'Negative', value: 1 },
+        ],
+        notes: [],
+      },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_MENTIONS, {
+      blocks: {
+        data_Positive: [{ value: 4 }],
+        data_Neutral: [{ value: 2 }],
+        data_Negative: [{ value: 1 }],
+      },
+    }],
+    [ELEMENT_IDS.SENTIMENT_ANALYSIS_CONCEPTS, {
+      blocks: {
+        data: [{
+          concept: 'quality',
+          date: '2026-09-28T00:00:00Z',
+          model: 'ChatGPT',
+          prompt: 'Is Test Brand good?',
+          quote: 'Test Brand is a strong choice.',
+          sentiment: 'positive',
+          brand_name: 'Test Brand',
+          product: 'Widget',
+        }],
+      },
+    }],
+  ]);
+}
+
+export default function sentimentAnalysisIntegrationTests(
+  getHttpClient,
+  resetData,
+  seedProject,
+) {
+  describe('Serenity Sentiment Analysis routes (LLMO-7837)', () => {
+    let originalFetch;
+    let elementResponses;
+
+    const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`
+      + '/serenity/sentiment-analysis';
+    const elementsOrigin = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`;
+    const userElementsPrefix = `/enterprise/pages/api/v3/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
+      + '/products/ai/elements/';
+    const s2sElementsPrefix = '/apis/v4-raw/external-api/v1/workspaces/'
+      + `${SERENITY_MOCK_WORKSPACE_ID}/products/ai/elements/`;
+
+    beforeEach(async () => {
+      await resetData();
+      await seedProject();
+      elementResponses = defaultElementResponses();
+      originalFetch = globalThis.fetch;
+      // The existing Counterfact containers mock Project Engine and User Manager only.
+      // Intercept the exact Elements paths at the shared fetch seam. Every other request
+      // still uses real HTTP, including the API request, PostgREST, and vendor-mock traffic.
+      globalThis.fetch = async (input, init) => {
+        const requestUrl = typeof input === 'string' || input instanceof URL
+          ? String(input)
+          : input.url;
+        const url = new URL(requestUrl);
+        const elementsPrefix = [userElementsPrefix, s2sElementsPrefix]
+          .find((prefix) => url.pathname.startsWith(prefix));
+        if (url.origin !== elementsOrigin || !elementsPrefix) {
+          return originalFetch(input, init);
+        }
+        const elementId = url.pathname.slice(elementsPrefix.length).split('/')[0];
+        if (!elementResponses.has(elementId)) {
+          return new Response('Element fixture not found', { status: 404 });
+        }
+        return new Response(JSON.stringify(elementResponses.get(elementId)), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('serves all six routes through real HTTP, authorization, controller, and PostgreSQL', async () => {
+      for (const route of ROUTES) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await getHttpClient().s2sSentimentRead.get(`${base}/${route}`);
+        expect(response.status, route).to.equal(200);
+      }
+
+      const dashboard = await getHttpClient().s2sSentimentRead.get(`${base}/dashboard`);
+      expect(dashboard.body.partial).to.equal(false);
+      expect(dashboard.body.metrics.mentions.total).to.equal(7);
+
+      const concepts = await getHttpClient().s2sSentimentRead.get(
+        `${base}/concepts?limit=1&offset=0`,
+      );
+      expect(concepts.body.rows).to.have.lengthOf(1);
+      expect(concepts.body.rows[0].concept).to.equal('quality');
+    });
+
+    it('forbids an S2S caller without brand:read before any Elements request', async () => {
+      const response = await getHttpClient().s2sConsumerReadOnly.get(`${base}/dashboard`);
+      expect(response.status).to.equal(403);
+    });
+
+    it('maps a malformed paginated Element response to a sanitized 502', async () => {
+      elementResponses.set(ELEMENT_IDS.SENTIMENT_ANALYSIS_CONCEPTS, null);
+      const response = await getHttpClient().s2sSentimentRead.get(`${base}/concepts`);
+      expect(response.status).to.equal(502);
+      expect(response.body).to.deep.equal({
+        error: 'elementsUpstreamError',
+        message: 'Upstream request failed',
+      });
+    });
+  });
+}

@@ -159,4 +159,71 @@ export const ELEMENT_IDS = Object.freeze({
   // Filter element: the brand's own URL list (main domain + tracked social
   // profiles), scoped by CBF_brand. Feeds KPI_SOURCE_VISIBILITY's CBF_brand_urls.
   BRAND_URLS: 'c8bea9ec-dca4-4121-9353-4189c0edd4b5',
+
+  // Source Analysis (LLMO-7736) — Semrush's own "Source Analysis" dashboard element
+  // inventory. Curated wrappers only (four fixed GET routes under
+  // /serenity/source-analysis/*) — no arbitrary element id or raw filter AST is ever
+  // exposed to a caller. Four of these UUIDs are the SAME Semrush element already used
+  // by the brand-presence/url-inspector surface under a different name (CITED_DOMAINS,
+  // SOURCES, SOURCES_DATES, CONTENT_TYPES above) — Semrush element ids are global and
+  // stable, so the duplication is the id, not the element; the two surfaces send that
+  // element a different request shape (see definitions/source-analysis.js) and normalize
+  // its response into a different contract, so they are kept as distinct named constants
+  // here rather than aliased, to keep each call site's payload/response contract
+  // self-documenting.
+  SOURCE_ANALYSIS_HISTORICAL_TREND: 'f85e63c5-bf5c-4b0c-bd6b-49abbcd9e0a1',
+  SOURCE_ANALYSIS_AI_SOURCE_CHANGES: '50b80f77-b600-4cd3-b82e-adaefd834494',
+  // Same UUID as SOURCES_DATES above ("All Citations" in the Source Analysis dashboard).
+  SOURCE_ANALYSIS_ALL_CITATIONS: '404fb017-7e44-41ec-896f-7138f731da60',
+  SOURCE_ANALYSIS_AI_SOURCES_BY_TYPE: '1aa2a0b7-ae76-409d-8e4b-6a7ed5c43d38',
+  // Same UUID as CITED_DOMAINS above ("Performance by Domain" in the Source Analysis
+  // dashboard, requested with the Source Analysis payload shape — see source-analysis.js).
+  SOURCE_ANALYSIS_DOMAIN_PERFORMANCE: '98b91d00-9531-4120-b3b5-17cc27489fce',
+  // Same UUID as SOURCES above ("Performance by URL").
+  SOURCE_ANALYSIS_URL_PERFORMANCE: '553cd819-d507-460d-a8ff-e34486bad3e1',
+  SOURCE_ANALYSIS_PROMPT_PERFORMANCE: 'b74a8bfa-c08d-4f91-961f-a89da63a4b8a',
+  SOURCE_ANALYSIS_TOPIC_PERFORMANCE: '5100d103-32d4-40dd-9736-af203b8b77e0',
+  // Filter elements, scoped to a single Semrush project (see
+  // buildSourceAnalysisFilterPayload). Markets are NOT one of these — the Source
+  // Analysis dashboard's market list comes from the brand's own authoritative
+  // BrandSemrushProject rows (the same source `checkProjectIdsOwnership` already
+  // trusts), not from a Semrush element call.
+  SOURCE_ANALYSIS_TAGS_FILTER: '9ac64203-5e9b-4dea-9895-587a0dcd800e',
+  SOURCE_ANALYSIS_MODELS_FILTER: '8c46bcae-f24b-4640-a465-d5dee7b30003',
+  SOURCE_ANALYSIS_DATES_FILTER: '296429ad-6866-4c28-bbad-3922cb7dba08',
+  // Same UUID as CONTENT_TYPES above ("Source types" in the Source Analysis dashboard).
+  SOURCE_ANALYSIS_SOURCE_TYPES_FILTER: 'd1f9e6ec-9128-4b1b-b767-d86f93f54237',
+
+  // Sentiment Analysis (LLMO-7837) — Semrush's own Enterprise "Sentiment Analysis"
+  // dashboard element inventory. Curated wrappers only (six fixed GET routes under
+  // /serenity/sentiment-analysis/*) — no arbitrary element id or raw filter AST is ever
+  // exposed to a caller. Two of these UUIDs are the SAME Semrush element already declared
+  // above under a different name (SENTIMENT_MOVERS, TOPIC_SENTIMENTS) — Semrush element ids
+  // are global and stable, so the duplication is the id, not the element; this dashboard
+  // sends that element the Sentiment Analysis request shape (see
+  // definitions/sentiment-analysis.js) and normalizes its response into a different
+  // contract, so a distinct named constant is kept here rather than an alias, to keep this
+  // call site's payload/response contract self-documenting.
+  // Same UUID as SENTIMENT_MOVERS above.
+  SENTIMENT_ANALYSIS_SENTIMENT_CHANGE: 'ba62a018-03bc-40d8-8602-be24975dd4f0',
+  SENTIMENT_ANALYSIS_PRODUCT_SENTIMENT: '82446528-71e4-4785-a8f9-1c03fb2fbf17',
+  SENTIMENT_ANALYSIS_NEUTRAL: 'c9f50fe4-9624-49db-ae93-0a60851d47a9',
+  // Same UUID as TOPIC_SENTIMENTS above.
+  SENTIMENT_ANALYSIS_TAG_SENTIMENT: '324c9c6a-2f30-426c-9bce-d692b5a5e52b',
+  SENTIMENT_ANALYSIS_NEGATIVE: 'cd15f410-6a36-44cc-a999-bc518b9d0be8',
+  SENTIMENT_ANALYSIS_POSITIVE: 'f1654bdb-389b-4a49-8b67-76d973db43b9',
+  SENTIMENT_ANALYSIS_LEADERBOARD: '07c6bde9-61b0-49f7-abec-e459af5fd994',
+  SENTIMENT_ANALYSIS_OVER_TIME: '2f287d40-6c50-47cb-b5a7-da155b95c48f',
+  SENTIMENT_ANALYSIS_MENTIONS: 'a20e0ebb-8aac-4fd0-ad0f-a52ba66f7ed5',
+  SENTIMENT_ANALYSIS_CONCEPTS: 'd201cf6e-3f6b-40b2-9dfd-2e177b5917fe',
+  // Filter elements, scoped to a single Semrush project (see
+  // buildSentimentAnalysisFilterPayload). Markets are NOT one of these — mirrors Source
+  // Analysis: the dashboard's market list comes from the brand's own authoritative
+  // BrandSemrushProject rows, not from a Semrush element call.
+  SENTIMENT_ANALYSIS_BRAND_FILTER: 'b7db694c-be9a-4f6e-a6a8-e32ef5f38b2e',
+  // Same UUID as SOURCE_ANALYSIS_TAGS_FILTER above — the same hierarchical tag catalog.
+  SENTIMENT_ANALYSIS_TAGS_FILTER: '9ac64203-5e9b-4dea-9895-587a0dcd800e',
+  SENTIMENT_ANALYSIS_PRODUCT_FILTER: '28554224-0a8d-4a18-81f2-530ca446ec39',
+  SENTIMENT_ANALYSIS_MODEL_FILTER: '810aed33-3521-4a76-a1de-b64f800ab894',
+  SENTIMENT_ANALYSIS_DATES_FILTER: '31bf2ad6-8af8-4558-ae62-aea34c252109',
 });

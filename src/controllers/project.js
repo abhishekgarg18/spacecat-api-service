@@ -204,6 +204,12 @@ function ProjectsController(ctx, env) {
 
     if (isValidUUID(requestBody.organizationId)
         && requestBody.organizationId !== project.getOrganizationId()) {
+      // Re-parenting moves the project, and every site in it, into another
+      // org. hasAccess() above only proves membership of the source org, so a
+      // member could push the project into any org; keep it admin-only.
+      if (!accessControlUtil.hasAdminAccess()) {
+        return forbidden('Only admins can change organizationId');
+      }
       project.setOrganizationId(requestBody.organizationId);
       updates = true;
     }

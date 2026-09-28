@@ -10,7 +10,10 @@
  * governing permissions and limitations under the License.
  */
 
-import { BRAND_1_ID } from '../../shared/seed-ids.js';
+import {
+  BRAND_1_ID,
+  SERENITY_MOCK_PROJECT_ID,
+} from '../../shared/seed-ids.js';
 
 /**
  * Fixture for GET /v2/orgs/:spaceCatId/brands/:brandId/markets. NOT part of the
@@ -53,3 +56,12 @@ export const brandSemrushProjects = [
     updated_by: 'seed',
   },
 ];
+
+export const sentimentAnalysisBrandSemrushProject = {
+  brand_id: BRAND_1_ID,
+  semrush_project_id: SERENITY_MOCK_PROJECT_ID,
+  semrush_location_id: 2840,
+  language: 'en',
+  deleted_at: null,
+  updated_by: 'seed',
+};

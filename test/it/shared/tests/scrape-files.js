@@ -1,0 +1,128 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { expect } from 'chai';
+import {
+  S3Client,
+  CreateBucketCommand,
+  HeadBucketCommand,
+  PutObjectCommand,
+  DeleteObjectCommand,
+} from '@aws-sdk/client-s3';
+
+import { SITE_1_ID } from '../seed-ids.js';
+
+// Must match S3_SCRAPER_BUCKET in test/it/env.js.
+const SCRAPER_BUCKET = 'dummy-scraper-bucket';
+const MINIO_PORT = process.env.IT_MINIO_PORT || '9100';
+
+const EXISTING_KEY = 'scrapes/it-fixture/existing-file.txt';
+const MISSING_KEY = 'scrapes/it-fixture/missing-file.txt';
+
+function s3() {
+  return new S3Client({
+    region: 'us-east-1',
+    endpoint: `http://localhost:${MINIO_PORT}`,
+    forcePathStyle: true,
+    credentials: { accessKeyId: 'minioadmin', secretAccessKey: 'minioadmin' },
+  });
+}
+
+async function seedExistingObject() {
+  const client = s3();
+  try {
+    await client.send(new HeadBucketCommand({ Bucket: SCRAPER_BUCKET }));
+  } catch (err) {
+    // Only "bucket doesn't exist yet" should trigger creation — anything else
+    // (auth/connection failure) should surface as-is, not a confusing
+    // downstream CreateBucket error.
+    const isNotFound = err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404;
+    if (!isNotFound) {
+      throw err;
+    }
+    await client.send(new CreateBucketCommand({ Bucket: SCRAPER_BUCKET }));
+  }
+  await client.send(new PutObjectCommand({
+    Bucket: SCRAPER_BUCKET,
+    Key: EXISTING_KEY,
+    Body: 'fixture content',
+    ContentType: 'text/plain',
+  }));
+}
+
+async function removeExistingObject() {
+  await s3().send(new DeleteObjectCommand({ Bucket: SCRAPER_BUCKET, Key: EXISTING_KEY }));
+}
+
+/**
+ * Integration tests for the shared file-access read path:
+ *   GET /sites/:siteId/files
+ *
+ * Exercises the real route/middleware stack (query parsing, authorization,
+ * S3 command wiring against MinIO, and response behavior) rather than
+ * controller-level stubs, per the "new/modified endpoints need integration
+ * tests" requirement.
+ *
+ * @param {() => object} getHttpClient - Getter returning the IT http-client.
+ */
+export default function scrapeFilesTests(getHttpClient) {
+  describe('Scraped file access (GET /sites/:siteId/files)', () => {
+    before(async () => {
+      await seedExistingObject();
+    });
+
+    after(async () => {
+      await removeExistingObject();
+    });
+
+    it('existing key + verifyKeyExists=true → 302 redirect to a pre-signed URL', async () => {
+      const http = getHttpClient();
+      const res = await http.user.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(EXISTING_KEY)}&verifyKeyExists=true`,
+      );
+      expect(res.status).to.equal(302);
+      const location = new URL(res.headers.get('location'));
+      expect(location.pathname).to.include(`/${SCRAPER_BUCKET}/${EXISTING_KEY}`);
+      expect(location.searchParams.has('X-Amz-Signature')).to.be.true;
+    });
+
+    it('missing key + verifyKeyExists=true → 404 File not found', async () => {
+      const http = getHttpClient();
+      const res = await http.user.get(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(MISSING_KEY)}&verifyKeyExists=true`,
+      );
+      expect(res.status).to.equal(404);
+      expect(res.body.message).to.equal('File not found');
+    });
+
+    it('missing key without verifyKeyExists → 302 (unverified, legacy behavior)', async () => {
+      const http = getHttpClient();
+      const res = await http.user.getNoRedirect(
+        `/sites/${SITE_1_ID}/files?key=${encodeURIComponent(MISSING_KEY)}`,
+      );
+      expect(res.status).to.equal(302);
+      const location = new URL(res.headers.get('location'));
+      expect(location.pathname).to.include(`/${SCRAPER_BUCKET}/${MISSING_KEY}`);
+      expect(location.searchParams.has('X-Amz-Signature')).to.be.true;
+    });
+
+    it('no key param → 500 (pre-existing behavior, unrelated to this change)', async () => {
+      // The controller throws ErrorWithStatusCode(400) here, but src/index.js's
+      // top-level catch-all ignores `.status` and always returns 500. This is
+      // pre-existing behavior on `main`, intentionally left unchanged by this PR.
+      const http = getHttpClient();
+      const res = await http.user.get(`/sites/${SITE_1_ID}/files`);
+      expect(res.status).to.equal(500);
+      expect(res.body.message).to.equal('File key is required');
+    });
+  });
+}

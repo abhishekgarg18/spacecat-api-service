@@ -38,8 +38,16 @@ import {
   resolveCallerId,
   assertCreatePromptTagLimits,
 } from '../support/serenity/handlers/prompts.js';
-import { createAndEnqueueJob, PROMISE_PAIR_SEMRUSH } from '../support/serenity/async-job-runner.js';
-import { CLASSIFY_PROMPTS_JOB_TYPE } from '../support/serenity/handlers/classify-prompts-job.js';
+import {
+  createAndEnqueueJob,
+  PROMISE_PAIR_SEMRUSH,
+} from '../support/serenity/async-job-runner.js';
+import {
+  acceptPromptImport,
+  parsePromptCsv,
+  PROMPT_IMPORT_MAX_CSV_BYTES,
+} from '../support/serenity/prompt-import.js';
+import { CLASSIFY_PROMPTS_JOB_TYPE } from '../support/serenity/job-types.js';
 import { SEMRUSH_MARKET_GENERATION_JOB_TYPE } from '../support/serenity/handlers/semrush-market-generation-job.js';
 import {
   isAsyncPromptGenEnabled,
@@ -52,6 +60,7 @@ import { loadJobScopedToCaller } from '../support/async-job-access.js';
 import { claimJobForReauth } from '../support/serenity/job-lease.js';
 import { collectAliasNames } from '../support/serenity/brand-aliases.js';
 import { ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
+import { readFeatureFlag } from '../support/feature-flags-storage.js';
 import {
   BULK_TAGS_JOB_TYPE,
   BULK_TAGS_PUBLIC_JOB_TYPE,
@@ -108,6 +117,10 @@ import {
   isTagSearchDisabled,
   resolveTagTreeBudgets,
 } from '../support/serenity/tag-search-constants.js';
+import {
+  normalizeGeoTargetId,
+  normalizeLanguageCode,
+} from '../support/serenity/validation.js';
 import { ensureSubworkspace, decommissionBrandWorkspace } from '../support/serenity/workspace-lifecycle.js';
 import {
   isSerenityActiveForBrand,
@@ -149,6 +162,7 @@ import { logUpstreamError } from '../support/serenity/upstream-log.js';
 
 const MAX_ERR_MSG_LEN = 500;
 const BEARER_PREFIX = 'Bearer ';
+const SERENITY_ASYNC_CLASSIFICATION_FLAG = 'serenity_async_classification';
 // Upper bound on markets per activate request. Each market drives sequential
 // upstream create+publish calls in the request thread, so an unbounded array
 // could pin the Lambda (same rationale as MAX_MODEL_IDS on PUT /serenity/models).
@@ -234,6 +248,10 @@ function parsedQuery(context) {
     const n = parseInt(raw.failureLimit, 10);
     out.failureLimit = Number.isFinite(n) ? n : null;
   }
+  if (raw.resultLimit !== undefined) {
+    const n = parseInt(raw.resultLimit, 10);
+    out.resultLimit = Number.isFinite(n) ? n : null;
+  }
   return out;
 }
 
@@ -261,6 +279,51 @@ function publicJobError(error) {
     code,
     message,
     retryable: error.retryable === true,
+  };
+}
+
+const PROMPT_IMPORT_RESULT_PAGE_LIMIT = 100;
+const PROMPT_IMPORT_STATUS_GRACE_MS = 60_000;
+
+/**
+ * Pages the stored result without changing the worker's terminal counts or
+ * replacing its arrays with incomplete, unlabeled data.
+ *
+ * @param {object} result - Persisted durable prompt-import result.
+ * @param {string} [cursor] - Opaque offset returned by an earlier status read.
+ * @param {number} [limit] - Maximum entries per result array.
+ * @returns {object} Result with bounded arrays and explicit totals/continuation.
+ */
+function pagePromptImportResult(result, cursor, limit = PROMPT_IMPORT_RESULT_PAGE_LIMIT) {
+  const decoded = cursor && cursor.length <= 24
+    ? Buffer.from(cursor, 'base64url').toString('utf8')
+    : '';
+  const offset = /^\d{1,6}$/.test(decoded) ? Number(decoded) : 0;
+  const safeLimit = Number.isInteger(limit)
+    ? Math.min(Math.max(limit, 1), PROMPT_IMPORT_RESULT_PAGE_LIMIT)
+    : PROMPT_IMPORT_RESULT_PAGE_LIMIT;
+  const end = offset + safeLimit;
+  const created = Array.isArray(result.created) ? result.created : [];
+  const updated = Array.isArray(result.updated) ? result.updated : [];
+  const skipped = Array.isArray(result.skipped) ? result.skipped : [];
+  const failed = Array.isArray(result.failed) ? result.failed : [];
+  const hasMore = created.length > end || updated.length > end
+    || skipped.length > end || failed.length > end;
+  return {
+    ...result,
+    created: created.slice(offset, end),
+    updated: updated.slice(offset, end),
+    skipped: skipped.slice(offset, end),
+    failed: failed.slice(offset, end),
+    resultPage: {
+      counts: {
+        created: created.length,
+        updated: updated.length,
+        skipped: skipped.length,
+        failed: failed.length,
+      },
+      nextCursor: hasMore ? Buffer.from(String(end)).toString('base64url') : null,
+    },
   };
 }
 
@@ -721,18 +784,10 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      // serenity-docs#33 (Layer 1, #2920): async routing is keyed off a DEDICATED
-      // `async: true` flag, NOT `deferPublish`. `deferPublish` is a publish-
-      // batching hint on the SYNCHRONOUS CSV-chunking path (set on every non-final
-      // chunk); conflating the two made that sync client silently receive 202s it
-      // never handled (a multi-chunk import broke). Keying async off its own
-      // explicit opt-in keeps every existing write path — single create/edit, UI
-      // multi-add, and the sync CSV-chunking client — synchronous and untouched,
-      // and makes the async job runner strictly opt-in for callers that will poll
-      // the job. BOTH modes enqueue: the worker reconstructs the write from the
-      // metadata below — `authMode` picks the subworkspace-vs-flat create branch,
-      // `workspaceId`/`parentWorkspaceId` give it the sub-workspace and org parent
-      // it needs.
+      // `deferPublish` remains only a synchronous batching hint. Multipart CSV,
+      // `Idempotency-Key`, and the legacy `async: true` flag are the explicit
+      // asynchronous entry points; existing JSON callers without them retain the
+      // synchronous contract.
       const body = ctx.data || {};
       // Deliberately diverges from the v2/Postgres path's `deriveV2PromptOrigin`
       // (prompts-storage.js), which reuses this SAME `isServicePrincipal`
@@ -748,21 +803,74 @@ function SerenityController(context, log, env) {
       const originValue = isServicePrincipal(ctx?.attributes?.authInfo)
         ? ORIGIN_VALUE.AI
         : ORIGIN_VALUE.HUMAN;
-      if (validateAsync(body)) {
-        const prompts = Array.isArray(body.prompts) ? body.prompts : [];
-        if (prompts.length === 0) {
+      const idempotencyKey = headerValue(ctx?.pathInfo?.headers, 'idempotency-key');
+      const multipart = ctx.multipartFormData;
+      const isCsvImport = multipart && Object.prototype.hasOwnProperty.call(multipart, 'file');
+      const asyncRequested = validateAsync(body);
+      const durableImportRequested = isCsvImport || hasText(idempotencyKey);
+      let durableImportEnabled = false;
+      if (durableImportRequested) {
+        durableImportEnabled = await readFeatureFlag({
+          organizationId: ctx.params.spaceCatId,
+          product: 'LLMO',
+          flagName: SERENITY_ASYNC_CLASSIFICATION_FLAG,
+          postgrestClient: ctx.dataAccess?.services?.postgrestClient,
+        }) === true;
+        if (isCsvImport && !durableImportEnabled) {
           return createResponse(
-            { error: 'invalidRequest', message: 'Body must include a non-empty prompts array' },
-            400,
+            {
+              error: 'featureDisabled',
+              message: 'Whole-file prompt CSV import is not enabled for this organization',
+            },
+            409,
           );
         }
-        if (prompts.length > BULK_PROMPTS_MAX_ITEMS) {
-          return createResponse(
-            { error: 'invalidRequest', message: `prompts array exceeds maxItems=${BULK_PROMPTS_MAX_ITEMS}` },
-            400,
-          );
+      }
+      if ((durableImportRequested && durableImportEnabled) || asyncRequested) {
+        let input;
+        if (isCsvImport) {
+          const csv = String(multipart.file ?? '');
+          const geoTargetId = normalizeGeoTargetId(Number(multipart.geoTargetId));
+          const languageCode = normalizeLanguageCode(multipart.languageCode);
+          if (!csv || geoTargetId === null || languageCode === null) {
+            return createResponse(
+              {
+                error: 'invalidRequest',
+                message: 'Multipart prompt imports require file, geoTargetId, and languageCode',
+              },
+              400,
+            );
+          }
+          if (Buffer.byteLength(csv, 'utf8') > PROMPT_IMPORT_MAX_CSV_BYTES) {
+            return createResponse(
+              {
+                error: 'invalidRequest',
+                message: 'CSV exceeds the maximum size of 5 MiB',
+              },
+              400,
+            );
+          }
+          await parsePromptCsv(csv, geoTargetId, languageCode);
+          input = {
+            kind: 'csv', csv, geoTargetId, languageCode,
+          };
+        } else {
+          const prompts = Array.isArray(body.prompts) ? body.prompts : [];
+          if (prompts.length === 0) {
+            return createResponse(
+              { error: 'invalidRequest', message: 'Body must include a non-empty prompts array' },
+              400,
+            );
+          }
+          if (prompts.length > BULK_PROMPTS_MAX_ITEMS) {
+            return createResponse(
+              { error: 'invalidRequest', message: `prompts array exceeds maxItems=${BULK_PROMPTS_MAX_ITEMS}` },
+              400,
+            );
+          }
+          assertCreatePromptTagLimits(prompts);
+          input = { kind: 'manual', prompts };
         }
-        assertCreatePromptTagLimits(prompts);
         // Async classification writes to Semrush in the background on the caller's
         // behalf, so it REQUIRES the caller's promise token + semrush audience — there
         // is no other way to carry the caller's auth forward to a job that outlives
@@ -788,36 +896,44 @@ function SerenityController(context, log, env) {
             400,
           );
         }
-        const job = await createAndEnqueueJob(ctx, {
-          jobType: CLASSIFY_PROMPTS_JOB_TYPE,
+        if (asyncRequested && !isCsvImport && !durableImportEnabled) {
+          const job = await createAndEnqueueJob(ctx, {
+            jobType: CLASSIFY_PROMPTS_JOB_TYPE,
+            promiseToken: { promise_token: rawPromiseToken },
+            promisePair,
+            metadata: {
+              mode: 'create',
+              brandId: auth.brandUuid,
+              semrushWorkspaceId: auth.workspaceId,
+              authMode: auth.mode,
+              workspaceId: auth.workspaceId,
+              parentWorkspaceId: auth.parentWorkspaceId,
+              prompts: input.prompts,
+              originValue,
+              callerId: resolveCallerId(ctx),
+            },
+          });
+          return accepted({
+            jobId: job.getId(),
+            jobType: 'classifyPrompts',
+            status: job.getStatus(),
+          });
+        }
+        const result = await acceptPromptImport({
+          context: ctx,
+          orgId: ctx.params.spaceCatId,
+          brandId: auth.brandUuid,
+          workspaceId: auth.workspaceId,
+          parentWorkspaceId: auth.parentWorkspaceId,
+          authMode: auth.mode,
+          callerId: resolveCallerId(ctx),
+          originValue,
+          idempotencyKey,
           promiseToken: { promise_token: rawPromiseToken },
           promisePair,
-          metadata: {
-            mode: 'create',
-            brandId: auth.brandUuid,
-            // Backwards-compatible: the flat worker create path already reads
-            // `semrushWorkspaceId` as the workspace to write to — in subworkspace
-            // mode `auth.workspaceId` IS the sub-workspace, so the same key names
-            // the correct upstream target for both modes.
-            semrushWorkspaceId: auth.workspaceId,
-            // Explicit reconstruction fields (this PR): `authMode` selects the
-            // worker's create branch; `workspaceId` is the sub-workspace the live
-            // project listing (buildSliceProjectMap) is enumerated from;
-            // `parentWorkspaceId` is the org parent, carried for completeness.
-            authMode: auth.mode,
-            workspaceId: auth.workspaceId,
-            parentWorkspaceId: auth.parentWorkspaceId,
-            prompts,
-            originValue,
-            // Authorship (LLMO-6289): capture the caller id at enqueue time — from
-            // the auth profile, never the forwarded upstream bearer — so the async
-            // classify-on-create job stamps the submitter, not the job runner.
-            callerId: resolveCallerId(ctx),
-          },
+          input,
         });
-        return accepted({
-          jobId: job.getId(), jobType: 'classifyPrompts', status: job.getStatus(),
-        });
+        return accepted(result);
       }
       // Sync branch only: resolve (and thereby EXCHANGE) the caller's promise token
       // into an IMS access token for the immediate upstream write. The async branch
@@ -2537,12 +2653,13 @@ function SerenityController(context, log, env) {
    * no IMS token is resolved here; access control reuses `authorize` (same
    * org/brand access + serenity-active gate as every other serenity handler).
    *
-   * Returns a STABLE, secret-free contract — exactly `{ jobId, status, result,
-   * error }`, camelCase, which the polling UI is built against. `status` is the
-   * AsyncJob state (IN_PROGRESS | COMPLETED | FAILED); `result` is
-   * `job.getResult()` (present when COMPLETED); `error` is `job.getError()`
-   * (present when FAILED, `{ code, message }`). The job's metadata (which carries
-   * the promise token and other internals) is NEVER returned.
+   * Returns a STABLE, secret-free contract — exactly `{ jobId, jobType, status,
+   * result, error }`, camelCase, which the polling UI is built against. `status`
+   * mirrors the AsyncJob state (IN_PROGRESS | COMPLETED | FAILED), except an
+   * overdue prompt import is reported as FAILED after a 60-second shutdown grace.
+   * Durable prompt-import `result` arrays are paged with counts and a cursor while
+   * other job results preserve their existing response shapes. The job's metadata
+   * (including the promise token and other internals) is NEVER returned.
    *
    * Ownership guard: a job whose metadata `brandId` does not match the addressed
    * brand 404s exactly like a missing job — a caller must not be able to probe or
@@ -2575,9 +2692,11 @@ function SerenityController(context, log, env) {
         return notFound(`Job not found: ${jobId}`);
       }
       const metadata = job.getMetadata?.() ?? {};
-      /** @type {'classifyPrompts' | 'bulkTags' | 'tagImpact'} */
+      /** @type {'classifyPrompts' | 'promptImport' | 'bulkTags' | 'tagImpact'} */
       let publicJobType = 'classifyPrompts';
-      if (metadata.jobType === BULK_TAGS_JOB_TYPE) {
+      if (metadata.mode === 'promptImport') {
+        publicJobType = 'promptImport';
+      } else if (metadata.jobType === BULK_TAGS_JOB_TYPE) {
         publicJobType = BULK_TAGS_PUBLIC_JOB_TYPE;
       } else if (metadata.jobType === 'serenity-tag-impact') {
         publicJobType = 'tagImpact';
@@ -2586,16 +2705,48 @@ function SerenityController(context, log, env) {
       const failureLimit = typeof query.failureLimit === 'number'
         ? query.failureLimit
         : undefined;
-      const status = job.getStatus();
-      const rawResult = status === 'COMPLETED' ? job.getResult?.() ?? null : null;
-      const result = publicJobType === BULK_TAGS_PUBLIC_JOB_TYPE && rawResult
-        ? pageBulkFailures(
+      const storedStatus = job.getStatus();
+      const deadlineAtMs = typeof metadata.deadlineAt === 'string'
+        ? Date.parse(metadata.deadlineAt)
+        : Number.NaN;
+      // Give an in-flight Lambda one full shutdown window to persist its terminal
+      // result before treating an abandoned prompt import as terminal for polling.
+      const importDeadlineExpired = publicJobType === 'promptImport'
+        && storedStatus === 'IN_PROGRESS'
+        && Number.isFinite(deadlineAtMs)
+        && Date.now() > deadlineAtMs + PROMPT_IMPORT_STATUS_GRACE_MS;
+      if (importDeadlineExpired) {
+        log.warn('serenity getPromptsJobStatus: prompt import exceeded deadline grace', {
+          jobId,
+          deadlineAt: new Date(deadlineAtMs).toISOString(),
+        });
+      }
+      const status = importDeadlineExpired ? 'FAILED' : storedStatus;
+      const rawResult = storedStatus === 'COMPLETED' ? job.getResult?.() ?? null : null;
+      let result = rawResult;
+      if (rawResult && publicJobType === 'promptImport') {
+        result = pagePromptImportResult(
+          rawResult,
+          typeof query.resultCursor === 'string' ? query.resultCursor : undefined,
+          typeof query.resultLimit === 'number' ? query.resultLimit : undefined,
+        );
+      } else if (rawResult && publicJobType === BULK_TAGS_PUBLIC_JOB_TYPE) {
+        result = pageBulkFailures(
           rawResult,
           typeof query.failureCursor === 'string' ? query.failureCursor : undefined,
           failureLimit,
-        )
-        : rawResult;
-      const error = status === 'FAILED' ? publicJobError(job.getError?.()) : null;
+        );
+      }
+      let error = null;
+      if (importDeadlineExpired) {
+        error = {
+          code: ERROR_CODES.JOB_FAILED,
+          message: 'The background job failed',
+          retryable: true,
+        };
+      } else if (status === 'FAILED') {
+        error = publicJobError(job.getError?.());
+      }
       return createResponse(
         {
           jobId: job.getId(),

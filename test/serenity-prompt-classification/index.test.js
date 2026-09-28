@@ -17,15 +17,26 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { ProjectEngineApiError } from '@adobe/spacecat-shared-project-engine-client';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import {
+  classifyPromptsHandler as realClassifyPromptsHandler,
+} from '../../src/support/serenity/handlers/classify-prompts-job.js';
 
 use(chaiAsPromised);
 use(sinonChai);
 
-function makeJob(initialStatus = 'IN_PROGRESS', jobType = 'serenity-classify-prompts') {
+function makeJob(
+  initialStatus = 'IN_PROGRESS',
+  jobType = 'serenity-classify-prompts',
+  mode = undefined,
+) {
   let status = initialStatus;
   let error;
   let result;
-  let metadata = { jobType, promiseToken: { promise_token: 'ptok' } };
+  let metadata = {
+    jobType,
+    promiseToken: { promise_token: 'ptok' },
+    ...(mode ? { mode } : {}),
+  };
   return {
     getId: () => 'job-123',
     getMetadata: () => metadata,
@@ -54,6 +65,7 @@ describe('serenity-prompt-classification worker entry', () => {
   let semrushMarketGenerationHandlerStub;
   let claimJobLeaseStub;
   let clearJobLeaseStub;
+  let deleteStoredCsvStub;
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
@@ -65,6 +77,7 @@ describe('serenity-prompt-classification worker entry', () => {
       .resolves({ promptCount: 3, published: true });
     claimJobLeaseStub = sandbox.stub().resolves(true);
     clearJobLeaseStub = sandbox.stub();
+    deleteStoredCsvStub = sandbox.stub().resolves();
 
     ({
       NeedsReauthError,
@@ -83,6 +96,9 @@ describe('serenity-prompt-classification worker entry', () => {
         claimJobLease: claimJobLeaseStub,
         clearJobLease: clearJobLeaseStub,
         newLeaseToken: () => 'lease-token-abc',
+      },
+      '../../src/support/serenity/prompt-import.js': {
+        deleteStoredCsv: deleteStoredCsvStub,
       },
       '../../src/support/serenity/handlers/classify-prompts-job.js': {
         classifyPromptsHandler: classifyPromptsHandlerStub,
@@ -345,6 +361,7 @@ describe('serenity-prompt-classification worker entry', () => {
 
       await expect(run({ jobId: 'job-123', type: 'serenity-generate-semrush-market' }, context))
         .to.be.rejectedWith('postgrest down');
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
       expect(semrushMarketGenerationHandlerStub).to.not.have.been.called;
     });
 
@@ -375,15 +392,427 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(job.getError().retryable).to.equal(false);
     });
 
-    it('does not claim a lease for the classify job type (unchanged path)', async () => {
-      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts');
+    it('claims a lease for prompt-import classify jobs before exchanging and writing', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
       const context = makeContext(job);
       exchangeAndPersistStub.resolves('access-token');
 
       await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
 
-      expect(claimJobLeaseStub).to.not.have.been.called;
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
       expect(exchangeAndPersistStub).to.have.been.called;
+      expect(deleteStoredCsvStub)
+        .to.have.been.calledOnceWith(context, 'serenity/prompt-imports/org/job.csv');
+    });
+
+    it('retries a transient prompt-import lease error and dispatches exactly once', async () => {
+      claimJobLeaseStub.onFirstCall().rejects(Object.assign(new Error('connection reset'), {
+        code: 'ECONNRESET',
+      }));
+      claimJobLeaseStub.onSecondCall().resolves(true);
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(), input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledTwice;
+      expect(claimJobLeaseStub.firstCall.args[2])
+        .to.deep.equal({ leaseToken: 'lease-token-abc' });
+      expect(claimJobLeaseStub.secondCall.args[2])
+        .to.deep.equal({ leaseToken: 'lease-token-abc' });
+      expect(classifyPromptsHandlerStub)
+        .to.have.been.calledOnceWith(context, job, 'access-token');
+      expect(job.getStatus()).to.equal('COMPLETED');
+    });
+
+    it('retries a PostgREST status-zero lease fetch failure before processing', async () => {
+      claimJobLeaseStub.onFirstCall().rejects(Object.assign(new Error('lease claim query failed'), {
+        status: 0,
+        cause: { message: 'TypeError: fetch failed', code: '' },
+      }));
+      claimJobLeaseStub.onSecondCall().resolves(true);
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledTwice;
+      expect(claimJobLeaseStub.firstCall.args[2])
+        .to.deep.equal(claimJobLeaseStub.secondCall.args[2]);
+      expect(classifyPromptsHandlerStub)
+        .to.have.been.calledOnceWith(context, job, 'access-token');
+      expect(job.getStatus()).to.equal('COMPLETED');
+    });
+
+    it('does not retry a permanent PostgREST lease-query error', async () => {
+      claimJobLeaseStub.rejects(Object.assign(new Error('unavailable schema'), { status: 406 }));
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      const context = makeContext(job);
+
+      await expect(run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context))
+        .to.be.rejectedWith('unavailable schema');
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+    });
+
+    it('does not dispatch when an ambiguous prompt-import claim retry confirms another owner', async () => {
+      claimJobLeaseStub.onFirstCall().rejects(Object.assign(new Error('connection reset'), {
+        code: 'ECONNRESET',
+      }));
+      claimJobLeaseStub.onSecondCall().resolves(false);
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      const context = makeContext(job);
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledTwice;
+      expect(claimJobLeaseStub.firstCall.args[2])
+        .to.deep.equal(claimJobLeaseStub.secondCall.args[2]);
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+      expect(job.getStatus()).to.equal('IN_PROGRESS');
+    });
+
+    it('retries a transient CSV read inside the worker and completes the job', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(), input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.onFirstCall().rejects(Object.assign(new Error('S3 temporarily unavailable'), {
+        $metadata: { httpStatusCode: 503 },
+      }));
+      classifyPromptsHandlerStub.onSecondCall().resolves({ outcome: 'SUCCEEDED', created: [] });
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(classifyPromptsHandlerStub).to.have.been.calledTwice;
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(job.getResult()).to.deep.equal({ outcome: 'SUCCEEDED', created: [] });
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWith(context, 'serenity/prompt-imports/org/job.csv');
+      expect(invalidateStub).to.have.been.calledOnce;
+    });
+
+    it('retries a successful import terminal save without re-running work or auth', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+        promisePair: 'SEMRUSH',
+      });
+      const context = makeContext(job);
+      const result = {
+        outcome: 'SUCCEEDED',
+        created: [{ id: 'created-1' }],
+        updated: [],
+        skipped: [],
+        failed: [],
+      };
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves(result);
+      job.save.onFirstCall().callsFake(async () => {
+        expect(job.getMetadata()).not.to.have.property('promiseToken');
+        expect(job.getMetadata()).not.to.have.property('promisePair');
+        throw new Error('PostgREST response lost');
+      });
+      job.save.onSecondCall().callsFake(async () => {
+        expect(job.getMetadata()).not.to.have.property('promiseToken');
+        expect(job.getMetadata()).not.to.have.property('promisePair');
+      });
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(job.save).to.have.been.calledTwice;
+      expect(job.save.secondCall).to.have.been.calledBefore(invalidateStub.firstCall);
+      expect(invalidateStub).to.have.been.calledOnce;
+      expect(invalidateStub.firstCall.args[2]).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      expect(job.getMetadata()).not.to.have.property('promiseToken');
+      expect(job.getMetadata()).not.to.have.property('promisePair');
+      expect(exchangeAndPersistStub).to.have.been.calledOnce;
+      expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(job.getResult()).to.equal(result);
+    });
+
+    it('throws and logs only result counts when terminal save retries are exhausted', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+        promisePair: 'SEMRUSH',
+      });
+      const context = makeContext(job);
+      const result = {
+        outcome: 'PARTIAL_FAILURE',
+        created: [{ text: 'sensitive prompt' }],
+        updated: [{ text: 'another prompt' }],
+        skipped: [],
+        failed: [{ text: 'failed prompt' }],
+      };
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves(result);
+      job.save.rejects(new Error('database unavailable: sensitive prompt and secret token'));
+
+      await expect(run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context))
+        .to.be.rejectedWith('database unavailable');
+
+      expect(job.save).to.have.been.calledTwice;
+      expect(invalidateStub).to.not.have.been.called;
+      expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
+      expect(job.getMetadata().promisePair).to.equal('SEMRUSH');
+      expect(exchangeAndPersistStub).to.have.been.calledOnce;
+      expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
+      expect(context.log.error).to.have.been.calledWith(
+        '[serenity-job-runner] Prompt import terminal save failed',
+        sinon.match({
+          jobId: 'job-123',
+          outcome: 'PARTIAL_FAILURE',
+          created: 1,
+          updated: 1,
+          skipped: 0,
+          failed: 1,
+        }),
+      );
+      expect(JSON.stringify(context.log.error.lastCall.args)).to.not.include('sensitive prompt');
+      expect(JSON.stringify(context.log.error.lastCall.args)).to.not.include('secret token');
+      expect(deleteStoredCsvStub).to.not.have.been.called; // Terminal state was not persisted.
+    });
+
+    it('does not delay for a terminal-save retry without remaining Lambda budget', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+      });
+      const context = makeContext(job);
+      context.getRemainingTimeInMillis = sandbox.stub();
+      context.getRemainingTimeInMillis.onFirstCall().returns(120_000);
+      context.getRemainingTimeInMillis.onSecondCall().returns(1_000);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves({ outcome: 'SUCCEEDED', created: [] });
+      job.save.rejects(new Error('database unavailable'));
+
+      await expect(run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context))
+        .to.be.rejectedWith('database unavailable');
+
+      expect(job.save).to.have.been.calledOnce;
+      expect(invalidateStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
+      expect(context.log.error).to.have.been.calledWith(
+        '[serenity-job-runner] Prompt import terminal save failed',
+      );
+    });
+
+    it('terminally fails an import when its immediate transient retry is exhausted', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(), input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(Object.assign(new Error('S3 still unavailable'), {
+        $metadata: { httpStatusCode: 503 },
+      }));
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(classifyPromptsHandlerStub).to.have.been.calledTwice;
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError().retryable).to.equal(true);
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWith(context, 'serenity/prompt-imports/org/job.csv');
+      expect(invalidateStub).to.have.been.calledOnce;
+    });
+
+    it('persists retryable FAILED before touching a late prompt import whose real handler returns FAILED', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        deadlineAt: new Date(Date.now() + 30_000).toISOString(),
+        promisePair: 'SEMRUSH',
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      context.env = { SEMRUSH_PROJECTS_BASE_URL: 'https://example.test' };
+      job.save.callsFake(async () => {
+        expect(job.getMetadata()).not.to.have.property('promiseToken');
+        expect(job.getMetadata()).not.to.have.property('promisePair');
+      });
+
+      // This is the old cross-layer trap: the real handler reports a terminal
+      // result with outcome FAILED, which the old runner then mislabeled COMPLETED.
+      const realHandlerResult = await realClassifyPromptsHandler(context, job, 'access-token');
+      expect(realHandlerResult.outcome).to.equal('FAILED');
+      classifyPromptsHandlerStub.callsFake(realClassifyPromptsHandler);
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getResult()).to.equal(undefined);
+      expect(job.getError()).to.deep.equal({
+        code: 'JOB_FAILED',
+        message: 'Prompt import could not be completed before its deadline',
+        retryable: true,
+      });
+      expect(invalidateStub).to.have.been.calledOnce;
+      expect(invalidateStub.firstCall.args[2]).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      expect(job.getMetadata()).not.to.have.property('promiseToken');
+      expect(job.getMetadata()).not.to.have.property('promisePair');
+      expect(clearJobLeaseStub).to.have.been.calledOnceWith(job);
+      expect(job.save.firstCall).to.have.been.calledBefore(invalidateStub.firstCall);
+      expect(job.save).to.have.been.calledOnce;
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWith(
+        context,
+        'serenity/prompt-imports/org/job.csv',
+      );
+
+      // A later delivery observes the durable terminal state and cannot turn it
+      // into COMPLETED by executing the handler.
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.save).to.have.been.calledOnce;
+    });
+
+    it('does not fail a late duplicate when another delivery owns the lease', async () => {
+      claimJobLeaseStub.resolves(false);
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        deadlineAt: new Date(Date.now() - 1000).toISOString(),
+      });
+      const context = makeContext(job);
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(job.getStatus()).to.equal('IN_PROGRESS');
+      expect(job.save).to.not.have.been.called;
+      expect(invalidateStub).to.not.have.been.called;
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+    });
+
+    it('retries a transient promise-token exchange before the import deadline', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(), input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.onFirstCall().rejects(Object.assign(new Error('IMS unavailable'), {
+        $metadata: { httpStatusCode: 503 },
+      }));
+      exchangeAndPersistStub.onSecondCall().resolves('access-token');
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(exchangeAndPersistStub).to.have.been.calledTwice;
+      expect(classifyPromptsHandlerStub).to.have.been.calledOnceWith(context, job, 'access-token');
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(deleteStoredCsvStub).to.have.been.calledOnce;
+    });
+
+    it('terminally fails and cleans up an import whose token exchange needs reauthentication', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('promise token dead'));
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError()).to.deep.equal({
+        code: 'NEEDS_REAUTH',
+        message: 'promise token dead',
+        retryable: false,
+      });
+      expect(clearJobLeaseStub).to.have.been.calledOnceWith(job);
+      expect(job.save).to.have.been.calledOnce;
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWith(
+        context,
+        'serenity/prompt-imports/org/job.csv',
+      );
+    });
+
+    it('terminally fails an import when both token exchange attempts fail', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(), input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.rejects(Object.assign(new Error('IMS unavailable'), {
+        $metadata: { httpStatusCode: 503 },
+      }));
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(exchangeAndPersistStub).to.have.been.calledTwice;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError().retryable).to.equal(true);
+      expect(deleteStoredCsvStub).to.have.been.calledOnce;
+      expect(invalidateStub).to.have.been.calledOnce;
+    });
+
+    it('terminally fails and removes a CSV for a non-retryable handler error', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(), input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(Object.assign(new Error('invalid CSV input'), { status: 400 }));
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError().retryable).to.equal(false);
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWith(context, 'serenity/prompt-imports/org/job.csv');
+      expect(invalidateStub).to.have.been.calledOnce;
+    });
+
+    it('keeps legacy create and reclassify jobs leaseless', async () => {
+      exchangeAndPersistStub.resolves('access-token');
+      const createJob = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'create');
+      const reclassifyJob = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'reclassify');
+
+      await run(
+        { jobId: 'job-123', type: 'serenity-classify-prompts' },
+        makeContext(createJob),
+      );
+      await run(
+        { jobId: 'job-123', type: 'serenity-classify-prompts' },
+        makeContext(reclassifyJob),
+      );
+
+      expect(claimJobLeaseStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.have.been.calledTwice;
     });
   });
 });

@@ -337,12 +337,26 @@ export async function createS2SConsumerReadAllToken() {
   });
 }
 
+export async function createS2SSentimentReadToken() {
+  return signToken({
+    sub: `s2s:${CONSUMER_2_CLIENT_ID}`,
+    is_s2s_consumer: true,
+    client_id: CONSUMER_2_CLIENT_ID,
+    org: CONSUMER_2_IMS_ORG_ID,
+    tenants: [{
+      id: IMS_ORG_IDENT,
+      subServices: [],
+      entitlement: {},
+    }],
+  });
+}
+
 export async function createAllTokens() {
   const [
     admin, user, trialUser, llmoAdmin, enterpriseUser,
     delegatedUser, delegatedUserTruncated, delegatedUserNoSource,
     readOnlyAdmin, brandManager, facsManager,
-    s2sConsumerReadOnly, s2sConsumerReadAll, s2sConsumerUnknown,
+    s2sConsumerReadOnly, s2sConsumerReadAll, s2sSentimentRead, s2sConsumerUnknown,
   ] = await Promise.all([
     createAdminToken(),
     createUserToken(),
@@ -357,6 +371,7 @@ export async function createAllTokens() {
     createFacsManagerToken(),
     createS2SConsumerReadOnlyToken(),
     createS2SConsumerReadAllToken(),
+    createS2SSentimentReadToken(),
     createS2SConsumerUnknownToken(),
   ]);
   return {
@@ -373,6 +388,7 @@ export async function createAllTokens() {
     facsManager,
     s2sConsumerReadOnly,
     s2sConsumerReadAll,
+    s2sSentimentRead,
     s2sConsumerUnknown,
   };
 }

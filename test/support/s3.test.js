@@ -57,6 +57,7 @@ describe('S3 client wrapper tests', () => {
     expect(firstCall.args[1].s3).to.be.an('object');
     expect(firstCall.args[1].s3.s3Client).to.be.an('object');
     expect(firstCall.args[1].s3.getSignedUrl).to.be.a('function');
+    expect(firstCall.args[1].s3.HeadObjectCommand).to.be.a('function');
     expect(firstCall.args[1].s3.s3Bucket).to.equal(mockContext.env.S3_BUCKET_NAME);
   });
 

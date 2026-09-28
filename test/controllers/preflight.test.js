@@ -1539,7 +1539,7 @@ describe('Preflight Controller', () => {
     });
 
     it('projects a payload field allowlist — keeps MFE fields, drops an injected extra', async () => {
-      // The DTO must project payload.{step,reason,errorCode,siteId,urls} explicitly,
+      // The DTO must project payload.{step,reason,errorCode,siteId,urls,checks} explicitly,
       // not the verbatim payload. A future/rogue field on payload (here `secret`)
       // must not survive; the MFE-read fields must.
       const jobWithExtraPayloadField = {
@@ -1553,6 +1553,7 @@ describe('Preflight Controller', () => {
             step: 'suggest',
             reason: 'user cancelled',
             errorCode: 'CANCELLED',
+            checks: ['canonical', 'metatags'],
             secret: 'SECRET-PAYLOAD-do-not-leak',
           },
         }),
@@ -1571,6 +1572,7 @@ describe('Preflight Controller', () => {
       expect(body.metadata.payload.errorCode).to.equal('CANCELLED');
       expect(body.metadata.payload.siteId).to.equal('test-site-123');
       expect(body.metadata.payload.urls).to.deep.equal(['https://main--example-site.aem.page/test.html']);
+      expect(body.metadata.payload.checks).to.deep.equal(['canonical', 'metatags']);
       // Exactly the allowlist — nothing else. Assert against the shared constant so
       // this can never drift from the controller's projection.
       expect(Object.keys(body.metadata.payload).sort())

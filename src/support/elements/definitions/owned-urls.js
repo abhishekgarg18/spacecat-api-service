@@ -18,7 +18,8 @@ import { buildFacetedTagFilters } from './prompts.js';
 
 /**
  * Builds the payload for the Stats-per-URL element (9af5ed83, "Stats per URL",
- * `table`). One row per cited URL in the (project, date, model) scope.
+ * `table`). One aggregated row per cited source in the requested project, date,
+ * and model-filter scope.
  *
  * Same filter shape as cited-domains (date in BOTH simple + advanced, CBF_model
  * in an `or` block, category as a `CBF_tags` tag, region via top-level
@@ -43,11 +44,10 @@ export function buildOwnedUrlsStatsPayload({
   // `model`/`platform` may be a comma-separated subset (LLMO-7553); a single value yields
   // the same one-member CBF_model OR as before. The `all` sentinel (LLMO-7549) omits
   // CBF_model entirely (cross-model union) — checked before resolveElementModels, and the
-  // dates keep the AND non-empty. STATS_PER_URL returns one row per (URL, project, model),
-  // so a multi-member OR sums ACROSS MODELS in transformOwnedUrlsResponse. For `citations`
-  // (distinct events) that sum is correct; for `promptsCited` it is additive-not-distinct
-  // across models — see the Major-1 note on transformOwnedUrlsResponse. Not dedupable here
-  // (the element exposes counts, not a per-prompt list), so no caller-side dedup is added.
+  // dates keep the AND non-empty. Live all-model and explicit multi-model responses contain
+  // one row per source (no model column): Semrush aggregates the selected models upstream.
+  // `citations` is the correct cross-model event sum; `prompts_with_citation` is
+  // additive-not-distinct across models — see the note on transformOwnedUrlsResponse.
   const requestedModel = model || platform;
   const advancedFilters = [
     { op: 'gte', val: startDate, col: 'CBF_date__start' },
@@ -68,9 +68,10 @@ export function buildOwnedUrlsStatsPayload({
 }
 
 /**
- * Builds the payload for the URL trend element (afb2e5d3, `line`). Verified to
- * return ALL URLs' weekly trends in ONE call when scoped by `project_id` + date
- * + model (no per-URL filter — the wiki's "one call per URL" claim is wrong).
+ * Builds the payload for the URL trend element (afb2e5d3, `line`). It returns
+ * per-URL weekly trends in one call when scoped by `project_id` + date + model
+ * (no per-URL filter — the wiki's "one call per URL" claim is wrong), but the
+ * response is capped at 50,000 non-pageable lines.
  *
  * `category` is applied here identically to {@link buildOwnedUrlsStatsPayload} so
  * the weekly sparklines and the aggregate totals share the same filter set — if
@@ -109,30 +110,26 @@ export function buildOwnedUrlsTrendPayload({
  *
  * Field mapping (verified against live element rows):
  *   url             ← stats.source
- *   citations       ← stats.citations           (summed across a URL's projects AND, for a
- *                                                multi-model subset, across models — correct,
- *                                                each citation is a distinct event)
+ *   citations       ← stats.citations           (summed across a URL's projects; selected
+ *                                                models are already aggregated upstream)
  *   promptsCited    ← stats.prompts_with_citation
  *   contentType     ← stats.domain_type         (used only for the owned filter)
  *
- * ⚠️ Major-1 (LLMO-7553, subset multi-model): `promptsCited` is summed across the selected
- * models, so a prompt that cited this URL under 2 selected models is counted TWICE. This is
- * additive-not-distinct and is NEW to subset multi-model — it was NOT reachable before this
- * change, where owned-urls always resolved to exactly ONE model (`resolveElementModel`,
- * default `search-gpt`; there was no all-models or multi-model path). It is NOT fixable in
- * this transform: STATS_PER_URL returns aggregate counts, not a per-prompt list to dedupe.
- * `citations` is unaffected (distinct events). Whether additive-across-models is the intended
- * `promptsCited` metric is a product question (raised on #3272); the single-model path — the
- * only one the UI exercises today outside an explicit subset — is unchanged.
+ * ⚠️ Multi-model `promptsCited`: Semrush's single source row already contains the sum across
+ * selected models, so a prompt that cited this URL under 2 models is counted twice. This is
+ * additive-not-distinct and cannot be corrected here: STATS_PER_URL exposes only the aggregate
+ * count, not a per-prompt list. `citations` is unaffected because each citation is a distinct
+ * event. Whether additive-across-models is the intended prompts metric remains a product question.
  *   regions         ← the region code of each project the URL appears in
  *   weeklyCitations ← trend rows grouped by legend(=url): { week: ISO, value: y__mentions }
  * Gaps with NO Semrush source (stubbed, see LLMO-6086 notes / cf LLMO-6071):
  *   urlId ('' — Semrush has no source_urls.id), products ([]), weeklyPromptsCited ([]).
  *
  * Only `domain_type='Owned'` rows are kept (client-side; the element ignores a
- * server-side content-type filter). Returns the FULL owned list sorted by
- * citations desc — the controller applies client-side pagination and then joins
- * traffic for just the page's URLs (Semrush has no server-side pagination).
+ * server-side content-type filter). The service retrieves every upstream page
+ * before this transform runs. Returns the FULL owned list sorted by citations
+ * desc — the controller applies client-facing pagination and then joins traffic
+ * for just the page's URLs.
  *
  * @param {Array<{region?: string, stats: object, trend: object}>} projectResults
  * @returns {Array<object>} Full owned-URL list, sorted by citations desc.

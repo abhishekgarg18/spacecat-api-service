@@ -61,6 +61,9 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       createProjectTags: sinon.stub(),
       createPromptsWithMetadata: sinon.stub().resolves({ items: [{ id: 'created-prompt' }] }),
       publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      }),
       updatePromptTagsByIds: sinon.stub().resolves(),
       // Subworkspace create branch resolves projects from ONE live listing
       // (buildSliceProjectMap) instead of the BrandSemrushProject DB mapping.
@@ -360,6 +363,654 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       const [, enqueueArgs] = createAndEnqueueJobStub.firstCall.args;
       expect(enqueueArgs.metadata.mode).to.equal('reclassify');
       expect(enqueueArgs.metadata.items[0].promptId).to.equal('prompt-1');
+    });
+
+    describe('mode: promptImport', () => {
+      function durableJob(prompts, now = Date.now()) {
+        return makeJob({
+          mode: 'promptImport',
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          callerId: 'user@example.com',
+          acceptedAt: new Date(now).toISOString(),
+          deadlineAt: new Date(now + 15 * 60 * 1000).toISOString(),
+          input: { kind: 'manual', prompts },
+        });
+      }
+
+      function oneProjectContext() {
+        return {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor([{
+            getGeoTargetId: () => 2840,
+            getLanguageCode: () => 'en',
+            getSemrushProjectId: () => 'proj-1',
+          }]),
+        };
+      }
+
+      function onePrompt() {
+        return [{
+          text: 'first prompt', geoTargetId: 2840, languageCode: 'en', tagIds: ['tag-1'],
+        }];
+      }
+
+      async function loadPromptImportHandler({
+        promptIndex = new Map([['proj-1', new Map()]]),
+        findStoredPrompt = sinon.stub().returns(null),
+        applyUpsertTagWrites = sinon.stub().resolves(),
+        intentByTextMap = new Map([
+          ['first prompt', 'Task'],
+          ['second prompt', 'Task'],
+        ]),
+      } = {}) {
+        const createSerenityTransport = sinon.stub().returns(transport);
+        const classifyPromptIntents = sinon.stub().resolves(intentByTextMap);
+        const identityInjector = () => async (projectId, input) => input;
+        const module = await esmock(
+          '../../../../src/support/serenity/handlers/classify-prompts-job.js',
+          {
+            '../../../../src/support/serenity/rest-transport.js': {
+              createSerenityTransport,
+              redactUpstreamMessage: (error) => error.message,
+            },
+            '../../../../src/support/serenity/async-job-runner.js': {
+              createAndEnqueueJob: sinon.stub(),
+            },
+            '../../../../src/support/serenity/branded-classifier.js': {
+              brandNeedles: sinon.stub().returns([]),
+              classifyBrandedTag: sinon.stub().returns('non-branded'),
+            },
+            '../../../../src/support/serenity/locations.js': {
+              marketForGeoTargetId: sinon.stub().returns('US'),
+            },
+            '../../../../src/support/brands-storage.js': {
+              getBrandAliases: sinon.stub().resolves([]),
+            },
+            '../../../../src/support/serenity/async-intent-classification.js': {
+              classifyPromptIntentsUnbounded: sinon.stub(),
+            },
+            '../../../../src/support/serenity/intent-classification.js': {
+              classifyPromptIntents,
+            },
+            '../../../../src/support/serenity/prompt-import.js': {
+              loadPromptImportCsv: sinon.stub(),
+              resolveCsvPromptTags: sinon.stub(),
+            },
+            '../../../../src/support/serenity/handlers/prompts.js': {
+              normalizePromptInput: (input) => ({ value: input, reason: null }),
+              createOnePrompt: sinon.stub(),
+              buildCreateMetadata: (callerId) => ({ created_by: callerId }),
+              makePromptTagInjector: identityInjector,
+              makeIntentInjector: identityInjector,
+              mapLimit: async (items, limit, mapper) => Promise.all(items.map(mapper)),
+              publishAffected: sinon.stub(),
+              buildPromptIndexByProject: typeof promptIndex === 'function'
+                ? promptIndex : sinon.stub().resolves(promptIndex),
+              findStoredPrompt,
+              isIndexError: sinon.stub().returns(false),
+              applyUpsertTagWrites,
+              BULK_CREATE_CONCURRENCY: 8,
+            },
+            '../../../../src/support/serenity/tag-tree.js': {
+              resolveIntentValueInjection: sinon.stub(),
+            },
+          },
+        );
+        return { ...module, applyUpsertTagWrites, createSerenityTransport };
+      }
+
+      it('starts and confirms async publish for staged writes', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+        expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-1');
+        expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+      });
+
+      it('stops immediately when the publish request is permanently rejected', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        const context = oneProjectContext();
+        transport.publishProject.rejects(Object.assign(new Error('forbidden'), { status: 403 }));
+
+        const result = await classifyPromptsHandler(context, durableJob(onePrompt()), 'token');
+
+        expect(transport.getPublishStatus).to.not.have.been.called;
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(result).to.include({ outcome: 'PARTIAL_FAILURE', published: false });
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 403,
+        }]);
+        expect(context.log.error).to.have.been.calledOnce;
+      });
+
+      it('fails after an accepted publish when the status endpoint returns a permanent error', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.getPublishStatus.rejects(
+          Object.assign(new Error('invalid project'), { status: 400 }),
+        );
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(transport.getPublishStatus).to.have.been.calledOnce;
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 400,
+        }]);
+      });
+
+      it('preserves the submitted row when the create batch exhausts its deadline', async () => {
+        const now = 1_000_000;
+        const clock = sinon.useFakeTimers(now);
+        try {
+          const findStoredPrompt = sinon.stub().callsFake(() => {
+            clock.setSystemTime(now + 15 * 60 * 1000);
+            return null;
+          });
+          const { classifyPromptsHandler } = await loadPromptImportHandler({ findStoredPrompt });
+          const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt(), now), 'token');
+
+          expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+          expect(result.failed).to.deep.equal([{
+            text: 'first prompt',
+            geoTargetId: 2840,
+            languageCode: 'en',
+            rowNumber: 1,
+            status: 503,
+            message: 'Prompt import deadline exhausted before processing',
+          }]);
+          expect(result).to.include({ outcome: 'FAILED', published: false });
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('fails fast on a permanent status error after publishing', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.getPublishStatus.rejects(
+          Object.assign(new Error('forbidden'), { status: 403 }),
+        );
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(transport.getPublishStatus).to.have.been.calledOnce;
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 403,
+        }]);
+      });
+
+      it('treats the async publish 429 limit response as permanent', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.publishProject.rejects(Object.assign(new Error('limit exceeded'), { status: 429 }));
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(transport.getPublishStatus).to.not.have.been.called;
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 429,
+        }]);
+      });
+
+      it('groups new prompts with the same final tag set into one array create and confirms live', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.createPromptsWithMetadata.resolves({
+          items: [{ id: 'prompt-1' }, { id: 'prompt-2' }],
+        });
+        const project = {
+          getGeoTargetId: () => 2840,
+          getLanguageCode: () => 'en',
+          getSemrushProjectId: () => 'proj-1',
+        };
+        const context = {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor([project]),
+        };
+        const job = makeJob({
+          mode: 'promptImport',
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          callerId: 'user@example.com',
+          acceptedAt: new Date().toISOString(),
+          deadlineAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          input: {
+            kind: 'manual',
+            prompts: [
+              {
+                text: 'first prompt',
+                geoTargetId: 2840,
+                languageCode: 'en',
+                tagIds: ['tag-1'],
+              },
+              {
+                text: 'second prompt',
+                geoTargetId: 2840,
+                languageCode: 'en',
+                tagIds: ['tag-1'],
+              },
+            ],
+          },
+        });
+
+        const result = await classifyPromptsHandler(context, job, 'token');
+
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+        expect(transport.createPromptsWithMetadata.firstCall.args[2]).to.have.lengthOf(2);
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+        expect(result.created).to.have.lengthOf(2);
+      });
+
+      it('deduplicates case-variant prompts per project with the last row winning', async () => {
+        const intentByTextMap = new Map([['foo', 'Task']]);
+        const { classifyPromptsHandler } = await loadPromptImportHandler({ intentByTextMap });
+        transport.createPromptsWithMetadata.resolves({ items: [{ id: 'prompt-1' }] });
+        const project = {
+          getGeoTargetId: () => 2840,
+          getLanguageCode: () => 'en',
+          getSemrushProjectId: () => 'proj-1',
+        };
+        const context = {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor([project]),
+        };
+        const job = makeJob({
+          mode: 'promptImport',
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          callerId: 'user@example.com',
+          acceptedAt: new Date().toISOString(),
+          deadlineAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          input: {
+            kind: 'manual',
+            prompts: [
+              {
+                text: 'Foo',
+                geoTargetId: 2840,
+                languageCode: 'en',
+                tagIds: ['earlier-tag'],
+              },
+              {
+                text: 'foo',
+                geoTargetId: 2840,
+                languageCode: 'en',
+                tagIds: ['winning-tag'],
+              },
+            ],
+          },
+        });
+
+        const result = await classifyPromptsHandler(context, job, 'token');
+
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+        expect(transport.createPromptsWithMetadata.firstCall.args[2]).to.deep.equal([{
+          name: 'foo',
+          metadata: { created_by: 'user@example.com' },
+        }]);
+        expect(transport.createPromptsWithMetadata.firstCall.args[3]).to.deep.equal([
+          'winning-tag',
+        ]);
+        expect(result.created).to.have.lengthOf(1);
+        expect(result.created[0]).to.include({ text: 'foo', rowNumber: 2 });
+        expect(result.created[0].tagIds).to.deep.equal(['winning-tag']);
+        expect(result.skipped).to.deep.equal([{
+          text: 'Foo',
+          reason: 'duplicate prompt in submission; last row wins',
+          rowNumber: 1,
+        }]);
+        expect(result.failed).to.have.lengthOf(0);
+        expect(result.updated).to.have.lengthOf(0);
+        expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+      });
+
+      it('reports publish failure separately from failed prompt rows', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.createPromptsWithMetadata.resolves({ items: [{ id: 'prompt-1' }] });
+        transport.getPublishStatus = sinon.stub().resolves({
+          status: 'failed', started_at: 'T0', finished_at: 'T1',
+        });
+        const project = {
+          getGeoTargetId: () => 2840,
+          getLanguageCode: () => 'en',
+          getSemrushProjectId: () => 'proj-1',
+        };
+        const context = {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor([project]),
+        };
+        const job = makeJob({
+          mode: 'promptImport',
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          callerId: 'user@example.com',
+          acceptedAt: new Date().toISOString(),
+          deadlineAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          input: {
+            kind: 'manual',
+            prompts: [{
+              text: 'first prompt',
+              geoTargetId: 2840,
+              languageCode: 'en',
+              tagIds: ['tag-1'],
+            }],
+          },
+        });
+
+        const result = await classifyPromptsHandler(context, job, 'token');
+
+        expect(result).to.include({ outcome: 'PARTIAL_FAILURE', published: false });
+        expect(result.failed).to.deep.equal([]);
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1',
+          published: false,
+          publishStatus: 'failed',
+        }]);
+      });
+
+      it('waits for a conflicting publish, then starts and confirms this import publish', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.publishProject.onFirstCall()
+          .rejects(Object.assign(new Error('already running'), { status: 409 }));
+        transport.publishProject.onSecondCall().resolves();
+        transport.getPublishStatus.onFirstCall().resolves({
+          status: 'done', started_at: 'T0', finished_at: 'T1',
+        });
+        transport.getPublishStatus.onSecondCall().resolves({
+          status: 'done', started_at: 'T2', finished_at: 'T3',
+        });
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.publishProject).to.have.been.calledTwice;
+        expect(transport.getPublishStatus).to.have.been.calledTwice;
+        expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1', published: true, publishStatus: 'done',
+        }]);
+      });
+
+      it('uses one transport and publishes affected projects sequentially', async () => {
+        const promptIndex = new Map([
+          ['proj-1', new Map()],
+          ['proj-2', new Map()],
+        ]);
+        const { classifyPromptsHandler, createSerenityTransport } = await loadPromptImportHandler({
+          promptIndex,
+          intentByTextMap: new Map([
+            ['first prompt', 'Task'],
+            ['second prompt', 'Task'],
+          ]),
+        });
+        transport.createPromptsWithMetadata.resolves({ items: [{ id: 'prompt-1' }] });
+        const projects = [
+          {
+            getGeoTargetId: () => 2840,
+            getLanguageCode: () => 'en',
+            getSemrushProjectId: () => 'proj-1',
+          },
+          {
+            getGeoTargetId: () => 2826,
+            getLanguageCode: () => 'en',
+            getSemrushProjectId: () => 'proj-2',
+          },
+        ];
+        const context = {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor(projects),
+        };
+        const job = makeJob({
+          mode: 'promptImport',
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          callerId: 'user@example.com',
+          acceptedAt: new Date().toISOString(),
+          deadlineAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          input: {
+            kind: 'manual',
+            prompts: [
+              {
+                text: 'first prompt', geoTargetId: 2840, languageCode: 'en', tagIds: ['tag-1'],
+              },
+              {
+                text: 'second prompt', geoTargetId: 2826, languageCode: 'en', tagIds: ['tag-1'],
+              },
+            ],
+          },
+        });
+
+        const result = await classifyPromptsHandler(context, job, 'token');
+
+        expect(createSerenityTransport).to.have.been.calledOnceWithExactly({
+          env: {}, imsToken: 'token',
+        });
+        expect(transport.publishProject.getCalls().map((call) => call.args[1]))
+          .to.deep.equal(['proj-1', 'proj-2']);
+        expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+      });
+
+      it('preserves stored customer tags when an imported prompt updates an existing prompt', async () => {
+        const findStoredPrompt = sinon.stub().returns({
+          semrushPromptId: 'stored-prompt-1',
+          carryOverTagIds: ['existing-customer-tag'],
+        });
+        const { classifyPromptsHandler, applyUpsertTagWrites } = await loadPromptImportHandler({
+          findStoredPrompt,
+        });
+        const project = {
+          getGeoTargetId: () => 2840,
+          getLanguageCode: () => 'en',
+          getSemrushProjectId: () => 'proj-1',
+        };
+        const context = {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor([project]),
+        };
+        const job = makeJob({
+          mode: 'promptImport',
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          callerId: 'user@example.com',
+          acceptedAt: new Date().toISOString(),
+          deadlineAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          input: {
+            kind: 'manual',
+            prompts: [{
+              text: 'first prompt',
+              geoTargetId: 2840,
+              languageCode: 'en',
+              tagIds: ['new-customer-tag'],
+            }],
+          },
+        });
+
+        const result = await classifyPromptsHandler(context, job, 'token');
+
+        expect(applyUpsertTagWrites).to.have.been.calledOnce;
+        expect(applyUpsertTagWrites.firstCall.args[3]).to.deep.equal([{
+          semrushPromptId: 'stored-prompt-1',
+          tagIds: ['new-customer-tag', 'existing-customer-tag'],
+        }]);
+        expect(result.updated[0].tagIds).to.have.members([
+          'new-customer-tag',
+          'existing-customer-tag',
+        ]);
+      });
+
+      it('chunks existing prompt updates and isolates a failed batch', async () => {
+        const prompts = Array.from({ length: 205 }, (_, index) => ({
+          text: `prompt ${index + 1}`,
+          geoTargetId: 2840,
+          languageCode: 'en',
+          tagIds: ['customer-tag'],
+        }));
+        const findStoredPrompt = sinon.stub().callsFake((projectIndex, text) => ({
+          semrushPromptId: `stored-${text}`,
+          carryOverTagIds: [],
+        }));
+        const applyUpsertTagWrites = sinon.stub().resolves();
+        applyUpsertTagWrites.onSecondCall()
+          .rejects(Object.assign(new Error('invalid tag reference'), { status: 400 }));
+        const { classifyPromptsHandler } = await loadPromptImportHandler({
+          findStoredPrompt, applyUpsertTagWrites,
+        });
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(prompts), 'token');
+
+        expect(applyUpsertTagWrites).to.have.been.calledThrice;
+        expect(applyUpsertTagWrites.getCalls().map((call) => call.args[3].length))
+          .to.deep.equal([100, 100, 5]);
+        expect(result.updated).to.have.lengthOf(105);
+        expect(result.updated.at(-1)).to.include({ text: 'prompt 205', rowNumber: 205 });
+        expect(result.failed).to.have.lengthOf(100);
+        expect(result.failed[0]).to.include({ text: 'prompt 101', rowNumber: 101, status: 400 });
+        expect(result.failed.at(-1)).to.include({ text: 'prompt 200', rowNumber: 200, status: 400 });
+        expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-1');
+        expect(result).to.include({ outcome: 'PARTIAL_FAILURE', published: true });
+      });
+
+      it('retries a transient replace-mode batch and publishes the recovered write', async () => {
+        const findStoredPrompt = sinon.stub().returns({
+          semrushPromptId: 'stored-1', carryOverTagIds: [],
+        });
+        const applyUpsertTagWrites = sinon.stub().resolves();
+        applyUpsertTagWrites.onFirstCall()
+          .rejects(Object.assign(new Error('upstream unavailable'), { status: 503 }));
+        const { classifyPromptsHandler } = await loadPromptImportHandler({
+          findStoredPrompt, applyUpsertTagWrites,
+        });
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(applyUpsertTagWrites).to.have.been.calledTwice;
+        expect(applyUpsertTagWrites.firstCall.args[3]).to.deep.equal(
+          applyUpsertTagWrites.secondCall.args[3],
+        );
+        expect(result.updated).to.have.lengthOf(1);
+        expect(result.failed).to.deep.equal([]);
+        expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+        expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-1');
+      });
+
+      it('reconciles a staged create after a lost 503 response without duplicating it', async () => {
+        const promptIndex = sinon.stub();
+        promptIndex.onFirstCall().resolves(new Map([['proj-1', new Map()]]));
+        promptIndex.onSecondCall().resolves(new Map([['proj-1', new Map([
+          ['first prompt', { semrushPromptId: 'staged-1' }],
+        ])]]));
+        const findStoredPrompt = sinon.stub().callsFake((index, text) => index?.get(text));
+        const { classifyPromptsHandler } = await loadPromptImportHandler({
+          promptIndex, findStoredPrompt,
+        });
+        transport.createPromptsWithMetadata.rejects(
+          Object.assign(new Error('upstream response lost'), { status: 503 }),
+        );
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+        expect(promptIndex).to.have.been.calledTwice;
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(result.created).to.have.lengthOf(1);
+        expect(result.created[0]).to.include({ semrushPromptId: 'staged-1', rowNumber: 1 });
+        expect(result.failed).to.deep.equal([]);
+        expect(result).to.include({ outcome: 'SUCCEEDED', published: true });
+      });
+
+      it('retries only absent creates after publishing an ambiguous 503', async () => {
+        const promptIndex = sinon.stub();
+        promptIndex.onFirstCall().resolves(new Map([['proj-1', new Map()]]));
+        promptIndex.onSecondCall().resolves(new Map([['proj-1', new Map()]]));
+        promptIndex.onThirdCall().resolves(new Map([['proj-1', new Map([
+          ['first prompt', { semrushPromptId: 'retried-1' }],
+        ])]]));
+        const findStoredPrompt = sinon.stub().callsFake((index, text) => index?.get(text));
+        const { classifyPromptsHandler } = await loadPromptImportHandler({
+          promptIndex, findStoredPrompt,
+        });
+        transport.createPromptsWithMetadata.onFirstCall()
+          .rejects(Object.assign(new Error('temporarily unavailable'), { status: 503 }));
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.createPromptsWithMetadata).to.have.been.calledTwice;
+        expect(transport.publishProject).to.have.been.calledTwice;
+        expect(promptIndex).to.have.been.calledThrice;
+        expect(result.created).to.have.lengthOf(1);
+        expect(result.created[0]).to.include({ semrushPromptId: 'retried-1', rowNumber: 1 });
+        expect(result.failed).to.deep.equal([]);
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1', published: true, publishStatus: 'done',
+        }]);
+      });
+
+      it('does not retry an ambiguous create when publication cannot confirm it', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.createPromptsWithMetadata.rejects(
+          Object.assign(new Error('upstream response lost'), { status: 503 }),
+        );
+        transport.getPublishStatus.resolves({
+          status: 'failed', started_at: 'T0', finished_at: 'T1',
+        });
+
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+
+        expect(transport.createPromptsWithMetadata).to.have.been.calledOnce;
+        expect(result.created).to.deep.equal([]);
+        expect(result.failed).to.have.lengthOf(1);
+        expect(result.failed[0]).to.include({ rowNumber: 1, status: 503 });
+        expect(result).to.include({ outcome: 'FAILED', published: false });
+      });
+
+      it('stops before upstream writes when the Lambda shutdown reserve is exhausted', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        const project = {
+          getGeoTargetId: () => 2840,
+          getLanguageCode: () => 'en',
+          getSemrushProjectId: () => 'proj-1',
+        };
+        const context = {
+          env: {},
+          log: fakeLog(),
+          dataAccess: dataAccessFor([project]),
+          getRemainingTimeInMillis: sinon.stub().returns(60_000),
+        };
+        const job = makeJob({
+          mode: 'promptImport',
+          brandId: 'brand-1',
+          semrushWorkspaceId: WORKSPACE,
+          callerId: 'user@example.com',
+          acceptedAt: new Date().toISOString(),
+          deadlineAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          input: {
+            kind: 'manual',
+            prompts: [{
+              text: 'first prompt',
+              geoTargetId: 2840,
+              languageCode: 'en',
+              tagIds: ['tag-1'],
+            }],
+          },
+        });
+
+        const result = await classifyPromptsHandler(context, job, 'token');
+
+        expect(context.getRemainingTimeInMillis).to.have.been.calledOnce;
+        expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+        expect(result).to.include({ outcome: 'FAILED', published: false });
+        expect(result.failed[0]).to.include({
+          status: 503,
+          message: 'Prompt import expired in the queue',
+        });
+      });
     });
   });
 });

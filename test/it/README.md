@@ -85,8 +85,9 @@ test/it/
 | Site Top Pages | `site-top-pages.js` | GET /top-pages, /by-source, /by-source/:geo | ~7 |
 | User Activities | `user-activities.js` | GET/POST /user-activities | ~6 |
 | Preflight | `preflight.js` | POST/GET /preflight/jobs | ~10 |
+| Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,daily-metrics,project-events,ai-summary,ai-insights} | ~20 |
 
-**Total**: ~150+ test cases across 16 test suites.
+**Total**: ~170+ test cases across 17 test suites.
 
 ### What Each Test Validates
 
@@ -219,6 +220,37 @@ The mocks live in **`adobe/spacecat-shared`**, inside each client package (`pack
 - Source: `mock/` (`run.js`, `seeds.js`, `factories.js`, `stateful.js`, `store.js`, `quota.js`).
 - CI: `.github/workflows/{project-engine,user-manager}-client-mock-image.yaml` (publish on release), `*-mock-image-smoke.yaml` (PR smoke), `*-mock-e2e.yaml`.
 
+## Market Discovery: Brand24 vendor mock
+
+The Market Discovery routes read a brand's mention corpus from Brand24. The suite points the
+service at a mock rather than the vendor, but keeps the request real:
+
+| Piece | Where |
+|-------|-------|
+| Mock server | `shared/helpers/market-discovery-mock.js` — plain `node:http` on `127.0.0.1` |
+| Port | `IT_BRAND24_MOCK_PORT`, default `8445` (8443/8444 belong to the Semrush mocks) |
+| Lifecycle | `postgres/market-discovery.test.js` `before`/`after` — this is the only suite that needs it, so the harness doesn't own it |
+| Service config | `env.js`: `BRAND24_BASE_URL` → the mock, `BRAND24_API_KEY`, and `BRAND24_PROJECT_IDS` mapping `BRAND_1` to a project id |
+
+Unlike the Semrush mocks this needs no container and no TLS — it is a few dozen lines in-repo,
+because Brand24's surface here is five read-only GETs.
+
+Two things make it worth being a real server rather than an in-process stub:
+
+- **The request is asserted, not assumed.** The mock records every call, so the suite checks the
+  upstream path, the `X-Api-Key` header, that only allow-listed query params are forwarded, and
+  that `startDate`/`endDate` are translated to each endpoint's own param names (`from`/`to` for
+  `daily-metrics`, `date_from`/`date_to` elsewhere) — the bug class that silently returns the
+  vendor's default window instead of the requested one.
+- **It serves raw vendor shapes** (snake_case, numeric sentiment codes, `<b>` markup, and one
+  mention with an unusable link), so the suite asserts the service's own mapping and filtering
+  rather than a pre-mapped fixture.
+
+`failWith(status, body)` drives the upstream-failure paths, which is how the suite pins the
+status split: vendor 401 → 502, 429 → 503, 5xx → 502, and `200` + `{status:"error"}` → 400 with
+the vendor's message. **A brand's project id is configuration** (`BRAND24_PROJECT_IDS`), so a
+brand absent from the map is asserted to 404 with no upstream call at all.
+
 ## Running Locally
 
 ### Prerequisites
@@ -266,7 +298,7 @@ This will:
 1. Start Docker Compose (PostgreSQL + PostgREST on port 3300)
 2. Wait for PostgREST readiness (up to 60s)
 3. Start the dev server on port 3002 with `DATA_SERVICE_PROVIDER=postgres`
-4. Run all 16 test suites
+4. Run all 17 test suites
 5. Tear down Docker Compose and dev server
 
 ### Run a Single Test File
@@ -296,6 +328,8 @@ The test harness auto-configures all environment variables. No `.env` file is ne
 | `POSTGREST_URL` | `http://localhost:3300` |
 | `POSTGREST_API_KEY` | Writer JWT for mutations |
 | `AUTH_PUBLIC_KEY_B64` | Ephemeral ES256 public key |
+| `BRAND24_BASE_URL` | `http://localhost:8445` (the Brand24 mock) |
+| `BRAND24_PROJECT_IDS` | `{"<BRAND_1_ID>":"9876543"}` — brand → vendor project map |
 
 ## CI Pipeline
 

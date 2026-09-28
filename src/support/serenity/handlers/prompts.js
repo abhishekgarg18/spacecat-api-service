@@ -1322,6 +1322,25 @@ export async function capUpdateTagIds(tagIds) {
 }
 
 /**
+ * Rejects text that must never reach Semrush, independently of tag resolution.
+ * Callers first handle missing text and market fields separately.
+ *
+ * @param {string} text - Trimmed nonempty prompt text.
+ * @returns {string|null} Public skip reason, or null when valid.
+ */
+export function promptTextRejectionReason(text) {
+  // PLACEHOLDER (LLMO-7533 §6): this is a provisional bound, not the
+  // confirmed Semrush contract. Check it before any upstream tag write.
+  if (text.length > MAX_PROMPT_TEXT_LENGTH) {
+    return `text exceeds the maximum length of ${MAX_PROMPT_TEXT_LENGTH} characters`;
+  }
+  if (hasDisallowedControlChars(text)) {
+    return 'text contains disallowed control characters';
+  }
+  return null;
+}
+
+/**
  * Normalizes one bulk-create/update prompt input. Tags are addressed by
  * UPSTREAM ID (`tagIds`), never by name: the name-keyed upstream write
  * (`aio/prompts/tagged`) can only ever reach ROOT tags — its request shape has
@@ -1348,18 +1367,9 @@ export function normalizePromptInput(input) {
   if (!text || languageCode === null || geoTargetId === null) {
     return { value: null, reason: 'text, languageCode, and geoTargetId are required' };
   }
-  // PLACEHOLDER (LLMO-7533 §6): MAX_PROMPT_TEXT_LENGTH is a provisional bound,
-  // not the confirmed Semrush contract — see its definition. Rejected here
-  // (skipped[], no upstream call) rather than left for Semrush to reject, per
-  // the ticket's "before any Semrush call" requirement.
-  if (text.length > MAX_PROMPT_TEXT_LENGTH) {
-    return {
-      value: null,
-      reason: `text exceeds the maximum length of ${MAX_PROMPT_TEXT_LENGTH} characters`,
-    };
-  }
-  if (hasDisallowedControlChars(text)) {
-    return { value: null, reason: 'text contains disallowed control characters' };
+  const textReason = promptTextRejectionReason(text);
+  if (textReason) {
+    return { value: null, reason: textReason };
   }
   if (input?.tags !== undefined) {
     return {

@@ -21,6 +21,7 @@ import { ok } from '@adobe/spacecat-shared-http-utils';
 
 import dataAccess from '../support/data-access.js';
 import sqs from '../support/sqs.js';
+import { s3ClientWrapper } from '../support/s3.js';
 import {
   exchangeAndPersistPromiseToken,
   invalidateJobPromiseToken,
@@ -35,7 +36,9 @@ import {
 import {
   classifyPromptsHandler,
   CLASSIFY_PROMPTS_JOB_TYPE,
+  promptImportWorkDeadline,
 } from '../support/serenity/handlers/classify-prompts-job.js';
+import { deleteStoredCsv } from '../support/serenity/prompt-import.js';
 import {
   bulkTagsHandler,
   BULK_TAGS_JOB_TYPE,
@@ -131,7 +134,31 @@ const HANDLERS = {
  * a delivery that cannot even attempt the claim (no PostgREST client / query
  * error) fails closed and is redelivered rather than processed unguarded.
  */
-const LEASE_REQUIRED_JOB_TYPES = new Set([SEMRUSH_MARKET_GENERATION_JOB_TYPE]);
+const LEASE_REQUIRED_JOB_TYPES = new Set([
+  SEMRUSH_MARKET_GENERATION_JOB_TYPE,
+]);
+
+function requiresJobLease(jobType, metadata) {
+  return LEASE_REQUIRED_JOB_TYPES.has(jobType)
+    || (jobType === CLASSIFY_PROMPTS_JOB_TYPE && metadata?.mode === 'promptImport');
+}
+
+async function cleanupStoredPromptImportCsv(context, metadata, jobId) {
+  const key = metadata?.mode === 'promptImport' && metadata?.input?.kind === 'csv'
+    ? metadata.input.s3Key
+    : null;
+  if (!key) {
+    return;
+  }
+  try {
+    await deleteStoredCsv(context, key);
+  } catch (error) {
+    context.log.warn(
+      `[serenity-job-runner] Job ${jobId} failed to delete terminal prompt-import CSV `
+      + `${key}: ${error.message}`,
+    );
+  }
+}
 
 /**
  * Job types whose write-scoped access token is exchanged INSIDE the handler,
@@ -157,6 +184,9 @@ const TRANSIENT_NETWORK_ERROR_CODES = new Set([
 ]);
 const TRANSIENT_NETWORK_ERROR_NAMES = new Set(['AbortError', 'TimeoutError']);
 
+/** @typedef {{ code?: unknown, name?: unknown, cause?: unknown,
+ *   $metadata?: { httpStatusCode?: number } }} RetryCandidate */
+
 /**
  * Recognises only explicit network/timeout signals, including a fetch TypeError
  * whose cause carries the actual socket code. Plain TypeError/RangeError and
@@ -173,9 +203,7 @@ function isTransientNetworkError(error) {
       return false;
     }
     seen.add(current);
-    const candidate = /** @type {{ code?: unknown, name?: unknown, cause?: unknown }} */ (
-      current
-    );
+    const candidate = /** @type {RetryCandidate} */ (current);
     if (isRateLimited(current)) {
       return true;
     }
@@ -184,6 +212,11 @@ function isTransientNetworkError(error) {
       if (typeof status === 'number' && Number.isInteger(status) && status >= 500) {
         return true;
       }
+    }
+    const awsStatus = candidate.$metadata?.httpStatusCode;
+    if (typeof awsStatus === 'number' && Number.isInteger(awsStatus)
+      && (awsStatus === 429 || awsStatus >= 500)) {
+      return true;
     }
     const code = typeof candidate.code === 'string' ? candidate.code : '';
     const name = typeof candidate.name === 'string' ? candidate.name : '';
@@ -197,7 +230,7 @@ function isTransientNetworkError(error) {
 
 /**
  * Public retryability is intentionally narrower than "not a 4xx": only typed
- * upstream 5xx/rate-limit failures and known transport/network failures qualify.
+ * upstream 5xx/rate-limit failures, AWS 5xx/429, and known network failures qualify.
  *
  * @param {unknown} error
  * @returns {boolean}
@@ -213,6 +246,151 @@ function isRetryableFailure(error) {
       : isTransientNetworkError(error);
   }
   return isTransientNetworkError(error);
+}
+
+/** A PostgREST status of 0 is a fetch failure; 429/5xx are transient responses. */
+function isRetryableLeaseClaim(error) {
+  if (isRetryableFailure(error)) {
+    return true;
+  }
+  const status = error && typeof error === 'object' && 'status' in error
+    ? error.status
+    : null;
+  return typeof status === 'number' && Number.isInteger(status)
+    && (status === 0 || status === 429 || status >= 500);
+}
+
+const PROMPT_IMPORT_RETRY_DELAY_MS = 250;
+const PROMPT_IMPORT_TERMINAL_SAVE_RESERVE_MS = 1_000;
+
+/** @typedef {{ outcome?: unknown, created?: unknown, updated?: unknown,
+ *   skipped?: unknown, failed?: unknown }} PromptImportResultSummary */
+
+/**
+ * Retry one transient prompt-import step inside the same Lambda invocation.
+ * SQS redelivery is too late: its 960s visibility exceeds the 840s work window.
+ * A handler may let an error escape to this wrapper only before a non-idempotent
+ * create. Post-write ambiguity must be reconciled or converted to a result
+ * inside the handler, because this wrapper invokes the whole handler again.
+ *
+ * @param {() => Promise<any>} operation - Lease claim, token exchange, or pre-write
+ *   handler work.
+ * @param {object} context - Worker context with the remaining Lambda budget.
+ * @param {object} metadata - Accepted import deadline.
+ * @param {string} jobId - Job identifier for diagnostics.
+ * @param {(error: unknown) => boolean} [retryable] - Lease claims also accept
+ *   PostgREST status 0/429/5xx; other steps retain their own retry policy.
+ * @returns {Promise<any>}
+ */
+async function retryPromptImportWithinDeadline(operation, context, metadata, jobId, retryable) {
+  const shouldRetry = retryable ?? isRetryableFailure;
+  try {
+    return await operation();
+  } catch (error) {
+    if ((!shouldRetry(error) && !isRetryableJobError(error))
+      || Date.now() + PROMPT_IMPORT_RETRY_DELAY_MS >= promptImportWorkDeadline(context, metadata)) {
+      throw error;
+    }
+    context.log.warn(`[serenity-job-runner] Prompt import ${jobId} transient failure; retrying within deadline`);
+    await new Promise((resolve) => {
+      setTimeout(resolve, PROMPT_IMPORT_RETRY_DELAY_MS);
+    });
+    return operation();
+  }
+}
+
+/**
+ * Uses the accepted deadline and Lambda budget for terminal persistence. Prompt
+ * import work stops 60 seconds before `deadlineAt`, leaving this window for the
+ * final save and cleanup.
+ *
+ * @param {object} context
+ * @param {object} metadata
+ * @returns {number}
+ */
+function promptImportTerminalSaveDeadline(context, metadata) {
+  const acceptedDeadline = Date.parse(metadata.deadlineAt || '');
+  let runtimeDeadline = Number.POSITIVE_INFINITY;
+  if (typeof context.getRemainingTimeInMillis === 'function') {
+    const remainingTime = Number(context.getRemainingTimeInMillis());
+    if (Number.isFinite(remainingTime)) {
+      runtimeDeadline = Date.now() + remainingTime - PROMPT_IMPORT_TERMINAL_SAVE_RESERVE_MS;
+    }
+  }
+  return Math.min(
+    Number.isFinite(acceptedDeadline) ? acceptedDeadline : Number.POSITIVE_INFINITY,
+    runtimeDeadline,
+  );
+}
+
+/**
+ * Log only aggregate prompt-import result fields if terminal persistence is
+ * exhausted; neither prompt content nor raw database error messages are safe here.
+ *
+ * @param {object} context
+ * @param {string} jobId
+ * @param {object} result
+ */
+function logPromptImportTerminalSaveFailure(context, jobId, result) {
+  const summary = /** @type {PromptImportResultSummary} */ (result);
+  context.log.error('[serenity-job-runner] Prompt import terminal save failed', {
+    jobId,
+    outcome: typeof summary?.outcome === 'string' ? summary.outcome : 'UNKNOWN',
+    created: Array.isArray(summary?.created) ? summary.created.length : 0,
+    updated: Array.isArray(summary?.updated) ? summary.updated.length : 0,
+    skipped: Array.isArray(summary?.skipped) ? summary.skipped.length : 0,
+    failed: Array.isArray(summary?.failed) ? summary.failed.length : 0,
+  });
+}
+
+/**
+ * Retries the successful handler's terminal save once while there is enough
+ * accepted/Lambda budget. This retry does not re-run the handler or exchange a
+ * token, and deliberately does not depend on transport error classification.
+ *
+ * @param {object} context
+ * @param {object} job
+ * @param {object} metadata
+ * @param {string} jobId
+ * @param {object} result
+ */
+async function saveCompletedPromptImportWithinDeadline(context, job, metadata, jobId, result) {
+  try {
+    await job.save();
+  } catch (firstError) {
+    if (Date.now() + PROMPT_IMPORT_RETRY_DELAY_MS
+      >= promptImportTerminalSaveDeadline(context, metadata)) {
+      logPromptImportTerminalSaveFailure(context, jobId, result);
+      throw firstError;
+    }
+    context.log.warn(`[serenity-job-runner] Prompt import ${jobId} terminal save failed; retrying within Lambda budget`);
+    await new Promise((resolve) => {
+      setTimeout(resolve, PROMPT_IMPORT_RETRY_DELAY_MS);
+    });
+    try {
+      await job.save();
+    } catch (retryError) {
+      logPromptImportTerminalSaveFailure(context, jobId, result);
+      throw retryError;
+    }
+  }
+}
+
+/** Persist a terminal import without credentials, restoring its in-memory token on save failure. */
+async function savePromptImportWithoutCredential(job, save) {
+  const originalMetadata = job.getMetadata?.() ?? {};
+  const { promiseToken, promisePair } = originalMetadata;
+  const scrubbed = { ...originalMetadata };
+  delete scrubbed.promiseToken;
+  delete scrubbed.promisePair;
+  job.setMetadata(scrubbed);
+  try {
+    await save();
+  } catch (error) {
+    job.setMetadata(originalMetadata);
+    throw error;
+  }
+  return { promiseToken, promisePair };
 }
 
 /**
@@ -237,6 +415,7 @@ export async function run(message, context) {
   // overwrite a COMPLETED job's status with FAILED.
   if (job.getStatus() !== 'IN_PROGRESS') {
     log.info(`[serenity-job-runner] Job ${jobId} already in terminal state ${job.getStatus()}; dropping duplicate delivery`);
+    await cleanupStoredPromptImportCsv(context, job.getMetadata?.() ?? {}, jobId);
     return ok();
   }
 
@@ -245,7 +424,10 @@ export async function run(message, context) {
   // contradicts it is poisoned/spoofed and must not steer the job onto a
   // different handler. Reject the mismatched message; the job record is
   // untouched and a correctly-typed redelivery still runs.
-  const storedJobType = job.getMetadata?.()?.jobType;
+  const metadata = job.getMetadata?.() ?? {};
+  const storedJobType = metadata.jobType;
+  const isPromptImport = storedJobType === CLASSIFY_PROMPTS_JOB_TYPE
+    && metadata.mode === 'promptImport';
   if (hasText(type) && hasText(storedJobType) && type !== storedJobType) {
     log.error(`[serenity-job-runner] Message type '${type}' does not match stored jobType '${storedJobType}' for job ${jobId}; dropping mismatched message`);
     return ok();
@@ -267,13 +449,24 @@ export async function run(message, context) {
 
   // Atomic per-job lease (Gap 4) for lease-required job types — a security
   // control: exactly one concurrent delivery may process a token-bearing write
-  // job. A claim-query failure fails closed (throw → SQS redelivers) rather than
-  // process unguarded; a lost claim drops the duplicate.
-  const leaseToken = LEASE_REQUIRED_JOB_TYPES.has(storedJobType) ? newLeaseToken() : null;
+  // job. A claim-query failure fails closed rather than processing unguarded.
+  // Prompt imports retry one transient claim in-invocation because SQS redelivery
+  // arrives after their work deadline; the same token makes an ambiguous,
+  // committed first claim idempotent. Other job types retain redelivery behavior.
+  const leaseToken = requiresJobLease(storedJobType, metadata) ? newLeaseToken() : null;
   if (leaseToken) {
     let won;
     try {
-      won = await claimJobLease(context, job, { leaseToken });
+      const claim = () => claimJobLease(context, job, { leaseToken });
+      won = isPromptImport
+        ? await retryPromptImportWithinDeadline(
+          claim,
+          context,
+          metadata,
+          jobId,
+          isRetryableLeaseClaim,
+        )
+        : await claim();
     } catch (error) {
       log.warn(`[serenity-job-runner] Job ${jobId} lease claim errored; leaving for redelivery: ${error.message}`);
       throw error;
@@ -284,13 +477,35 @@ export async function run(message, context) {
     }
   }
 
+  // A late delivery cannot do useful work, but must first win the lease; a
+  // duplicate must not fail a job still being processed by its current holder.
+  if (isPromptImport && Date.now() >= promptImportWorkDeadline(context, metadata)) {
+    log.error(`[serenity-job-runner] Prompt import ${jobId} arrived after its accepted work deadline`);
+    job.setStatus('FAILED');
+    job.setError({
+      code: 'JOB_FAILED',
+      message: 'Prompt import could not be completed before its deadline',
+      retryable: true,
+    });
+    clearJobLease(job);
+    const tokenSource = await savePromptImportWithoutCredential(job, () => job.save());
+    await invalidateJobPromiseToken(context, job, tokenSource);
+    await cleanupStoredPromptImportCsv(context, metadata, jobId);
+    return ok();
+  }
+
   // Token exchange: default "exchange first" (every exchange resets the promise
   // token's TTL). Deferred for job types that must exchange AFTER a downstream
   // call (e.g. the DRS generation invoke) — those handlers exchange themselves.
   let accessToken = null;
   if (!DEFERRED_EXCHANGE_JOB_TYPES.has(storedJobType)) {
     try {
-      accessToken = await exchangeAndPersistPromiseToken(context, job);
+      if (isPromptImport) {
+        const exchange = () => exchangeAndPersistPromiseToken(context, job);
+        accessToken = await retryPromptImportWithinDeadline(exchange, context, metadata, jobId);
+      } else {
+        accessToken = await exchangeAndPersistPromiseToken(context, job);
+      }
     } catch (error) {
       if (error instanceof NeedsReauthError) {
         log.warn(`[serenity-job-runner] Job ${jobId} needs re-authentication: ${error.message}`);
@@ -300,6 +515,21 @@ export async function run(message, context) {
           clearJobLease(job);
         }
         await job.save();
+        await cleanupStoredPromptImportCsv(context, metadata, jobId);
+        return ok();
+      }
+      if (isPromptImport) {
+        log.error(`[serenity-job-runner] Prompt import ${jobId} token exchange failed terminally: ${error.message}`);
+        job.setStatus('FAILED');
+        job.setError({
+          code: error.code ?? 'JOB_FAILED',
+          message: error.message,
+          retryable: isRetryableFailure(error) || isRetryableJobError(error),
+        });
+        await invalidateJobPromiseToken(context, job);
+        clearJobLease(job);
+        await job.save();
+        await cleanupStoredPromptImportCsv(context, metadata, jobId);
         return ok();
       }
       // Release the lease on a rethrown (retryable) exchange failure so the
@@ -317,8 +547,15 @@ export async function run(message, context) {
   }
 
   let tokenOwnershipTransferred = false;
+  let handlerCompleted = false;
+  let result;
   try {
-    const result = await handler(context, job, accessToken);
+    if (isPromptImport) {
+      const invoke = () => handler(context, job, accessToken);
+      result = await retryPromptImportWithinDeadline(invoke, context, metadata, jobId);
+    } else {
+      result = await handler(context, job, accessToken);
+    }
     job.setStatus('COMPLETED');
     job.setResult(result ?? null);
     // A handler that self-requeues (e.g. classify-prompts-job.js's
@@ -327,8 +564,9 @@ export async function run(message, context) {
     // context to mint from. Revocation is by identity, so invalidating here
     // would also kill the requeued job's copy before it ever runs.
     tokenOwnershipTransferred = Boolean(result?.requeuedJobId);
+    handlerCompleted = true;
   } catch (error) {
-    if (isRetryableJobError(error)) {
+    if (!isPromptImport && isRetryableJobError(error)) {
       log.warn(`[serenity-job-runner] Job ${jobId} remains IN_PROGRESS for SQS retry: ${error.message}`);
       // Release the lease so the redelivery can re-claim and resume from the
       // handler's own checkpoints; keep the token (retained for retry). A failed
@@ -347,18 +585,27 @@ export async function run(message, context) {
     job.setError({
       code: error.code ?? 'JOB_FAILED',
       message: error.message,
-      retryable: isRetryableFailure(error),
+      retryable: isRetryableFailure(error) || (isPromptImport && isRetryableJobError(error)),
     });
   }
 
-  if (!tokenOwnershipTransferred) {
-    await invalidateJobPromiseToken(context, job);
-  }
-  // Scrub the lease on every terminal path (defense-in-depth): unconditional so a
-  // stale lease left on the record by a prior crashed attempt is cleared even if
-  // this delivery did not itself claim one (`clearJobLease` is a no-op when absent).
+  // Scrub the lease before any terminal save, without changing non-import
+  // token ownership transfer on a self-requeued job.
   clearJobLease(job);
-  await job.save();
+  if (isPromptImport && handlerCompleted) {
+    const tokenSource = await savePromptImportWithoutCredential(
+      job,
+      () => saveCompletedPromptImportWithinDeadline(context, job, metadata, jobId, result ?? {}),
+    );
+    // A failed save keeps the token and CSV available; never revoke first.
+    await invalidateJobPromiseToken(context, job, tokenSource);
+  } else {
+    if (!tokenOwnershipTransferred) {
+      await invalidateJobPromiseToken(context, job);
+    }
+    await job.save();
+  }
+  await cleanupStoredPromptImportCsv(context, metadata, jobId);
 
   return ok();
 }
@@ -367,6 +614,7 @@ export const main = wrap(run)
   .with(sqsEventAdapter)
   .with(logWrapper)
   .with(dataAccess)
+  .with(s3ClientWrapper)
   .with(sqs)
   .with(imsClientWrapper)
   .with(vaultSecrets, vaultOpts)

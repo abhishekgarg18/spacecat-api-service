@@ -109,6 +109,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} serenityController - Serenity API controller (prompts + markets).
  * @param {Object} elementsController - Elements API controller (Semrush Elements wrappers).
  * @param {Object} proxyController - URL proxy controller for client-side previews.
+ * @param {Object} marketDiscoveryController - Market Discovery data source controller.
  * @param {Object} taskManagementController - Task-management (Jira ticket creation) controller.
  * @param {Object} onboardingController - Semrush onboarding notification controller.
  * @param {Object} redirectsController - ASO dispatcher redirect-overlay controller.
@@ -182,6 +183,7 @@ export default function getRouteHandlers(
   serenityController,
   elementsController,
   proxyController,
+  marketDiscoveryController,
   taskManagementController,
   onboardingController,
   redirectsController,
@@ -267,6 +269,19 @@ export default function getRouteHandlers(
     'PUT /v2/orgs/:spaceCatId/brands/:brandId/serenity/models': serenityController.updateModels,
     // Brand-independent global model catalog (add-brand wizard, before a brand exists).
     'GET /v2/orgs/:spaceCatId/serenity/models': serenityController.listOrgModels,
+    // Market Discovery (Brand24-backed). Brand-scoped so the routes carry a ReBAC resource; the
+    // vendor project id is read server-side from BRAND24_PROJECT_IDS, keyed by brand uuid, and is
+    // never part of the URL.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': marketDiscoveryController.getAiSummary,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-insights': marketDiscoveryController.getAiInsights,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': marketDiscoveryController.getDailyMetrics,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': marketDiscoveryController.getProjectEvents,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': marketDiscoveryController.getMentions,
     // Serenity: Semrush Elements APIs Wrappers wiki https://wiki.corp.adobe.com/spaces/AEMSites/pages/3928196548/Project+Serenity+LLMO+x+Semrush+API+for+Brand+Presence+Data
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': elementsController.listUrlInspectorFilterDimensions,
@@ -311,6 +326,31 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/kpi-headlines': elementsController.getKpiHeadlines,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/source-visibility-headline': elementsController.getSourceVisibilityHeadline,
+    // Source Analysis (LLMO-7736): four curated GET routes wrapping Semrush's own
+    // "Source Analysis" dashboard elements. No arbitrary element id or raw Semrush filter
+    // AST is ever exposed - see elements.js's Source Analysis section.
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters': elementsController.getSourceAnalysisFilters,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': elementsController.getSourceAnalysisDashboard,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': elementsController.listSourceAnalysisCitations,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': elementsController.listSourceAnalysisPerformance,
+    // Sentiment Analysis (LLMO-7837): six curated GET routes wrapping Semrush's own
+    // Enterprise "Sentiment Analysis" dashboard elements. No arbitrary element id or raw
+    // Semrush filter AST is ever exposed - see elements.js's Sentiment Analysis section.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters': elementsController.getSentimentAnalysisFilters,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/dashboard': elementsController.getSentimentAnalysisDashboard,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/sentiment-changes': elementsController.listSentimentChanges,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/product-sentiment': elementsController.listProductSentiment,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment': elementsController.listTagSentiment,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts': elementsController.listConcepts,
     // Brand-independent Semrush language catalog (add-brand wizard language picker).
     'GET /v2/orgs/:spaceCatId/serenity/languages': serenityController.listOrgLanguages,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': serenityController.activate,
