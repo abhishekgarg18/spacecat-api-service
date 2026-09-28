@@ -1,3 +1,15 @@
+## [1.823.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.823.0...v1.823.1) (2026-09-28)
+
+
+### Bug Fixes
+
+* address scrape review feedback ([4ee7c43](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4ee7c43752651154b6f1c9bead20790151e28b6b))
+* detect purged/missing S3 content before redirecting to a stale pre-signed URL ([679a0e5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/679a0e51ce35153636e1d97b7038270524f85c9d)), closes [hi#volume](https://github.com/hi/issues/volume) [hi#volume](https://github.com/hi/issues/volume)
+* keep default (verifyKeyExists unset) path byte-for-byte identical to main ([898027e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/898027e597806bad530454e68c93135cf23b099f))
+* keep generic FILE_NOT_FOUND log tag (revert bot's SCRAPED_FILE_NOT_FOUND) ([f92f36e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f92f36ecb54c23b55fd7c6d0267de82bd87084a8))
+* revert baseURL sanitization, inconsistent with codebase convention ([aced45b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/aced45bfaf97769d391d1b5e4e7f1d7f0363bee8))
+* sanitize baseURL in log line and protect auth headers from override ([80f66f7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/80f66f71f0c0ad953d369cb7f92ac945344eac5c))
+
 # [1.823.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.3...v1.823.0) (2026-09-28)
 
 
