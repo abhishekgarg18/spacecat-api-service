@@ -14,7 +14,9 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
+import { ScopedApiKeyHandler } from '@adobe/spacecat-shared-http-utils';
 
+import AccessControlUtil from '../../src/support/access-control-util.js';
 import AllowlistedScopedApiKeyHandler from '../../src/support/allowlisted-scoped-api-key-handler.js';
 
 use(chaiAsPromised);
@@ -280,6 +282,32 @@ describe('AllowlistedScopedApiKeyHandler', () => {
       delete context.dataAccess;
 
       await expect(handler.checkAuth({}, context)).to.be.rejectedWith('Data access is required');
+    });
+  });
+
+  describe('with AccessControlUtil.hasAdminAccess() (phase 1 end to end)', () => {
+    const toUtil = (authInfo) => AccessControlUtil.fromContext({
+      log,
+      pathInfo: { headers: {} },
+      attributes: { authInfo },
+      dataAccess: {},
+    });
+
+    it('keeps admin access for a valid key of an allowlisted org', async () => {
+      findByHashedApiKey.resolves(makeApiKey());
+
+      const authInfo = await handler.checkAuth({}, makeContext());
+
+      expect(toUtil(authInfo).hasAdminAccess()).to.equal(true);
+    });
+
+    it('denies admin access to a key authenticated by the bare shared handler', async () => {
+      findByHashedApiKey.resolves(makeApiKey({ imsOrgId: OTHER_ORG }));
+
+      const authInfo = await new ScopedApiKeyHandler(log).checkAuth({}, makeContext());
+
+      expect(authInfo.getType()).to.equal('scopedApiKey');
+      expect(toUtil(authInfo).hasAdminAccess()).to.equal(false);
     });
   });
 });
