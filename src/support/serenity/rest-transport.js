@@ -423,10 +423,8 @@ export function createSerenityTransport({ env, imsToken }) {
   // Raw client for generated-contract operations missing only from the facade.
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
 
-  // The standalone async AIO publish paths are newer than the generated client. Their 429 means
-  // project/prompt limit exhaustion, not transient rate limiting, so this dedicated client disables
-  // the shared client's generic retry-on-any-429 policy. Status repetition is owned by the bounded
-  // poller, not hidden inside one transport call.
+  // POST 429 means a contractual project/prompt limit, so only the start operation disables
+  // generic retries. Status GET retains the shared client's 429/5xx backoff.
   const aioPublishRaw = createSerenityProjectEngineApiClient({
     ...projectEngineOptions,
     maxRetries: 0,
@@ -753,7 +751,7 @@ export function createSerenityTransport({ env, imsToken }) {
      * @returns {Promise<{status: string, started_at: string, finished_at?: string}>}
      */
     async getPublishStatus(semrushWorkspaceId, projectId) {
-      return unwrapProjectEngine('GET', aioPublishRaw.GET(
+      return unwrapProjectEngine('GET', projectsRaw.GET(
         // @ts-expect-error -- standalone async-publish contract; see aioPublishRaw declaration.
         '/v2/workspaces/{id}/projects/{project_id}/aio/publish/status',
         { params: { path: { id: semrushWorkspaceId, project_id: projectId } } },

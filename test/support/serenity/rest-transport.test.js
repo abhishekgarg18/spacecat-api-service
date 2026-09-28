@@ -1071,6 +1071,20 @@ describe('Semrush REST transport', () => {
       expect(call.body).to.equal(undefined);
       expect(out).to.deep.equal({ status: 'done', started_at: 'T0', finished_at: 'T1' });
     });
+    it('retries a transient 429 on status GET without retrying publish POST', async () => {
+      fetchStub.onFirstCall().resolves(fetchFail(429, { message: 'rate limited' }));
+      fetchStub.onSecondCall().resolves(fetchOk({ status: 'done', started_at: 'T0' }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID);
+        await clock.tickAsync(60_000);
+        expect(await pending).to.include({ status: 'done' });
+        expect(fetchStub).to.have.been.calledTwice;
+      } finally {
+        clock.restore();
+      }
+    });
   });
 
   describe('listAiModels', () => {

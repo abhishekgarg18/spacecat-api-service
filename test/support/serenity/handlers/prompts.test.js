@@ -1602,6 +1602,38 @@ describe('handlers/prompts.js — handleCreatePrompts', () => {
       message: 'publish: publish boom',
     });
   });
+  it('preserves staged prompts when another publish is running', async () => {
+    const project = makeProject({
+      semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en',
+    });
+    const transport = {
+      listProjectTags: makeListProjectTagsStub(),
+      listPromptsByTags: sinon.stub().resolves({ items: [] }),
+      createPromptsWithMetadata: sinon.stub().resolves({
+        page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'ok' }],
+      }),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'already running')),
+      getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      deletePromptsByIds: sinon.stub().resolves(),
+    };
+    const result = await handleCreatePrompts(
+      transport,
+      makeDataAccess([project]),
+      BRAND,
+      WORKSPACE,
+      {
+        prompts: [{
+          text: 'ok', geoTargetId: 2840, languageCode: 'en', tagIds: ['tag-1'],
+        }],
+      },
+      fakeLog(),
+    );
+    expect(result.created).to.have.lengthOf(1);
+    expect(result.failed).to.deep.equal([]);
+    expect(result.published).to.equal(false);
+    expect(result.publishPending).to.equal(true);
+    expect(transport.deletePromptsByIds).to.not.have.been.called;
+  });
 
   it('rolls back a staged prompt and maps async publish 429 to quotaExceeded', async () => {
     const project = makeProject({

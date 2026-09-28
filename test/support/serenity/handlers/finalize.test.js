@@ -189,6 +189,20 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
       permanent: true,
     });
   });
+  it('does not classify an in-flight conflicting publish as a failed project', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(409, 'already running'));
+    transport.getPublishStatus.resolves({ status: 'running' });
+    const body = {
+      prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
+      models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
+    };
+    const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, body, noopLog);
+    expect(out.published).to.deep.equal([]);
+    expect(out.publishFailed).to.deep.equal([]);
+    expect(out.publishPending).to.deep.equal([{
+      projectId: 'proj-1', status: 'running', reason: 'conflict',
+    }]);
+  });
 
   it('records a generic publish error as (transient) publishFailed', async () => {
     transport.publishProject.rejects(new Error('network flake'));

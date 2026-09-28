@@ -33,6 +33,7 @@ import {
   TAG_TREE_PAGE_SIZE,
 } from '../tag-search-constants.js';
 
+import { startProjectPublish } from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
 
@@ -1483,9 +1484,15 @@ export async function syncModelsForProject(
   // bug — and living in the shared core it fixes flat AND subworkspace in one place.
   // Only reached when something actually changed (the no-op path returned above).
   // Skipped when the caller batches its own publish (brand-create, see jsdoc).
+  let publishStart;
   if (publish) {
     try {
-      await wrapPublish(() => transport.publishProject(semrushWorkspaceId, projectId));
+      publishStart = await wrapPublish(
+        () => startProjectPublish(transport, semrushWorkspaceId, projectId, log),
+      );
+      if (publishStart === 'pending') {
+        log?.info?.('handleUpdateModels: publish pending after conflict', { projectId });
+      }
     } catch (e) {
       // The async AIO publish endpoint reports project/prompt limits as 429. Convert that
       // publish-specific signal to the stable 409 quotaExceeded token; the shared core covers
@@ -1518,7 +1525,7 @@ export async function syncModelsForProject(
     added: toAdd.length,
     removed: toRemoveAssignmentIds.length,
   });
-  return { items };
+  return { items, ...(publish && publishStart === 'pending' ? { publishPending: true } : {}) };
 }
 
 /**

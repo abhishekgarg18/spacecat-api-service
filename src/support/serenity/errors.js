@@ -126,6 +126,16 @@ export function isPublishQuotaExceeded(e) {
 }
 
 /**
+ * A 409 from the async AIO publish POST means either another publish is running or the project
+ * is paused. Only use this classifier around publish starts, not unrelated writes.
+ * @param {unknown} e
+ * @returns {boolean}
+ */
+export function isPublishConflict(e) {
+  return isSemrushTransportError(e) && e.status === 409;
+}
+
+/**
  * Upstream rate limiting (`429`) — retryable with backoff rather than the generic 502.
  * @param {unknown} e
  * @returns {boolean}
@@ -183,6 +193,7 @@ export const ERROR_CODES = Object.freeze({
   // Publish-after-populate: the dedicated async AIO publish endpoint rejected project/prompt
   // limits with its contractual 429. Permanent until allocation/configuration changes.
   PUBLISH_QUOTA_EXHAUSTED: 'publishQuotaExhausted',
+  PUBLISH_CONFLICT: 'publishConflict',
   // Stable public quota token used by both legacy metered-write 405 classification and async AIO
   // publish 429 classification.
   QUOTA_EXCEEDED: 'quotaExceeded',

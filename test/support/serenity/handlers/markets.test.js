@@ -1916,6 +1916,25 @@ describe('handlers/markets.js — handleUpdateModels', () => {
     expect(result.items).to.have.length(1);
     expect(result.items[0].id).to.equal('cat-gpt');
   });
+  it('retains staged model changes and reports a conflicting publish as pending', async () => {
+    const project = makeProject({ semrushProjectId: 'proj-1', geoTargetId: 2840, languageCode: 'en' });
+    const da = makeDataAccess([]);
+    da.BrandSemrushProject.findBySlice.resolves(project);
+    const transport = makeTransport();
+    transport.publishProject.rejects(new SerenityTransportError(409, 'already running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    transport.listAiModels.onSecondCall().resolves({
+      items: [{
+        id: 'assign-1', model: { id: 'cat-gpt', key: 'chatgpt', name: 'ChatGPT' },
+      }],
+    });
+    const result = await handleUpdateModels(transport, da, BRAND, WORKSPACE, {
+      geoTargetId: 2840, languageCode: 'en', modelIds: ['cat-gpt'],
+    }, fakeLog());
+    expect(result.publishPending).to.equal(true);
+    expect(result.items[0].id).to.equal('cat-gpt');
+    expect(transport.publishProject).to.have.been.calledOnce;
+  });
 
   // LLMO-5492 — deferred publish: with { publish: false } the model-set diff is
   // still applied upstream, but publishProject is NOT called, so finalize can

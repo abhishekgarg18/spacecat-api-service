@@ -461,7 +461,7 @@ endpoint's 429 project/prompt limit response maps to the stable public `quotaExc
 | POST | `/serenity/prompts` | JSON bulk create accepts 1–50 caller-owned upstream `tagIds`; over-limit returns 409 and name-based `tags` is rejected. With org-level `LLMO/serenity_async_classification` enabled, `Idempotency-Key` on JSON (including `async: true`) or multipart `file` CSV (`geoTargetId`, `languageCode`) durably accepts a `promptImport` job and returns 202. JSON `async: true` with no key, or with the flag off, retains its legacy `classifyPrompts` job contract. | `createSerenityPrompts` |
 | PATCH | `/serenity/prompts/:semrushPromptId` | Update a prompt; body carries slice + text + a non-empty `tagIds`. A `tags` (name-based) key is rejected with 400. | `updateSerenityPrompt` |
 | POST | `/serenity/prompts/bulk-delete` | Delete prompts; body is `{ prompts: [{semrushPromptId, geoTargetId, languageCode}] }` | `bulkDeleteSerenityPrompts` |
-| POST | `/serenity/prompts/finalize` | Submit async AIO publish for up to 50 caller-supplied (geoTargetId, languageCode) slices, resolved through the same org/brand/workspace authorization as prompt creation, then bounded-confirm via the dedicated publish-status endpoint. `done` is published; `running` or a start conflict is pending; `failed`/`timed_out` fail that attempt and a later finalize call may retry. Recovery surface for deferred CSV-import batches left unpublished. | `finalizeSerenityPrompts` |
+| POST | `/serenity/prompts/finalize` | Submit async AIO publish for up to 50 caller-supplied (geoTargetId, languageCode) slices, resolved through the same org/brand/workspace authorization as prompt creation, then bounded-confirm via the dedicated publish-status endpoint. `done` is published; `running` or an in-flight conflict is pending; `failed`/`timed_out` or a repeatedly paused project fails that attempt. Recovery surface for deferred CSV-import batches left unpublished. | `finalizeSerenityPrompts` |
 | POST | `/serenity/prompts/bulk-tags` | Validate mutation ids, freeze the normalized faceted filter, and enqueue an assign/remove set operation without scanning prompts synchronously. The worker force-refreshes taxonomy and resolves the worker-time cohort under the 20,000-prompt ceiling; per-item over-limit sets fail loudly. Optional `Idempotency-Key` replays the same canonical request for 24 hours. Publish runs only after an update or an explicitly marked prior failed-publish recovery. | `bulkTagSerenityPrompts` |
 | GET | `/serenity/prompts/jobs/:jobId` | Poll `classifyPrompts`, `promptImport`, and bulk jobs. `COMPLETED` is terminal processing, not necessarily business success: inspect `result.outcome` and `publishResults`. Prompt-import row arrays are paged with `resultCursor`/`resultLimit` (up to 100 per array); `resultPage.counts` and `nextCursor` expose totals and continuation. Bulk-tag failures use separate `failureCursor`/`failureLimit`. | `getSerenityPromptsJobStatus` |
 | GET | `/serenity/markets` | List markets configured for the brand (incl. live `status`) | `listSerenityMarkets` |
@@ -553,7 +553,7 @@ This differs from `GET /serenity/markets` in three ways: it carries no live/draf
 
 ## The onboarding flow
 
-`POST /serenity/markets` writes a row to `brand_to_semrush_projects` **only after every blocking step below succeeds — create, the primary_url PATCH, the main-brand benchmark invariant, and publish**. The order is strict and the `findBySlice` 409 gate runs before any upstream call so safe retries are free:
+`POST /serenity/markets` writes a row after upstream create, the main-brand benchmark invariant, and an async publish start. A conflicting publish leaves the project staged and still writes the row instead of deleting the project. The `findBySlice` 409 gate runs before upstream creation:
 
 ```
 1. validate body                                  -> 400 on missing/invalid fields
@@ -562,17 +562,17 @@ This differs from `GET /serenity/markets` in three ways: it carries no live/draf
 4. resolveLanguageId(languageCode) via cached     -> 400 if language not in catalog
    `/v1/languages`
 5. POST /v1/workspaces/{ws}/projects              -> 502 envelope on upstream error
-6. PATCH .../projects/{pid} {type, primary_url}   -> 502 envelope, no row written
+6. PATCH .../projects/{pid} {type, primary_url}   -> best-effort; failed PATCH logs divergence
 7. ensureOwnBrandBenchmark + assertMainBrandBenchmark (DRAFT view)
                                                    -> 502 `mainBrandBenchmarkInvariant`,
                                                       no row written, orphan project
                                                       deleted best-effort
-8. POST .../publish                               -> 502 envelope, no row written
+8. POST .../aio/publish (202 accepted, 409 pending) -> non-conflict error deletes project best-effort
 9. BrandSemrushProject.create({...})              -> 201 with the new market
 ```
 
-Step 6 is not optional and cannot be folded into step 5. A project carries two URL-ish
-fields: `domain`, which must be a bare FQDN (a path is a hard 400, and the upstream folds
+Step 6 cannot be folded into step 5. A failed PATCH is logged but does not block the project.
+A project carries two URL-ish fields: `domain`, which must be a bare FQDN (a path is a hard 400, and the upstream folds
 whatever is sent to the registrable domain), and `settings.ai.primary_url`, which is the
 URL the project actually **tracks** and accepts a subdomain, a subpath, or both. Create
 **ignores** `primary_url` — sent in the create body it comes back as the apex, whatever
@@ -594,7 +594,7 @@ transitioning to `live` in the background, no completion webhook), so a publishe
 taken immediately after step 8 would race that transition and could fail spuriously even on
 success.
 
-If step 5, 6, 7 or 8 fails, no row is written and the caller may safely retry with the same body. The 409 gate catches the case where a previous attempt succeeded all upstream calls but failed the DB write — extremely unlikely in practice; covered by the integration tests in `test/it/`.
+If create or the benchmark invariant fails, no row is written. A publish-start conflict is not a failure: the staged project and row remain available for a later finalize call. Other publish-start failures still trigger best-effort cleanup. The initial slice 409 gate prevents duplicate projects on retries.
 
 **`siteId` is authoritative over `brandDomain` (LLMO-6405 Phase 2).** A market created from an already-onboarded URL can send `siteId` (the SpaceCat Site UUID) instead of, or alongside, a raw `brandDomain`. When `siteId` is supplied, its resolved Site identity is **always** used for the project's Semrush URL values — even if the request also carries a `brandDomain` that differs from it; a mismatch is the normal, intended shape (most brands have markets on Sites other than their apex domain) and is never compared or rejected. `brandDomain` is consulted **only** when no `siteId` was supplied. The server derives **both** Semrush URL values from the resolved Site's `base_url` in one read (`resolveSiteIdentity`): the project `domain` (bare host, the same normalization as every other brand→domain derivation) and the project's tracked `primary_url` (host + path, scheme-less to match the stored upstream form). They come from one read so the two can never describe different URLs; a supplied-but-unresolvable `siteId` is a hard 400, regardless of whether a `brandDomain` was also supplied — it never silently falls back. `primary_url` is always derived server-side and never read from the request body. At least one of `siteId`/`brandDomain` is required. In sub-workspace mode a supplied `siteId` also makes the post-201 mirror link **that** Site directly (skipping the domain→Site find-or-create — see below); the linked `siteId` then surfaces on the market DTO (`GET /serenity/markets[/:slice]`, both modes). The flat handler self-derives (it holds `dataAccess.Site`); the sub-workspace handler relies on the controller (its `dataAccess` is narrowed). Both call sites share one precedence implementation (`resolveMarketIdentity`). When `siteId` is absent, behavior is unchanged: the raw `brandDomain` is used.
 

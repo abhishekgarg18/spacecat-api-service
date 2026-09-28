@@ -71,6 +71,7 @@ function makeTransport({ persistCreatedTags = true } = {}) {
   const levels = copyLevels();
   const promptWrites = [];
   let publishStatus = 'running';
+  let publishStartedAt = null;
 
   const listProjectTags = sinon.stub().callsFake(async (
     _workspaceId,
@@ -131,8 +132,8 @@ function makeTransport({ persistCreatedTags = true } = {}) {
     }),
     getPublishStatus: sinon.stub().callsFake(async () => ({
       status: publishStatus,
-      started_at: '2026-09-28T00:00:00Z',
-      ...(publishStatus === 'done' ? { finished_at: '2026-09-28T00:00:01Z' } : {}),
+      started_at: publishStartedAt,
+      ...(publishStatus === 'done' ? { finished_at: new Date().toISOString() } : {}),
     })),
     listProjectTags,
     listPromptsByTags: sinon.stub().resolves({
@@ -142,6 +143,7 @@ function makeTransport({ persistCreatedTags = true } = {}) {
     }),
     promptWrites,
     publishProject: sinon.stub().callsFake(async () => {
+      publishStartedAt = new Date().toISOString();
       publishStatus = 'done';
     }),
   };

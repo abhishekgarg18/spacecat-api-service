@@ -782,8 +782,8 @@ v2-serenity-markets:
       an ISO 3166-1 alpha-2 country code resolved server-side to a Geo Target
       ID; `languageCode` is a BCP-47 primary subtag. The optional `name` is
       forwarded to the upstream project; it is not echoed back. Strict
-      ordering: upstream create → publish → DB row. A row is written only
-      on full success.
+      ordering: upstream create → async publish start → DB row. A conflicting
+      publish retains the staged project and row for a later finalize attempt.
     operationId: createSerenityMarket
     security:
       - session_token: []
@@ -794,7 +794,7 @@ v2-serenity-markets:
           schema: { $ref: './schemas.yaml#/SerenityCreateMarketRequest' }
     responses:
       '201':
-        description: Market created — upstream project published, DB row written.
+        description: Market created — async publish requested or pending after conflict; DB row written.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityMarket' }

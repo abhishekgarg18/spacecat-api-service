@@ -836,6 +836,25 @@ describe('markets-subworkspace handlers', () => {
       expect(err.status).to.equal(409);
       expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
     });
+    it('keeps a created market pending when another publish is running', async () => {
+      const transport = makeTransport({
+        publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'already running')),
+        getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      });
+      const result = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { publishMode: 'require' },
+      );
+      expect(result.status).to.equal(201);
+      expect(result.body).to.include({ projectId: 'new-proj', published: false, publishPending: true });
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
 
     it('require-mode publish re-throws a non-429 upstream error unchanged', async () => {
       const transport = makeTransport({

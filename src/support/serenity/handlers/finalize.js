@@ -15,10 +15,10 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
-import { ERROR_CODES, isPublishQuotaExceeded } from '../errors.js';
+import { ERROR_CODES, isPublishConflict, isPublishQuotaExceeded } from '../errors.js';
 import { handleCreatePrompts, resolveCallerId } from './prompts.js';
 import { handleUpdateModels } from './markets.js';
-import { pollProjectPublished, PUBLISH_OUTCOME } from './publish-status.js';
+import { pollProjectPublished, PUBLISH_OUTCOME, startProjectPublish } from './publish-status.js';
 import { ORIGIN_VALUE } from '../prompt-tags.js';
 
 // Slice identity shared between the model results (echoed from body.models) and
@@ -287,15 +287,10 @@ export async function finalizeSerenityProjects(
     }
   }
 
-  // 3. Publish once per publishable project. A 202 acknowledges the asynchronous operation; the
-  //    dedicated status endpoint confirms its latest attempt. Bucketing — `published` means the
-  //    status endpoint reported done:
-  //      - done                              → published
-  //      - failed / timed_out                → publishFailed (terminal attempt)
-  //      - 429 project/prompt limit          → publishFailed { permanent }
-  //      - other publish error               → publishFailed (transient; retry/reconcile)
-  //      - running, unreadable, or no status → publishPending (worker reconciles)
-  //    An unconfirmed 202 is never reported as published.
+  // 3. Publish once per publishable project. A 202 only acknowledges the async operation:
+  //    done → published; failed/timed_out or 429 limit → publishFailed;
+  //    running/conflicting publish/unreadable status → publishPending for reconciliation.
+  //    A paused project still refusing a start after its previous attempt settles fails.
   const {
     confirmAttempts = 1, confirmIntervalMs = 0, deadlineMs,
   } = options;
@@ -328,8 +323,24 @@ export async function finalizeSerenityProjects(
     }
     try {
       // eslint-disable-next-line no-await-in-loop
-      await transport.publishProject(semrushWorkspaceId, projectId);
+      const publishStart = await startProjectPublish(
+        transport,
+        semrushWorkspaceId,
+        projectId,
+        log,
+        true,
+      );
+      if (publishStart === 'pending') {
+        publishPending.push({ projectId, status: 'running', reason: 'conflict' });
+        // eslint-disable-next-line no-continue
+        continue;
+      }
     } catch (e) {
+      if (isPublishConflict(e)) {
+        publishFailed.push({ projectId, error: 'publish rejected: project paused', code: ERROR_CODES.PUBLISH_CONFLICT });
+        // eslint-disable-next-line no-continue
+        continue;
+      }
       if (isPublishQuotaExceeded(e)) {
         log?.error?.(
           'finalizeSerenityProjects: async publish rejected — project or prompt limit exceeded '

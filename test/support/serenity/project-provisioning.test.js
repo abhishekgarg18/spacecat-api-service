@@ -150,6 +150,14 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
 
     expect(transport.deleteProject).to.have.been.calledOnceWith(WS, 'proj-1');
   });
+  it('retains the created project on a conflicting in-flight publish', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(409, 'another publish running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    const projectId = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log });
+    expect(projectId).to.equal('proj-1');
+    expect(transport.deleteProject).to.not.have.been.called;
+    expect(transport.getPublishStatus).to.have.been.calledOnceWith(WS, 'proj-1');
+  });
 
   it('cleans up and maps the async publish 429 limit response to quotaExceeded', async () => {
     transport.publishProject.rejects(new SerenityTransportError(429, 'limit exceeded'));

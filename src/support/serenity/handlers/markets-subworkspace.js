@@ -61,6 +61,7 @@ import { collectAliasNames } from '../brand-aliases.js';
 import { upsertMappingRow, tombstoneMappingRow } from '../mapping-rows.js';
 import { primaryUrlPatchBody } from '../project-provisioning.js';
 
+import { startProjectPublish } from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
 
@@ -858,10 +859,12 @@ export async function handleCreateMarketSubworkspace(
   // exhaustion as 429. Every required publish surfaces that contractual limit through the stable
   // quotaExceeded response instead of leaving a staged project silently unpublished.
   let published = false;
+  let publishPending = false;
   if (publishMode === 'require') {
     try {
-      await transport.publishProject(workspaceId, projectId);
-      published = true;
+      const publishStart = await startProjectPublish(transport, workspaceId, projectId, log);
+      published = publishStart === 'accepted';
+      publishPending = publishStart === 'pending';
     } catch (e) {
       // The async publish contract reserves 429 for project/prompt limits. Convert that
       // endpoint-specific signal to the stable quotaExceeded 409 token; unrelated errors retain
@@ -905,6 +908,7 @@ export async function handleCreateMarketSubworkspace(
       workspaceId,
       projectId,
       published,
+      ...(publishPending ? { publishPending: true } : {}),
       ...(generateTopics
         ? { topicCount: generated.topicCount, promptCount: generated.promptCount }
         : {}),

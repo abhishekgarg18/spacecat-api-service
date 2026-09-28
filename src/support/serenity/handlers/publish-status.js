@@ -23,6 +23,7 @@
  * best-effort confirmation inside the Lambda wall budget; longer reconciliation belongs to the
  * worker.
  */
+import { isPublishConflict } from '../errors.js';
 
 export const PUBLISH_STATUS = {
   RUNNING: 'running',
@@ -61,6 +62,66 @@ const defaultSleep = (ms) => new Promise((resolve) => {
  */
 export function readPublishStatus(response) {
   return response?.status ?? null;
+}
+
+/**
+ * Starts this project's publish. A conflicting in-flight publish may not include our staged
+ * writes: if it has already settled, retry the start once. Otherwise return pending and let
+ * the caller expose that state (or invoke a later finalize); never claim it was published.
+ * A second conflict remains pending on request paths; finalize callers may opt to treat a
+ * repeated conflict after a settled attempt as a terminal paused-project error.
+ * @param {object} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {object} [log]
+ * @param {boolean} [failOnRepeatedConflict=false]
+ * @returns {Promise<'accepted'|'pending'>}
+ */
+export async function startProjectPublish(
+  transport,
+  workspaceId,
+  projectId,
+  log,
+  failOnRepeatedConflict = false,
+) {
+  let conflictError;
+  try {
+    await transport.publishProject(workspaceId, projectId);
+    return 'accepted';
+  } catch (error) {
+    if (!isPublishConflict(error)) {
+      throw error;
+    }
+    conflictError = error;
+  }
+  log?.info?.('startProjectPublish: another publish is running or project is paused', { projectId });
+  try {
+    const status = readPublishStatus(await transport.getPublishStatus(workspaceId, projectId));
+    if (status !== PUBLISH_STATUS.DONE && status !== PUBLISH_STATUS.FAILED
+      && status !== PUBLISH_STATUS.TIMED_OUT) {
+      return 'pending';
+    }
+  } catch (error) {
+    // A paused project with no async publish yet has no status record (404).
+    if (failOnRepeatedConflict && error?.status === 404) {
+      throw conflictError;
+    }
+    // A status read cannot tell whether the conflict was a paused project. Do not erase the
+    // staged write or report success; a later finalize can submit it once the state is known.
+    log?.warn?.('startProjectPublish: conflict status unreadable', {
+      projectId, error: error.message,
+    });
+    return 'pending';
+  }
+  try {
+    await transport.publishProject(workspaceId, projectId);
+    return 'accepted';
+  } catch (error) {
+    if (isPublishConflict(error) && !failOnRepeatedConflict) {
+      return 'pending';
+    }
+    throw error;
+  }
 }
 
 /**

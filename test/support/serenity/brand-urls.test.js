@@ -1156,6 +1156,23 @@ describe('brand-urls helpers', () => {
       expect(err.status).to.equal(409);
       expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
     });
+    it('keeps brand URL writes pending instead of hard-failing an in-flight publish', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
+        listBenchmarks: sandbox.stub().resolves(benchOk()),
+        listBrandUrls: sandbox.stub().resolves({ brand_urls: [] }),
+        createBrandUrls: sandbox.stub().resolves({}),
+        deleteBrandUrls: sandbox.stub().resolves({}),
+        publishProject: sandbox.stub().rejects(new SerenityTransportError(409, 'already running')),
+        getPublishStatus: sandbox.stub().resolves({ status: 'running' }),
+      };
+      const result = await syncBrandUrlsAcrossMarkets(transport, { urls: ['https://acme.com'] }, WS);
+      expect(result).to.deep.equal({
+        markets: 1, created: 1, deleted: 0, publishPending: true,
+      });
+      expect(transport.createBrandUrls).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
 
     it('propagates a non-429 publish error without misclassifying it as quota', async () => {
       const sources = { urls: ['https://acme.com'] };

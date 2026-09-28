@@ -12550,24 +12550,22 @@ SerenityCreatePromptsResponse:
     published:
       type: boolean
       description: >
-        Whether every affected project was confirmed published as part of this
-        request. False when ANY affected project failed to publish
-        (serenity-docs#472 §6 / LLMO-7533), when the request set
-        `deferPublish: true` (prompts written as drafts, caller publishes
-        separately — serenity-docs#32), and when publish is still running in the
-        background at response time (see `publishPending`). Do NOT treat
-        `published: false` alone as a failure — check `publishPending` first.
+        Whether every affected project's async publish start was accepted as part
+        of this request. False when ANY project failed to start or its start is
+        pending after a conflict (serenity-docs#472 §6 / LLMO-7533), when the
+        request set `deferPublish: true` (draft writes), or when a start request
+        remains outstanding at response time (see `publishPending`). Acceptance
+        does not mean the publish has reached `done`; call the finalize endpoint
+        to reconcile staged writes. Check `publishPending` before treating false as failure.
     publishPending:
       type: boolean
       description: >
-        Present and true ONLY when publishing a large project exceeded the inline
-        wait budget and is completing best-effort in the background: the write
-        persisted but publish is not yet confirmed (LLMO brand-presence incident,
-        2026-09-22). Omitted on the normal fast path. When true, `published` is
-        false but this is NOT a failure — poll the project's publish status for
-        completion, and treat the returned `created`/`failed` as provisional (a
-        still-running quota rollback may move a `created` row to `failed`). NOT in
-        `required`; consumers must tolerate its absence.
+        Present and true when an async publish start exceeded the inline wait
+        budget or conflicted with another in-flight publish. The write persisted
+        but is not confirmed live. Call the finalize endpoint later to submit
+        or reconcile the staged writes. `created`/`failed` may be provisional
+        while a quota rollback is still running. Optional on the fast path;
+        consumers must tolerate its absence.
     outcome:
       type: string
       enum: [SUCCEEDED, PARTIAL_FAILURE, FAILED]
@@ -12644,9 +12642,10 @@ SerenityFinalizeSliceResult:
       description: >
         `published`: the dedicated async-publish status endpoint reported
         `done` within the bounded confirmation budget. `pending`: the publish
-        is `running`, its start returned a retryable conflict, or status could
-        not be confirmed in budget; never treat it as live. `failed`: the
-        attempt reported `failed`/`timed_out`, a permanent limit rejection
+        is `running`, a conflicting publish is in flight, or status could not
+        be confirmed in budget; never treat it as live. `failed`: the attempt
+        reported `failed`/`timed_out`, a paused project persisted after the
+        conflict settled (`code: publishConflict`), a permanent limit rejection
         occurred, another upstream failure occurred, or the slice could not be
         resolved (`code: marketNotFound`).
     publishStatus:

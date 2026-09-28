@@ -20,6 +20,7 @@ import {
   isUpstreamGone,
   ERROR_CODES,
   isMeteredQuota,
+  isPublishConflict,
   isPublishQuotaExceeded,
   isRateLimited,
   toQuotaExceededError,
@@ -190,6 +191,12 @@ describe('serenity error classification', () => {
       expect(isPublishQuotaExceeded(err(405, '<html>405</html>'))).to.be.false;
       expect(isPublishQuotaExceeded(err(503, null))).to.be.false;
       expect(isPublishQuotaExceeded({ status: 429 })).to.be.false;
+    });
+    it('recognizes 409 only from a typed async publish transport error', () => {
+      expect(isPublishConflict(err(409, null))).to.be.true;
+      expect(isPublishConflict(peErr(409, null))).to.be.true;
+      expect(isPublishConflict(err(429, null))).to.be.false;
+      expect(isPublishConflict({ status: 409 })).to.be.false;
     });
 
     it('isRateLimited: a 429', () => {

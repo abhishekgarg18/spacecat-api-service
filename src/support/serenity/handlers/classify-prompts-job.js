@@ -47,6 +47,7 @@ import {
   readPublishStatus,
 } from './publish-status.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
+import { isSemrushTransportError } from '../errors.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -159,7 +160,8 @@ function tagSetKey(projectId, tagIds) {
 
 function isPermanentPublishError(error) {
   return Number.isInteger(error?.status)
-    && error.status >= 400 && error.status < 500 && error.status !== 409;
+    && error.status >= 400 && error.status < 500 && error.status !== 409
+    && error.status !== 429;
 }
 
 /**
@@ -177,15 +179,20 @@ function isPermanentPublishError(error) {
  */
 async function confirmPublished(transport, workspaceId, projectId, deadline, log) {
   let status = null;
+  let ambiguousStartAt = null;
+  let acceptedStartAt = null;
   let accepted = false;
   let waitingForConflictingPublish = false;
   let startAttempts = 0;
 
   const start = async () => {
+    const submittedAt = Date.now();
     startAttempts += 1;
     try {
       await transport.publishProject(workspaceId, projectId);
       accepted = true;
+      acceptedStartAt = submittedAt;
+      ambiguousStartAt = null;
       waitingForConflictingPublish = false;
       return null;
     } catch (error) {
@@ -196,20 +203,27 @@ async function confirmPublished(transport, workspaceId, projectId, deadline, log
         });
         return null;
       }
-      if (isPermanentPublishError(error) || error?.status === 409) {
-        log?.error?.('serenity prompt import: permanent publish start error', {
-          projectId, status: error.status,
-        });
+      if (isPermanentPublishError(error) || error?.status === 429 || error?.status === 409) {
+        log?.[error?.status === 409 ? 'info' : 'error']?.(
+          'serenity prompt import: publish start rejected',
+          { projectId, status: error.status },
+        );
         return { published: false, publishStatus: status, errorStatus: error.status };
       }
-      log?.warn?.('serenity prompt import: publish start failed', {
+      if (isTransientWriteError(error) || (isSemrushTransportError(error)
+        && (error.status === undefined || error.status >= 500))) {
+        // A timeout or gateway failure does not tell us whether upstream accepted the POST.
+        // Reconcile only attempts started after this submission, not a previous publish's done.
+        ambiguousStartAt = submittedAt;
+        log?.warn?.('serenity prompt import: publish response ambiguous; reconciling status', {
+          projectId, error: error.message,
+        });
+        return null;
+      }
+      log?.error?.('serenity prompt import: non-transport publish start error', {
         projectId, error: error.message,
       });
-      return {
-        published: false,
-        publishStatus: status,
-        errorStatus: Number.isInteger(error?.status) ? error.status : 503,
-      };
+      return { published: false, publishStatus: status, errorStatus: 503 };
     }
   };
 
@@ -238,20 +252,33 @@ async function confirmPublished(transport, workspaceId, projectId, deadline, log
           // eslint-disable-next-line no-continue
           continue;
         }
-      } else if (accepted) {
-        if (status === PUBLISH_STATUS.DONE) {
+      } else if (accepted || ambiguousStartAt !== null) {
+        // The latest-attempt status may still describe an earlier publish immediately after POST.
+        // A dated attempt must have started since this submission to confirm these staged writes.
+        const startedAt = Date.parse(response?.started_at);
+        const submittedAt = ambiguousStartAt ?? acceptedStartAt;
+        const belongsToThisStart = Number.isFinite(startedAt)
+          ? submittedAt !== null && startedAt >= submittedAt : accepted;
+        if (belongsToThisStart && status === PUBLISH_STATUS.DONE) {
           return { published: true, publishStatus: status };
         }
-        if (status === PUBLISH_STATUS.FAILED || status === PUBLISH_STATUS.TIMED_OUT) {
+        if (belongsToThisStart
+          && (status === PUBLISH_STATUS.FAILED || status === PUBLISH_STATUS.TIMED_OUT)) {
           return { published: false, publishStatus: status };
         }
       }
     } catch (error) {
-      if (isPermanentPublishError(error)) {
+      if (isPermanentPublishError(error) || error?.status === 409
+        || (!isTransientWriteError(error) && !isSemrushTransportError(error)
+          && !Number.isInteger(error?.status))) {
         log?.error?.('serenity prompt import: permanent publish status error', {
           projectId, status: error.status,
         });
-        return { published: false, publishStatus: status, errorStatus: error.status };
+        return {
+          published: false,
+          publishStatus: status,
+          errorStatus: Number.isInteger(error?.status) ? error.status : 503,
+        };
       }
       log?.warn?.('serenity prompt import: publish status read failed', {
         projectId, error: error.message,

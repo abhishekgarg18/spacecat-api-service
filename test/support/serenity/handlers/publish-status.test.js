@@ -14,11 +14,13 @@ import { use, expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 
+import { SerenityTransportError } from '../../../../src/support/serenity/serenity-transport-error.js';
 import {
   PUBLISH_STATUS,
   PUBLISH_OUTCOME,
   readPublishStatus,
   classifyPublishStatus,
+  startProjectPublish,
   pollProjectPublished,
 } from '../../../../src/support/serenity/handlers/publish-status.js';
 
@@ -64,6 +66,35 @@ describe('handlers/publish-status.js (async AIO publish)', () => {
       expect(classifyPublishStatus({ status: 'something_new' }))
         .to.equal(PUBLISH_OUTCOME.PENDING);
       expect(classifyPublishStatus({})).to.equal(PUBLISH_OUTCOME.PENDING);
+    });
+  });
+  describe('startProjectPublish', () => {
+    const conflict = () => new SerenityTransportError(409, 'publish conflict');
+
+    it('leaves a competing running publish pending without claiming staged writes are live', async () => {
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      };
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
+    it('restarts after the conflicting publish settles so staged writes are included', async () => {
+      const publishProject = sinon.stub();
+      publishProject.onFirstCall().rejects(conflict());
+      publishProject.onSecondCall().resolves();
+      const transport = { publishProject, getPublishStatus: sinon.stub().resolves({ status: 'done' }) };
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('accepted');
+      expect(publishProject).to.have.been.calledTwice;
+    });
+    it('keeps a repeated request-path conflict pending after the previous attempt settles', async () => {
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().resolves({ status: 'done' }),
+      };
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledTwice;
     });
   });
 

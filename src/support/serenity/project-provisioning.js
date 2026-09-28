@@ -16,6 +16,7 @@ import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ensureOwnBrandBenchmark, assertMainBrandBenchmark } from './brand-urls.js';
 import { isPublishQuotaExceeded, toQuotaExceededError } from './errors.js';
+import { startProjectPublish } from './handlers/publish-status.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -122,8 +123,8 @@ export function primaryUrlPatchBody(primaryUrl) {
  * @throws {import('./errors.js').MainBrandBenchmarkInvariantError} when the
  *   pre-publish benchmark invariant cannot be established, after a best-effort
  *   cleanup delete.
- * @throws when the publish fails, after a best-effort cleanup delete. A failed
- *   PATCH never throws.
+ * @throws when a non-conflict publish fails, after best-effort cleanup.
+ *   A failed PATCH never throws.
  */
 export async function createProvisionAndPublishProject(
   transport,
@@ -254,7 +255,17 @@ export async function createProvisionAndPublishProject(
   }
 
   try {
-    await transport.publishProject(semrushWorkspaceId, semrushProjectId);
+    const publishStart = await startProjectPublish(
+      transport,
+      semrushWorkspaceId,
+      semrushProjectId,
+      log,
+    );
+    if (publishStart === 'pending') {
+      log?.info?.(`${caller}: publish pending after conflict; retaining staged project`, {
+        ...logContext, semrushWorkspaceId, semrushProjectId,
+      });
+    }
   } catch (e) {
     await cleanupAndRethrow(isPublishQuotaExceeded(e) ? toQuotaExceededError() : e);
   }

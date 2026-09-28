@@ -17,7 +17,7 @@ import { hasText } from '@adobe/spacecat-shared-utils';
 import { ErrorWithStatusCode, resolveCallerImsUserId } from '../../utils.js';
 import { redactUpstreamMessage } from '../rest-transport.js';
 import {
-  ERROR_CODES, isMeteredQuota, isPublishQuotaExceeded, isUpstreamGone,
+  ERROR_CODES, isMeteredQuota, isPublishConflict, isPublishQuotaExceeded, isUpstreamGone,
 } from '../errors.js';
 import { alertQuotaRejection, alertRollbackFailure } from '../quota-alerts.js';
 import {
@@ -41,6 +41,7 @@ import {
 import { classifyPromptIntents } from '../intent-classification.js';
 import { classifyTagCompatibility } from '../tag-compatibility.js';
 import { logPromptDeleteEvent } from '../prompt-delete-log.js';
+import { startProjectPublish } from './publish-status.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {Awaited<ReturnType<typeof readTagTreeSnapshot>>['items'][number]} TagTreeItem */
@@ -71,8 +72,7 @@ export const BULK_CREATE_CONCURRENCY = 8;
 // Caps the inline wait below the CDN/edge first-byte timeout (~15s Fastly). The dedicated async
 // AIO publish endpoint normally returns 202 quickly, but a slow network or gateway must not hold
 // the create response to the edge deadline. When this soft cap wins, the acceptance request keeps
-// running best-effort and the client observes completion through the dedicated publish-status
-// endpoint.
+// running best-effort and the client can call the finalize endpoint to reconcile the staged writes.
 export const PUBLISH_INLINE_SOFT_CAP_MS = 12_000;
 // Matches the OpenAPI declaration (`maxItems: 500` on
 // SerenityCreatePromptsRequest.prompts and SerenityBulkDeletePromptsRequest.prompts).
@@ -911,6 +911,9 @@ export async function listFacetedPrompts(
   };
 }
 
+/** @type {(projectId: string) => void} */
+const ignorePending = () => {};
+
 /**
  * Publishes every affected project, collecting (not throwing) per-project failures. Shared by flat
  * and subworkspace callers.
@@ -919,10 +922,11 @@ export async function listFacetedPrompts(
  * @param {string[]} projectIds
  * @param {object} log
  * @param {(fn: () => Promise<any>) => Promise<any>} [wrapPublish] - wraps each project's
- *   `publishProject` call (default identity).
+ *   asynchronous publish start (default identity).
  * @param {{ env?: object | null, orgId?: string | null, brandId?: string | null } | null}
  *   [alertContext] - when supplied, fires the deduplicated quota-rejection alert for an async
  *   publish 429. Omit to skip alerting.
+ * @param {(projectId: string) => void} [onPending] - invoked for a conflicting in-flight publish.
  * @returns {Promise<Array<{ projectId: string, message: string, code?: string }>>} `code` is set
  *   to `ERROR_CODES.QUOTA_EXCEEDED` when the async publish endpoint rejects the project or prompt
  *   limit with 429.
@@ -934,6 +938,7 @@ export async function publishAffected(
   log,
   wrapPublish = (fn) => fn(),
   alertContext = null,
+  onPending = ignorePending,
 ) {
   const unique = Array.from(new Set(projectIds.filter(Boolean)));
   const errors = [];
@@ -941,9 +946,19 @@ export async function publishAffected(
     try {
       // Keep each project's asynchronous publish independent: one rejection never aborts the
       // remaining project fan-out.
-      await wrapPublish(() => transport.publishProject(semrushWorkspaceId, pid));
+      const started = await wrapPublish(
+        () => startProjectPublish(transport, semrushWorkspaceId, pid, log),
+      );
+      if (started === 'pending') {
+        onPending(pid);
+      }
     } catch (e) {
       log?.warn?.('publishProject failed', { projectId: pid, error: e.message });
+      if (isPublishConflict(e)) {
+        log?.info?.('publishProject still conflicts; staged writes remain pending', { projectId: pid });
+        onPending(pid);
+        return;
+      }
       const quota = isPublishQuotaExceeded(e);
       if (quota && alertContext) {
         // MysticatBot review, PR #2889: NOT awaited — alertQuotaRejection is documented
@@ -1191,6 +1206,7 @@ export async function publishAffectedWithinBudget({
   let settled = false;
   let errored = false;
   let publishErrors = [];
+  let publishPending = false;
   // Kick off publish + reconcile as one task with its own rejection guard, so a
   // background failure after we return can never surface as an unhandled rejection.
   const task = (async () => {
@@ -1201,6 +1217,7 @@ export async function publishAffectedWithinBudget({
       log,
       undefined,
       alertContext,
+      () => { publishPending = true; },
     );
     await reconcilePublishErrors(
       transport,
@@ -1236,8 +1253,8 @@ export async function publishAffectedWithinBudget({
   clearTimeout(budgetTimer);
 
   return {
-    published: settled && publishErrors.length === 0,
-    publishPending: !settled && !errored,
+    published: settled && !publishPending && publishErrors.length === 0,
+    publishPending: publishPending || (!settled && !errored),
   };
 }
 
