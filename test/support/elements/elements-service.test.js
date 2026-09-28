@@ -79,6 +79,16 @@ const RAW_CONTENT_TYPES = {
   },
 };
 
+const RAW_PROMPTS_BY_TOPIC = {
+  blocks: {
+    data: [
+      { prompt_topic: 'AI Visibility' },
+      { prompt_topic: 'AI Visibility' },
+      { prompt_topic: 'Content Strategy' },
+    ],
+  },
+};
+
 describe('createElementsService', () => {
   let transport;
   let service;
@@ -102,17 +112,21 @@ describe('createElementsService', () => {
       transport.fetchElement
         .withArgs('ws-1', ELEMENT_IDS.CONTENT_TYPES, sinon.match.any)
         .resolves(RAW_CONTENT_TYPES);
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .resolves(RAW_PROMPTS_BY_TOPIC);
     });
 
-    it('calls fetchElement four times (topics, brands, markets, content types)', async () => {
+    it('calls fetchElement five times, including the prompt element for topic dimensions', async () => {
       await service.getUrlInspectorFilterDimensions('ws-1', {});
-      expect(transport.fetchElement.callCount).to.equal(4);
+      expect(transport.fetchElement.callCount).to.equal(5);
     });
 
-    it('fetches TOPICS, BRANDS, MARKETS and CONTENT_TYPES in parallel', async () => {
+    it('fetches the prompt topics, TOPICS, BRANDS, MARKETS and CONTENT_TYPES in parallel', async () => {
       await service.getUrlInspectorFilterDimensions('ws-1', {});
       const calledIds = transport.fetchElement.getCalls().map((c) => c.args[1]);
       expect(calledIds).to.include(ELEMENT_IDS.TOPICS);
+      expect(calledIds).to.include(ELEMENT_IDS.PROMPTS_BY_TOPIC);
       expect(calledIds).to.include(ELEMENT_IDS.BRANDS);
       expect(calledIds).to.include(ELEMENT_IDS.MARKETS);
       expect(calledIds).to.include(ELEMENT_IDS.CONTENT_TYPES);
@@ -200,9 +214,32 @@ describe('createElementsService', () => {
       expect(result.regions[0].label).to.equal('US-en');
     });
 
-    it('topics contains only topic__-prefixed entries', async () => {
+    it('topics are derived from distinct prompt_topic values, not topic tags', async () => {
       const result = await service.getUrlInspectorFilterDimensions('ws-1', {});
-      expect(result.topics).to.deep.equal([{ id: 'topic__SEO', label: 'SEO' }]);
+      expect(result.topics).to.deep.equal([
+        { id: 'AI Visibility', label: 'AI Visibility' },
+        { id: 'Content Strategy', label: 'Content Strategy' },
+      ]);
+    });
+
+    it('passes the brand and project filters to the prompt topic element', async () => {
+      await service.getUrlInspectorFilterDimensions('ws-1', {
+        brandName: 'Adobe',
+        projectIds: ['project-1', 'project-2'],
+      });
+      const promptCall = transport.fetchElement.getCalls()
+        .find((call) => call.args[1] === ELEMENT_IDS.PROMPTS_BY_TOPIC);
+      expect(promptCall.args[2].filters.advanced.filters).to.deep.include({
+        op: 'or',
+        filters: [{ op: 'eq', val: 'Adobe', col: 'CBF_brand' }],
+      });
+      expect(promptCall.args[2].filters.advanced.filters).to.deep.include({
+        op: 'or',
+        filters: [
+          { op: 'eq', val: 'project-1', col: 'CBF_project' },
+          { op: 'eq', val: 'project-2', col: 'CBF_project' },
+        ],
+      });
     });
 
     it('categories contains only category__-prefixed entries', async () => {

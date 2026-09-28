@@ -36,7 +36,6 @@ import {
   buildContentTypesPayload,
   transformContentTypesToFilterDimensions,
   buildTopicsPayload,
-  transformTopicsForFilterDimensions,
   transformCategoriesToFilterDimensions,
   transformIntentsToFilterDimensions,
   transformOriginsToFilterDimensions,
@@ -202,12 +201,24 @@ async function fetchSourceAnalysisBlock(
  * @param {object} [log] - Optional logger (`{ warn }`) for non-fatal degradation paths.
  */
 export function createElementsService(transport, log) {
+  // Keep the topic source shared by the Data Insights endpoint and filter dimensions.
+  async function fetchTopicsFromPromptElement(workspaceId, params) {
+    const raw = await transport.fetchElement(
+      workspaceId,
+      ELEMENT_IDS.PROMPTS_BY_TOPIC,
+      buildTopicPromptsPayload({ ...params, topic: undefined }),
+    );
+    return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
+  }
+
   return {
     /**
-     * Fetches filter dimensions for the URL Inspector dashboard.
+     * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
+     * from the same PROMPTS_BY_TOPIC aggregation as getTopics; other tag dimensions
+     * continue to come from the TOPICS element.
      *
      * @param {string} workspaceId - Semrush workspace UUID.
-     * @param {object} params - Query parameters (startDate, endDate, model, etc.).
+     * @param {object} params - Query parameters (startDate, endDate, model, brandName, etc.).
      * @param {Array<{id: string, name: string}>} [spacecatBrands=[]] - SpaceCat brands for the org,
      *   used to resolve `spacecat_brand_id` on each brand entry by name match.
      * @returns {Promise<object>}
@@ -218,7 +229,7 @@ export function createElementsService(transport, log) {
       spacecatBrands = [],
       brandSemrushProjects = [],
     ) {
-      const [rawTopics, rawBrands, rawMarkets, rawContentTypes] = await Promise.all([
+      const [rawTopics, rawBrands, rawMarkets, rawContentTypes, promptTopics] = await Promise.all([
         transport.fetchElement(workspaceId, ELEMENT_IDS.TOPICS, buildTopicsPayload(params)),
         transport.fetchElement(workspaceId, ELEMENT_IDS.BRANDS, buildBrandsPayload(params)),
         transport.fetchElement(workspaceId, ELEMENT_IDS.MARKETS, buildMarketsPayload({})),
@@ -227,11 +238,12 @@ export function createElementsService(transport, log) {
           ELEMENT_IDS.CONTENT_TYPES,
           buildContentTypesPayload(params),
         ),
+        fetchTopicsFromPromptElement(workspaceId, params),
       ]);
       const result = {
         brands: transformBrandsToFilterDimensions(rawBrands, spacecatBrands),
         regions: transformMarketsToFilterDimensions(rawMarkets, brandSemrushProjects),
-        topics: transformTopicsForFilterDimensions(rawTopics),
+        topics: promptTopics.map(({ topic }) => ({ id: topic, label: topic })),
         categories: transformCategoriesToFilterDimensions(rawTopics),
         page_intents: transformIntentsToFilterDimensions(rawTopics),
         origins: transformOriginsToFilterDimensions(rawTopics),
@@ -703,13 +715,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
     async getTopics(workspaceId, params) {
-      const raw = await transport.fetchElement(
-        workspaceId,
-        ELEMENT_IDS.PROMPTS_BY_TOPIC,
-        // Omit `topic` so the element returns prompts across ALL topics to group.
-        buildTopicPromptsPayload({ ...params, topic: undefined }),
-      );
-      return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
+      return fetchTopicsFromPromptElement(workspaceId, params);
     },
     /* c8 ignore stop */
 
