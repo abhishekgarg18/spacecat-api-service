@@ -453,12 +453,12 @@ All `/serenity/*` endpoints require `Authorization: Bearer <ims_user_token>` and
 | Method | Path | Purpose | OperationId |
 |---|---|---|---|
 | GET | `/serenity/prompts?geoTargetId=&languageCode=&page=&limit=&search=&tagIds=` | List prompts for one slice. geoTargetId and languageCode required. `tagFilterMode=faceted-v1` enables authoritative native id-based faceting; plain rows mark otherwise-compatible tags `unverified` because they do not load the complete taxonomy. | `listSerenityPrompts` |
-| POST | `/serenity/prompts` | Bulk create prompts grouped by (geoTargetId, languageCode); each input carries 1–50 caller-supplied `tagIds` (upstream ids, id-based write path). More than 50 returns 409 `tagLimitExceeded` before server-managed tags are injected; ids are never truncated. A `tags` (name-based) key is rejected with 400. | `createSerenityPrompts` |
+| POST | `/serenity/prompts` | JSON bulk create accepts 1–50 caller-owned upstream `tagIds`; over-limit returns 409 and name-based `tags` is rejected. With org-level `LLMO/serenity_async_classification` enabled, `Idempotency-Key` on JSON (including `async: true`) or multipart `file` CSV (`geoTargetId`, `languageCode`) durably accepts a `promptImport` job and returns 202. JSON `async: true` with no key, or with the flag off, retains its legacy `classifyPrompts` job contract. | `createSerenityPrompts` |
 | PATCH | `/serenity/prompts/:semrushPromptId` | Update a prompt; body carries slice + text + a non-empty `tagIds`. A `tags` (name-based) key is rejected with 400. | `updateSerenityPrompt` |
 | POST | `/serenity/prompts/bulk-delete` | Delete prompts; body is `{ prompts: [{semrushPromptId, geoTargetId, languageCode}] }` | `bulkDeleteSerenityPrompts` |
 | POST | `/serenity/prompts/finalize` | Publish any pending draft state for up to 50 caller-supplied (geoTargetId, languageCode) slices, resolved through the same org/brand/workspace authorization as prompt creation. Idempotent per slice: `live` is a no-op, `draft`/`live_with_unpublished_updates` publish (then bounded-confirm), `publishing` is polled without a second publish, `initial_publish_failed` is terminal. Recovery surface for CSV imports whose deferred-publish batches were left stranded unpublished. | `finalizeSerenityPrompts` |
 | POST | `/serenity/prompts/bulk-tags` | Validate mutation ids, freeze the normalized faceted filter, and enqueue an assign/remove set operation without scanning prompts synchronously. The worker force-refreshes taxonomy and resolves the worker-time cohort under the 20,000-prompt ceiling; per-item over-limit sets fail loudly. Optional `Idempotency-Key` replays the same canonical request for 24 hours. Publish runs only after an update or an explicitly marked prior failed-publish recovery. | `bulkTagSerenityPrompts` |
-| GET | `/serenity/prompts/jobs/:jobId` | Poll classify/bulk jobs. `COMPLETED` is terminal processing; for bulk tags, `result.outcome=PARTIAL_FAILURE` explicitly reports item or publish failure and `failureCursor`/`failureLimit` page failures. | `getSerenityPromptsJobStatus` |
+| GET | `/serenity/prompts/jobs/:jobId` | Poll `classifyPrompts`, `promptImport`, and bulk jobs. `COMPLETED` is terminal processing, not necessarily business success: inspect `result.outcome` and `publishResults`. Prompt-import row arrays are paged with `resultCursor`/`resultLimit` (up to 100 per array); `resultPage.counts` and `nextCursor` expose totals and continuation. Bulk-tag failures use separate `failureCursor`/`failureLimit`. | `getSerenityPromptsJobStatus` |
 | GET | `/serenity/markets` | List markets configured for the brand (incl. live `status`) | `listSerenityMarkets` |
 | POST | `/serenity/markets` | Onboard a new (brand, geoTargetId, languageCode) slice (accepts `siteId` in place of `brandDomain`) | `createSerenityMarket` |
 | DELETE | `/serenity/markets/:geoTargetId/:languageCode` | Remove a slice (idempotent; upstream-first, DB-second) | `deleteSerenityMarket` |
@@ -471,6 +471,47 @@ All `/serenity/*` endpoints require `Authorization: Bearer <ims_user_token>` and
 | PUT | `/serenity/models` | Replace the AI-model set for one slice (publishes after change) | `updateSerenityModels` |
 | POST | `/serenity/activate` | Activate into sub-workspace mode. A **pending** brand activates sub-workspace-only (ensure sub-workspace + flip active, no markets); an already-**active** brand's body-supplied markets are provisioned (reactivation) | `activateSerenityBrand` |
 | POST | `/serenity/deactivate` | Deactivate: decommission the sub-workspace + disconnect the brand back to flat mode | `deactivateSerenityBrand` |
+
+**Durable prompt-import rollout:** `LLMO/serenity_async_classification` is an
+organization-level flag. When disabled, JSON remains synchronous (except the
+legacy `async: true` mode) and whole-file CSV returns `409 featureDisabled`.
+Disabling the flag stops *new* durable acceptance; already accepted jobs run
+to a terminal state. A flagged organization needs `SERENITY_MARKET_JOBS_QUEUE_URL`
+configured to the lease-aware worker queue with SQS visibility strictly above
+the 930-second job lease and 900-second Lambda timeout. Missing configuration
+rejects acceptance with 503 rather than silently using the shared queue.
+Transient pre-write import work is retried once inside the worker while the
+accepted deadline permits; redelivery after the required >930-second SQS
+visibility is too late for the 15-minute customer window.
+The prompt-import lease claim also retries once with the same token, so a
+committed claim whose response was lost remains owned by that delivery; no
+work proceeds without confirmed lease ownership. After the handler returns,
+the terminal result and metadata without `promiseToken`/`promisePair` are saved
+before IMS invalidates the copied token. That save retries once within the
+remaining accepted/Lambda budget without rerunning Semrush writes. If both
+attempts report errors, the worker restores the credential in memory, retains
+the CSV, and logs only aggregate result counts for recovery; an ambiguous save
+may nevertheless have committed.
+Replace-mode prompt updates also retry once after a transient 429/5xx/network
+response. An ambiguous create response is published and checked against the
+live prompt index before retrying only rows proven absent; the retry is
+published and checked again.
+Unconfirmed publication never authorizes a second create. A second transient
+failure ends affected rows as failed; a terminal job failure sets
+`retryable: true` and cleans up stored CSV input. Resubmit with a **new**
+idempotency key; the same key replays the terminal failed job. After enqueue,
+a confirmed claim is required before returning 202. If claim persistence
+cannot be confirmed, acceptance returns 503 without deleting the queued job
+or CSV; repeat the same key to recover the original job when persistence or
+worker delivery is proven.
+An otherwise stranded `IN_PROGRESS` job is reported as `FAILED` with
+`retryable: true` after the accepted deadline plus a 60-second grace, without
+mutating its stored state. A late SQS delivery first wins the atomic lease, then
+persists that same terminal failure before token exchange; a duplicate cannot
+fail a still-running job, and the status cannot flip to `COMPLETED`.
+
+Before enabling the 3,000-row ceiling in production, run the linked spec's
+maximum-size acceptance-to-live load gate in dev and stage.
 
 Elements analytics uses root-first `tagPath` values rather than native tag ids.
 Those routes require `tagFilterMode=elements-faceted-v1`; the distinct token
@@ -485,6 +526,19 @@ Two **org-level** catalogue routes are brand-independent (prefixed with `/v2/org
 |---|---|---|---|
 | GET | `/serenity/models` | Global AI-model catalog (`GET /v1/ai_models`) | `listSerenityOrgModels` |
 | GET | `/serenity/languages` | Supported Semrush language catalog (`GET /v1/languages`) | `listSerenityOrgLanguages` |
+
+### Sentiment Analysis dashboard (LLMO-7837)
+
+Six curated, read-only routes back the Semrush Enterprise Sentiment Analysis dashboard — an Elements POC, following the same pattern as Source Analysis (LLMO-7736). All are prefixed `/v2/orgs/:spaceCatId/brands/:brandId`. `tagPath`/`tagPaths` use the same tag grammar as Source Analysis: no `tagFilterMode` is required or read, and all selected tags are ORed in one flat `CBF_tags` group. See `docs/specs/LLMO-7837-sentiment-analysis-dashboard.md` for the full request/response contract.
+
+| Method | Path | Purpose | OperationId |
+|---|---|---|---|
+| GET | `/serenity/sentiment-analysis/filters` | Sentiment Analysis filter dimensions for a brand: markets (from `BrandSemrushProject`, never a Semrush element call), models/tags/availableDates, and bounded, searchable Brand/Product pages, scoped to one resolved Semrush project. Omitted `projectId` on a multi-market brand answers 200 with `needsProjectSelection: true`, never 400. | `getSerenitySentimentAnalysisFilters` |
+| GET | `/serenity/sentiment-analysis/dashboard` | Compact Sentiment Analysis dashboard: all ten data elements (Sentiment Change, Sentiments Over Product, Neutral/Negative/Positive Sentiment, Sentiment by Tag, Brand Sentiment Leaderboard, Sentiment Over Time, Mentions by sentiment, Concept Sentiment Explained) fetched with bounded concurrency, each table capped at 5 rows, the leaderboard capped at 25, and Sentiment Over Time aggregated to day/week/month buckets. Independent per-block failures are reported via `errors`/`partial` — a failed block is `null`, never a success-shaped empty dataset. | `getSerenitySentimentAnalysisDashboard` |
+| GET | `/serenity/sentiment-analysis/sentiment-changes` | Paginated Sentiment Change rows for a brand. `sortBy`/`sortDirection` select from a server-owned allowlist plus a deterministic tie-breaker; reports `hasMore`/`nextOffset`, never a fabricated `total`. | `listSerenitySentimentAnalysisChanges` |
+| GET | `/serenity/sentiment-analysis/product-sentiment` | Paginated Sentiments Over Product rows for a brand, same pagination/sort contract as Sentiment Change. | `listSerenitySentimentAnalysisProductSentiment` |
+| GET | `/serenity/sentiment-analysis/tag-sentiment` | Paginated Sentiment by Tag rows for a brand, same pagination/sort contract as Sentiment Change. | `listSerenitySentimentAnalysisTagSentiment` |
+| GET | `/serenity/sentiment-analysis/concepts` | Paginated Concept Sentiment Explained rows for a brand (a very large table for the current scope); `hasMore` is derived from the raw upstream page length rather than an exact total. | `listSerenitySentimentAnalysisConcepts` |
 
 ### S2S brand markets read (`GET /v2/orgs/:spaceCatId/brands/:brandId/markets`)
 

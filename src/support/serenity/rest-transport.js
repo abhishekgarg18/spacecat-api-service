@@ -353,8 +353,15 @@ function unwrap(method, result) {
  *   for the User Manager gateway, SEMRUSH_USERS_BASE_URL — falling back to the
  *   projects host when the latter is unset).
  * @param {string} args.imsToken - IMS user bearer token (without 'Bearer ' prefix).
+ * @param {number} [args.publishTimeoutMs] - Per-attempt publish timeout. Request-path
+ *   callers retain {@link PUBLISH_TIMEOUT_MS}; the prompt-import worker supplies
+ *   its remaining deadline budget so observed 15–300 second publishes can finish.
  */
-export function createSerenityTransport({ env, imsToken }) {
+export function createSerenityTransport({
+  env,
+  imsToken,
+  publishTimeoutMs = PUBLISH_TIMEOUT_MS,
+}) {
   const root = baseUrl(env);
   // User Manager has its OWN origin (SEMRUSH_USERS_BASE_URL), falling back to
   // `root` when unset — see usersBaseUrl(). Lets the sub-workspace lifecycle
@@ -410,7 +417,7 @@ export function createSerenityTransport({ env, imsToken }) {
   // stays on `projects` at DEFAULT_TIMEOUT_MS.
   const publishProjects = createSerenityProjectEngineTransport({
     ...projectEngineOptions,
-    fetch: createTimeoutFetch(PUBLISH_TIMEOUT_MS),
+    fetch: createTimeoutFetch(publishTimeoutMs),
   });
 
   // Raw Project Engine client, for the ops the facade does not expose yet — both

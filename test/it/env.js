@@ -130,6 +130,8 @@ export function buildEnv(publicKeyB64) {
     // (scoped to this IT process — never a deployed setting).
     SEMRUSH_PROJECTS_BASE_URL: `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`,
     SEMRUSH_USERS_BASE_URL: `https://localhost:${process.env.IT_UM_MOCK_PORT || '8444'}`,
+    SEO_API_BASE_URL: `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`,
+    SEMRUSH_ADMIN_ELEMENT_API_KEY: 'it-elements-api-key',
     NODE_TLS_REJECT_UNAUTHORIZED: '0',
     // Test-only escape hatch: accept the harness's non-IMS JWT on /serenity/*.
     // Sound only against the mocks, which ignore the forwarded bearer. No

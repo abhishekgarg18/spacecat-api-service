@@ -29,6 +29,9 @@ import {
   normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
 } from '../support/elements/definitions/index.js';
 import {
+  sentimentAnalysisSortOptions, buildSentimentAnalysisSortColumns,
+} from '../support/elements/definitions/sentiment-analysis.js';
+import {
   resolveElementModels, containsAllModelsToken, DEFAULT_ELEMENT_MODEL,
 } from '../support/elements/constants.js';
 import { resolveBrandWorkspace } from '../support/serenity/workspace-resolver.js';
@@ -1056,6 +1059,236 @@ function sourceAnalysisScope(projectId, markets, filters) {
     models: filters.models,
     tagPaths: filters.tagPaths,
     sourceTypes: filters.sourceTypes,
+    window: { startDate: filters.startDate, endDate: filters.endDate },
+    comparisonWindow: {
+      startDate: filters.comparisonStartDate,
+      endDate: filters.comparisonEndDate,
+    },
+  };
+}
+
+/**
+ * Sentiment Analysis (LLMO-7837) — SpaceCat owns Semrush auth, transport, workspace/
+ * project resolution, and the normalized response contracts for six curated GET routes
+ * under `/serenity/sentiment-analysis/*`. No arbitrary element id or raw Semrush filter
+ * AST is ever accepted from a caller. Mirrors the Source Analysis (LLMO-7736) surface
+ * immediately above: market resolution (`resolveSourceAnalysisMarket`), the 400
+ * `projectIdRequired` shape (`sourceAnalysisProjectIdRequiredResponse`), CSV filter
+ * parsing, and tag-path parsing are all brand-Semrush-project-generic (not
+ * Source-Analysis-specific despite their name) and are reused as-is rather than
+ * duplicated.
+ */
+
+const SENTIMENT_ANALYSIS_MAX_PAGE_SIZE = 100;
+const SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE = 25;
+const SENTIMENT_ANALYSIS_DEFAULT_FILTER_PAGE_SIZE = 25;
+const SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT = 5;
+const SENTIMENT_ANALYSIS_WINDOW_DAYS = 30;
+// "Each explicit span is at most five years" (LLMO-7837 spec) — 5 x 365 + 1 leap day.
+const SENTIMENT_ANALYSIS_MAX_RANGE_DAYS = 1826;
+const SENTIMENT_ANALYSIS_MAX_SEARCH_LENGTH = 200;
+const SENTIMENT_ANALYSIS_FILTER_DIMENSIONS = Object.freeze(['brands', 'products']);
+const SENTIMENT_ANALYSIS_SORT_DIRECTIONS = Object.freeze(['asc', 'desc']);
+
+/**
+ * Resolves the Sentiment Analysis request filters from query params.
+ *
+ *  - Default primary window: the trailing 30 days ending today.
+ *  - Default comparison window: the immediately preceding period of EQUAL length.
+ *  - "Explicit primary and comparison windows must be complete pairs" (LLMO-7837 spec):
+ *    supplying only one of `startDate`/`endDate` (or only one of
+ *    `comparisonStartDate`/`comparisonEndDate`) is rejected rather than silently
+ *    defaulting the other half — unlike Source Analysis, which independently defaults
+ *    each missing half.
+ *  - Every supplied date is validated as a real `YYYY-MM-DD` date; each window is capped
+ *    at {@link SENTIMENT_ANALYSIS_MAX_RANGE_DAYS} days.
+ *  - "Comparison length must equal primary length" (LLMO-7837 spec) — a caller-supplied
+ *    comparison window whose day span differs from the primary window's is rejected.
+ *
+ * `model`/`models`, `brand`/`brands`, `product`/`products` are bounded CSV lists (reuses
+ * `resolveSourceAnalysisCsvFilter` — generic, not Source-Analysis-specific: at most 50
+ * values, each at most 128 printable characters). The `brand`/`brands` values are Semrush
+ * brand names from the filter catalog, not SpaceCat brand resource IDs. `tagPath`/`tagPaths`
+ * reuse `resolveSourceAnalysisTagPaths` (same hierarchical tag catalog and grammar as
+ * Source Analysis — the Tags filter element UUID is literally shared between the two
+ * surfaces).
+ *
+ * @param {object} query - Parsed query params (from `extractQuery`).
+ * @param {string} projectId - Already-resolved, ownership-checked Semrush project UUID.
+ * @returns {import('../support/elements/definitions/sentiment-analysis.js')
+ *   .SentimentAnalysisFilters}
+ * @throws {ErrorWithStatusCode} 400 on a malformed/inverted/incomplete date pair, an
+ *   over-long range, or a comparison window whose length doesn't match the primary window.
+ */
+function resolveSentimentAnalysisFilters(query, projectId) {
+  const models = resolveSourceAnalysisCsvFilter(query.model || query.models, 'model/models');
+
+  const hasStart = hasText(query.startDate);
+  const hasEnd = hasText(query.endDate);
+  if (hasStart !== hasEnd) {
+    throw new ErrorWithStatusCode('startDate and endDate must both be supplied together', 400);
+  }
+  let startDate;
+  let endDate;
+  if (hasStart) {
+    if (!isYmdDate(query.startDate)) {
+      throw new ErrorWithStatusCode('startDate must be a valid YYYY-MM-DD date', 400);
+    }
+    if (!isYmdDate(query.endDate)) {
+      throw new ErrorWithStatusCode('endDate must be a valid YYYY-MM-DD date', 400);
+    }
+    if (query.startDate > query.endDate) {
+      throw new ErrorWithStatusCode('startDate must not be after endDate', 400);
+    }
+    ({ startDate, endDate } = query);
+  } else {
+    endDate = new Date().toISOString().slice(0, 10);
+    startDate = addDaysToDate(endDate, -(SENTIMENT_ANALYSIS_WINDOW_DAYS - 1));
+  }
+  const spanDays = daysInclusiveSourceAnalysis(startDate, endDate);
+  if (spanDays > SENTIMENT_ANALYSIS_MAX_RANGE_DAYS) {
+    throw new ErrorWithStatusCode(`Date range must not exceed ${SENTIMENT_ANALYSIS_MAX_RANGE_DAYS} days`, 400);
+  }
+
+  const hasCompStart = hasText(query.comparisonStartDate);
+  const hasCompEnd = hasText(query.comparisonEndDate);
+  if (hasCompStart !== hasCompEnd) {
+    throw new ErrorWithStatusCode(
+      'comparisonStartDate and comparisonEndDate must both be supplied together',
+      400,
+    );
+  }
+  let comparisonStartDate;
+  let comparisonEndDate;
+  if (hasCompStart) {
+    if (!isYmdDate(query.comparisonStartDate)) {
+      throw new ErrorWithStatusCode('comparisonStartDate must be a valid YYYY-MM-DD date', 400);
+    }
+    if (!isYmdDate(query.comparisonEndDate)) {
+      throw new ErrorWithStatusCode('comparisonEndDate must be a valid YYYY-MM-DD date', 400);
+    }
+    if (query.comparisonStartDate > query.comparisonEndDate) {
+      throw new ErrorWithStatusCode('comparisonStartDate must not be after comparisonEndDate', 400);
+    }
+    ({ comparisonStartDate, comparisonEndDate } = query);
+  } else {
+    comparisonEndDate = addDaysToDate(startDate, -1);
+    comparisonStartDate = addDaysToDate(comparisonEndDate, -(spanDays - 1));
+  }
+  const comparisonSpanDays = daysInclusiveSourceAnalysis(comparisonStartDate, comparisonEndDate);
+  if (comparisonSpanDays > SENTIMENT_ANALYSIS_MAX_RANGE_DAYS) {
+    throw new ErrorWithStatusCode(
+      `Comparison date range must not exceed ${SENTIMENT_ANALYSIS_MAX_RANGE_DAYS} days`,
+      400,
+    );
+  }
+  if (comparisonSpanDays !== spanDays) {
+    throw new ErrorWithStatusCode('Comparison window length must equal the primary window length', 400);
+  }
+
+  return {
+    projectId,
+    brands: resolveSourceAnalysisCsvFilter(query.brand || query.brands, 'brand/brands'),
+    tags: resolveSourceAnalysisTagPaths(query),
+    products: resolveSourceAnalysisCsvFilter(query.product || query.products, 'product/products'),
+    models: models.length > 0 ? models : [DEFAULT_ELEMENT_MODEL],
+    startDate,
+    endDate,
+    comparisonStartDate,
+    comparisonEndDate,
+  };
+}
+
+/**
+ * Resolves the `sortBy`/`sortDirection` query params for one of the four paginated
+ * Sentiment Analysis table routes into the server-owned `sort_columns` pair (see
+ * `buildSentimentAnalysisSortColumns`). Semrush silently ignores an invalid column rather
+ * than rejecting the request (LLMO-7837 spec), so `sortBy` is validated LOCALLY against
+ * the route's own allowlist — a caller can never inject an arbitrary column.
+ *
+ * @param {'sentimentChanges'|'productSentiment'|'tagSentiment'|'concepts'} route
+ * @param {object} query
+ * @returns {string[]} The `sort_columns` pair for this request.
+ * @throws {ErrorWithStatusCode} 400 for an unrecognized `sortBy` or `sortDirection`.
+ */
+function resolveSentimentAnalysisSort(route, query) {
+  const options = sentimentAnalysisSortOptions(route);
+  let { sortBy } = query;
+  if (hasText(sortBy)) {
+    if (!options.includes(sortBy)) {
+      throw new ErrorWithStatusCode(`sortBy must be one of: ${options.join(', ')}`, 400);
+    }
+  } else {
+    sortBy = undefined;
+  }
+  const sortDirection = hasText(query.sortDirection) ? query.sortDirection : 'desc';
+  if (!SENTIMENT_ANALYSIS_SORT_DIRECTIONS.includes(sortDirection)) {
+    throw new ErrorWithStatusCode(
+      `sortDirection must be one of: ${SENTIMENT_ANALYSIS_SORT_DIRECTIONS.join(', ')}`,
+      400,
+    );
+  }
+  return buildSentimentAnalysisSortColumns(route, sortBy, sortDirection);
+}
+
+/**
+ * Resolves the `filter` query param for `/sentiment-analysis/filters` — absent (the
+ * compact overview), `brands`, or `products` (a bounded, searchable typeahead follow-up
+ * over one of the two oversized catalogs; see `getSentimentAnalysisFilters`).
+ *
+ * @param {object} query
+ * @returns {'brands'|'products'|undefined}
+ * @throws {ErrorWithStatusCode} 400 for any other value.
+ */
+function resolveSentimentAnalysisFilterDimension(query) {
+  if (!hasText(query.filter)) {
+    return undefined;
+  }
+  if (!SENTIMENT_ANALYSIS_FILTER_DIMENSIONS.includes(query.filter)) {
+    throw new ErrorWithStatusCode(
+      `filter must be one of: ${SENTIMENT_ANALYSIS_FILTER_DIMENSIONS.join(', ')}`,
+      400,
+    );
+  }
+  return query.filter;
+}
+
+/**
+ * Resolves the `search` query param for `/sentiment-analysis/filters` — a bounded,
+ * case-insensitive substring match applied locally over the fully-fetched Brand/Product
+ * catalogs (see `searchAndPaginateFilterRows`).
+ *
+ * @param {object} query
+ * @returns {string|undefined}
+ * @throws {ErrorWithStatusCode} 400 when longer than {@link SENTIMENT_ANALYSIS_MAX_SEARCH_LENGTH}.
+ */
+function resolveSentimentAnalysisSearch(query) {
+  if (!hasText(query.search)) {
+    return undefined;
+  }
+  if (query.search.length > SENTIMENT_ANALYSIS_MAX_SEARCH_LENGTH) {
+    throw new ErrorWithStatusCode(
+      `search must be at most ${SENTIMENT_ANALYSIS_MAX_SEARCH_LENGTH} characters`,
+      400,
+    );
+  }
+  return query.search;
+}
+
+/** Builds the `scope` envelope shared by all six Sentiment Analysis response bodies. */
+function sentimentAnalysisScope(ctx, brand, projectId, markets, filters) {
+  return {
+    organizationId: ctx.params.spaceCatId,
+    brand: {
+      id: brand.id,
+      name: brand.name,
+    },
+    projectId,
+    markets,
+    brands: filters.brands,
+    tags: filters.tags,
+    products: filters.products,
+    models: filters.models,
     window: { startDate: filters.startDate, endDate: filters.endDate },
     comparisonWindow: {
       startDate: filters.comparisonStartDate,
@@ -3190,6 +3423,305 @@ export default function ElementsController(context, log, env) {
   };
   /* c8 ignore stop */
 
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters
+   * Returns markets (from this brand's authoritative BrandSemrushProject rows), plus
+   * models/tags/availableDates and bounded, searchable Brand/Product pages, scoped to a
+   * single resolved project. Mirrors `getSourceAnalysisFilters`'s market-selection UX:
+   * omitted `projectId` with multiple brand markets answers 200 with
+   * `{ needsProjectSelection: true, markets, note }` rather than 400.
+   *
+   * `filter` (`brands`|`products`, optional) narrows the response to ONLY that bounded,
+   * searchable dimension — a typeahead follow-up query over the oversized catalog
+   * (41,530 brand rows / 14,248 product rows raw) — combined with `search` (max 200
+   * characters) and `limit`/`offset`.
+   */
+  /* c8 ignore start -- LLMO-7837 Sentiment Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.sentiment-analysis.test.js */
+  const getSentimentAnalysisFilters = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return ok({
+          needsProjectSelection: true,
+          markets: marketRes.markets,
+          note: 'Choose one market projectId, then call this endpoint again.',
+        });
+      }
+      const { projectId, markets } = marketRes;
+      const filterDimension = resolveSentimentAnalysisFilterDimension(query);
+      const search = resolveSentimentAnalysisSearch(query);
+      const limit = clampSourceAnalysisInt(
+        query.limit,
+        SENTIMENT_ANALYSIS_DEFAULT_FILTER_PAGE_SIZE,
+        1,
+        SENTIMENT_ANALYSIS_MAX_PAGE_SIZE,
+      );
+      const offset = clampSourceAnalysisInt(query.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+      const service = await buildService(ctx);
+      const filters = await service.getSentimentAnalysisFilters(workspaceId, projectId, {
+        filter: filterDimension, search, limit, offset,
+      });
+      return ok({
+        scope: {
+          organizationId: ctx.params.spaceCatId,
+          brand: { id: brand.id, name: brand.name },
+          projectId,
+          markets,
+        },
+        ...filters,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/dashboard
+   * Compact initial load: all ten Sentiment Analysis data elements fetched with bounded
+   * concurrency, each table capped at SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT (5) rows,
+   * the leaderboard capped at its own fixed 25-row bound, and Sentiment Over Time
+   * aggregated to day/week/month buckets (see elements-service.js's
+   * getSentimentAnalysisDashboard). Returns partial results with a per-block `errors`
+   * entry for any element that failed upstream — never a success-shaped empty dataset for
+   * a failed block.
+   */
+  /* c8 ignore start -- LLMO-7837 Sentiment Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.sentiment-analysis.test.js */
+  const getSentimentAnalysisDashboard = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSentimentAnalysisFilters(query, projectId);
+      const spanDays = daysInclusiveSourceAnalysis(filters.startDate, filters.endDate);
+      const dashboardPage = (route) => ({
+        limit: SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT,
+        offset: 0,
+        sortColumns: buildSentimentAnalysisSortColumns(route),
+      });
+      const pages = {
+        sentimentChanges: dashboardPage('sentimentChanges'),
+        productSentiment: dashboardPage('productSentiment'),
+        tagSentiment: dashboardPage('tagSentiment'),
+        concepts: dashboardPage('concepts'),
+      };
+      const service = await buildService(ctx);
+      const result = await service.getSentimentAnalysisDashboard(
+        workspaceId,
+        filters,
+        pages,
+        spanDays,
+      );
+      return ok({
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/sentiment-changes
+   * Paginated, normalized Sentiment Change rows. Caller-selectable `sortBy` (validated
+   * against a server-owned allowlist) plus a deterministic tie-breaker; `hasMore`/
+   * `nextOffset`, never a fabricated `total`.
+   */
+  /* c8 ignore start -- LLMO-7837 Sentiment Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.sentiment-analysis.test.js */
+  const listSentimentChanges = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSentimentAnalysisFilters(query, projectId);
+      const sortColumns = resolveSentimentAnalysisSort('sentimentChanges', query);
+      const page = resolveSourceAnalysisPage(
+        query,
+        sortColumns,
+        SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE,
+      );
+      const service = await buildService(ctx);
+      const result = await service.getSentimentAnalysisChanges(workspaceId, filters, page);
+      return ok({
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/product-sentiment
+   * Paginated, normalized Sentiments Over Product rows.
+   */
+  /* c8 ignore start -- LLMO-7837 Sentiment Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.sentiment-analysis.test.js */
+  const listProductSentiment = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSentimentAnalysisFilters(query, projectId);
+      const sortColumns = resolveSentimentAnalysisSort('productSentiment', query);
+      const page = resolveSourceAnalysisPage(
+        query,
+        sortColumns,
+        SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE,
+      );
+      const service = await buildService(ctx);
+      const result = await service.getSentimentAnalysisProductSentiment(
+        workspaceId,
+        filters,
+        page,
+      );
+      return ok({
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment
+   * Paginated, normalized Sentiment by Tag rows.
+   */
+  /* c8 ignore start -- LLMO-7837 Sentiment Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.sentiment-analysis.test.js */
+  const listTagSentiment = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSentimentAnalysisFilters(query, projectId);
+      const sortColumns = resolveSentimentAnalysisSort('tagSentiment', query);
+      const page = resolveSourceAnalysisPage(
+        query,
+        sortColumns,
+        SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE,
+      );
+      const service = await buildService(ctx);
+      const result = await service.getSentimentAnalysisTagSentiment(workspaceId, filters, page);
+      return ok({
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts
+   * Paginated, normalized Concept Sentiment Explained rows (82,173 rows upstream for the
+   * current scope). No exact total is ever returned — `hasMore` is derived from the raw
+   * upstream page length equalling the requested limit.
+   */
+  /* c8 ignore start -- LLMO-7837 Sentiment Analysis POC handler; coverage intentionally
+     excluded per product decision - behavior is covered by
+     test/controllers/elements.sentiment-analysis.test.js */
+  const listConcepts = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const query = extractQuery(ctx);
+      const marketRes = await resolveSourceAnalysisMarket(ctx, brand, query);
+      if (marketRes.error) {
+        return marketRes.error;
+      }
+      if (marketRes.needsSelection) {
+        return sourceAnalysisProjectIdRequiredResponse(marketRes.markets);
+      }
+      const { projectId, markets } = marketRes;
+      const filters = resolveSentimentAnalysisFilters(query, projectId);
+      const sortColumns = resolveSentimentAnalysisSort('concepts', query);
+      const page = resolveSourceAnalysisPage(
+        query,
+        sortColumns,
+        SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE,
+      );
+      const service = await buildService(ctx);
+      const result = await service.getSentimentAnalysisConcepts(workspaceId, filters, page);
+      return ok({
+        scope: sentimentAnalysisScope(ctx, brand, projectId, markets, filters),
+        ...result,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+  /* c8 ignore stop */
+
   return {
     listUrlInspectorFilterDimensions,
     listWeeks,
@@ -3217,5 +3749,11 @@ export default function ElementsController(context, log, env) {
     getSourceAnalysisDashboard,
     listSourceAnalysisCitations,
     listSourceAnalysisPerformance,
+    getSentimentAnalysisFilters,
+    getSentimentAnalysisDashboard,
+    listSentimentChanges,
+    listProductSentiment,
+    listTagSentiment,
+    listConcepts,
   };
 }

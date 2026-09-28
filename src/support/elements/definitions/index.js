@@ -114,3 +114,22 @@ export {
   normalizePerformance,
   normalizeSourceAnalysisFilterRows,
 } from './source-analysis.js';
+export {
+  SENTIMENT_ANALYSIS_ELEMENTS,
+  SENTIMENT_ANALYSIS_DATA_ELEMENT_KEYS,
+  SENTIMENT_ANALYSIS_FILTER_ELEMENTS,
+  SENTIMENT_ANALYSIS_FILTER_NAMES,
+  SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS,
+  sentimentAnalysisSortOptions,
+  buildSentimentAnalysisSortColumns,
+  buildSentimentAnalysisPayload,
+  buildSentimentAnalysisFilterPayload,
+  normalizeSentimentAnalysisRow,
+  normalizeSentimentAnalysisPage,
+  normalizeSentimentAnalysisLeaderboard,
+  normalizeSentimentAnalysisMetric,
+  normalizeSentimentAnalysisMentions,
+  normalizeSentimentAnalysisOverTime,
+  normalizeSentimentAnalysisFilterRows,
+  searchAndPaginateFilterRows,
+} from './sentiment-analysis.js';

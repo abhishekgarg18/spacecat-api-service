@@ -72,18 +72,18 @@ function detectProduct(method, path) {
  *   delegatedUser: string,
  *   delegatedUserTruncated: string, delegatedUserNoSource: string,
  *   readOnlyAdmin: string,
- *   s2sConsumerReadOnly: string, s2sConsumerReadAll: string,
+ *   s2sConsumerReadOnly: string, s2sConsumerReadAll: string, s2sSentimentRead: string,
  *   s2sConsumerUnknown: string }} tokens - JWT tokens
  * @returns {{ admin: object, user: object, trialUser: object, llmoAdmin: object,
  *   enterpriseUser: object,
  *   delegatedUser: object,
  *   delegatedUserTruncated: object, delegatedUserNoSource: object,
  *   readOnlyAdmin: object,
- *   s2sConsumerReadOnly: object, s2sConsumerReadAll: object,
+ *   s2sConsumerReadOnly: object, s2sConsumerReadAll: object, s2sSentimentRead: object,
  *   s2sConsumerUnknown: object }}
  */
 export function createHttpClient(baseUrl, tokens) {
-  async function request(method, path, body, token, extraHeaders = {}) {
+  async function request(method, path, body, token, extraHeaders = {}, fetchOptions = {}) {
     const detected = detectProduct(method, path);
     const headers = {
       'Content-Type': 'application/json',
@@ -99,7 +99,9 @@ export function createHttpClient(baseUrl, tokens) {
       }
     });
 
-    const options = { method, headers };
+    const options = {
+      ...fetchOptions, method, headers,
+    };
     if (body !== null && body !== undefined) {
       options.body = JSON.stringify(body);
     }
@@ -126,6 +128,9 @@ export function createHttpClient(baseUrl, tokens) {
   function makeMethods(token) {
     return {
       get: (path, extraHeaders) => request('GET', path, null, token, extraHeaders),
+      // Fetch defaults to following redirects, which makes 3xx responses
+      // unobservable. Use this to assert on a Location header/302 status.
+      getNoRedirect: (path, extraHeaders) => request('GET', path, null, token, extraHeaders, { redirect: 'manual' }),
       post: (path, body, extraHeaders) => request('POST', path, body, token, extraHeaders),
       put: (path, body, extraHeaders) => request('PUT', path, body, token, extraHeaders),
       patch: (path, body, extraHeaders) => request('PATCH', path, body, token, extraHeaders),
@@ -147,6 +152,7 @@ export function createHttpClient(baseUrl, tokens) {
     facsManager: makeMethods(tokens.facsManager),
     s2sConsumerReadOnly: makeMethods(tokens.s2sConsumerReadOnly),
     s2sConsumerReadAll: makeMethods(tokens.s2sConsumerReadAll),
+    s2sSentimentRead: makeMethods(tokens.s2sSentimentRead),
     s2sConsumerUnknown: makeMethods(tokens.s2sConsumerUnknown),
   };
 }

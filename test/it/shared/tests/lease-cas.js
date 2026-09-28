@@ -132,6 +132,22 @@ export default function leaseCasTests(getClient, getBadSchemaClient, resetData) 
       expect(persisted.token).to.equal(firstToken);
     });
 
+    it('reconciles an ambiguous committed claim using the same token', async () => {
+      const client = getClient();
+      const firstJob = await loadJob(client);
+      const staleRetryJob = await loadJob(client);
+      const token = newLeaseToken();
+
+      expect(await claim(client, firstJob, { leaseToken: token })).to.equal(true);
+      expect(await claim(client, staleRetryJob, { leaseToken: token })).to.equal(true);
+      expect((await readPersistedLease(client)).token).to.equal(token);
+
+      const otherToken = newLeaseToken();
+      expect(await claim(client, await loadJob(client), { leaseToken: otherToken }))
+        .to.equal(false);
+      expect((await readPersistedLease(client)).token).to.equal(token);
+    });
+
     it('a claim-query error fails closed (throws) rather than silently succeeding', async () => {
       // A real PostgREST error (the client targets a schema PostgREST does not
       // expose): claimJobLease must propagate it so the runner leaves the message
