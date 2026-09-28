@@ -2455,6 +2455,7 @@ describe('ElementsController', () => {
       const [, params] = serviceStub.getUrlInspectorFilterDimensions.firstCall.args;
       expect(params.model).to.equal('gpt-5');
       expect(params.foo).to.equal('bar');
+      expect(params).to.not.have.property('brandName');
     });
   });
 

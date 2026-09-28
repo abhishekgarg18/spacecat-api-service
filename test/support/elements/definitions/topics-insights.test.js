@@ -11,7 +11,10 @@
  */
 
 import { expect } from 'chai';
-import { aggregateTopicsFromPrompts } from '../../../../src/support/elements/definitions/topics-insights.js';
+import {
+  aggregateTopicsFromPrompts,
+  transformPromptTopicsToFilterDimensions,
+} from '../../../../src/support/elements/definitions/topics-insights.js';
 
 // Minimal clean per-prompt row (as transformTopicPromptsResponse emits).
 function row(overrides = {}) {
@@ -31,6 +34,33 @@ function row(overrides = {}) {
 }
 
 describe('topics-insights aggregation', () => {
+  describe('transformPromptTopicsToFilterDimensions', () => {
+    it('returns distinct bare topic options sorted by aggregate volume without normalizing IDs', () => {
+      const result = transformPromptTopicsToFilterDimensions({
+        blocks: {
+          data: [
+            { prompt_topic: 'AI Visibility', volume: 4 },
+            { prompt_topic: 'AI Visibility', volume: 6 },
+            { prompt_topic: 'Content Strategy', volume: 20 },
+            { prompt_topic: 'AI Visibility ', volume: 100 },
+            { prompt_topic: '   ', volume: 1000 },
+          ],
+        },
+      });
+
+      expect(result).to.deep.equal([
+        { id: 'AI Visibility ', label: 'AI Visibility' },
+        { id: 'Content Strategy', label: 'Content Strategy' },
+        { id: 'AI Visibility', label: 'AI Visibility' },
+      ]);
+    });
+
+    it('returns an empty array for missing or invalid element rows', () => {
+      expect(transformPromptTopicsToFilterDimensions(null)).to.deep.equal([]);
+      expect(transformPromptTopicsToFilterDimensions({})).to.deep.equal([]);
+    });
+  });
+
   describe('aggregateTopicsFromPrompts', () => {
     it('returns an empty array for empty/invalid input', () => {
       expect(aggregateTopicsFromPrompts([])).to.deep.equal([]);

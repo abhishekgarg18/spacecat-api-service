@@ -36,7 +36,6 @@ import {
   buildContentTypesPayload,
   transformContentTypesToFilterDimensions,
   buildTopicsPayload,
-  transformTopicsForFilterDimensions,
   transformCategoriesToFilterDimensions,
   transformIntentsToFilterDimensions,
   transformOriginsToFilterDimensions,
@@ -61,6 +60,7 @@ import {
   buildTopicPromptsPayload,
   transformTopicPromptsResponse,
   aggregateTopicsFromPrompts,
+  transformPromptTopicsToFilterDimensions,
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
   buildOwnedUrlsStatsPayload,
@@ -337,12 +337,47 @@ async function fetchSourceAnalysisBlock(
  * @param {object} [log] - Optional logger (`{ warn }`) for non-fatal degradation paths.
  */
 export function createElementsService(transport, log) {
+  // Keep the topic source shared by the Data Insights endpoint and filter dimensions.
+  async function fetchTopicsFromPromptElement(workspaceId, params) {
+    const raw = await transport.fetchElement(
+      workspaceId,
+      ELEMENT_IDS.PROMPTS_BY_TOPIC,
+      buildTopicPromptsPayload({ ...params, topic: undefined }),
+    );
+    return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
+  }
+
+  async function fetchFilterDimensionTopics(workspaceId, params) {
+    const topicParams = {
+      model: params?.model,
+      platform: params?.platform,
+      projectIds: params?.projectIds,
+    };
+    try {
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPTS_BY_TOPIC,
+        buildTopicPromptsPayload(topicParams),
+      );
+      return transformPromptTopicsToFilterDimensions(raw);
+    } catch (error) {
+      log?.warn?.(
+        'url-inspector-filter-dimensions: PROMPTS_BY_TOPIC failed; returning empty topics',
+        { error: error?.message },
+      );
+      return [];
+    }
+  }
+
   return {
     /**
-     * Fetches filter dimensions for the URL Inspector dashboard.
+     * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
+     * from PROMPTS_BY_TOPIC; other tag dimensions continue to come from the TOPICS
+     * element. The prompt-topic options are unscoped by date/tags but retain model
+     * and project scoping.
      *
      * @param {string} workspaceId - Semrush workspace UUID.
-     * @param {object} params - Query parameters (startDate, endDate, model, etc.).
+     * @param {object} params - Query parameters (model, platform, projectIds, etc.).
      * @param {Array<{id: string, name: string}>} [spacecatBrands=[]] - SpaceCat brands for the org,
      *   used to resolve `spacecat_brand_id` on each brand entry by name match.
      * @returns {Promise<object>}
@@ -353,7 +388,7 @@ export function createElementsService(transport, log) {
       spacecatBrands = [],
       brandSemrushProjects = [],
     ) {
-      const [rawTopics, rawBrands, rawMarkets, rawContentTypes] = await Promise.all([
+      const [rawTopics, rawBrands, rawMarkets, rawContentTypes, promptTopics] = await Promise.all([
         transport.fetchElement(workspaceId, ELEMENT_IDS.TOPICS, buildTopicsPayload(params)),
         transport.fetchElement(workspaceId, ELEMENT_IDS.BRANDS, buildBrandsPayload(params)),
         transport.fetchElement(workspaceId, ELEMENT_IDS.MARKETS, buildMarketsPayload({})),
@@ -362,11 +397,12 @@ export function createElementsService(transport, log) {
           ELEMENT_IDS.CONTENT_TYPES,
           buildContentTypesPayload(params),
         ),
+        fetchFilterDimensionTopics(workspaceId, params),
       ]);
       const result = {
         brands: transformBrandsToFilterDimensions(rawBrands, spacecatBrands),
         regions: transformMarketsToFilterDimensions(rawMarkets, brandSemrushProjects),
-        topics: transformTopicsForFilterDimensions(rawTopics),
+        topics: promptTopics,
         categories: transformCategoriesToFilterDimensions(rawTopics),
         page_intents: transformIntentsToFilterDimensions(rawTopics),
         origins: transformOriginsToFilterDimensions(rawTopics),
@@ -838,13 +874,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
     async getTopics(workspaceId, params) {
-      const raw = await transport.fetchElement(
-        workspaceId,
-        ELEMENT_IDS.PROMPTS_BY_TOPIC,
-        // Omit `topic` so the element returns prompts across ALL topics to group.
-        buildTopicPromptsPayload({ ...params, topic: undefined }),
-      );
-      return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
+      return fetchTopicsFromPromptElement(workspaceId, params);
     },
     /* c8 ignore stop */
 

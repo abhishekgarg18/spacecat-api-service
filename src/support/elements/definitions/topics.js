@@ -112,18 +112,6 @@ function splitParent(value, prefix = '') {
 }
 
 /**
- * Extracts only "topic__"-prefixed entries → `{ id: original tag, label }`,
- * plus `parent_id`/`parent_label` when the tag encodes a "Parent__Child"
- * hierarchy.
- * @param {object} raw - Raw response from the Elements API.
- * @returns {FilterDimensionItem[]}
- */
-export function transformTopicsForFilterDimensions(raw) {
-  return extractByPrefix(raw, 'topic')
-    .map(({ original, stripped }) => ({ id: original, ...splitParent(stripped, 'topic__') }));
-}
-
-/**
  * The `category` dimension's root-name alias set — its current display
  * spelling ({@link rootNameOfDimension}, IDENTITY PLACEHOLDER today —
  * tag-display-names.md §1 item 4) and the bare dimension key, deduped. Reused

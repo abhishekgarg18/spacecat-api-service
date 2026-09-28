@@ -1421,9 +1421,13 @@ export default function ElementsController(context, log, env) {
    *     /url-inspector/filter-dimensions
    * Returns filter dimensions for the URL Inspector dashboard
    * (brands, regions, topics, categories, page_intents, origins, content_types), scoped to
-   * that single brand. `projectId`/`project_id` (CSV of Semrush project UUIDs, optional)
-   * scopes the topics/categories/page_intents/origins/tags dimensions (backed by the
-   * TOPICS element) to those projects via a `CBF_project` OR filter; absent → unscoped.
+   * that brand's Semrush workspace. `topics` come from the same PROMPTS_BY_TOPIC element as
+   * the `/topics` endpoint, but are deliberately unscoped by date or tags; model and
+   * project filters still apply. The workspace's topic list can include topics with no
+   * measurable presence for this brand. Categories/page_intents/origins/tags come from the
+   * TOPICS element.
+   * `projectId`/`project_id` (CSV of Semrush project UUIDs, optional) scopes both sources
+   * to those projects via a `CBF_project` OR filter; absent → unscoped.
    */
   const listUrlInspectorFilterDimensions = async (ctx) => {
     try {
@@ -1451,7 +1455,10 @@ export default function ElementsController(context, log, env) {
       const service = await buildService(ctx);
       const result = await service.getUrlInspectorFilterDimensions(
         auth.workspaceId,
-        { ...query, projectIds },
+        {
+          ...query,
+          projectIds,
+        },
         spacecatBrands,
         brandSemrushProjects,
       );

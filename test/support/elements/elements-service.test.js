@@ -79,13 +79,26 @@ const RAW_CONTENT_TYPES = {
   },
 };
 
+const RAW_PROMPTS_BY_TOPIC = {
+  blocks: {
+    data: [
+      { prompt_topic: 'AI Visibility', volume: 4 },
+      { prompt_topic: 'AI Visibility', volume: 6 },
+      { prompt_topic: 'Content Strategy', volume: 20 },
+      { prompt_topic: '  ', volume: 100 },
+    ],
+  },
+};
+
 describe('createElementsService', () => {
   let transport;
+  let serviceLog;
   let service;
 
   beforeEach(() => {
     transport = { fetchElement: sinon.stub() };
-    service = createElementsService(transport);
+    serviceLog = { warn: sinon.stub() };
+    service = createElementsService(transport, serviceLog);
   });
 
   describe('getUrlInspectorFilterDimensions', () => {
@@ -102,17 +115,21 @@ describe('createElementsService', () => {
       transport.fetchElement
         .withArgs('ws-1', ELEMENT_IDS.CONTENT_TYPES, sinon.match.any)
         .resolves(RAW_CONTENT_TYPES);
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .resolves(RAW_PROMPTS_BY_TOPIC);
     });
 
-    it('calls fetchElement four times (topics, brands, markets, content types)', async () => {
+    it('calls fetchElement five times, including the prompt element for topic dimensions', async () => {
       await service.getUrlInspectorFilterDimensions('ws-1', {});
-      expect(transport.fetchElement.callCount).to.equal(4);
+      expect(transport.fetchElement.callCount).to.equal(5);
     });
 
-    it('fetches TOPICS, BRANDS, MARKETS and CONTENT_TYPES in parallel', async () => {
+    it('fetches the prompt topics, TOPICS, BRANDS, MARKETS and CONTENT_TYPES in parallel', async () => {
       await service.getUrlInspectorFilterDimensions('ws-1', {});
       const calledIds = transport.fetchElement.getCalls().map((c) => c.args[1]);
       expect(calledIds).to.include(ELEMENT_IDS.TOPICS);
+      expect(calledIds).to.include(ELEMENT_IDS.PROMPTS_BY_TOPIC);
       expect(calledIds).to.include(ELEMENT_IDS.BRANDS);
       expect(calledIds).to.include(ELEMENT_IDS.MARKETS);
       expect(calledIds).to.include(ELEMENT_IDS.CONTENT_TYPES);
@@ -200,9 +217,54 @@ describe('createElementsService', () => {
       expect(result.regions[0].label).to.equal('US-en');
     });
 
-    it('topics contains only topic__-prefixed entries', async () => {
+    it('returns non-blank prompt_topic values in descending aggregate volume order', async () => {
       const result = await service.getUrlInspectorFilterDimensions('ws-1', {});
-      expect(result.topics).to.deep.equal([{ id: 'topic__SEO', label: 'SEO' }]);
+      expect(result.topics).to.deep.equal([
+        { id: 'Content Strategy', label: 'Content Strategy' },
+        { id: 'AI Visibility', label: 'AI Visibility' },
+      ]);
+    });
+
+    it('passes only model and project filters to the prompt topic element', async () => {
+      await service.getUrlInspectorFilterDimensions('ws-1', {
+        model: 'gpt-5',
+        platform: 'openai',
+        projectIds: ['project-1', 'project-2'],
+        startDate: '2026-09-01',
+        endDate: '2026-09-28',
+        category: 'category__Firefly',
+        tagPaths: ['category__Firefly'],
+      });
+      const promptCall = transport.fetchElement.getCalls()
+        .find((call) => call.args[1] === ELEMENT_IDS.PROMPTS_BY_TOPIC);
+      expect(promptCall.args[2].filters.advanced.filters).to.deep.equal([
+        { op: 'or', filters: [{ op: 'eq', val: 'gpt-5', col: 'CBF_model' }] },
+        {
+          op: 'or',
+          filters: [
+            { op: 'eq', val: 'project-1', col: 'CBF_project' },
+            { op: 'eq', val: 'project-2', col: 'CBF_project' },
+          ],
+        },
+      ]);
+      expect(promptCall.args[2].filters).to.not.have.property('simple');
+    });
+
+    it('logs prompt-topic fetch failures and returns other filter dimensions', async () => {
+      transport.fetchElement
+        .withArgs('ws-1', ELEMENT_IDS.PROMPTS_BY_TOPIC, sinon.match.any)
+        .rejects(new Error('prompt element unavailable'));
+
+      const result = await service.getUrlInspectorFilterDimensions('ws-1', {});
+
+      expect(result.topics).to.deep.equal([]);
+      expect(result.brands).to.have.length(2);
+      expect(result.regions).to.have.length(2);
+      expect(result.categories).to.deep.equal([{ id: 'category__Firefly', label: 'Firefly' }]);
+      expect(serviceLog.warn).to.have.been.calledOnceWith(
+        'url-inspector-filter-dimensions: PROMPTS_BY_TOPIC failed; returning empty topics',
+        { error: 'prompt element unavailable' },
+      );
     });
 
     it('categories contains only category__-prefixed entries', async () => {

@@ -18,7 +18,6 @@ export {
 } from './content-types.js';
 export {
   buildTopicsPayload,
-  transformTopicsForFilterDimensions,
   transformCategoriesToFilterDimensions,
   transformIntentsToFilterDimensions,
   transformOriginsToFilterDimensions,
@@ -55,7 +54,10 @@ export { buildSubredditsPayload, transformSubredditsResponse } from './subreddit
 export { buildRedditThreadsPayload, transformRedditThreadsResponse } from './reddit-threads.js';
 export { buildYoutubeVideosPayload, transformYoutubeVideosResponse } from './youtube-videos.js';
 export { buildTopicPromptsPayload, transformTopicPromptsResponse } from './topic-prompts.js';
-export { aggregateTopicsFromPrompts } from './topics-insights.js';
+export {
+  aggregateTopicsFromPrompts,
+  transformPromptTopicsToFilterDimensions,
+} from './topics-insights.js';
 export {
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,

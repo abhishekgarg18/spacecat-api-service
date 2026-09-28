@@ -29,7 +29,7 @@ SpaceCat wrapper endpoints over the Semrush Elements APIs for the Brand Presence
 
 **`GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions`**
 
-Returns all filter dimensions needed to initialise the URL Inspector dashboard in a single call, scoped to a single brand. Makes **three upstream Elements API calls in parallel** (Brands, Topics, Markets) and merges the results.
+Returns all filter dimensions needed to initialise the URL Inspector dashboard in a single call, using the brand's Semrush workspace. Makes **five upstream Elements API calls in parallel** (Brands, Markets, Content Types, Topics tags, and prompt topics) and merges the results.
 
 ### Parameters
 
@@ -38,6 +38,7 @@ Returns all filter dimensions needed to initialise the URL Inspector dashboard i
 | `spaceCatId` | path | ✅ | SpaceCat organisation UUID |
 | `brandId` | path | ✅ | SpaceCat brand UUID. Resolves to the brand's Semrush sub-workspace (falling back to the org's parent workspace if the brand has none provisioned yet) |
 | `model` | query | ❌ | AI model filter. See [Supported Models](#5-supported-models) for valid values (default: `search-gpt`) |
+| `projectId` / `project_id` | query | ❌ | CSV of Semrush project UUIDs belonging to the brand; scopes topic options and tag-backed dimensions |
 
 ### Underlying Elements
 
@@ -45,7 +46,9 @@ Returns all filter dimensions needed to initialise the URL Inspector dashboard i
 |---|---|---|
 | `brands` | `BRANDS` | `b178ce4e-6471-4430-9a32-8228ce72b2e6` |
 | `regions` | `MARKETS` | `478968a7-8851-4daf-83f7-2e8fb6185ddc` |
-| `topics`, `categories`, `page_intents`, `origins` | `TOPICS` | `ba3b19c1-22d4-460a-8dc3-1ff05c360852` |
+| `topics` | `PROMPTS_BY_TOPIC` | `78864493-90a7-449a-89ab-1ba3d09a712e` |
+| `categories`, `page_intents`, `origins`, and other tag dimensions | `TOPICS` | `ba3b19c1-22d4-460a-8dc3-1ff05c360852` |
+| `content_types` | `CONTENT_TYPES` | `d1f9e6ec-9128-4b1b-b767-d86f93f54237` |
 
 ### What it returns
 
@@ -53,7 +56,7 @@ A single object with six dimension arrays, each shaped for direct use as filter 
 
 - **`brands`** — workspace brands enriched with `spacecat_brand_id` via case-insensitive name match against SpaceCat brands
 - **`regions`** — all workspace markets enriched with `spacecat_brand_id`, `geoTargetId`, `languageCode` from `brand_to_semrush_projects`
-- **`topics`** — tags prefixed `topic:` from the Topics element
+- **`topics`** — distinct, non-blank prompt topic names from the `prompt_topic` field returned by `PROMPTS_BY_TOPIC`, the same source element used by `/topics`. This filter-dimensions request deliberately does not apply the date or tag filters accepted by `/topics`; model and optional project filters do apply. It lists topics in the workspace, including topics without measurable presence for the brand. Each option uses the exact source topic value as `id` (for exact `CBF_topic` lookups) and a whitespace-trimmed value as `label`; options are ordered by aggregate prompt volume, descending. Exact values differing only by surrounding whitespace remain distinct IDs and may display the same label. A failed prompt-element request logs a warning and returns an empty `topics` array while preserving the other dimensions.
 - **`categories`** — tags prefixed `category:` from the Topics element
 - **`page_intents`** — tags prefixed `intent:`; `id` is uppercased, `label` is kept as-is from Semrush
 - **`origins`** — tags prefixed `source:` from the Topics element
@@ -80,7 +83,7 @@ A single object with six dimension arrays, each shaped for direct use as filter 
     }
   ],
   "topics": [
-    { "id": null, "label": "2026 Calendar" }
+    { "id": "2026 Calendar", "label": "2026 Calendar" }
   ],
   "categories": [
     { "id": null, "label": "ACN - Acrobat" }
@@ -98,7 +101,7 @@ A single object with six dimension arrays, each shaped for direct use as filter 
 |---|---|---|---|
 | `brands` | Always `null` | Brand name from Semrush | `spacecat_brand_id` |
 | `regions` | Country code from label (e.g. `"AU"`) | Market label (e.g. `"AU-en"`) | `semrush_project_id`, `spacecat_brand_id`, `geoTargetId`, `languageCode` |
-| `topics` | Always `null` | Topic name (after `topic:` prefix) | — |
+| `topics` | Exact topic name from `prompt_topic` | Trimmed topic name | — |
 | `categories` | Always `null` | Category name (after `category:` prefix) | — |
 | `page_intents` | Uppercased intent (e.g. `"COMMERCIAL"`) | Raw intent from Semrush (e.g. `"commercial"`) | — |
 | `origins` | Source value (e.g. `"human"`) | Same as `id` | — |
