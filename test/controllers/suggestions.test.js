@@ -11753,6 +11753,32 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body).to.not.have.property('insights');
+      expect(body.insightsList).to.deep.equal([]);
+    });
+
+    it('exposes the normalized insightsList, adding the legacy key as window 1 next to a baseline', async () => {
+      const legacyKey = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights.json`;
+      const baselineKey = `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json`;
+      mockGeoExperiment.getInsightsLocation = () => legacyKey;
+      mockGeoExperiment.getInsightsList = () => [
+        {
+          window: 0, type: 'baseline', label: 'Baseline', location: baselineKey, internal: 'x',
+        },
+      ];
+      const response = await suggestionsController.getGeoExperiment({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.insightsList).to.deep.equal([
+        {
+          window: 0, type: 'baseline', label: 'Baseline', location: baselineKey,
+        },
+        {
+          window: 1, type: 'post_analysis', label: 'Post-analysis', location: legacyKey,
+        },
+      ]);
     });
 
     it('returns insights from S3 when includeInsights=true', async () => {
@@ -12055,6 +12081,102 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body.insights.analyses[0].rawDataUrl).to.equal('https://presigned.example/blob');
+    });
+
+    it('serves the latest post-deployment window from an insights array', async () => {
+      const windowTwoKey = `geo-experiments/${GEO_EXP_ID}/window-2/insights.json`;
+      mockGeoExperiment.getInsightsList = () => [
+        { window: 0, type: 'baseline', location: `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json` },
+        { window: 2, type: 'extension', location: windowTwoKey },
+        { window: 1, type: 'post_analysis', location: INSIGHTS_KEY },
+      ];
+      context.s3.s3Client.send.resolves({
+        Body: { transformToString: sandbox.stub().resolves(JSON.stringify({ stage: 'post' })) },
+      });
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      expect(context.s3.s3Client.send.firstCall.args[0].Key).to.equal(windowTwoKey);
+    });
+
+    it('returns 404 when only a baseline window exists', async () => {
+      mockGeoExperiment.getInsightsLocation = () => undefined;
+      mockGeoExperiment.getInsightsList = () => [
+        { window: 0, type: 'baseline', location: `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json` },
+      ];
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(404);
+      expect(context.s3.s3Client.send.called).to.equal(false);
+    });
+
+    it('serves the baseline when ?type=baseline', async () => {
+      const baselineKey = `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json`;
+      mockGeoExperiment.getInsightsLocation = () => undefined;
+      mockGeoExperiment.getInsightsList = () => [
+        { window: 0, type: 'baseline', location: baselineKey },
+      ];
+      context.s3.s3Client.send.resolves({
+        Body: { transformToString: sandbox.stub().resolves(JSON.stringify({ stage: 'baseline' })) },
+      });
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        data: { type: 'baseline' },
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.type).to.equal('baseline');
+      expect(body.window).to.equal(0);
+      expect(body.insights).to.deep.equal({ stage: 'baseline' });
+      expect(context.s3.s3Client.send.firstCall.args[0].Key).to.equal(baselineKey);
+    });
+
+    it('serves the latest entry of the type, classifying untyped entries by window', async () => {
+      const latestExtensionKey = `geo-experiments/${GEO_EXP_ID}/insights/window-3/insights.json`;
+      mockGeoExperiment.getInsightsList = () => [
+        { window: 0, location: `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json` },
+        { window: 1, location: INSIGHTS_KEY },
+        { window: 2, location: `geo-experiments/${GEO_EXP_ID}/insights/window-2/insights.json` },
+        { window: 3, type: 'extension', location: latestExtensionKey },
+      ];
+      context.s3.s3Client.send.resolves({
+        Body: { transformToString: sandbox.stub().resolves('{}') },
+      });
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        data: { type: 'extension' },
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      expect((await response.json()).window).to.equal(3);
+      expect(context.s3.s3Client.send.firstCall.args[0].Key).to.equal(latestExtensionKey);
+    });
+
+    it('returns 404 when the experiment has no entry of the requested type', async () => {
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        data: { type: 'baseline' },
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(404);
+      expect(context.s3.s3Client.send.called).to.equal(false);
+    });
+
+    ['0', 'BASELINE', 'window', '', ['baseline']].forEach((type) => {
+      it(`returns 400 for an invalid type ${JSON.stringify(type)}`, async () => {
+        const response = await suggestionsController.getGeoExperimentResults({
+          ...context,
+          data: { type },
+          params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+        });
+        expect(response.status).to.equal(400);
+        expect(response.headers.get('x-error')).to.include('type must be one of: baseline, post_analysis, extension');
+      });
     });
   });
 

@@ -872,9 +872,24 @@ site-geo-experiment-results:
       already-computed report rather than asking the engine to (re-)run measurement. The
       insights JSON is produced by the experimentation engine once impact measurement
       completes; each analysis's rawDataUrl is presigned so detail blobs can be downloaded
-      directly. Returns 404 when the experiment has no insights yet.
+      directly. Serves the latest post-deployment window (window ≥ 1) by default; a baseline
+      alone is not a result. Pass `type` to fetch the latest `insightsList` entry of that type,
+      including the baseline. Returns 404 when the experiment has no such insights yet.
     tags:
       - geo-experiments
+    parameters:
+      - name: type
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+            - baseline
+            - post_analysis
+            - extension
+        description: |
+          The `insightsList` entry type to serve; the latest window of that type is returned
+          (e.g. the most recent extension run). Omit for the latest post-deployment window.
     responses:
       '200':
         description: Geo experiment impact-measurement results
@@ -892,6 +907,16 @@ site-geo-experiment-results:
                 phase:
                   type: string
                   description: Detailed lifecycle phase at the time of the read
+                window:
+                  type: integer
+                  description: The `insightsList` window the insights belong to
+                type:
+                  type: string
+                  enum:
+                    - baseline
+                    - post_analysis
+                    - extension
+                  description: The `insightsList` entry type the insights belong to
                 insights:
                   type: object
                   description: |
@@ -1057,6 +1082,42 @@ EdgeDeployedUrl:
       example:
         - meta-tags
 
+GeoExperimentInsightsEntry:
+  type: object
+  description: One measurement window's insights document.
+  required:
+    - window
+    - location
+  properties:
+    window:
+      type: integer
+      minimum: 0
+      description: 0 = baseline, 1 = post-analysis, 2+ = post-analysis extension runs.
+    type:
+      type: string
+      enum:
+        - baseline
+        - post_analysis
+        - extension
+    label:
+      type: string
+      description: Human-readable label, e.g. "Baseline (runs 1–14)".
+      example: Baseline (runs 1–14)
+    runRange:
+      type: object
+      properties:
+        from:
+          type: integer
+        to:
+          type: integer
+    location:
+      type: string
+      description: S3 key of the insights JSON in the Mystique assets bucket.
+      example: geo-experiments/b1b2c3d4-e5f6-7890-abcd-ef1234567890/insights/baseline/insights.json
+    completedAt:
+      type: string
+      format: date-time
+
 GeoExperiment:
   type: object
   properties:
@@ -1124,6 +1185,14 @@ GeoExperiment:
       description: |
         S3 key of the impact-measurement insights JSON (ExperimentInsights). Null until
         impact measurement completes. Fetch the object via `includeInsights=true`.
+    insightsList:
+      type: array
+      items:
+        $ref: '#/GeoExperimentInsightsEntry'
+      description: |
+        One insights document per measurement window (baseline, post-analysis, extensions),
+        ascending by `window`. An experiment that only has the legacy `insightsLocation` key
+        lists it as the window 1 entry. Empty until the first document is written.
     metadata:
       type:
         - object

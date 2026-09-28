@@ -11,7 +11,12 @@
  */
 
 import { checkGeoExperimentImpactMeasurement } from '../../utils.js';
-import { getImpactMeasurementOutcome, IMPACT_MEASUREMENT_OUTCOME } from '../../geo-experiment-helper.js';
+import {
+  getImpactMeasurementOutcome,
+  getInsightsEntries,
+  getLatestResultsEntry,
+  IMPACT_MEASUREMENT_OUTCOME,
+} from '../../geo-experiment-helper.js';
 import { resolveGeoExperiment } from './impact-measurement-helper.js';
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput, postErrorMessage, postSiteNotFoundMessage } from '../../../utils/slack/base.js';
@@ -69,7 +74,7 @@ export default function CheckImpactMeasurementCommand(context) {
       if (outcome === IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED) {
         await say(`:white_check_mark: GeoExperiment ${geoExperimentId} for '${baseURL}' has `
           + 'completed impact measurement — insights are available at '
-          + `\`${geoExperiment.getInsightsLocation()}\`.`);
+          + `\`${getLatestResultsEntry(getInsightsEntries(geoExperiment))?.location}\`.`);
         return;
       }
 

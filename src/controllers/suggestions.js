@@ -58,6 +58,12 @@ import {
   getScheduleParams,
   buildExperimentMetadata,
   presignInsightsRawData,
+  getInsightsEntries,
+  getLatestResultsEntry,
+  getLatestEntryOfType,
+  getInsightsEntryType,
+  INSIGHTS_TYPES,
+  loadInsightsDocument,
   isImpactMeasurementEligible,
 } from '../support/geo-experiment-helper.js';
 import { FixDto } from '../dto/fix.js';
@@ -3005,6 +3011,11 @@ function SuggestionsController(ctx, sqs, env) {
     if (!isValidUUID(geoExperimentId)) {
       return badRequest('GeoExperiment ID required');
     }
+    const typeParam = context.data?.type;
+    const hasTypeParam = typeParam !== undefined && typeParam !== null;
+    if (hasTypeParam && !Object.values(INSIGHTS_TYPES).includes(typeParam)) {
+      return badRequest(`type must be one of: ${Object.values(INSIGHTS_TYPES).join(', ')}`);
+    }
 
     const site = await Site.findById(siteId);
     if (!site) {
@@ -3024,22 +3035,24 @@ function SuggestionsController(ctx, sqs, env) {
       + `(phase '${geoExperiment.getPhase()}', status '${geoExperiment.getStatus()}'). `
       + 'Impact measurement has not produced insights.';
 
-    const insightsS3Key = geoExperiment.getInsightsLocation?.();
+    // Without ?type, the latest post-deployment window (a baseline alone is not a result).
+    const entries = getInsightsEntries(geoExperiment);
+    const resultsEntry = hasTypeParam
+      ? getLatestEntryOfType(entries, typeParam)
+      : getLatestResultsEntry(entries);
     const { S3_MYSTIQUE_BUCKET: mystiqueBucket } = context.env;
-    if (!insightsS3Key || !mystiqueBucket) {
+    if (!resultsEntry || !mystiqueBucket) {
       return notFound(notReadyMessage);
     }
 
     let insights;
     try {
-      const { s3Client, GetObjectCommand } = context.s3;
-      const response = await s3Client.send(
-        new GetObjectCommand({ Bucket: mystiqueBucket, Key: insightsS3Key }),
+      insights = await loadInsightsDocument(
+        resultsEntry.location,
+        mystiqueBucket,
+        context.s3,
+        context.log,
       );
-      const body = await response.Body.transformToString();
-      insights = JSON.parse(body);
-      // Presign each analysis's rawDataUrl so the UI can download the S3 detail blobs directly.
-      insights = await presignInsightsRawData(insights, context.s3, context.log);
     } catch (s3Error) {
       // Insights may not exist yet (e.g. impact measurement not yet complete).
       context.log.info(`[geo-experiment] Could not fetch results for ${geoExperimentId}: ${s3Error.message}`);
@@ -3050,6 +3063,8 @@ function SuggestionsController(ctx, sqs, env) {
       geoExperimentId,
       status: geoExperiment.getStatus(),
       phase: geoExperiment.getPhase(),
+      window: resultsEntry.window,
+      type: getInsightsEntryType(resultsEntry),
       insights,
     });
   };
