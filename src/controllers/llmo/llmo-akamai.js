@@ -829,7 +829,8 @@ function LlmoAkamaiController(ctx) {
         managedRuleTree: managedRuleTree(cfg),
         warnings,
         // The minted fetcher key: the UI shows it so the customer can allowlist Optimize-at-Edge in
-        // Bot Manager. Already baked into the deployed rule; this is the only time we return it.
+        // Bot Manager. Already baked into the deployed rule. deploy-status can also recover this
+        // key (see the recoveredKey/freshWrite guard there) if this response never reached the UI.
         fetcherKey,
       });
     } catch (e) {
@@ -944,7 +945,12 @@ function LlmoAkamaiController(ctx) {
       // deploy cloned from. A fresh key proves THIS deploy's write persisted (not just an inherited
       // clone). Only meaningful when a distinct baseVersion is supplied and the rule is present.
       let freshWrite;
-      if (deployed && baseVersion !== undefined && baseVersion !== version) {
+      if (deployed && baseVersion !== undefined && baseVersion === version) {
+        // The checked version IS the base — e.g. the deploy is cut before createVersion persists,
+        // so the poll still resolves to the reviewed base. A version can't hold a fresh write
+        // relative to itself, so treat it the same as an unwritten clone (never surface the key).
+        freshWrite = false;
+      } else if (deployed && baseVersion !== undefined) {
         const { ruleTree: baseTree } = await client
           .getRuleTree(propertyId, baseVersion, contractId, groupId);
         const baseKey = getManagedFetcherKey(baseTree);

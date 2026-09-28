@@ -722,6 +722,24 @@ describe('LlmoAkamaiController', () => {
       expect(JSON.stringify(body)).to.not.contain('SAME_KEY');
     });
 
+    it('reports freshWrite:false and omits fetcherKey when the checked version IS the base (deploy polled before createVersion persisted)', async () => {
+      mockAkamaiClient.getRuleTree.withArgs(PROPERTY_ID, 6)
+        .resolves({ ruleTree: treeWithFetcherKey('PRIOR_KEY'), ruleFormat: 'v', etag: 'e6' });
+      // baseVersion equals the (defaulted) checked version — a version cannot hold a fresh write
+      // relative to itself, so this must not fall through to the "not checked" (undefined) case.
+      const res = await controller.deployStatus(withData({
+        ...propertyRef, version: '6', baseVersion: '6',
+      }));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.deployed).to.equal(true);
+      expect(body.freshWrite).to.equal(false);
+      expect(body).to.not.have.property('fetcherKey');
+      expect(JSON.stringify(body)).to.not.contain('PRIOR_KEY');
+      // Never fetches a "base" tree separately — the checked version's own tree is reused.
+      expect(mockAkamaiClient.getRuleTree).to.have.been.calledOnceWith(PROPERTY_ID, 6);
+    });
+
     it('omits freshWrite but recovers fetcherKey when no baseVersion is supplied (unambiguous first onboard)', async () => {
       mockAkamaiClient.getRuleTree.withArgs(PROPERTY_ID, 7)
         .resolves({ ruleTree: treeWithFetcherKey('K'), ruleFormat: 'v', etag: 'e7' });
