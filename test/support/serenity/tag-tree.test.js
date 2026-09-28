@@ -271,6 +271,97 @@ describe('serenity tag-tree', () => {
       await expect(ensureChildren(transport, WS, PROJECT, '', ['category'], fakeLog()))
         .to.be.rejectedWith(/upstream 503: unavailable/);
     });
+
+    it('adopts a tag persisted by an ambiguous first 503 without creating it again', async () => {
+      const unavailable = Object.assign(new Error('unavailable'), { status: 503 });
+      const listProjectTags = sinon.stub();
+      listProjectTags.onFirstCall().resolves({ items: [] });
+      listProjectTags.onSecondCall().resolves({
+        items: [{ id: 'persisted-cat', name: 'category', children_count: 0 }],
+      });
+      const transport = {
+        listProjectTags,
+        createProjectTags: sinon.stub().rejects(unavailable),
+      };
+
+      const { byName } = await ensureChildren(
+        transport,
+        WS,
+        PROJECT,
+        '',
+        ['category'],
+        fakeLog(),
+        undefined,
+        undefined,
+        { retryServiceUnavailableOnce: true, deadline: Date.now() + 10_000 },
+      );
+
+      expect(byName.get('category')).to.equal('persisted-cat');
+      expect(transport.createProjectTags).to.have.been.calledOnce;
+    });
+
+    it('retries tag creation exactly once after a 503 when the exact tag is absent', async () => {
+      const unavailable = Object.assign(new Error('unavailable'), { status: 503 });
+      const listProjectTags = sinon.stub();
+      listProjectTags.onCall(0).resolves({ items: [] });
+      listProjectTags.onCall(1).resolves({ items: [] });
+      listProjectTags.onCall(2).resolves({
+        items: [{ id: 'retried-cat', name: 'category', children_count: 0 }],
+      });
+      const transport = {
+        listProjectTags,
+        createProjectTags: sinon.stub(),
+      };
+      transport.createProjectTags.onFirstCall().rejects(unavailable);
+      transport.createProjectTags.onSecondCall().resolves([
+        { id: 'echoed-cat', name: 'category' },
+      ]);
+
+      const { byName } = await ensureChildren(
+        transport,
+        WS,
+        PROJECT,
+        '',
+        ['category'],
+        fakeLog(),
+        undefined,
+        undefined,
+        { retryServiceUnavailableOnce: true, deadline: Date.now() + 10_000 },
+      );
+
+      expect(byName.get('category')).to.equal('retried-cat');
+      expect(transport.createProjectTags).to.have.been.calledTwice;
+    });
+
+    it('retries only names still absent after a partial 503 persistence', async () => {
+      const unavailable = Object.assign(new Error('unavailable'), { status: 503 });
+      const persistedA = { id: 'tag-a', name: 'A', children_count: 0 };
+      const persistedB = { id: 'tag-b', name: 'B', children_count: 0 };
+      const listProjectTags = sinon.stub();
+      listProjectTags.onFirstCall().resolves({ items: [] });
+      listProjectTags.onSecondCall().resolves({ items: [persistedA] });
+      listProjectTags.onThirdCall().resolves({ items: [persistedA, persistedB] });
+      const transport = { listProjectTags, createProjectTags: sinon.stub() };
+      transport.createProjectTags.onFirstCall().rejects(unavailable);
+      transport.createProjectTags.onSecondCall().resolves([persistedB]);
+
+      const { byName } = await ensureChildren(
+        transport,
+        WS,
+        PROJECT,
+        '',
+        ['A', 'B'],
+        fakeLog(),
+        undefined,
+        undefined,
+        { retryServiceUnavailableOnce: true, deadline: Date.now() + 10_000 },
+      );
+
+      expect(transport.createProjectTags).to.have.been.calledTwice;
+      expect(transport.createProjectTags.secondCall.args[2]).to.deep.equal(['B']);
+      expect(byName.get('A')).to.equal('tag-a');
+      expect(byName.get('B')).to.equal('tag-b');
+    });
   });
 
   describe('ensureDimensionRoots', () => {

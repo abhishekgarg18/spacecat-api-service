@@ -162,21 +162,59 @@ v2-serenity-prompts:
       '500': { $ref: './responses.yaml#/500' }
   post:
     tags: [serenity]
-    summary: Bulk-create Serenity prompts
+    summary: Create Serenity prompts or accept a whole-file CSV import
     description: |
-      Creates up to 500 prompts in one call. Each input must carry
-      (geoTargetId, languageCode, text, tagIds). Tags are addressed by upstream
-      id: a bare name cannot identify a tag, because names are unique only per
-      (project, parent). Inputs are grouped by slice; each affected upstream
-      project is published once at the end.
+      JSON preserves the existing prompt, market, language, and selected-tag
+      semantics. When the organization-level LLMO feature flag
+      `serenity_async_classification` is enabled, supplying `Idempotency-Key`
+      durably accepts the manual submission and returns the fixed prompt-import
+      202 response, even if the body also carries `async: true`. When the flag
+      is disabled, JSON with only that header remains synchronous and
+      `async: true` uses the legacy `classifyPrompts` 202 contract. Without an
+      idempotency key, `async: true` also uses that legacy contract when enabled.
+
+      Multipart requests upload one complete CSV in `file`, plus the selected
+      `geoTargetId` and `languageCode`, and require the same feature flag.
+      Before acceptance, the API rejects files larger than 5 MiB, malformed CSV,
+      missing `prompt`/`Prompt` or `category`/`Category` headers, files over
+      3,000 prompt rows, and rows whose category, subcategory, and custom-tag
+      path segments exceed the 50-tag creation budget. It then stores the
+      original file before returning 202 and is authoritative for per-row
+      validation, tag resolution, prompt upsert, and final publication.
+
+      Within each project, prompt text matching is case-insensitive; for
+      duplicates in one submission, the last row wins.
+
+      Legacy JSON callers that omit both `Idempotency-Key` and `async: true`
+      retain the synchronous 200 behavior.
     operationId: createSerenityPrompts
     security:
       - session_token: []
+    parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: |
+          Client-generated key (maximum 256 characters). Replaying an accepted
+          key with the same request returns the original prompt-import job;
+          reusing it for a different request returns 409. While an identical
+          request is still being enqueued, 409 means retry the same key after
+          a short delay; no provisional job is returned before SQS acceptance.
+          If enqueue succeeded but confirming the idempotency claim failed,
+          acceptance returns 503; retry this key to recover the original job
+          once persistence or worker delivery is confirmed, not a second job.
+          Once accepted, that key replays the original job even when it later
+          fails. Use a new key to resubmit after a terminal failure.
+        schema:
+          type: string
+          maxLength: 256
     requestBody:
       required: true
       content:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityCreatePromptsRequest' }
+        multipart/form-data:
+          schema: { $ref: './schemas.yaml#/SerenityPromptCsvImportRequest' }
     responses:
       '200':
         description: Bulk create completed (mixed success allowed).
@@ -185,18 +223,31 @@ v2-serenity-prompts:
             schema: { $ref: './schemas.yaml#/SerenityCreatePromptsResponse' }
       '202':
         description: |
-          The request was a CSV import (`deferPublish: true`) and was routed to
-          the async job runner (serenity-docs#33). The prompts are classified,
-          created, and published off the request thread. Poll the returned
-          `jobId` at `GET .../serenity/prompts/jobs/{jobId}` for status + result.
+          For multipart CSV and manual requests carrying `Idempotency-Key`,
+          durable acceptance completed: the input is stored, the AsyncJob exists,
+          the SQS message was sent, the idempotency claim is durably confirmed
+          when a key is supplied, and `acceptedAt`/`deadlineAt` are persisted.
+          Structurally valid accepted work can still terminate with a FAILED
+          result if tag resolution, upstream writes, or publication fail. The
+          worker only reports publication success after Semrush is confirmed
+          `live`.
+
+          JSON requests using only the legacy `async: true` flag retain the
+          pre-existing `classifyPrompts` acceptance envelope and worker behavior.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityPromptsJobAccepted' }
+            schema:
+              oneOf:
+                - { $ref: './schemas.yaml#/SerenityPromptsJobAccepted' }
+                - { $ref: './schemas.yaml#/SerenityLegacyClassifyPromptsJobAccepted' }
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
       '409':
-        description: A prompt supplied more than 50 caller-owned tag ids (`tagLimitExceeded`).
+        description: |
+          A prompt supplied more than 50 caller-owned tag ids
+          (`tagLimitExceeded`), an idempotency key was reused for different
+          input, or whole-file CSV import is disabled for the organization.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -206,7 +257,11 @@ v2-serenity-prompts:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '503':
-        description: The complete taxonomy required to validate prompt tags could not be established.
+        description: |
+          The taxonomy required to validate prompt tags could not be established,
+          the dedicated queue is unavailable, or an already-queued prompt import
+          could not durably confirm its idempotency claim. In the last case,
+          retry with the same Idempotency-Key; do not submit a new job.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -513,8 +568,21 @@ v2-serenity-prompts-job-by-id:
       the project publish succeeded. For `bulkTags`, inspect
       `result.outcome`: `PARTIAL_FAILURE` accompanies item failures and/or a
       failed publish, with item details paged through `failureCursor`.
-      `result.publish.state=SKIPPED` means no update landed. Transient publish
-      failures keep the job `IN_PROGRESS` while bounded publish-only retries run.
+      `result.publish.state=SKIPPED` means no update landed.
+
+      For `promptImport`, an `IN_PROGRESS` job is reported as `FAILED` with the
+      sanitized `jobFailed` error and `retryable: true` when its persisted
+      `deadlineAt` has passed by more than 60 seconds. The grace period lets an
+      in-flight Lambda persist its terminal result during shutdown. This
+      read-time status does not mutate the stored job or expose its metadata;
+      a later delivery that wins its lease persists the same failure without
+      exchanging the token or executing expired work. Other job types and
+      persisted terminal statuses are unaffected.
+
+      Completed `promptImport` result arrays are returned in bounded pages
+      (at most 100 entries per array). `result.resultPage.counts` contains the
+      totals; pass `result.resultPage.nextCursor` as `resultCursor` to read more.
+      Synchronous create and legacy `classifyPrompts` responses are unchanged.
     operationId: getSerenityPromptsJobStatus
     security:
       - session_token: []
@@ -526,6 +594,16 @@ v2-serenity-prompts-job-by-id:
       - name: failureLimit
         in: query
         required: false
+        schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      - name: resultCursor
+        in: query
+        required: false
+        description: Opaque continuation for completed `promptImport` result arrays only.
+        schema: { type: string }
+      - name: resultLimit
+        in: query
+        required: false
+        description: Maximum entries in each returned prompt-import result array.
         schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
     responses:
       '200':

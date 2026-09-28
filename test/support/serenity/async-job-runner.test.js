@@ -308,6 +308,18 @@ describe('async-job-runner', () => {
       expect(job.getMetadata().promiseToken).to.be.undefined;
     });
 
+    it('invalidates a snapshotted token after the job metadata was saved without it', async () => {
+      const job = makeJob({ other: 'kept' });
+      const context = { env: {}, log: { warn: sandbox.stub() } };
+      const tokenSource = { promiseToken: { promise_token: 'ptok' }, promisePair: 'SEMRUSH' };
+
+      await invalidateJobPromiseToken(context, job, tokenSource);
+
+      expect(invalidatePromiseTokenStub).to.have.been.calledOnceWith('ptok', false);
+      expect(createFromStub.firstCall.args[2]).to.deep.equal({ pair: 'SEMRUSH' });
+      expect(job.getMetadata()).to.deep.equal({ other: 'kept' });
+    });
+
     it('scrubs the promise token from metadata even when the invalidate call itself fails', async () => {
       const job = makeJob({ promiseToken: { promise_token: 'ptok' }, other: 'kept' });
       invalidatePromiseTokenStub.rejects(new Error('ims down'));

@@ -88,20 +88,46 @@ describe('job-lease', () => {
 
       expect(won).to.equal(true);
       expect(calls.table).to.equal('async_jobs');
-      // The CAS guard: id + status=IN_PROGRESS + free-lease OR-expression.
+      // The CAS guard accepts a free lease or this delivery's exact token.
       expect(calls.filters).to.deep.include(['eq', 'id', 'job-1']);
       expect(calls.filters).to.deep.include(['eq', 'status', 'IN_PROGRESS']);
-      expect(calls.filters.some(([op, expr]) => op === 'or' && /metadata->lease/.test(expr))).to.equal(true);
+      const leaseGuard = calls.filters.find(([op]) => op === 'or')?.[1];
+      expect(leaseGuard).to.match(/metadata->lease\.is\.null/);
+      expect(leaseGuard).to.match(/metadata->lease->>expiresAt\.lt\./);
+      expect(leaseGuard).to.match(/metadata->lease->>token\.eq\.lt$/);
       // Lease reflected onto the in-memory job.
       expect(job.getMetadata().lease.token).to.equal('lt');
     });
 
-    it('loses when the update returns no rows (another delivery holds the lease)', async () => {
-      const { client } = makeQuery({ data: [], error: null });
-      const job = makeJob();
-      const won = await claimJobLease(makeContext(client), job, { leaseToken: 'lt' });
+    it('reclaims with the same token after an ambiguous committed claim response', async () => {
+      const { client, calls } = makeQuery({ data: [{ id: 'job-1' }], error: null });
+      const job = makeJob({
+        jobType: 'x',
+        lease: { token: 'same-delivery', expiresAt: '2099-01-01T00:00:00.000Z' },
+      });
+
+      const won = await claimJobLease(makeContext(client), job, {
+        leaseToken: 'same-delivery',
+        now: 1_000,
+      });
+
+      expect(won).to.equal(true);
+      const leaseGuard = calls.filters.find(([op]) => op === 'or')?.[1];
+      expect(leaseGuard).to.match(/metadata->lease->>token\.eq\.same-delivery$/);
+      expect(job.getMetadata().lease.token).to.equal('same-delivery');
+    });
+
+    it('loses when another delivery holds the live lease', async () => {
+      const { client, calls } = makeQuery({ data: [], error: null });
+      const job = makeJob({
+        lease: { token: 'other-delivery', expiresAt: '2099-01-01T00:00:00.000Z' },
+      });
+      const won = await claimJobLease(makeContext(client), job, { leaseToken: 'this-delivery' });
       expect(won).to.equal(false);
-      expect(job.getMetadata().lease).to.equal(undefined);
+      const leaseGuard = calls.filters.find(([op]) => op === 'or')?.[1];
+      expect(leaseGuard).to.match(/metadata->lease->>token\.eq\.this-delivery$/);
+      expect(leaseGuard).to.not.include('metadata->lease->>token.eq.other-delivery');
+      expect(job.getMetadata().lease.token).to.equal('other-delivery');
     });
 
     it('throws (fail-closed) when there is no PostgREST client', async () => {
@@ -110,11 +136,15 @@ describe('job-lease', () => {
         .to.be.rejectedWith(/PostgREST client unavailable/);
     });
 
-    it('throws when the claim query errors (caller must not process unguarded)', async () => {
-      const { client } = makeQuery({ data: null, error: { message: 'boom' } });
+    it('preserves a status-zero fetch failure while failing closed', async () => {
+      const { client } = makeQuery({ data: null, error: { message: 'fetch failed' }, status: 0 });
       const job = makeJob();
-      await expect(claimJobLease(makeContext(client), job, { leaseToken: 'lt' }))
-        .to.be.rejectedWith(/lease claim query failed/);
+      const error = await claimJobLease(makeContext(client), job, { leaseToken: 'lt' })
+        .then(() => null, (failure) => failure);
+      expect(error).to.be.instanceOf(Error);
+      expect(error.message).to.match(/lease claim query failed/);
+      expect(error.status).to.equal(0);
+      expect(job.getMetadata().lease).to.equal(undefined);
     });
   });
 
