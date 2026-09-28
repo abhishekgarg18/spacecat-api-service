@@ -787,9 +787,8 @@ site-geo-experiment:
     summary: Get geo experiment details
     description: |
       Returns the full details of a geo experiment, including prompts (fetched from S3).
-      When called with `includeInsights=true`, every impact-measurement insights window
-      (baseline, post-analysis, extensions) is fetched from S3 and returned in
-      `insightsList`; `insights` keeps the post-analysis document (deprecated).
+      When called with `includeInsights=true`, the impact-measurement insights JSON is
+      also fetched from S3 and returned in the `insights` field.
     tags:
       - geo-experiments
     parameters:
@@ -839,29 +838,10 @@ site-geo-experiment:
                       type:
                         - object
                         - 'null'
-                      deprecated: true
                       description: |
-                        Deprecated — use `insightsList`. The post-analysis (window 1)
-                        insights document (ExperimentInsights). Only present when the request
-                        sets `includeInsights=true`; null when that window does not exist yet
-                        or its S3 fetch fails.
-                    insightsList:
-                      type: array
-                      description: |
-                        With `includeInsights=true`, each entry additionally carries its
-                        insights document in `insights`.
-                      items:
-                        allOf:
-                          - $ref: '#/GeoExperimentInsightsEntry'
-                          - type: object
-                            properties:
-                              insights:
-                                type:
-                                  - object
-                                  - 'null'
-                                description: |
-                                  The window's insights document (ExperimentInsights) with each
-                                  analysis's rawDataUrl presigned; null when the S3 fetch fails.
+                        Impact-measurement insights (ExperimentInsights) fetched from S3.
+                        Only present when the request sets `includeInsights=true`; null when
+                        insights do not exist yet or the S3 fetch fails.
       '400':
         $ref: './responses.yaml#/400'
       '401':
@@ -1188,8 +1168,7 @@ GeoExperiment:
       description: |
         One insights document per measurement window (baseline, post-analysis, extensions),
         ascending by `window`. An experiment that only has the legacy `insightsLocation` key
-        lists it as the window 1 entry. Empty until the first document is written. Fetch the
-        documents via `includeInsights=true`.
+        lists it as the window 1 entry. Empty until the first document is written.
     metadata:
       type:
         - object

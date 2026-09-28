@@ -11797,9 +11797,6 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body.insights).to.be.null;
-      // The window is still listed, just without its document.
-      expect(body.insightsList).to.have.length(1);
-      expect(body.insightsList[0].insights).to.be.null;
       // No insights GetObject attempted without a bucket (only the prompts fetch runs).
       const insightsAttempted = context.s3.s3Client.send.getCalls()
         .some((c) => c.args[0].Key.endsWith('-insights.json'));
@@ -11920,117 +11917,6 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body.insights).to.be.null;
-    });
-
-    it('returns a legacy string key as a single post-analysis window', async () => {
-      const insightsKey = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights.json`;
-      const insightsPayload = { analyses: [{ kind: 'citation_rate' }] };
-      mockGeoExperiment.getInsightsLocation = () => insightsKey;
-      context.s3.s3Client.send.callsFake((command) => Promise.resolve({
-        Body: {
-          transformToString: sandbox.stub().resolves(
-            JSON.stringify(command.Key === insightsKey ? insightsPayload : []),
-          ),
-        },
-      }));
-      const response = await suggestionsController.getGeoExperiment({
-        ...context,
-        data: { includeInsights: 'true' },
-        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
-      });
-      const body = await response.json();
-      expect(body.insightsList).to.deep.equal([{
-        window: 1,
-        type: 'post_analysis',
-        label: 'Post-analysis',
-        location: insightsKey,
-        insights: insightsPayload,
-      }]);
-    });
-
-    it('returns every insights window and keeps insights as the post-analysis document', async () => {
-      const baselineKey = `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json`;
-      const postKey = `geo-experiments/${GEO_EXP_ID}/insights.json`;
-      const baselineDoc = { stage: 'baseline', analyses: [] };
-      const postDoc = {
-        analyses: [{ kind: 'cited_text', rawDataUrl: 's3://mystique-bucket/k/cited_text.json' }],
-      };
-      const baseline = {
-        window: 0,
-        type: 'baseline',
-        label: 'Baseline (runs 1–14)',
-        runRange: { from: 1, to: 14 },
-        location: baselineKey,
-        completedAt: '2026-02-01T00:00:00.000Z',
-      };
-      const post = {
-        window: 1,
-        type: 'post_analysis',
-        label: 'Post-analysis (runs 1–14)',
-        runRange: { from: 1, to: 14 },
-        location: postKey,
-        completedAt: '2026-03-01T00:00:00.000Z',
-      };
-      mockGeoExperiment.getInsightsList = () => [post, baseline];
-      context.s3.s3Client.send.callsFake((command) => {
-        const docs = { [baselineKey]: baselineDoc, [postKey]: postDoc };
-        return Promise.resolve({
-          Body: { transformToString: sandbox.stub().resolves(JSON.stringify(docs[command.Key] ?? [])) },
-        });
-      });
-      const response = await suggestionsController.getGeoExperiment({
-        ...context,
-        data: { includeInsights: 'true' },
-        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
-      });
-      expect(response.status).to.equal(200);
-      const body = await response.json();
-      expect(body.insightsList.map((w) => w.type)).to.deep.equal(['baseline', 'post_analysis']);
-      expect(body.insightsList[0]).to.deep.equal({ ...baseline, insights: baselineDoc });
-      expect(body.insightsList[1].label).to.equal('Post-analysis (runs 1–14)');
-      expect(body.insightsList[1].insights.analyses[0].rawDataUrl)
-        .to.equal('https://presigned.example/blob');
-      expect(body.insights).to.deep.equal(body.insightsList[1].insights);
-    });
-
-    it('nulls only the window whose document fails to load', async () => {
-      const baselineKey = `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json`;
-      const postKey = `geo-experiments/${GEO_EXP_ID}/insights.json`;
-      mockGeoExperiment.getInsightsList = () => [
-        { window: 0, type: 'baseline', location: baselineKey },
-        { window: 1, type: 'post_analysis', location: postKey },
-      ];
-      context.s3.s3Client.send.callsFake((command) => {
-        if (command.Key === postKey) {
-          return Promise.reject(new Error('NoSuchKey'));
-        }
-        return Promise.resolve({
-          Body: { transformToString: sandbox.stub().resolves(JSON.stringify({ stage: 'baseline' })) },
-        });
-      });
-      const response = await suggestionsController.getGeoExperiment({
-        ...context,
-        data: { includeInsights: 'true' },
-        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
-      });
-      const body = await response.json();
-      expect(body.insightsList[0].insights).to.deep.equal({ stage: 'baseline' });
-      expect(body.insightsList[1].insights).to.be.null;
-      expect(body.insights).to.be.null;
-      expect(context.log.info.calledWithMatch(/Could not fetch insights window 1/)).to.equal(true);
-    });
-
-    it('returns an empty insightsList when insightsLocation is not set', async () => {
-      context.s3.s3Client.send.resolves({
-        Body: { transformToString: sandbox.stub().resolves('[]') },
-      });
-      const response = await suggestionsController.getGeoExperiment({
-        ...context,
-        data: { includeInsights: 'true' },
-        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
-      });
-      const body = await response.json();
-      expect(body.insightsList).to.deep.equal([]);
     });
   });
 
