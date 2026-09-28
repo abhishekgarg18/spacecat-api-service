@@ -11,6 +11,7 @@
  */
 
 import { resolveGeoExperiment } from './impact-measurement-helper.js';
+import { getInsightsEntries } from '../../geo-experiment-helper.js';
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput, postErrorMessage, postSiteNotFoundMessage } from '../../../utils/slack/base.js';
 
@@ -35,7 +36,9 @@ function formatExperimentSummary(geoExperiment, baseURL) {
     `:round_pushpin: *Phase:* \`${geoExperiment.getPhase()}\`   :vertical_traffic_light: *Status:* \`${geoExperiment.getStatus()}\``,
     `:dart: *Opportunity:* ${orDash(geoExperiment.getOpportunityId())}`,
     `:bar_chart: *Prompts:* ${orDash(geoExperiment.getPromptsCount())} · :jigsaw: *Suggestions:* ${suggestionIds.length}`,
-    `:bulb: *Insights:* ${orDash(geoExperiment.getInsightsLocation())}`,
+    `:bulb: *Insights:* ${orDash(getInsightsEntries(geoExperiment)
+      .map((entry) => `${entry.label || entry.type}: \`${entry.location}\``)
+      .join(' · '))}`,
     `:hourglass: *Window:* ${orDash(geoExperiment.getStartTime())} → ${orDash(geoExperiment.getEndTime())}`,
     `:calendar: *Created:* ${orDash(geoExperiment.getCreatedAt())} · *Updated:* ${orDash(geoExperiment.getUpdatedAt())} (by ${orDash(geoExperiment.getUpdatedBy())})`,
     `:card_index_dividers: *Metadata:* ${metadataKeys.length ? metadataKeys.join(', ') : DASH}`,

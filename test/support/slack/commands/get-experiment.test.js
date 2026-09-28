@@ -51,6 +51,7 @@ function mockGeoExperiment(overrides = {}) {
     getPromptsCount: () => base.promptsCount,
     getSuggestionIds: () => base.suggestionIds,
     getInsightsLocation: () => base.insightsLocation,
+    getInsightsList: () => base.insightsList,
     getStartTime: () => base.startTime,
     getEndTime: () => base.endTime,
     getCreatedAt: () => base.createdAt,
@@ -166,6 +167,28 @@ describe('GetExperimentCommand', () => {
     expect(msg).to.include(':jigsaw:');
     // metadata top-level keys are listed, not dumped
     expect(msg).to.include('urls, impactMeasurementTaskId');
+  });
+
+  it('lists each insights window when insights are stored as an array', async () => {
+    extractURLFromSlackInputStub.returns('https://example.com');
+    dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'site-1' });
+    dataAccessStub.GeoExperiment.allBySiteId.resolves({
+      data: [mockGeoExperiment({
+        insightsList: [
+          { window: 1, type: 'post_analysis', location: 'k/insights.json' },
+          {
+            window: 0, type: 'baseline', label: 'Baseline (runs 1–14)', location: 'k/insights/baseline/insights.json',
+          },
+        ],
+      })],
+    });
+    const command = GetExperimentCommand(context);
+
+    await command.handleExecution(['example.com'], slackContext);
+
+    expect(slackContext.say.firstCall.args[0]).to.include(
+      ':bulb: *Insights:* Baseline (runs 1–14): `k/insights/baseline/insights.json` · post_analysis: `k/insights.json`',
+    );
   });
 
   it('renders em-dash placeholders and an error line when fields are absent', async () => {

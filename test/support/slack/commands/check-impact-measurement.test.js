@@ -26,6 +26,7 @@ function mockGeoExperiment({
   status = 'COMPLETED',
   siteId = 'site-1',
   insightsLocation,
+  insightsList,
 } = {}) {
   return {
     getId: () => id,
@@ -33,6 +34,7 @@ function mockGeoExperiment({
     getStatus: () => status,
     getSiteId: () => siteId,
     getInsightsLocation: () => insightsLocation,
+    getInsightsList: () => insightsList,
   };
 }
 
@@ -154,6 +156,28 @@ describe('CheckImpactMeasurementCommand', () => {
     expect(slackContext.say.firstCall.args[0]).to.include(':white_check_mark:');
     expect(slackContext.say.firstCall.args[0]).to.include('s3://bucket/geo-experiments/geo-exp-1/insights.json');
     expect(checkGeoExperimentImpactMeasurementStub).to.not.have.been.called;
+  });
+
+  it('reports the latest post-deployment window when insights are stored as an array', async () => {
+    extractURLFromSlackInputStub.returns('https://example.com');
+    dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'site-1' });
+    const geo = mockGeoExperiment({
+      phase: 'impact_measurement_done',
+      status: 'COMPLETED',
+      insightsList: [
+        { window: 0, type: 'baseline', location: 'geo-experiments/geo-exp-1/insights/baseline/insights.json' },
+        { window: 1, type: 'post_analysis', location: 'geo-experiments/geo-exp-1/insights.json' },
+      ],
+    });
+    dataAccessStub.GeoExperiment.allBySiteId.resolves({ data: [geo] });
+    getImpactMeasurementOutcomeStub.returns(IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED);
+    const command = CheckImpactMeasurementCommand(context);
+
+    await command.handleExecution(['example.com'], slackContext);
+
+    const msg = slackContext.say.firstCall.args[0];
+    expect(msg).to.include('`geo-experiments/geo-exp-1/insights.json`');
+    expect(msg).to.not.include('baseline');
   });
 
   it('reports a completed-without-insights failure and suggests re-triggering', async () => {

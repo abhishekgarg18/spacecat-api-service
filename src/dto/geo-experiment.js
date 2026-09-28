@@ -10,6 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
+import { getInsightsEntries } from '../support/geo-experiment-helper.js';
+
 export const GeoExperimentDto = {
   toJSON(experiment) {
     return {
@@ -26,6 +28,7 @@ export const GeoExperimentDto = {
       promptsCount: experiment.getPromptsCount(),
       promptsLocation: experiment.getPromptsLocation() ?? null,
       insightsLocation: experiment.getInsightsLocation?.() ?? null,
+      insightsList: getInsightsEntries(experiment),
       metadata: experiment.getMetadata() ?? null,
       error: experiment.getError() ?? null,
       startTime: experiment.getStartTime() ?? null,
