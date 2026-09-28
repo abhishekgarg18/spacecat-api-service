@@ -41,7 +41,14 @@ async function seedExistingObject() {
   const client = s3();
   try {
     await client.send(new HeadBucketCommand({ Bucket: SCRAPER_BUCKET }));
-  } catch {
+  } catch (err) {
+    // Only "bucket doesn't exist yet" should trigger creation — anything else
+    // (auth/connection failure) should surface as-is, not a confusing
+    // downstream CreateBucket error.
+    const isNotFound = err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404;
+    if (!isNotFound) {
+      throw err;
+    }
     await client.send(new CreateBucketCommand({ Bucket: SCRAPER_BUCKET }));
   }
   await client.send(new PutObjectCommand({
