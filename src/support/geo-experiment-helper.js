@@ -24,12 +24,39 @@ export const INSIGHTS_TYPES = {
   EXTENSION: 'extension',
 };
 const POST_ANALYSIS_WINDOW = 1;
+const INSIGHTS_TYPE_VALUES = Object.values(INSIGHTS_TYPES);
+
+/**
+ * An insights entry's type: the stored `type` when it is one of INSIGHTS_TYPES, otherwise
+ * classified by window (0 = baseline, 1 = post-analysis, 2+ = extension).
+ *
+ * @param {Object} entry - an insights entry.
+ * @returns {string} one of INSIGHTS_TYPES.
+ */
+export function getInsightsEntryType(entry) {
+  if (INSIGHTS_TYPE_VALUES.includes(entry.type)) {
+    return entry.type;
+  }
+  if (entry.window === 0) {
+    return INSIGHTS_TYPES.BASELINE;
+  }
+  return entry.window === POST_ANALYSIS_WINDOW
+    ? INSIGHTS_TYPES.POST_ANALYSIS
+    : INSIGHTS_TYPES.EXTENSION;
+}
+
+const toEntry = ({
+  window, label, runRange, location, completedAt, ...rest
+}) => Object.fromEntries(Object.entries({
+  window, type: getInsightsEntryType({ window, ...rest }), label, runRange, location, completedAt,
+}).filter(([, value]) => value !== undefined));
 
 /**
  * A GeoExperiment's insights entries (`{ window, type, label, runRange, location, completedAt }`),
- * sorted by window. Read from `insightsList`; experiments written before it existed only carry
- * the legacy `insightsLocation` key, returned as the single post-analysis (window 1) entry.
- * Entries without an integer `window ≥ 0` or a `location` are dropped. Never throws.
+ * sorted by window. Read from `insightsList`; when it has no window 1 entry, the legacy
+ * `insightsLocation` key (experiments written before the list, or by an older writer) is added
+ * as the post-analysis (window 1) entry. Entries without an integer `window ≥ 0` or a `location`
+ * are dropped, and only the documented fields are kept. Never throws.
  *
  * @param {Object} geoExperiment
  * @returns {Array<Object>} insights entries, ascending by window.
@@ -41,20 +68,19 @@ export function getInsightsEntries(geoExperiment) {
       .filter((entry) => isNonEmptyObject(entry)
         && Number.isInteger(entry.window) && entry.window >= 0
         && hasText(entry.location))
-      .sort((a, b) => a.window - b.window)
+      .map(toEntry)
     : [];
-  if (entries.length > 0) {
-    return entries;
-  }
   const location = geoExperiment.getInsightsLocation?.();
-  return hasText(location) && location.trim()
-    ? [{
+  const hasPostAnalysis = entries.some((entry) => entry.window === POST_ANALYSIS_WINDOW);
+  if (!hasPostAnalysis && hasText(location) && location.trim()) {
+    entries.push({
       window: POST_ANALYSIS_WINDOW,
       type: INSIGHTS_TYPES.POST_ANALYSIS,
       label: 'Post-analysis',
       location,
-    }]
-    : [];
+    });
+  }
+  return entries.sort((a, b) => a.window - b.window);
 }
 
 /**
@@ -66,25 +92,6 @@ export function getInsightsEntries(geoExperiment) {
  */
 export function getLatestResultsEntry(entries) {
   return entries.filter((entry) => entry.window >= POST_ANALYSIS_WINDOW).at(-1);
-}
-
-/**
- * An insights entry's type. An entry written without `type` is classified by its window
- * (0 = baseline, 1 = post-analysis, 2+ = extension).
- *
- * @param {Object} entry - an entry from getInsightsEntries.
- * @returns {string} one of INSIGHTS_TYPES.
- */
-export function getInsightsEntryType(entry) {
-  if (hasText(entry.type)) {
-    return entry.type;
-  }
-  if (entry.window === 0) {
-    return INSIGHTS_TYPES.BASELINE;
-  }
-  return entry.window === POST_ANALYSIS_WINDOW
-    ? INSIGHTS_TYPES.POST_ANALYSIS
-    : INSIGHTS_TYPES.EXTENSION;
 }
 
 /**

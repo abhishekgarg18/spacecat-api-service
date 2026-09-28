@@ -418,12 +418,32 @@ describe('geo-experiment-helper', () => {
       expect(getInsightsEntries({})).to.deep.equal([]);
     });
 
-    it('prefers insightsList over the legacy key, and falls back when the list is empty', () => {
+    it('prefers the list window 1 over the legacy key, and adds the legacy key when window 1 is missing', () => {
       const baseline = { window: 0, type: 'baseline', location: 'k/baseline/insights.json' };
-      expect(getInsightsEntries(makeGeo('k/insights.json', [baseline]))).to.deep.equal([baseline]);
-      expect(getInsightsEntries(makeGeo('k/insights.json', []))).to.deep.equal([{
+      const post = { window: 1, type: 'post_analysis', location: 'k/insights/post_analysis/insights.json' };
+      const legacyEntry = {
         window: 1, type: INSIGHTS_TYPES.POST_ANALYSIS, label: 'Post-analysis', location: 'k/insights.json',
-      }]);
+      };
+      expect(getInsightsEntries(makeGeo('k/insights.json', [baseline, post]))).to.deep.equal([baseline, post]);
+      expect(getInsightsEntries(makeGeo('k/insights.json', [baseline]))).to.deep.equal([baseline, legacyEntry]);
+      expect(getInsightsEntries(makeGeo('k/insights.json', []))).to.deep.equal([legacyEntry]);
+    });
+
+    it('keeps only documented fields and trusts only a known type', () => {
+      const entries = getInsightsEntries(makeGeo(undefined, [
+        {
+          window: 0, type: 'baseline', label: 'Baseline', location: 'k/b.json', runRange: { from: 1, to: 14 }, completedAt: 't', extra: 'x',
+        },
+        { window: 1, type: 'post-analysis', location: 'k/p.json' },
+        { window: 2, type: 'typo', location: 'k/e.json' },
+      ]));
+      expect(entries).to.deep.equal([
+        {
+          window: 0, type: 'baseline', label: 'Baseline', runRange: { from: 1, to: 14 }, location: 'k/b.json', completedAt: 't',
+        },
+        { window: 1, type: 'post_analysis', location: 'k/p.json' },
+        { window: 2, type: 'extension', location: 'k/e.json' },
+      ]);
     });
 
     it('drops malformed array entries and sorts the rest by window', () => {

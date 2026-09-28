@@ -74,7 +74,7 @@ export default function CheckImpactMeasurementCommand(context) {
       if (outcome === IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED) {
         await say(`:white_check_mark: GeoExperiment ${geoExperimentId} for '${baseURL}' has `
           + 'completed impact measurement — insights are available at '
-          + `\`${getLatestResultsEntry(getInsightsEntries(geoExperiment)).location}\`.`);
+          + `\`${getLatestResultsEntry(getInsightsEntries(geoExperiment))?.location}\`.`);
         return;
       }
 

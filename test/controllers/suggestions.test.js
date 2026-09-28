@@ -11756,6 +11756,31 @@ describe('Suggestions Controller', () => {
       expect(body.insightsList).to.deep.equal([]);
     });
 
+    it('exposes the normalized insightsList, adding the legacy key as window 1 next to a baseline', async () => {
+      const legacyKey = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights.json`;
+      const baselineKey = `geo-experiments/${GEO_EXP_ID}/insights/baseline/insights.json`;
+      mockGeoExperiment.getInsightsLocation = () => legacyKey;
+      mockGeoExperiment.getInsightsList = () => [
+        {
+          window: 0, type: 'baseline', label: 'Baseline', location: baselineKey, internal: 'x',
+        },
+      ];
+      const response = await suggestionsController.getGeoExperiment({
+        ...context,
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.insightsList).to.deep.equal([
+        {
+          window: 0, type: 'baseline', label: 'Baseline', location: baselineKey,
+        },
+        {
+          window: 1, type: 'post_analysis', label: 'Post-analysis', location: legacyKey,
+        },
+      ]);
+    });
+
     it('returns insights from S3 when includeInsights=true', async () => {
       const insightsKey = `geo-experiments/${SITE_ID}/${GEO_EXP_ID}-insights.json`;
       const insightsPayload = { analyses: [{ kind: 'citation_rate' }] };
@@ -12142,7 +12167,7 @@ describe('Suggestions Controller', () => {
       expect(context.s3.s3Client.send.called).to.equal(false);
     });
 
-    ['0', 'BASELINE', 'window', ''].forEach((type) => {
+    ['0', 'BASELINE', 'window', '', ['baseline']].forEach((type) => {
       it(`returns 400 for an invalid type ${JSON.stringify(type)}`, async () => {
         const response = await suggestionsController.getGeoExperimentResults({
           ...context,
