@@ -1,3 +1,11 @@
+# [1.824.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.823.1...v1.824.0) (2026-09-28)
+
+
+### Features
+
+* add sentiment analysis dashboard API ([#28](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/28)) ([63c4aff](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/63c4aff40b27873b98a60db19e33949ad8b9e00b))
+* process Serenity prompt imports asynchronously ([#24](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/24)) ([940684a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/940684ae389dac66d9c0353d77e28fc7b790664f))
+
 ## [1.823.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.823.0...v1.823.1) (2026-09-28)
 
 
