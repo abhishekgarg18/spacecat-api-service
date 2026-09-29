@@ -572,10 +572,14 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     }, log);
 
     expect(result.status).to.equal(201);
-    expect(log.info).to.have.been.calledWithMatch(/serenity create-market: market created/);
+    const marketCreatedCall = log.info.getCalls().find(
+      (call) => /serenity create-market: market created/.test(call.args[0]),
+    );
+    expect(marketCreatedCall).to.exist;
     // The fields are the entire point of this event — a regression that logs the
-    // wrong resolved identity must fail here, not just a missing log call.
-    expect(log.info.firstCall.args[1]).to.include({
+    // wrong resolved identity must fail here, not just a missing log call. Other
+    // informational events may precede it during async publish startup.
+    expect(marketCreatedCall.args[1]).to.include({
       brandId: BRAND,
       brandDomain: 'adobe.com',
       primaryUrl: 'adobe.com',
