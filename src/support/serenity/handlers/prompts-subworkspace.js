@@ -495,10 +495,10 @@ export async function handleCreatePromptsSubworkspace(
     };
   }
 
-  // Submit async publish for each affected project, bounded so the request returns before the edge
-  // proxy timeout. Quota-rejected rollback runs inside the same task. On publishPending the
-  // returned created/failed arrays are provisional because an acceptance request is still
-  // outstanding; a later finalize call reconciles the staged writes.
+  // Submit async publish for each affected project, bounded before the edge timeout.
+  // An accepted start remains publishPending until finalize observes it live. Only an
+  // outstanding acceptance request makes the returned created/failed arrays provisional;
+  // quota rollback still runs inside the same task.
   const alertContext = { orgId, brandId, env };
   const { published, publishPending } = await publishAffectedWithinBudget({
     transport,
@@ -533,10 +533,10 @@ export async function handleCreatePromptsSubworkspace(
     // reconcile on the publishPending path keeps mutating the handler's arrays, so a
     // by-reference `failed` could race a background push into the emitted body.
     failed: [...failed],
-    // True when every async-publish start request was accepted within budget; completion remains
-    // asynchronous and is not implied here.
+    // The response cannot claim live publication without observing a terminal `done`.
+    // This bounded path only waits for the publish start, not completion.
     published,
-    // Present only while an async-publish start request is still outstanding.
+    // True when a publish start is accepted, conflicts, or remains outstanding.
     ...(publishPending ? { publishPending: true } : {}),
   };
 }

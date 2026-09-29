@@ -505,7 +505,7 @@ describe('prompts-subworkspace handlers', () => {
       });
     });
 
-    it('creates prompts by id on the resolved project and publishes once', async () => {
+    it('does not claim live publication after an async start is accepted', async () => {
       const transport = makeTransport();
       const result = await handleCreatePromptsSubworkspace(transport, WS, {
         prompts: [{
@@ -527,7 +527,8 @@ describe('prompts-subworkspace handlers', () => {
         ['tag-1', TAG_IDS.originHuman, TAG_IDS.sourceConfig, TAG_IDS.intentInformational],
       );
       expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'p-us-en');
-      expect(result.published).to.equal(true);
+      expect(result.published).to.equal(false);
+      expect(result.publishPending).to.equal(true);
     });
 
     it('skips the trailing publish and reports published:false when deferPublish is true', async () => {
@@ -807,6 +808,7 @@ describe('prompts-subworkspace handlers', () => {
 
       expect(result.created).to.have.lengthOf(2);
       expect(result.published).to.equal(false);
+      expect(result.publishPending).to.equal(true);
     });
   });
 

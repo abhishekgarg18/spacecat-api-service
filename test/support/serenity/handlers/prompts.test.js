@@ -3477,7 +3477,7 @@ describe('handlers/prompts.js — deferPublish (serenity-docs#32 CSV-chunking)',
     expect(transport.publishProject).to.not.have.been.called;
   });
 
-  it('publishes and reports published:true when deferPublish is absent', async () => {
+  it('keeps an accepted publish start pending until publication is confirmed', async () => {
     const dataAccess = makeDataAccess([project()]);
     const transport = {
       listProjectTags: makeListProjectTagsStub(),
@@ -3494,7 +3494,8 @@ describe('handlers/prompts.js — deferPublish (serenity-docs#32 CSV-chunking)',
       }],
     }, fakeLog());
 
-    expect(result.published).to.equal(true);
+    expect(result.published).to.equal(false);
+    expect(result.publishPending).to.equal(true);
     expect(transport.publishProject).to.have.been.calledOnce;
   });
 
@@ -3631,26 +3632,7 @@ describe('handlers/prompts.js — mixed-result containment (LLMO-7533)', () => {
     // the two affected projects failed to publish.
     expect(result.created).to.have.lengthOf(2);
     expect(result.published).to.equal(false);
-  });
-
-  it('reports published:true when every affected project publishes successfully', async () => {
-    const dataAccess = makeDataAccess([projectA()]);
-    const transport = {
-      listProjectTags: makeListProjectTagsStub(),
-      listPromptsByTags: sinon.stub().resolves({ items: [] }),
-      createPromptsWithMetadata: sinon.stub().resolves({
-        page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'a-prompt' }],
-      }),
-      publishProject: sinon.stub().resolves(),
-    };
-
-    const result = await handleCreatePrompts(transport, dataAccess, BRAND, WORKSPACE, {
-      prompts: [{
-        text: 'a-prompt', geoTargetId: 2840, languageCode: 'en', tagIds: ['tag-cat-1'],
-      }],
-    }, fakeLog());
-
-    expect(result.published).to.equal(true);
+    expect(result.publishPending).to.equal(true);
   });
 });
 

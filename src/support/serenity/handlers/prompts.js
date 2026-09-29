@@ -912,7 +912,7 @@ export async function listFacetedPrompts(
 }
 
 /** @type {(projectId: string) => void} */
-const ignorePending = () => {};
+const ignorePublishNotification = () => {};
 
 /**
  * Publishes every affected project, collecting (not throwing) per-project failures. Shared by flat
@@ -926,7 +926,8 @@ const ignorePending = () => {};
  * @param {{ env?: object | null, orgId?: string | null, brandId?: string | null } | null}
  *   [alertContext] - when supplied, fires the deduplicated quota-rejection alert for an async
  *   publish 429. Omit to skip alerting.
- * @param {(projectId: string) => void} [onPending] - invoked for a conflicting in-flight publish.
+ * @param {(projectId: string) => void} [onPending] - invoked when a conflicting publish is pending.
+ * @param {(projectId: string) => void} [onAccepted] - invoked when a new publish start is accepted.
  * @returns {Promise<Array<{ projectId: string, message: string, code?: string }>>} `code` is set
  *   to `ERROR_CODES.QUOTA_EXCEEDED` when the async publish endpoint rejects the project or prompt
  *   limit with 429.
@@ -938,7 +939,8 @@ export async function publishAffected(
   log,
   wrapPublish = (fn) => fn(),
   alertContext = null,
-  onPending = ignorePending,
+  onPending = ignorePublishNotification,
+  onAccepted = ignorePublishNotification,
 ) {
   const unique = Array.from(new Set(projectIds.filter(Boolean)));
   const errors = [];
@@ -951,6 +953,9 @@ export async function publishAffected(
       );
       if (started === 'pending') {
         onPending(pid);
+      }
+      if (started === 'accepted') {
+        onAccepted(pid);
       }
     } catch (e) {
       log?.warn?.('publishProject failed', { projectId: pid, error: e.message });
@@ -1194,9 +1199,9 @@ export async function reconcilePublishErrors(
  * @param {number} args.startedAt - request start epoch ms (for the budget calc).
  *
  * When the budget wins, `created`/`failed` are a provisional snapshot because the outstanding
- * acceptance request can still reject and trigger rollback. `published` means every start request
- * was accepted within budget with zero errors; it does not claim the asynchronous operation has
- * reached `done`. `publishPending` means at least one start request was still outstanding.
+ * acceptance request can still reject and trigger rollback. A successful start is not proof of
+ * publication: this bounded path never observes `done`, so `published` remains false and
+ * `publishPending` stays true until finalize can confirm the affected project.
  *
  * @returns {Promise<{ published: boolean, publishPending: boolean }>}
  */
@@ -1217,6 +1222,7 @@ export async function publishAffectedWithinBudget({
       log,
       undefined,
       alertContext,
+      () => { publishPending = true; },
       () => { publishPending = true; },
     );
     await reconcilePublishErrors(
@@ -1253,7 +1259,7 @@ export async function publishAffectedWithinBudget({
   clearTimeout(budgetTimer);
 
   return {
-    published: settled && !publishPending && publishErrors.length === 0,
+    published: false,
     publishPending: publishPending || (!settled && !errored),
   };
 }
@@ -2764,8 +2770,8 @@ export async function handleCreatePrompts(
     // view (see publishAffectedWithinBudget).
     failed: [...failed],
     published,
-    // Present only when the inline budget elapsed while the async-publish start request was still
-    // outstanding. The client can call the finalize endpoint to reconcile it.
+    // Present when a publish start is accepted, conflicts, or has not yet settled.
+    // The client can call finalize to confirm that its staged writes are live.
     ...(publishPending ? { publishPending: true } : {}),
   };
 }

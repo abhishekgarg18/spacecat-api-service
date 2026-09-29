@@ -458,6 +458,15 @@ its deadline and returns a retryable 503 without posting if no valid identity ca
 After a conflict settles, the retried start is compared against that settled attempt rather than
 the original baseline. Immediate post-202 status 404 remains pending while the record appears.
 This compares upstream attempt identities, never upstream time against the Lambda clock.
+
+For synchronous `POST /serenity/prompts`, `published: true` means the affected
+projects were **confirmed live**, not merely accepted by a v2 publish `202`.
+The bounded request cannot confirm the asynchronous completion: after a prompt
+write and accepted start it returns `published: false, publishPending: true`.
+Call `/serenity/prompts/finalize` to confirm or recover the staged writes before
+claiming publication. `deferPublish: true` remains a draft write without a
+publish start or pending-start signal.
+
 A 409 can mean an in-flight publish or a paused project: tag, alias, competitor and brand-URL
 edits leave staged data intact and report `publishPending` rather than claiming the edit is live.
 Multi-market edits stage every market even when an earlier market's publish conflicts; their

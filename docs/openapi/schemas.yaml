@@ -12560,22 +12560,21 @@ SerenityCreatePromptsResponse:
     published:
       type: boolean
       description: >
-        Whether every affected project's async publish start was accepted as part
-        of this request. False when ANY project failed to start or its start is
-        pending after a conflict (serenity-docs#472 §6 / LLMO-7533), when the
-        request set `deferPublish: true` (draft writes), or when a start request
-        remains outstanding at response time (see `publishPending`). Acceptance
-        does not mean the publish has reached `done`; call the finalize endpoint
-        to reconcile staged writes. Check `publishPending` before treating false as failure.
+        True only when publication of every affected project was confirmed live.
+        Synchronous prompt creates wait only for the asynchronous publish start,
+        so they return false while publication is pending; `deferPublish: true`
+        also returns false. Durable prompt-import jobs may return true after
+        observing terminal publication. Do not infer success from a start `202`;
+        call the finalize endpoint to reconcile staged synchronous writes.
     publishPending:
       type: boolean
       description: >
-        Present and true when an async publish start exceeded the inline wait
-        budget or conflicted with another in-flight publish. The write persisted
-        but is not confirmed live. Call the finalize endpoint later to submit
-        or reconcile the staged writes. `created`/`failed` may be provisional
-        while a quota rollback is still running. Optional on the fast path;
-        consumers must tolerate its absence.
+        Present and true on a synchronous response when an async publish start
+        was accepted but has not been confirmed live, conflicted, or remains
+        outstanding after the inline wait budget. Call the finalize endpoint
+        to confirm or resubmit staged writes. `created`/`failed` may be
+        provisional only while an acceptance request or quota rollback is
+        outstanding. Optional if no publish is pending.
     outcome:
       type: string
       enum: [SUCCEEDED, PARTIAL_FAILURE, FAILED]
