@@ -58,6 +58,7 @@ import trigger from './controllers/trigger.js';
 import { App as SlackApp } from './utils/slack/bolt.cjs';
 import ConfigurationController from './controllers/configuration.js';
 import FulfillmentController from './controllers/event/fulfillment.js';
+import AbvOnboardingController from './controllers/event/abv-onboarding.js';
 import { FixesController } from './controllers/fixes.js';
 import ImportController from './controllers/import.js';
 import { s3ClientWrapper } from './support/s3.js';
@@ -251,6 +252,7 @@ async function run(request, context) {
     const experimentsController = ExperimentsController(context);
     const slackController = SlackController(SlackApp);
     const fulfillmentController = FulfillmentController(context);
+    const abvOnboardingController = AbvOnboardingController();
     const importController = ImportController(context);
     const apiKeyController = ApiKeyController(context);
     const sitesAuditsToggleController = SitesAuditsToggleController(context);
@@ -385,6 +387,7 @@ async function run(request, context) {
       promptSuggestionSchedulesController,
       oaeValidationController,
       launchDarklyController,
+      abvOnboardingController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);

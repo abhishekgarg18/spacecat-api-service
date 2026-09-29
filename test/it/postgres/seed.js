@@ -15,6 +15,12 @@ import { execSync } from 'child_process';
 import { createHash } from 'crypto';
 
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
+import {
+  ABV_CONSUMER_ID,
+  ABV_CONSUMER_CLIENT_ID,
+  ABV_CONSUMER_TECHNICAL_ACCOUNT_ID,
+  ABV_CONSUMER_IMS_ORG_ID,
+} from '../shared/seed-ids.js';
 import { organizations } from './seed-data/organizations.js';
 import { facsAccessMappingAuditEvents } from './seed-data/facs-access-mapping-audit-events.js';
 import { facsAccessMappings } from './seed-data/facs-access-mappings.js';
@@ -361,6 +367,32 @@ export async function seedRecentBrandClaimsAudit(siteId, { agoMs = 60 * 60 * 100
     audited_at: auditedAt,
   }]);
   return auditedAt;
+}
+
+/**
+ * Optional per-test fixture: a single ACTIVE S2S consumer holding ONLY
+ * `organization:create` — the exact grant BEP presents to `POST /event/abv-onboarding`
+ * (spec §7). Kept OUT of the baseline `consumers` seed because consumers.js asserts the
+ * baseline has exactly two consumers; the ABV onboarding IT
+ * (shared/tests/abv-onboarding.js) seeds it after resetPostgres() and mints a matching
+ * S2S JWT (createS2SConsumerToken) so `s2sAuthWrapper` (Layer 1) honours the capability.
+ * Cleared by the next suite's clearData (organizations CASCADE leaves consumers, but
+ * clearData DELETEs consumers explicitly).
+ */
+export async function seedAbvOnboardingConsumer() {
+  await insertRows('consumers', [{
+    id: ABV_CONSUMER_ID,
+    client_id: ABV_CONSUMER_CLIENT_ID,
+    technical_account_id: ABV_CONSUMER_TECHNICAL_ACCOUNT_ID,
+    ims_org_id: ABV_CONSUMER_IMS_ORG_ID,
+    consumer_name: 'IT ABV Onboarding Consumer',
+    status: 'ACTIVE',
+    capabilities: ['organization:create'],
+    revoked_at: null,
+    created_at: '2026-01-15T10:00:00.000Z',
+    updated_at: '2026-01-15T10:00:00.000Z',
+    updated_by: 'system',
+  }]);
 }
 
 /**

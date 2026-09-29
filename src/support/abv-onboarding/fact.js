@@ -1,0 +1,131 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+// `composeBaseURL` lives in @adobe/spacecat-shared-utils (where llmo.js imports it
+// from); it is NOT re-exported by llmo.js, so import it directly here.
+import { composeBaseURL, hasText, isValidUrl } from '@adobe/spacecat-shared-utils';
+import { parse as parseDomain } from 'tldts';
+
+/**
+ * The BEP provisioning-fact envelope this route accepts (contract A1). A fact whose
+ * `type` or `specVersion` is not one of these is rejected with a 400 (a permanent
+ * bad-request BEP must not re-send).
+ */
+const TYPE = 'com.adobe.bep.org-provisioned';
+const SUPPORTED_SPEC_VERSIONS = new Set(['1.0']);
+
+// Accepted in any case; canonicalised to the stored form (uppercase id, literal
+// `@AdobeOrg`) because the claim, org and offboard lookups match exactly.
+const IMS_ORG = /^([a-z0-9]{24})@AdobeOrg$/i;
+// RFC 1035 caps a hostname at 253 chars; companyName becomes the brand name.
+const MAX_DOMAIN_LENGTH = 253;
+const MAX_COMPANY_NAME_LENGTH = 256;
+// factId and subject flow into logs, the claim row and IMS: printable ASCII, no spaces.
+const TOKEN = /^[\x21-\x7E]{1,256}$/;
+// companyName becomes the brand name and reaches Slack alerts: no C0/C1 control
+// characters and no angle brackets (Slack mrkdwn control sequences like `<!channel>`).
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const UNSAFE_NAME_CHARS = /[\u0000-\u001F\u007F-\u009F<>]/;
+// RFC 3339 date-time (with or without fractional seconds).
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+// The raw domain is a host, optionally with an http(s) scheme and a trailing slash;
+// no port, path, query, fragment or credentials.
+const BARE_HOST = /^(https?:\/\/)?[^\s:/?#@]+\/?$/i;
+
+/**
+ * Validates a BEP provisioning fact and, on success, composes the derived
+ * `baseURL` / `brandName` the executor needs. Never throws - returns a discriminated
+ * result so the controller can map a bad fact to a permanent 400.
+ *
+ * @param {object} [b] - The raw request body (BEP fact envelope).
+ * @returns {{ ok: true, fact: object } | { ok: false, code: number, message: string }}
+ */
+export function validateFact(b = {}) {
+  if (b.type !== TYPE) {
+    return { ok: false, code: 400, message: 'unsupported type' };
+  }
+  if (!SUPPORTED_SPEC_VERSIONS.has(b.specVersion)) {
+    return { ok: false, code: 400, message: 'unsupported specVersion' };
+  }
+  if (!hasText(b.factId)) {
+    return { ok: false, code: 400, message: 'missing factId' };
+  }
+  if (!TOKEN.test(b.factId)) {
+    return { ok: false, code: 400, message: 'bad factId' };
+  }
+  if (!hasText(b.imsOrgId) || !IMS_ORG.test(b.imsOrgId)) {
+    return { ok: false, code: 400, message: 'bad imsOrgId' };
+  }
+  if (!hasText(b.subject)) {
+    return { ok: false, code: 400, message: 'missing subject' };
+  }
+  if (!TOKEN.test(b.subject)) {
+    return { ok: false, code: 400, message: 'bad subject' };
+  }
+  if (b.occurredAt !== undefined
+    && (typeof b.occurredAt !== 'string' || !RFC3339.test(b.occurredAt)
+      || Number.isNaN(Date.parse(b.occurredAt)))) {
+    return { ok: false, code: 400, message: 'bad occurredAt' };
+  }
+  if (!hasText(b.domain)) {
+    return { ok: false, code: 400, message: 'missing domain' };
+  }
+  if (!hasText(b.companyName)) {
+    return { ok: false, code: 400, message: 'missing companyName' };
+  }
+
+  const domain = b.domain.trim();
+  const companyName = b.companyName.trim();
+  if (domain.length > MAX_DOMAIN_LENGTH) {
+    return { ok: false, code: 400, message: 'domain is too long' };
+  }
+  if (companyName.length > MAX_COMPANY_NAME_LENGTH) {
+    return { ok: false, code: 400, message: 'companyName is too long' };
+  }
+  if (UNSAFE_NAME_CHARS.test(companyName)) {
+    return { ok: false, code: 400, message: 'bad companyName' };
+  }
+  // Only a bare host: a port, path, query, fragment or credentials would change the
+  // site key or reach the ops Slack alerts (e.g. `example.com/<!channel>`).
+  if (!BARE_HOST.test(domain) || !isValidUrl(composeBaseURL(domain))) {
+    return { ok: false, code: 400, message: 'invalid domain' };
+  }
+  // One baseURL per host: `http://`/`https://` and a fully-qualified trailing dot must
+  // map to the same claim and Site key (Site.findByBaseURL / the claim match exactly).
+  const rawHost = domain.replace(/^https?:\/\//i, '').replace(/\/$/, '').replace(/\.$/, '');
+  if (rawHost.split('.').some((label) => label === '')) {
+    return { ok: false, code: 400, message: 'invalid domain' };
+  }
+  const host = new URL(composeBaseURL(domain)).hostname.replace(/\.$/, '');
+  const baseURL = `https://${host}`;
+  // SSRF guard (same as site-only onboarding in llmo.js): onboarding probes this
+  // host, so reject IP literals, localhost and single-label/internal hosts.
+  const { isIp, domain: registrableDomain } = parseDomain(host);
+  if (isIp || !registrableDomain) {
+    return { ok: false, code: 400, message: 'invalid domain' };
+  }
+
+  return {
+    ok: true,
+    fact: {
+      specVersion: b.specVersion,
+      type: b.type,
+      factId: b.factId,
+      occurredAt: b.occurredAt,
+      imsOrgId: `${IMS_ORG.exec(b.imsOrgId)[1].toUpperCase()}@AdobeOrg`,
+      subject: b.subject,
+      domain,
+      baseURL,
+      brandName: companyName,
+    },
+  };
+}

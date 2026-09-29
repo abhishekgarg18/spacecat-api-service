@@ -27,6 +27,13 @@ export const CAP_CONFIGURATION_WRITE = 'configuration:write';
 
 export const CAP_SITE_CREATE = 'site:create';
 
+// Reserved for the ABV FREE_TRIAL fact-intake route (POST /event/abv-onboarding),
+// an S2S-only route gated capability-only (no admin bypass). Nothing else uses it -
+// POST /organizations requires organization:write. `organization` is a registered
+// entity and `create` a valid Consumer capability action, so no new entity or
+// spacecat-shared release is needed.
+export const CAP_ORGANIZATION_CREATE = 'organization:create';
+
 export const CAP_ENTITLEMENT_CREATE = 'entitlement:create';
 
 export const CAP_FIX_ENTITY_CREATE = 'fixEntity:create';

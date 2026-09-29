@@ -96,6 +96,7 @@ describe('capability-constants drift coverage', () => {
       join(projectRoot, 'src/controllers/llmo/prompt-suggestion-schedules.js'),
       join(projectRoot, 'src/controllers/entitlements.js'),
       join(projectRoot, 'src/controllers/site-enrollments.js'),
+      join(projectRoot, 'src/controllers/event/abv-onboarding.js'),
       join(projectRoot, 'src/controllers/brands.js'),
     ];
     const controllerSource = controllerFiles

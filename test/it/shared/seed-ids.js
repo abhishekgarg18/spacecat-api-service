@@ -214,6 +214,33 @@ export const CONSUMER_2_CLIENT_ID = '222222222222222222222222';
 export const CONSUMER_2_TECHNICAL_ACCOUNT_ID = '222222222222222222222222@techacct.adobe.com';
 export const CONSUMER_2_IMS_ORG_ID = ORG_1_IMS_ORG_ID;
 
+// ── ABV FREE_TRIAL onboarding (fact-intake) ──
+// A dedicated S2S consumer holding ONLY `organization:create` — the exact grant BEP
+// carries (spec §7). Kept OUT of the baseline `consumers` seed (consumers.js asserts
+// exactly two rows), seeded on demand by `seedAbvOnboardingConsumer()` in seed.js and
+// consumed only by the ABV onboarding IT (shared/tests/abv-onboarding.js). Its tenant is
+// ORG_1's IMS org so it clears S2S_ALLOWED_IMS_ORG_IDS + FACS_EXCEPTION_INTERNAL_ORGS.
+export const ABV_CONSUMER_ID = 'abc00000-0000-4000-8000-000000000abc';
+export const ABV_CONSUMER_CLIENT_ID = 'abababababababababababab';
+export const ABV_CONSUMER_TECHNICAL_ACCOUNT_ID = 'abababababababababababab@techacct.adobe.com';
+export const ABV_CONSUMER_IMS_ORG_ID = ORG_1_IMS_ORG_ID;
+
+// The org BEP just provisioned, carried in the FACT BODY (never the caller's session
+// tenant). Validated by the synchronous A5 admin check (imsClient.getImsAdminOrganizations,
+// stubbed in the intake IT). 24 alphanumerics + @AdobeOrg to satisfy fact.js's IMS_ORG regex.
+export const ABV_FACT_IMS_ORG_ID = 'A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg';
+export const ABV_FACT_SUBJECT = 'abv-admin@AdobeID';
+export const ABV_FACT_DOMAIN = 'abv-newco.example.com';
+export const ABV_FACT_BASE_URL = 'https://abv-newco.example.com';
+export const ABV_FACT_ID = 'abv-fact-it-0001';
+
+// Executor IT (pending the IT DB image bump to v5.145.0 — see abv_onboarding_claims
+// below): a foreign org
+// that owns ABV_FACT_DOMAIN in the (d) foreign-org CONFLICT case.
+export const ABV_FOREIGN_ORG_ID = 'abcf0000-0000-4000-8000-00000000f0f0';
+export const ABV_FOREIGN_ORG_IMS_ORG_ID = 'FFFFFFFFEEEEEEEEDDDDDDDD@AdobeOrg';
+export const ABV_FOREIGN_SITE_ID = 'abcf0000-0000-4000-8000-00000000f511';
+
 // ── PlgOnboardings ──
 
 export const PLG_ONBOARDING_1_ID = 'd1111111-1111-4111-b111-111111111111';

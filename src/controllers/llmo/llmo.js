@@ -73,6 +73,7 @@ import {
   isSafeRelativeFilePath,
 } from './llmo-onboarding.js';
 import { queryLlmoFiles } from './llmo-query-handler.js';
+import { emitMetric, resolveEnvironment } from '../../support/metrics-emf.js';
 import {
   patchSheetRows,
   parseSheetRowPatch,
@@ -1239,7 +1240,7 @@ function LlmoController(ctx) {
    * @returns {Promise<Response>} The offboarding response.
    */
   const offboardCustomer = async (context) => {
-    const { log } = context;
+    const { log, dataAccess } = context;
     const { siteId } = context.params;
 
     try {
@@ -1254,6 +1255,31 @@ function LlmoController(ctx) {
 
       // Perform the complete offboarding process
       const result = await performLlmoOffboarding(site, config, context);
+
+      // ABV re-onboard safeguard: a COMPLETED onboarding claim is permanent, so an
+      // offboard followed by a re-onboard would falsely short-circuit to ONBOARDED.
+      // Invalidate the claim for this site's (imsOrgId, baseURL) so a future re-onboard
+      // can proceed. Never fails the offboard; a failure is logged at error + metered
+      // (the executor also re-verifies COMPLETED artifacts before short-circuiting).
+      const claimInvalidationFailed = (message) => {
+        log.error(`LLMO offboarding: failed to invalidate ABV onboarding claim for site ${siteId}: ${message}`);
+        emitMetric(
+          { name: 'AbvClaimInvalidationFailed', value: 1, unit: 'Count' },
+          { environment: resolveEnvironment(context.env), namespace: 'Mysticat/AbvOnboarding' },
+        );
+      };
+      if (!dataAccess.AbvOnboardingClaim) {
+        claimInvalidationFailed('AbvOnboardingClaim model is not available (requires @adobe/spacecat-shared-data-access >= 4.36.0)');
+      } else {
+        try {
+          const organization = await site.getOrganization();
+          const imsOrgId = organization.getImsOrgId();
+          const baseURL = site.getBaseURL();
+          await dataAccess.AbvOnboardingClaim.invalidate({ imsOrgId, baseURL });
+        } catch (invalidateError) {
+          claimInvalidationFailed(invalidateError.message);
+        }
+      }
 
       log.info(`LLMO offboarding completed successfully for site ${siteId}`);
 

@@ -16,6 +16,7 @@ import {
   CAP_ENTITLEMENT_CREATE,
   CAP_FIX_ENTITY_CREATE,
   CAP_ORG_READ_ALL,
+  CAP_ORGANIZATION_CREATE,
   CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE,
   CAP_SITE_CREATE,
   CAP_SITE_READ_ALL,
@@ -281,6 +282,12 @@ const routeRequiredCapabilities = {
   /* TEMPORARY: This route is for cleanup task and will be removed once cleanup is done */
   'PUT /configurations/latest/handlers/:handlerType/replace-enabled-disabled': CAP_CONFIGURATION_WRITE,
   'PATCH /configurations/sites/audits': CAP_CONFIGURATION_WRITE,
+
+  // ABV FREE_TRIAL fact intake (BEP -> LLMO). S2S-only: gated capability-only in the
+  // controller via hasS2SCapability(CAP_ORGANIZATION_CREATE) with NO admin bypass
+  // (spec G-AUTH). 'organization:create' is reserved for this route; POST /organizations
+  // uses organization:write.
+  'POST /event/abv-onboarding': CAP_ORGANIZATION_CREATE,
 
   // Regions lookup - global table, no org scope; readable by any consumer
   // (session-token or S2S) holding organization:read

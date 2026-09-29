@@ -120,6 +120,8 @@ paths:
     $ref: './configurations-sites-audits-api.yaml#/configurations-sites-audits-toggle'
   /event/fulfillment:
     $ref: './event-api.yaml#/process-fulfillment-events'
+  /event/abv-onboarding:
+    $ref: './event-api.yaml#/intake-abv-onboarding'
   /hooks/site-detection/cdn/{hookSecret}:
     $ref: './hooks-api.yaml#/site-detection-cdn'
   /hooks/site-detection/rum/{hookSecret}:

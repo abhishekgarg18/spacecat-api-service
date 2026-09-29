@@ -692,6 +692,10 @@ describe('getRouteHandlers', () => {
     getFlags: sinon.stub(),
   };
 
+  const mockAbvOnboardingController = {
+    intake: sinon.stub(),
+  };
+
   it('segregates static and dynamic routes', () => {
     const { staticRoutes, dynamicRoutes } = getRouteHandlers(
       mockAuditsController,
@@ -765,6 +769,7 @@ describe('getRouteHandlers', () => {
       mockPromptSuggestionSchedulesController,
       mockOaeValidationController,
       mockLaunchDarklyController,
+      mockAbvOnboardingController,
     );
 
     expect(staticRoutes).to.have.all.keys(
@@ -790,6 +795,7 @@ describe('getRouteHandlers', () => {
       'POST /slack/events',
       'GET /trigger',
       'POST /event/fulfillment',
+      'POST /event/abv-onboarding',
       'POST /webhooks/github',
       'POST /slack/channels/invite-by-user-id',
       'POST /tools/api-keys',
@@ -899,6 +905,7 @@ describe('getRouteHandlers', () => {
     expect(staticRoutes['GET /sites.csv']).to.equal(mockSitesController.getAllAsCsv);
     expect(staticRoutes['GET /sites.xlsx']).to.equal(mockSitesController.getAllAsExcel);
     expect(staticRoutes['GET /trigger']).to.equal(mockTrigger);
+    expect(staticRoutes['POST /event/abv-onboarding']).to.equal(mockAbvOnboardingController.intake);
     expect(staticRoutes['POST /tools/api-keys']).to.equal(mockApiKeyController.createApiKey);
     expect(staticRoutes['GET /tools/api-keys']).to.equal(mockApiKeyController.getApiKeys);
     expect(staticRoutes['GET /tools/proxy']).to.equal(mockProxyController.getPreview);

@@ -117,6 +117,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} promptSuggestionSchedulesController - LLMO prompt-suggestion schedule controller.
  * @param {Object} oaeValidationController - The OAE validation controller.
  * @param {Object} launchDarklyController - Admin-only LaunchDarkly flags summary controller.
+ * @param {Object} abvOnboardingController - The ABV FREE_TRIAL fact-intake controller.
  * @return {{staticRoutes: {}, dynamicRoutes: {}}} - An object with static and dynamic routes.
  */
 export default function getRouteHandlers(
@@ -191,6 +192,7 @@ export default function getRouteHandlers(
   promptSuggestionSchedulesController,
   oaeValidationController,
   launchDarklyController,
+  abvOnboardingController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
@@ -215,6 +217,8 @@ export default function getRouteHandlers(
     'PATCH /configurations/sites/audits': sitesAuditsToggleController.execute,
     'POST /event/fulfillment': fulfillmentController.processFulfillmentEvents,
     'POST /event/fulfillment/:eventType': fulfillmentController.processFulfillmentEvents,
+    // ABV FREE_TRIAL fact intake - S2S-only (CAP_ORGANIZATION_CREATE capability), no admin bypass.
+    'POST /event/abv-onboarding': abvOnboardingController.intake,
     'POST /hooks/site-detection/cdn/:hookSecret': hooksController.processCDNHook,
     'POST /hooks/site-detection/rum/:hookSecret': hooksController.processRUMHook,
     'POST /webhooks/github': webhooksController.processGitHubWebhook,

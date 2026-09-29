@@ -31,3 +31,109 @@ process-fulfillment-events:
         $ref: './responses.yaml#/500'
     security:
       - admin_key: [ ]
+
+intake-abv-onboarding:
+  post:
+    tags:
+      - hooks
+    summary: Intake an ABV FREE_TRIAL provisioning fact
+    description: |
+      Server-to-server fact-intake endpoint. The Brand Experience Provisioner
+      (BEP) POSTs an `org-provisioned` fact here to start ABV FREE_TRIAL
+      onboarding. Authenticated by the S2S consumer JWT and gated **only** by the
+      `organization:create` capability (no admin bypass — user and admin tokens
+      are both rejected). The controller validates the fact, re-verifies that the
+      subject is an admin of the target IMS org (A5), acknowledges with `202`,
+      and runs onboarding off the request path. A transient condition (IMS
+      creation lag, wrong pairing, or dispatch failure) returns `503` so BEP
+      re-sends the fact; a malformed fact returns `400`.
+    operationId: intakeAbvOnboarding
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - specVersion
+              - type
+              - factId
+              - imsOrgId
+              - subject
+              - domain
+              - companyName
+            properties:
+              specVersion:
+                type: string
+                example: '1.0'
+              type:
+                type: string
+                example: com.adobe.bep.org-provisioned
+              factId:
+                type: string
+                maxLength: 256
+                pattern: '^[\x21-\x7E]+$'
+                description: |
+                  Unique id of the provisioning fact (idempotency correlation).
+                  Printable ASCII, no whitespace.
+              occurredAt:
+                type: string
+                format: date-time
+                description: RFC 3339 date-time; optional, validated when present.
+              imsOrgId:
+                type: string
+                pattern: '^[a-zA-Z0-9]{24}@[Aa][Dd][Oo][Bb][Ee][Oo][Rr][Gg]$'
+                example: A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg
+                description: |
+                  Accepted in any case; canonicalised to the upper-case id with a
+                  literal `@AdobeOrg` suffix, which is the form echoed in the `202`
+                  response and the completion push.
+              subject:
+                type: string
+                maxLength: 256
+                pattern: '^[\x21-\x7E]+$'
+                description: |
+                  IMS user id of the org admin the fact provisions for. Printable
+                  ASCII, no whitespace.
+              domain:
+                type: string
+                maxLength: 253
+                example: example.com
+                description: |
+                  A bare public host, optionally with an `http://` or `https://`
+                  scheme and a trailing slash. A port, path, query, fragment,
+                  credentials, IP literal, `localhost` or single-label host is
+                  rejected with `400`. The site is always keyed as `https://<host>`.
+              companyName:
+                type: string
+                maxLength: 256
+                example: Example
+                description: |
+                  Becomes the brand name. Trimmed; control characters and `<` / `>`
+                  are rejected with `400`.
+    responses:
+      '202':
+        description: Accepted for asynchronous onboarding
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  example: accepted
+                imsOrgId:
+                  type: string
+                  description: The canonicalised IMS org id (upper-case id, `@AdobeOrg`).
+                factId:
+                  type: string
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '503':
+        $ref: './responses.yaml#/503'
+    security:
+      - session_token: [ ]

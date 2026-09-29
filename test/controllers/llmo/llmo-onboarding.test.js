@@ -648,6 +648,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'FOLDER_EXISTS',
         error: 'Data folder for site https://example.com already exists. The site is already onboarded.',
       });
 
@@ -711,6 +712,7 @@ describe('LLMO Onboarding Functions', () => {
         // Verify result
         expect(result).to.deep.equal({
           isValid: false,
+          reason: 'CRITICAL',
           error: 'Site https://critical-site.com is mission critical for ASO.',
         });
 
@@ -776,6 +778,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'DIFFERENT_ORG',
         error: 'Site https://example.com has already been assigned to a different organization.',
       });
 
@@ -880,6 +883,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'DIFFERENT_ORG',
         error: 'Site https://example.com has already been assigned to a different organization.',
       });
 
@@ -920,6 +924,8 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        retryable: true,
+        reason: 'DEPENDENCY',
         error: 'Unable to validate onboarding status: Database connection failed',
       });
 
@@ -1105,6 +1111,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'FOLDER_EXISTS',
         error: 'Data folder for site https://example.com already exists. The site is already onboarded.',
       });
 
@@ -1175,6 +1182,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'DIFFERENT_ORG',
         error: 'Site https://example.com has already been assigned to a different organization.',
       });
 
@@ -1228,6 +1236,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'FOLDER_EXISTS',
         error: 'Data folder for site https://example.com already exists. The site is already onboarded.',
       });
 
@@ -1276,6 +1285,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'FOLDER_EXISTS',
         error: 'Data folder for site https://example.com already exists. The site is already onboarded.',
       });
 
@@ -1325,6 +1335,7 @@ describe('LLMO Onboarding Functions', () => {
       // Verify result - validation error should still be returned
       expect(result).to.deep.equal({
         isValid: false,
+        reason: 'FOLDER_EXISTS',
         error: 'Data folder for site https://example.com already exists. The site is already onboarded.',
       });
 

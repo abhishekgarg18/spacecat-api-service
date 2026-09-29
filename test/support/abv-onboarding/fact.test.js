@@ -1,0 +1,231 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { expect } from 'chai';
+
+import { validateFact } from '../../../src/support/abv-onboarding/fact.js';
+
+const GOOD = {
+  specVersion: '1.0',
+  type: 'com.adobe.bep.org-provisioned',
+  factId: 'f-1',
+  occurredAt: '2026-09-26T00:00:00Z',
+  imsOrgId: 'A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg',
+  subject: 'x@AdobeID',
+  domain: 'example.com',
+  companyName: 'Example',
+};
+
+// Returns a copy of GOOD with `key` removed - avoids unused destructured vars.
+const without = (key) => {
+  const copy = { ...GOOD };
+  delete copy[key];
+  return copy;
+};
+
+describe('ABV onboarding - validateFact', () => {
+  it('accepts a well-formed fact', () => {
+    const r = validateFact(GOOD);
+    expect(r.ok).to.be.true;
+    expect(r.fact.baseURL).to.equal('https://example.com');
+    expect(r.fact.brandName).to.equal('Example');
+    expect(r.fact.factId).to.equal('f-1');
+    expect(r.fact.imsOrgId).to.equal('A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg');
+    expect(r.fact.subject).to.equal('x@AdobeID');
+    expect(r.fact.domain).to.equal('example.com');
+    expect(r.fact.occurredAt).to.equal('2026-09-26T00:00:00Z');
+  });
+
+  it('canonicalises a mixed-case imsOrgId (uppercase id, literal @AdobeOrg)', () => {
+    const r = validateFact({ ...GOOD, imsOrgId: 'a1b2c3d4e5f6a7b8c9d0e1f2@adobeorg' });
+    expect(r.ok).to.be.true;
+    expect(r.fact.imsOrgId).to.equal('A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg');
+  });
+
+  it('trims domain and companyName', () => {
+    const r = validateFact({ ...GOOD, domain: '  example.com ', companyName: ' Example ' });
+    expect(r.ok).to.be.true;
+    expect(r.fact.domain).to.equal('example.com');
+    expect(r.fact.baseURL).to.equal('https://example.com');
+    expect(r.fact.brandName).to.equal('Example');
+  });
+
+  [
+    ['an IPv4 literal (metadata endpoint)', '169.254.169.254'],
+    ['localhost', 'localhost'],
+    ['a single-label internal host', 'intranet'],
+    ['an IPv6 literal', '[::1]'],
+  ].forEach(([name, domain]) => {
+    it(`rejects ${name} as domain (SSRF guard)`, () => {
+      const r = validateFact({ ...GOOD, domain });
+      expect(r.ok).to.be.false;
+      expect(r.code).to.equal(400);
+      expect(r.message).to.equal('invalid domain');
+    });
+  });
+
+  it('rejects a domain longer than 253 characters', () => {
+    const r = validateFact({ ...GOOD, domain: `${'a'.repeat(250)}.com` });
+    expect(r.code).to.equal(400);
+    expect(r.message).to.equal('domain is too long');
+  });
+
+  it('rejects a companyName longer than 256 characters', () => {
+    const r = validateFact({ ...GOOD, companyName: 'x'.repeat(257) });
+    expect(r.code).to.equal(400);
+    expect(r.message).to.equal('companyName is too long');
+  });
+
+  it('rejects a domain that does not form a valid URL', () => {
+    const r = validateFact({ ...GOOD, domain: 'exa mple.com' });
+    expect(r.code).to.equal(400);
+    expect(r.message).to.equal('invalid domain');
+  });
+
+  ['example.com/<!channel>', 'example.com/path', 'example.com?x=1', 'example.com#frag', 'user:pw@example.com'].forEach((domain) => {
+    it(`rejects a domain that is not a bare host (${domain})`, () => {
+      const r = validateFact({ ...GOOD, domain });
+      expect(r.code).to.equal(400);
+      expect(r.message).to.equal('invalid domain');
+    });
+  });
+
+  ['example.com:8080', 'example.com:443', 'https://example.com:443', 'http://example.com:80'].forEach((domain) => {
+    it(`rejects a domain with an explicit port (${domain})`, () => {
+      const r = validateFact({ ...GOOD, domain });
+      expect(r.code).to.equal(400);
+      expect(r.message).to.equal('invalid domain');
+    });
+  });
+
+  it('normalises an http:// domain to the https baseURL (one key per host)', () => {
+    const r = validateFact({ ...GOOD, domain: 'http://example.com' });
+    expect(r.ok).to.be.true;
+    expect(r.fact.baseURL).to.equal('https://example.com');
+  });
+
+  it('rejects an occurredAt that is present but not an ISO date', () => {
+    const r = validateFact({ ...GOOD, occurredAt: 'yesterday' });
+    expect(r.code).to.equal(400);
+    expect(r.message).to.equal('bad occurredAt');
+  });
+
+  ['Acme\u0000Corp', 'Acme\nCorp', 'Acme <!channel>', 'Acme\u0085Corp'].forEach((companyName) => {
+    it(`rejects a companyName with control characters or angle brackets (${JSON.stringify(companyName)})`, () => {
+      const r = validateFact({ ...GOOD, companyName });
+      expect(r.code).to.equal(400);
+      expect(r.message).to.equal('bad companyName');
+    });
+  });
+
+  it('accepts a companyName with ordinary punctuation and non-ASCII letters', () => {
+    const r = validateFact({ ...GOOD, companyName: 'Müller & Söhne, Inc. (EU)' });
+    expect(r.ok).to.be.true;
+  });
+
+  ['example.com.', 'https://example.com./', 'http://example.com.'].forEach((domain) => {
+    it(`normalises a trailing-dot host to the same baseURL (${domain})`, () => {
+      const r = validateFact({ ...GOOD, domain });
+      expect(r.ok).to.be.true;
+      expect(r.fact.baseURL).to.equal('https://example.com');
+    });
+  });
+
+  ['example.com..', '.example.com', 'example..com'].forEach((domain) => {
+    it(`rejects a host with an empty label (${domain})`, () => {
+      const r = validateFact({ ...GOOD, domain });
+      expect(r.code).to.equal(400);
+      expect(r.message).to.equal('invalid domain');
+    });
+  });
+
+  it('accepts a domain given with a scheme and trailing slash', () => {
+    const r = validateFact({ ...GOOD, domain: 'https://example.com/' });
+    expect(r.ok).to.be.true;
+    expect(r.fact.baseURL).to.equal('https://example.com');
+  });
+
+  [
+    ['factId', 'x'.repeat(257)],
+    ['factId', 'f 1'],
+    ['factId', 'f-1\n<!channel>'],
+    ['subject', 's'.repeat(257)],
+    ['subject', 'x y@AdobeID'],
+  ].forEach(([field, value]) => {
+    it(`rejects a ${field} that is too long or has whitespace/control characters`, () => {
+      const r = validateFact({ ...GOOD, [field]: value });
+      expect(r.code).to.equal(400);
+      expect(r.message).to.equal(`bad ${field}`);
+    });
+  });
+
+  it('defaults to an empty body when none is supplied', () => {
+    const r = validateFact();
+    expect(r.ok).to.be.false;
+    expect(r.code).to.equal(400);
+  });
+
+  it('rejects an unsupported type', () => {
+    const r = validateFact({ ...GOOD, type: 'x' });
+    expect(r.ok).to.be.false;
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/type/);
+  });
+
+  it('rejects a missing specVersion', () => {
+    const r = validateFact(without('specVersion'));
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/specVersion/);
+  });
+
+  it('rejects an unsupported specVersion', () => {
+    const r = validateFact({ ...GOOD, specVersion: '99.0' });
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/specVersion/);
+  });
+
+  it('rejects a missing factId', () => {
+    const r = validateFact(without('factId'));
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/factId/);
+  });
+
+  it('rejects a bad imsOrgId shape', () => {
+    const r = validateFact({ ...GOOD, imsOrgId: 'nope' });
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/imsOrgId/);
+  });
+
+  it('rejects a missing imsOrgId', () => {
+    const r = validateFact(without('imsOrgId'));
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/imsOrgId/);
+  });
+
+  it('rejects a missing subject', () => {
+    const r = validateFact(without('subject'));
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/subject/);
+  });
+
+  it('rejects a missing domain', () => {
+    const r = validateFact(without('domain'));
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/domain/);
+  });
+
+  it('rejects a missing companyName', () => {
+    const r = validateFact(without('companyName'));
+    expect(r.code).to.equal(400);
+    expect(r.message).to.match(/companyName/);
+  });
+});

@@ -83,6 +83,16 @@ export const SITE_ONLY_AUDITS = [...BASIC_AUDITS, 'llm-error-pages', 'wikipedia-
 export const ASO_DEMO_ORG = '66331367-70e6-4a49-8445-4f6d9c265af9';
 
 export const ASO_CRITICAL_SITES = [];
+
+/**
+ * Why `validateSiteNotOnboarded` rejected. `DEPENDENCY` is the only retryable reason.
+ */
+export const ONBOARDING_GUARD_REASONS = Object.freeze({
+  FOLDER_EXISTS: 'FOLDER_EXISTS',
+  CRITICAL: 'CRITICAL',
+  DIFFERENT_ORG: 'DIFFERENT_ORG',
+  DEPENDENCY: 'DEPENDENCY',
+});
 const LLMO_ONBOARDING_PUBLISH_TRIGGER = 'trigger:llmo-onboarding-publish';
 
 // Cap for the best-effort Ahrefs/SEO overrideBaseURL detection during onboarding.
@@ -513,7 +523,8 @@ export async function createSharePointClient(env) {
  * @param {string} baseURL - The base URL of the site
  * @param {string} dataFolder - The data folder name
  * @param {object} context - The request context
- * @returns {Promise<{isValid: boolean, error?: string}>} Validation result
+ * @returns {Promise<{isValid: boolean, reason?: string, retryable?: boolean, error?: string}>}
+ *   Validation result; `reason` is one of ONBOARDING_GUARD_REASONS when invalid.
  */
 export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, context) {
   const { log, dataAccess, env } = context;
@@ -540,6 +551,7 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
 
       return {
         isValid: false,
+        reason: ONBOARDING_GUARD_REASONS.FOLDER_EXISTS,
         error: `Data folder for site ${baseURL} already exists. The site is already onboarded.`,
       };
     }
@@ -559,6 +571,7 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
     if (ASO_CRITICAL_SITES.includes(existingSite.getId())) {
       return {
         isValid: false,
+        reason: ONBOARDING_GUARD_REASONS.CRITICAL,
         error: `Site ${baseURL} is mission critical for ASO.`,
       };
     }
@@ -588,6 +601,7 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
 
         return {
           isValid: false,
+          reason: ONBOARDING_GUARD_REASONS.DIFFERENT_ORG,
           error: `Site ${baseURL} has already been assigned to a different organization.`,
         };
       }
@@ -612,6 +626,7 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
 
       return {
         isValid: false,
+        reason: ONBOARDING_GUARD_REASONS.DIFFERENT_ORG,
         error: `Site ${baseURL} has already been assigned to a different organization.`,
       };
     }
@@ -622,6 +637,8 @@ export async function validateSiteNotOnboarded(baseURL, imsOrgId, dataFolder, co
     // If we can't validate, we should fail safely and not allow onboarding
     return {
       isValid: false,
+      retryable: true,
+      reason: ONBOARDING_GUARD_REASONS.DEPENDENCY,
       error: `Unable to validate onboarding status: ${error.message}`,
     };
   }

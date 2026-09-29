@@ -3732,8 +3732,11 @@ describe('LlmoController', () => {
   describe('offboardCustomer', () => {
     let offboardingContext;
     let performLlmoOffboardingStub;
+    let invalidateClaimStub;
+    let emitMetricStub;
 
     beforeEach(() => {
+      emitMetricStub = sinon.stub();
       const mockSiteConfig = {
         getLlmoConfig: sinon.stub().returns({
           dataFolder: 'dev/example-com',
@@ -3743,10 +3746,18 @@ describe('LlmoController', () => {
 
       mockSite.getConfig = sinon.stub().returns(mockSiteConfig);
 
+      // AbvOnboardingClaim ships in the (unreleased) spacecat-shared PR #1954, so it is
+      // accessed dynamically off dataAccess and mocked here.
+      invalidateClaimStub = sinon.stub().resolves();
+
       offboardingContext = {
         ...mockContext,
         params: {
           siteId: 'site123',
+        },
+        dataAccess: {
+          ...mockContext.dataAccess,
+          AbvOnboardingClaim: { invalidate: invalidateClaimStub },
         },
       };
 
@@ -3807,6 +3818,87 @@ describe('LlmoController', () => {
       expect(mockLog.error).to.have.been.calledWith(
         'Error during LLMO offboarding for site site123: Offboarding failed',
       );
+    });
+
+    it('invalidates the ABV onboarding claim after a successful offboard', async () => {
+      const LlmoControllerOffboard = await esmock('../../../src/controllers/llmo/llmo.js', {
+        '../../../src/controllers/llmo/llmo-onboarding.js': {
+          performLlmoOffboarding: performLlmoOffboardingStub,
+        },
+        '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
+        '../../../src/support/brand-profile-trigger.js': {
+          triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
+        },
+        ...getCommonMocks(),
+      });
+      const testController = LlmoControllerOffboard(mockContext);
+
+      const result = await testController.offboardCustomer(offboardingContext);
+
+      expect(result.status).to.equal(200);
+      // Derived from the site the handler already resolved: org's IMS org id + site baseURL.
+      expect(invalidateClaimStub).to.have.been.calledOnceWithExactly({
+        imsOrgId: TEST_IMS_ORG_ID,
+        baseURL: 'https://www.example.com',
+      });
+    });
+
+    it('does not fail the offboard when claim invalidation throws', async () => {
+      invalidateClaimStub.rejects(new Error('claim store unavailable'));
+
+      const LlmoControllerOffboard = await esmock('../../../src/controllers/llmo/llmo.js', {
+        '../../../src/controllers/llmo/llmo-onboarding.js': {
+          performLlmoOffboarding: performLlmoOffboardingStub,
+        },
+        '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
+        '../../../src/support/brand-profile-trigger.js': {
+          triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
+        },
+        '../../../src/support/metrics-emf.js': {
+          emitMetric: emitMetricStub, resolveEnvironment: () => 'dev',
+        },
+        ...getCommonMocks(),
+      });
+      const testController = LlmoControllerOffboard(mockContext);
+
+      const result = await testController.offboardCustomer(offboardingContext);
+
+      // The offboard itself still succeeds even though claim invalidation failed.
+      expect(performLlmoOffboardingStub).to.have.been.calledOnce;
+      expect(result.status).to.equal(200);
+      expect(invalidateClaimStub).to.have.been.calledOnce;
+      expect(mockLog.error).to.have.been.calledWithMatch(
+        'failed to invalidate ABV onboarding claim',
+      );
+      expect(emitMetricStub).to.have.been.calledWithMatch(
+        { name: 'AbvClaimInvalidationFailed', value: 1 },
+        { namespace: 'Mysticat/AbvOnboarding' },
+      );
+    });
+
+    it('logs an error and emits a metric when the AbvOnboardingClaim model is missing', async () => {
+      delete offboardingContext.dataAccess.AbvOnboardingClaim;
+
+      const LlmoControllerOffboard = await esmock('../../../src/controllers/llmo/llmo.js', {
+        '../../../src/controllers/llmo/llmo-onboarding.js': {
+          performLlmoOffboarding: performLlmoOffboardingStub,
+        },
+        '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
+        '../../../src/support/brand-profile-trigger.js': {
+          triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
+        },
+        '../../../src/support/metrics-emf.js': {
+          emitMetric: emitMetricStub, resolveEnvironment: () => 'dev',
+        },
+        ...getCommonMocks(),
+      });
+      const testController = LlmoControllerOffboard(mockContext);
+
+      const result = await testController.offboardCustomer(offboardingContext);
+
+      expect(result.status).to.equal(200);
+      expect(mockLog.error).to.have.been.calledWithMatch(/AbvOnboardingClaim model is not available.*4\.36\.0/);
+      expect(emitMetricStub).to.have.been.calledWithMatch({ name: 'AbvClaimInvalidationFailed' });
     });
   });
 

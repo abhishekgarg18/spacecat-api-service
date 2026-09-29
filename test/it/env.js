@@ -114,6 +114,21 @@ export function buildEnv(publicKeyB64) {
     // Consumers (S2S) — allow ORG_1 IMS org for seeding and IT tests
     S2S_ALLOWED_IMS_ORG_IDS: 'AAAAAAAABBBBBBBBCCCCCCCC@AdobeOrg',
 
+    // ── ABV FREE_TRIAL onboarding (POST /event/abv-onboarding) ──
+    // The intake controller async-invokes a dedicated executor Lambda via
+    // `dispatchOnboarding`, which throws (→ intake 503) if the function name or the
+    // pinned qualifier is missing. The ABV intake IT (shared/tests/abv-onboarding.js)
+    // mocks the LambdaClient in-process and asserts the InvokeCommand carries this
+    // qualifier, so both must be present here. The remaining vars back the executor
+    // path (exercised by the pending executor IT — see abv-onboarding.test.js).
+    ABV_EXECUTOR_FUNCTION: 'spacecat-services--abv-onboarding-executor',
+    ABV_INVOKE_QUALIFIER: 'ci',
+    BEP_ONBOARDING_COMPLETE_URL: 'https://bep-mock.example.com',
+    ABV_CLAIM_LEASE_MS: '900000',
+    ABV_EXECUTOR_TIMEOUT_MS: '840000',
+    // Tiny backoff so the completion-push retry loop never slows the IT (default 250ms).
+    ABV_COMPLETION_BACKOFF_MS: '1',
+
     // PostgreSQL data service
     DATA_SERVICE_PROVIDER: 'postgres',
     POSTGREST_URL: `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`,
