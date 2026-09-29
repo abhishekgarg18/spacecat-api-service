@@ -31,6 +31,42 @@ export { INTENT_VALUES, normalizeIntent };
  */
 export const V2_PROMPT_ORIGINS = Object.freeze(['ai', 'human']);
 const DEFAULT_ORIGIN = 'human';
+const V2_PROMPT_WRITABLE_STATUSES = new Set(['active', 'pending']);
+// The legacy bare-array contract predates lifecycle-owned statuses and has always
+// accepted `deleted`; only the generation envelope is restricted to active/pending.
+const V2_LEGACY_PROMPT_WRITABLE_STATUSES = new Set(['active', 'pending', 'deleted']);
+const GENERATION_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * How far into the future a generation start time may be. The value becomes the
+ * durable generation fence, so a far-future timestamp would reject every later
+ * run for the brand and source as stale.
+ */
+export const GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+export const GENERATION_TIMESTAMP_FUTURE_MESSAGE = `Generation start time must not be more than ${
+  GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS / 60_000} minutes in the future`;
+
+/**
+ * Generation timestamps participate in durable ordering, so accept only an
+ * unambiguous ISO 8601 timestamp with an explicit timezone.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isValidGenerationTimestamp(value) {
+  return typeof value === 'string'
+    && GENERATION_TIMESTAMP_PATTERN.test(value)
+    && !Number.isNaN(Date.parse(value));
+}
+
+/**
+ * @param {string} value - a timestamp already accepted by {@link isValidGenerationTimestamp}
+ * @param {number} [nowMs=Date.now()]
+ * @returns {boolean} true when the timestamp exceeds the allowed future skew
+ */
+export function isGenerationTimestampTooFarInFuture(value, nowMs = Date.now()) {
+  return Date.parse(value) - nowMs > GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS;
+}
 
 /**
  * Derives the `origin` to store for a v2-prompts write, as a function of the
@@ -118,24 +154,18 @@ export function isServicePrincipal(authInfo) {
  * version >= v5.27.0 that includes the `intent` column. Tracked in SITES-39521.
  */
 const intentColumnSupported = new WeakMap();
+const generationIdColumnSupported = new WeakMap();
 
 /**
- * Detects a PostgREST/Postgres error that indicates the `intent` column is
- * absent. Covers the insert/upsert error (`PGRST204`, "Could not find the
- * 'intent' column of 'prompts' in the schema cache") and the select error
- * (`42703`, "column prompts.intent does not exist").
+ * Detects a PostgREST/Postgres error that indicates an optional prompts column
+ * is absent. Covers the insert/upsert error (`PGRST204`, schema cache miss) and
+ * the select error (`42703`, column does not exist).
  *
- * Gated on the two specific error codes first, THEN on the column being
- * `intent`. This deliberately avoids broad message matching: an error that
- * merely mentions "intent" and "column" (e.g. a future check-constraint
- * violation "column intent violates check constraint") must NOT be treated as
- * a missing column, or the fallback would latch off and silently drop the
- * intent the caller sent — the exact data-loss bug this code exists to fix.
- *
- * @param {*} error - Error object from a PostgREST response (`{ message, details, hint, code }`)
- * @returns {boolean} true when the error is specifically about a missing `intent` column
+ * @param {*} error - Error object from a PostgREST response
+ * @param {string} column - Exact optional column name
+ * @returns {boolean} true when the error is specifically about the missing column
  */
-export function isMissingIntentColumnError(error) {
+function isMissingPromptColumnError(error, column) {
   if (!error) {
     return false;
   }
@@ -147,7 +177,31 @@ export function isMissingIntentColumnError(error) {
     .filter((v) => v != null)
     .join(' ')
     .toLowerCase();
-  return haystack.includes('intent');
+  return haystack.includes(column.toLowerCase());
+}
+
+/**
+ * Detects a missing `prompts.intent` column without swallowing other errors.
+ *
+ * @param {*} error - Error object from a PostgREST response (`{ message, details, hint, code }`)
+ * @returns {boolean} true when the error is specifically about a missing `intent` column
+ */
+export function isMissingIntentColumnError(error) {
+  return isMissingPromptColumnError(error, 'intent');
+}
+
+/**
+ * Detects a missing `prompts.generation_id` column without swallowing other errors.
+ *
+ * @param {*} error - Error object from a PostgREST response
+ * @returns {boolean} true when the error is specifically about a missing generation column
+ */
+export function isMissingGenerationIdColumnError(error) {
+  return isMissingPromptColumnError(error, 'generation_id');
+}
+
+function isPreMigrationExpiredStatusError(error) {
+  return error?.code === '22P02' && /\benum\b.*"expired"/i.test(String(error?.message ?? ''));
 }
 
 /**
@@ -170,14 +224,32 @@ function stripIntent(row) {
  * @param {(includeIntent: boolean) => Promise<object>} run - builds+executes the op
  * @returns {Promise<object>} the PostgREST result
  */
-async function withMissingIntentFallback(postgrestClient, run) {
-  const includeIntent = intentColumnSupported.get(postgrestClient) !== false;
-  const result = await run(includeIntent);
-  if (includeIntent && result?.error && isMissingIntentColumnError(result.error)) {
-    intentColumnSupported.set(postgrestClient, false);
+async function withMissingColumnFallback(postgrestClient, supportCache, isMissing, run) {
+  const includeColumn = supportCache.get(postgrestClient) !== false;
+  const result = await run(includeColumn);
+  if (includeColumn && result?.error && isMissing(result.error)) {
+    supportCache.set(postgrestClient, false);
     return run(false);
   }
   return result;
+}
+
+async function withMissingIntentFallback(postgrestClient, run) {
+  return withMissingColumnFallback(
+    postgrestClient,
+    intentColumnSupported,
+    isMissingIntentColumnError,
+    run,
+  );
+}
+
+async function withMissingGenerationIdFallback(postgrestClient, run) {
+  return withMissingColumnFallback(
+    postgrestClient,
+    generationIdColumnSupported,
+    isMissingGenerationIdColumnError,
+    run,
+  );
 }
 
 // Bound the number of ids per `id=in.(...)` PostgREST GET so the query string
@@ -217,6 +289,7 @@ function chunkArray(arr, size) {
  * @param {Array<string>} params.promptIds - prompts.id (uuid) values; nullish/dupes are ignored
  * @param {string} [params.organizationId] - scopes the lookup to this org (defense-in-depth)
  * @param {object} params.postgrestClient - PostgREST client
+ * @param {boolean} [params.excludeExpired=false] - Exclude expired prompts with deleted
  * @param {object} [params.log] - logger; `debug` for benign missing-column, `warn` otherwise
  * @returns {Promise<Map<string, string>>} Map of promptId -> intent (only non-empty intents)
  */
@@ -510,6 +583,7 @@ function mapRowToPrompt(row) {
     // null: the grid must still show the operator what is stored. `?? 'config'` only
     // guards a nullish column (in-memory/test rows); the DB column is NOT NULL.
     source: canonicalizeSource(row.source) ?? row.source ?? 'config',
+    generationId: row.generation_id ?? null,
     intent: row.intent ?? null,
     createdAt: row.created_at,
     createdBy: row.created_by,
@@ -543,6 +617,280 @@ function mapRowToPrompt(row) {
 }
 
 /**
+ * Converts a required PostgREST numeric field without accepting missing,
+ * boolean, or empty values as zero.
+ *
+ * @param {object} row
+ * @param {string} field
+ * @returns {number}
+ */
+function requiredRpcNumber(row, field) {
+  const value = row?.[field];
+  if (value === null || value === undefined || typeof value === 'boolean' || value === '') {
+    throw new Error(`Prompt generation RPC returned invalid ${field}`);
+  }
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    throw new Error(`Prompt generation RPC returned invalid ${field}`);
+  }
+  return number;
+}
+
+/**
+ * Prepares generation rows for the atomic database writer. The database owns
+ * identity matching and lifecycle transitions; this boundary owns lookup UUID
+ * resolution, payload deduplication, and best-effort intent classification.
+ */
+async function preparePromptGenerationRows({
+  organizationId,
+  prompts,
+  postgrestClient,
+  updatedBy,
+  generationId,
+  classifyIntent,
+  classifyIntentBatchTimeoutMs,
+}) {
+  for (const prompt of prompts) {
+    assertPermittedSource(prompt.source);
+    if (prompt.status !== undefined && !V2_PROMPT_WRITABLE_STATUSES.has(prompt.status)) {
+      const error = new Error('Prompt status must be active or pending');
+      error.status = 400;
+      throw error;
+    }
+  }
+
+  const { categoryMap, topicMap } = await buildLookupMaps(organizationId, postgrestClient);
+  await ensureLookupEntries(
+    organizationId,
+    prompts,
+    categoryMap,
+    topicMap,
+    postgrestClient,
+    updatedBy,
+  );
+
+  const rows = prompts.map((prompt) => {
+    const text = prompt.prompt || prompt.text;
+    const promptId = hasText(prompt.id)
+      ? prompt.id
+      : (prompt.prompt_id || crypto.randomUUID().toString());
+    return {
+      prompt_id: promptId,
+      name: prompt.name || (text ? text.slice(0, 255) : null) || promptId,
+      text,
+      regions: prompt.regions || [],
+      category_id: hasText(prompt.category)
+        ? categoryMap.get(prompt.category.toLowerCase().trim()) || null
+        : null,
+      topic_id: hasText(prompt.topic)
+        ? topicMap.get(prompt.topic.toLowerCase().trim()) || null
+        : null,
+      status: prompt.status || 'active',
+      origin: 'ai',
+      source: prompt.source,
+      generation_id: generationId,
+      intent: normalizeIntent(prompt.intent),
+      updated_by: updatedBy,
+    };
+  });
+
+  const seenPromptIds = new Set();
+  const hasDuplicatePromptId = rows.some((row) => {
+    if (seenPromptIds.has(row.prompt_id)) {
+      return true;
+    }
+    seenPromptIds.add(row.prompt_id);
+    return false;
+  });
+  if (hasDuplicatePromptId) {
+    const error = new Error('Generation prompts must have unique prompt IDs');
+    error.status = 400;
+    throw error;
+  }
+
+  const sortedRows = [...rows].sort((a, b) => {
+    const topicComparison = String(a.topic_id ?? '').localeCompare(String(b.topic_id ?? ''));
+    return topicComparison !== 0
+      ? topicComparison
+      : String(a.prompt_id).localeCompare(String(b.prompt_id));
+  });
+  const winnerByKey = new Map();
+  for (const row of sortedRows) {
+    // Defined later with the legacy upsert path because both paths intentionally
+    // share the database's natural prompt identity.
+    // eslint-disable-next-line no-use-before-define
+    const key = buildPromptKey(row);
+    if (!winnerByKey.has(key)) {
+      winnerByKey.set(key, row);
+    }
+  }
+  const preparedRows = [...winnerByKey.values()];
+
+  if (typeof classifyIntent === 'function') {
+    const rowsNeedingIntent = preparedRows
+      .filter((row) => row.intent === null && hasText(row.text));
+    if (rowsNeedingIntent.length > 0) {
+      const intentByText = await classifyIntents(
+        classifyIntent,
+        rowsNeedingIntent.map((row) => row.text),
+        { timeoutMs: classifyIntentBatchTimeoutMs },
+      );
+      preparedRows.forEach((row) => {
+        const classified = intentByText.get(row.text);
+        if (row.intent === null && classified != null) {
+          // eslint-disable-next-line no-param-reassign
+          row.intent = classified;
+        }
+      });
+    }
+  }
+
+  return {
+    rows: preparedRows,
+    skipped: prompts.length - preparedRows.length,
+  };
+}
+
+/**
+ * Atomically applies and reconciles one complete generated-prompt set.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId - SpaceCat organization UUID
+ * @param {string} params.brandUuid - brands.id UUID
+ * @param {string} params.source - Registered prompt source
+ * @param {string} params.generationId - Current generation UUID
+ * @param {string} params.generationStartedAt - Durable ordered job timestamp
+ * @param {object[]} params.prompts - Complete current generation
+ * @param {object} params.postgrestClient - PostgREST client
+ * @param {string} params.updatedBy - Service identity performing reconciliation
+ * @param {number} [params.maxExpireFraction=0.9] - Maximum stale/live fraction
+ * @param {((text: string) => Promise<string|null>)} [params.classifyIntent] -
+ *   Optional best-effort intent classifier for prompts without an explicit intent
+ * @param {number} [params.classifyIntentBatchTimeoutMs=8000] - Classifier batch timeout
+ * @returns {Promise<{created: number, updated: number, skipped: number, prompts: [],
+ *   reconciliation: object}>} counts and reconciliation outcome; `prompts` is always
+ *   empty because the RPC owns identity matching and lifecycle transitions
+ */
+export async function applyPromptGeneration({
+  organizationId,
+  brandUuid,
+  source,
+  generationId,
+  generationStartedAt,
+  prompts,
+  postgrestClient,
+  updatedBy = 'system',
+  maxExpireFraction = 0.9,
+  classifyIntent,
+  classifyIntentBatchTimeoutMs = 8000,
+}) {
+  if (!postgrestClient?.from || !postgrestClient?.rpc) {
+    throw new Error('PostgREST client is required for prompt generation');
+  }
+  if (!hasText(source)) {
+    const error = new Error('Prompt source required for generation');
+    error.status = 400;
+    throw error;
+  }
+  assertPermittedSource(source);
+  if (!isValidUUID(generationId)) {
+    const error = new Error('Generation ID must be a valid UUID');
+    error.status = 400;
+    throw error;
+  }
+  if (!isValidGenerationTimestamp(generationStartedAt)) {
+    const error = new Error('Generation start time must be a valid timestamp');
+    error.status = 400;
+    throw error;
+  }
+  if (isGenerationTimestampTooFarInFuture(generationStartedAt)) {
+    const error = new Error(GENERATION_TIMESTAMP_FUTURE_MESSAGE);
+    error.status = 400;
+    throw error;
+  }
+  if (!Array.isArray(prompts) || prompts.length === 0) {
+    const error = new Error('Prompts array required for generation');
+    error.status = 400;
+    throw error;
+  }
+  if (!Number.isFinite(maxExpireFraction)
+    || maxExpireFraction <= 0
+    || maxExpireFraction > 1) {
+    throw new Error('Maximum expire fraction must be greater than 0 and at most 1');
+  }
+
+  const prepared = await preparePromptGenerationRows({
+    organizationId,
+    prompts,
+    postgrestClient,
+    updatedBy,
+    generationId,
+    classifyIntent,
+    classifyIntentBatchTimeoutMs,
+  });
+
+  const { data, error } = await postgrestClient.rpc('wrpc_apply_prompt_generation', {
+    p_organization_id: organizationId,
+    p_brand_id: brandUuid,
+    p_source_canonical: foldSourceValue(source),
+    p_generation_id: generationId,
+    p_generation_started_at: generationStartedAt,
+    p_prompts: prepared.rows,
+    p_max_expire_fraction: maxExpireFraction,
+    p_updated_by: updatedBy,
+  });
+  if (error) {
+    const detail = [error.code, error.message].filter(hasText).join(' ') || 'unknown error';
+    throw new Error(`Failed to apply prompt generation: ${detail}`, { cause: error });
+  }
+
+  const result = Array.isArray(data) ? data[0] : data;
+  if (!result) {
+    throw new Error('Prompt generation RPC returned no result');
+  }
+  if (typeof result.stale_generation !== 'boolean' || typeof result.refused !== 'boolean') {
+    throw new Error('Prompt generation RPC returned invalid outcome flags');
+  }
+
+  const {
+    stale_generation: staleGeneration,
+    refused,
+  } = result;
+  const created = requiredRpcNumber(result, 'created_count');
+  const updated = requiredRpcNumber(result, 'updated_count');
+  const skipped = requiredRpcNumber(result, 'skipped_count') + prepared.skipped;
+  const appliedGenerationId = result.applied_generation_id;
+  const appliedGenerationStartedAt = result.applied_generation_started_at;
+  const appliedMetadataMissing = appliedGenerationId == null
+    && appliedGenerationStartedAt == null;
+  const appliedMetadataInvalid = !isValidUUID(appliedGenerationId)
+    || !isValidGenerationTimestamp(appliedGenerationStartedAt);
+  if ((appliedMetadataMissing && (!refused || staleGeneration))
+    || (!appliedMetadataMissing && appliedMetadataInvalid)) {
+    throw new Error('Prompt generation RPC returned invalid applied generation metadata');
+  }
+
+  // The RPC can keep an existing prompt_id on a natural-key match and preserve a
+  // pending status, so the prepared rows are not what was persisted.
+  return {
+    created,
+    updated,
+    skipped,
+    prompts: [],
+    reconciliation: {
+      staleGeneration,
+      refused,
+      candidateCount: requiredRpcNumber(result, 'candidate_count'),
+      expiredCount: requiredRpcNumber(result, 'expired_count'),
+      activeAfter: requiredRpcNumber(result, 'active_after'),
+      expireFraction: requiredRpcNumber(result, 'expire_fraction'),
+      appliedGenerationId,
+      appliedGenerationStartedAt,
+    },
+  };
+}
+
+/**
  * Lists prompts for an organization with optional filters and sorting.
  * Joins brands, categories, topics for enrichment.
  *
@@ -551,7 +899,7 @@ function mapRowToPrompt(row) {
  * @param {string} [params.brandId] - Filter by brand (uuid or config id)
  * @param {string} [params.categoryId] - Filter by category UUID (categories.id)
  * @param {string} [params.topicId] - Filter by topic business key or UUID
- * @param {string} [params.status] - Filter by status (active, pending, deleted)
+ * @param {string} [params.status] - Filter by status (active, pending, deleted, expired)
  * @param {string} [params.search] - Free-text search across prompt text, name,
  * topic name, category name
  * @param {string} [params.region] - Filter by region (array containment)
@@ -565,6 +913,7 @@ function mapRowToPrompt(row) {
  * @param {number} [params.limit] - Page size (default 100, max 5000)
  * @param {number} [params.page] - Page number, 1-based (default 1)
  * @param {object} params.postgrestClient - PostgREST client
+ * @param {boolean} [params.excludeExpired=false] - Exclude expired prompts by default
  * @returns {Promise<{items:object[],total:number,limit:number,page:number}>}
  */
 export async function listPrompts({
@@ -582,6 +931,7 @@ export async function listPrompts({
   limit = 100,
   page = 1,
   postgrestClient,
+  excludeExpired = false,
 }) {
   if (!postgrestClient?.from) {
     return [];
@@ -628,7 +978,7 @@ export async function listPrompts({
     }
   }
 
-  const buildSelect = (includeIntent) => `
+  const buildSelect = (includeIntent, includeGenerationId) => `
     id,
     prompt_id,
     name,
@@ -637,6 +987,7 @@ export async function listPrompts({
     status,
     origin,
     source,${includeIntent ? '\n    intent,' : ''}
+    ${includeGenerationId ? 'generation_id,' : ''}
     category_id,
     topic_id,
     brand_id,
@@ -652,10 +1003,10 @@ export async function listPrompts({
   // Best-effort against environments where `prompts.intent` is absent (see
   // intentColumnSupported): try with intent, and on a missing-column error
   // remember it for this client and re-run the select without intent.
-  const run = (includeIntent) => {
+  const run = (includeIntent, includeGenerationId, excludeExpiredStatus) => {
     let baseQuery = postgrestClient
       .from('prompts')
-      .select(buildSelect(includeIntent), { count: 'exact' })
+      .select(buildSelect(includeIntent, includeGenerationId), { count: 'exact' })
       .eq('organization_id', organizationId);
 
     // Sorting
@@ -680,6 +1031,8 @@ export async function listPrompts({
     }
     if (hasText(status)) {
       baseQuery = baseQuery.eq('status', status);
+    } else if (excludeExpiredStatus) {
+      baseQuery = baseQuery.neq('status', 'deleted').neq('status', 'expired');
     } else {
       baseQuery = baseQuery.neq('status', 'deleted');
     }
@@ -720,7 +1073,23 @@ export async function listPrompts({
     return baseQuery.range(offset, offset + limitNum - 1);
   };
 
-  const { data: rows, error, count } = await withMissingIntentFallback(postgrestClient, run);
+  let queryResult = await withMissingGenerationIdFallback(
+    postgrestClient,
+    (includeGenerationId) => withMissingIntentFallback(
+      postgrestClient,
+      (includeIntent) => run(includeIntent, includeGenerationId, excludeExpired),
+    ),
+  );
+  if (excludeExpired && isPreMigrationExpiredStatusError(queryResult.error)) {
+    queryResult = await withMissingGenerationIdFallback(
+      postgrestClient,
+      (includeGenerationId) => withMissingIntentFallback(
+        postgrestClient,
+        (includeIntent) => run(includeIntent, includeGenerationId, false),
+      ),
+    );
+  }
+  const { data: rows, error, count } = queryResult;
 
   if (error) {
     throw new Error(`Failed to list prompts: ${error.message}`);
@@ -760,9 +1129,8 @@ export async function getPromptById({
     return null;
   }
 
-  // Best-effort against environments where `prompts.intent` is absent: try with
-  // intent, and on a missing-column error remember it and re-run without intent.
-  const run = (includeIntent) => postgrestClient
+  // Best-effort against environments where optional prompt columns are absent.
+  const run = (includeIntent, includeGenerationId) => postgrestClient
     .from('prompts')
     .select(`
       id,
@@ -773,6 +1141,7 @@ export async function getPromptById({
       status,
       origin,
       source,${includeIntent ? '\n      intent,' : ''}
+      ${includeGenerationId ? 'generation_id,' : ''}
       category_id,
       topic_id,
       brand_id,
@@ -789,7 +1158,13 @@ export async function getPromptById({
     .eq('prompt_id', promptId)
     .maybeSingle();
 
-  const { data, error } = await withMissingIntentFallback(postgrestClient, run);
+  const { data, error } = await withMissingGenerationIdFallback(
+    postgrestClient,
+    (includeGenerationId) => withMissingIntentFallback(
+      postgrestClient,
+      (includeIntent) => run(includeIntent, includeGenerationId),
+    ),
+  );
 
   if (error) {
     throw new Error(`Failed to get prompt: ${error.message}`);
@@ -855,6 +1230,11 @@ export async function upsertPrompts({
   // rejected. Fail the whole batch first, cleanly.
   for (const p of prompts) {
     assertPermittedSource(p.source || 'config');
+    if (p.status !== undefined && !V2_LEGACY_PROMPT_WRITABLE_STATUSES.has(p.status)) {
+      const error = new Error('Prompt status must be active, pending, or deleted');
+      error.status = 400;
+      throw error;
+    }
   }
 
   const incomingIds = prompts
@@ -864,8 +1244,8 @@ export async function upsertPrompts({
   const [{ data: existing }, lookups] = await Promise.all([
     withMissingIntentFallback(postgrestClient, (includeIntent) => {
       const cols = includeIntent
-        ? 'id,prompt_id,text,regions,status,source,intent'
-        : 'id,prompt_id,text,regions,status,source';
+        ? 'id,prompt_id,text,regions,status,source,origin,intent'
+        : 'id,prompt_id,text,regions,status,source,origin';
       const baseQuery = () => postgrestClient
         .from('prompts')
         .select(cols)
@@ -970,7 +1350,7 @@ export async function upsertPrompts({
     // just keeps an in-memory/test row without a source from becoming `undefined`;
     // it is NOT a backfill path.
     if (match && match.status !== 'active') {
-      if (match.status === 'deleted') {
+      if (match.status === 'deleted' || match.status === 'expired') {
         const reactivated = {
           ...row,
           id: match.id,
@@ -1141,6 +1521,7 @@ export async function upsertPrompts({
     status: r.status,
     origin: r.origin,
     source: r.source,
+    generationId: r.generation_id ?? null,
     intent: r.intent,
     createdAt: r.created_at,
     createdBy: r.created_by,
@@ -1286,6 +1667,7 @@ function normalizeRegionsForCompare(regions) {
  * @param {string[]} params.newRegions - brand regions AFTER the update
  * @param {object} params.postgrestClient - PostgREST client
  * @param {object} [params.log] - Logger
+ * @param {boolean} [params.excludeExpired=false] - Exclude expired prompts with deleted
  * @returns {Promise<Record<string, number>>} map of removed region (lowercase)
  *   → count of prompts still using it; empty when nothing blocks the change
  */
@@ -1296,6 +1678,7 @@ export async function findPromptsBlockingRegionRemoval({
   newRegions,
   postgrestClient,
   log = console,
+  excludeExpired = false,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -1311,13 +1694,21 @@ export async function findPromptsBlockingRegionRemoval({
   // hundred prompts in practice; cap the read and warn (never silently truncate)
   // if a brand somehow exceeds it so the operator knows the check was partial.
   const READ_CAP = 5000;
-  const { data, error } = await postgrestClient
-    .from('prompts')
-    .select('id, regions')
-    .eq('organization_id', organizationId)
-    .eq('brand_id', brandUuid)
-    .neq('status', 'deleted')
-    .limit(READ_CAP);
+  const run = (excludeExpiredStatus) => {
+    const query = postgrestClient
+      .from('prompts')
+      .select('id, regions')
+      .eq('organization_id', organizationId)
+      .eq('brand_id', brandUuid);
+    return (excludeExpiredStatus
+      ? query.neq('status', 'deleted').neq('status', 'expired')
+      : query.neq('status', 'deleted')).limit(READ_CAP);
+  };
+  let queryResult = await run(excludeExpired);
+  if (excludeExpired && isPreMigrationExpiredStatusError(queryResult.error)) {
+    queryResult = await run(false);
+  }
+  const { data, error } = queryResult;
 
   if (error) {
     throw new Error(`Failed to read prompts for region consistency check: ${error.message}`);

@@ -627,6 +627,58 @@ describe('Brands Controller', () => {
   describe('listPromptsByBrand (brand-scoped prompts CRUD)', () => {
     const BRAND_UUID = 'd1111111-1111-4111-b111-111111111111';
     const PROMPT_ID = 'prompt-1';
+    const GENERATION_ID = '22222222-2222-4222-b222-222222222222';
+    const GENERATION_STARTED_AT = '2026-09-18T08:30:00Z';
+    const serviceAuthInfo = (isAdmin = false) => ({
+      getType: () => 'jwt',
+      getScopes: () => [],
+      isAdmin: () => false,
+      isReadOnlyAdmin: () => false,
+      isS2SConsumer: () => true,
+      isS2SAdmin: () => isAdmin,
+      hasOrganization: () => true,
+      profile: { email: 'drs@service' },
+    });
+
+    const generationOutcome = (overrides = {}) => ({
+      stale_generation: false,
+      refused: false,
+      created_count: 1,
+      updated_count: 0,
+      skipped_count: 0,
+      candidate_count: 0,
+      expired_count: 0,
+      active_after: 1,
+      expire_fraction: 0,
+      applied_generation_id: GENERATION_ID,
+      applied_generation_started_at: GENERATION_STARTED_AT,
+      ...overrides,
+    });
+
+    const makeGenerationClient = (outcome) => {
+      const rpc = sandbox.stub().resolves({ data: [outcome], error: null });
+      return {
+        rpc,
+        from: sandbox.stub().callsFake((table) => {
+          if (table === 'categories' || table === 'topics') {
+            return {
+              select: () => ({
+                eq: () => Promise.resolve({ data: [], error: null }),
+              }),
+            };
+          }
+          return {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            maybeSingle: sandbox.stub().resolves(
+              table === 'brands'
+                ? { data: { id: BRAND_UUID }, error: null }
+                : { data: null, error: null },
+            ),
+          };
+        }),
+      };
+    };
 
     beforeEach(() => {
       const promptRow = {
@@ -1018,6 +1070,612 @@ describe('Brands Controller', () => {
       expect(body).to.have.property('prompts');
     });
 
+    it('rejects generation-aware writes from an end-user principal', async () => {
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        attributes: {
+          authInfo: {
+            getType: () => 'jwt',
+            isS2SConsumer: () => false,
+            isS2SAdmin: () => false,
+            profile: { email: 'user@test.com' },
+          },
+        },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'gsc',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.include('service principals only');
+    });
+
+    [
+      null,
+      {},
+      'not-a-prompt-array',
+    ].forEach((data) => {
+      it(`rejects malformed prompt body ${JSON.stringify(data)} with a format-specific error`, async () => {
+        const response = await brandsController.createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data,
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message)
+          .to.equal('Expected a prompt array or generation envelope');
+      });
+    });
+
+    [
+      {
+        label: 'source is missing',
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          reconcile: true,
+        },
+        message: 'Prompt source required',
+      },
+      {
+        label: 'generation ID is missing',
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'gsc',
+          reconcile: true,
+        },
+        message: 'Generation ID must be a valid UUID',
+      },
+      {
+        label: 'generation start time is invalid',
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: 'not-a-timestamp',
+          source: 'gsc',
+          reconcile: true,
+        },
+        message: 'Generation start time must be a valid timestamp',
+      },
+      {
+        label: 'generation start time is not ISO 8601',
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: 'Sep 18 2026 08:30:00 GMT',
+          source: 'gsc',
+          reconcile: true,
+        },
+        message: 'Generation start time must be a valid timestamp',
+      },
+      {
+        label: 'reconciliation is not requested',
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'gsc',
+          reconcile: false,
+        },
+        message: 'must request reconciliation',
+      },
+    ].forEach(({ label, data, message }) => {
+      it(`rejects a service generation envelope when ${label}`, async () => {
+        const response = await brandsController.createPromptsByBrand({
+          ...context,
+          attributes: {
+            authInfo: {
+              getType: () => 'jwt',
+              isS2SConsumer: () => true,
+              isS2SAdmin: () => false,
+              profile: { email: 'drs@service' },
+            },
+          },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data,
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.include(message);
+      });
+    });
+
+    it('rejects a generation start time beyond the future skew before organization lookup', async () => {
+      mockDataAccess.Organization.findById.rejects(new Error('must not query organization'));
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        attributes: { authInfo: serviceAuthInfo(true) },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+          source: 'gsc',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message)
+        .to.equal('Generation start time must not be more than 5 minutes in the future');
+      expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+    });
+
+    it('checks promptGeneration:write before validating envelope details', async () => {
+      const consumer = {
+        getId: () => 'consumer-1',
+        getCapabilities: () => [],
+        getStatus: () => 'ACTIVE',
+        isRevoked: () => false,
+      };
+      const generationContext = {
+        ...context,
+        attributes: { authInfo: serviceAuthInfo(false) },
+        s2sConsumer: {
+          getClientId: () => 'drs-client',
+          getImsOrgId: () => IMS_ORG_ID,
+        },
+        dataAccess: {
+          ...mockDataAccess,
+          Consumer: {
+            findByClientIdAndImsOrgId: sandbox.stub().resolves(consumer),
+          },
+        },
+      };
+      const controller = BrandsController(generationContext, loggerStub, mockEnv);
+
+      const response = await controller.createPromptsByBrand({
+        ...generationContext,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: 'not-a-uuid',
+          generationStartedAt: 'not-a-timestamp',
+          source: 'unregistered-source',
+          reconcile: true,
+        },
+      });
+
+      expect(response.status).to.equal(403);
+      expect((await response.json()).message).to.equal('Prompt generation capability required');
+    });
+
+    it('rejects an unregistered generation source before organization lookup', async () => {
+      mockDataAccess.Organization.findById.rejects(new Error('must not query organization'));
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        attributes: {
+          authInfo: {
+            getType: () => 'jwt',
+            isS2SConsumer: () => true,
+            isS2SAdmin: () => false,
+            profile: { email: 'drs@service' },
+          },
+        },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'], origin: 'ai' }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'unregistered-source',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.include('Unregistered prompt source');
+      expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+    });
+
+    it('rejects lifecycle-only prompt statuses on create', async () => {
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: [{ prompt: 'Hidden prompt', regions: ['us'], status: 'expired' }],
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message)
+        .to.equal('Prompt status must be active, pending, or deleted');
+    });
+
+    it('rejects generation writes without touching storage when the kill switch is disabled', async () => {
+      const client = makeGenerationClient(generationOutcome());
+      mockDataAccess.services.postgrestClient = client;
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'false' },
+        attributes: {
+          authInfo: serviceAuthInfo(true),
+        },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'], origin: 'ai' }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'gsc',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(503);
+      expect(client.from).to.not.have.been.called;
+      expect(client.rpc).to.not.have.been.called;
+    });
+
+    [
+      {
+        capabilities: [],
+        expectedStatus: 403,
+        expectedRpcCalls: 0,
+        expectedReason: 'missing-capability',
+      },
+      {
+        capabilities: ['promptGeneration:write'],
+        expectedStatus: 201,
+        expectedRpcCalls: 1,
+        expectedReason: 'granted',
+      },
+    ].forEach(({
+      capabilities,
+      expectedStatus,
+      expectedRpcCalls,
+      expectedReason,
+    }) => {
+      it(`${expectedStatus === 201 ? 'allows' : 'rejects'} an ordinary S2S consumer based on promptGeneration:write`, async () => {
+        const client = makeGenerationClient(generationOutcome());
+        const consumer = {
+          getId: () => 'consumer-1',
+          getCapabilities: () => capabilities,
+          getStatus: () => 'ACTIVE',
+          isRevoked: () => false,
+        };
+        const generationContext = {
+          ...context,
+          attributes: { authInfo: serviceAuthInfo(false) },
+          s2sConsumer: {
+            getClientId: () => 'drs-client',
+            getImsOrgId: () => IMS_ORG_ID,
+          },
+          dataAccess: {
+            ...mockDataAccess,
+            Consumer: {
+              findByClientIdAndImsOrgId: sandbox.stub().resolves(consumer),
+            },
+            services: { postgrestClient: client },
+          },
+        };
+        const controller = BrandsController(generationContext, loggerStub, mockEnv);
+
+        const response = await controller.createPromptsByBrand({
+          ...generationContext,
+          env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: {
+            prompts: [{ prompt: 'P', regions: ['us'] }],
+            generationId: GENERATION_ID,
+            generationStartedAt: GENERATION_STARTED_AT,
+            source: 'gsc',
+            reconcile: true,
+          },
+        });
+
+        expect(response.status).to.equal(expectedStatus);
+        expect(client.rpc.callCount).to.equal(expectedRpcCalls);
+        expect(loggerStub.info).to.have.been.calledWith(
+          `[s2s] promptGeneration:write ${expectedStatus === 201 ? 'granted' : 'denied'}`,
+          {
+            clientId: 'drs-client',
+            consumerId: 'consumer-1',
+            reason: expectedReason,
+          },
+        );
+      });
+    });
+
+    it('returns 409 with reconciliation counts when the atomic fraction guard refuses', async () => {
+      const logSpy = sandbox.stub(console, 'log');
+      const client = makeGenerationClient(generationOutcome({
+        refused: true,
+        candidate_count: 10,
+        expired_count: 0,
+        active_after: 10,
+        expire_fraction: 1,
+      }));
+      mockDataAccess.services.postgrestClient = client;
+
+      try {
+        const response = await brandsController.createPromptsByBrand({
+          ...context,
+          env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' },
+          attributes: {
+            authInfo: serviceAuthInfo(true),
+          },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: {
+            prompts: [{ prompt: 'P', regions: ['us'], origin: 'ai' }],
+            generationId: GENERATION_ID,
+            generationStartedAt: GENERATION_STARTED_AT,
+            source: 'gsc',
+            reconcile: true,
+          },
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(409);
+        expect((await response.json()).reconciliation).to.deep.equal({
+          staleGeneration: false,
+          refused: true,
+          candidateCount: 10,
+          expiredCount: 0,
+          activeAfter: 10,
+          expireFraction: 1,
+          appliedGenerationId: GENERATION_ID,
+          appliedGenerationStartedAt: GENERATION_STARTED_AT,
+        });
+        expect(loggerStub.warn).to.have.been.calledWith(
+          'Prompt generation reconciliation refused by fraction guard',
+          {
+            org: ORGANIZATION_ID,
+            brand: BRAND_UUID,
+            source: 'gsc',
+            run_id: GENERATION_ID,
+            candidate_count: 10,
+            active_after: 10,
+            expire_fraction: 1,
+          },
+        );
+        const emfLine = logSpy.getCalls()
+          .map((call) => call.args[0])
+          .find((line) => typeof line === 'string'
+            && line.includes('PromptGenerationReconciliationRefused'));
+        expect(emfLine, 'expected a reconciliation refusal EMF line').to.be.a('string');
+        expect(JSON.parse(emfLine).PromptGenerationReconciliationRefused).to.equal(1);
+      } finally {
+        logSpy.restore();
+      }
+    });
+
+    it('sanitizes prompt generation storage failures returned to clients', async () => {
+      const client = makeGenerationClient(generationOutcome());
+      client.rpc.resolves({
+        data: null,
+        error: {
+          message: 'relation internal_prompt_generation_ledger does not exist',
+          details: 'schema internals',
+        },
+      });
+      mockDataAccess.services.postgrestClient = client;
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' },
+        attributes: { authInfo: serviceAuthInfo(true) },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'] }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'gsc',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({
+        message: 'Prompt generation request failed',
+      });
+      expect(loggerStub.error).to.have.been.calledWith(
+        'Prompt generation storage operation failed',
+        sinon.match.instanceOf(Error).and(sinon.match.has(
+          'message',
+          'Failed to apply prompt generation: relation internal_prompt_generation_ledger does not exist',
+        )),
+      );
+    });
+
+    [
+      {
+        label: 'duplicate prompt IDs',
+        prompts: [
+          { id: 'dup-1', prompt: 'First', regions: ['us'] },
+          { id: 'dup-1', prompt: 'Second', regions: ['de'] },
+        ],
+        message: 'Generation prompts must have unique prompt IDs',
+      },
+      {
+        label: "lifecycle status 'expired'",
+        prompts: [{ prompt: 'P', regions: ['us'], status: 'expired' }],
+        message: 'Prompt status must be active or pending',
+      },
+    ].forEach(({ label, prompts, message }) => {
+      it(`returns 400, not 500, for a generation envelope with ${label}`, async () => {
+        const client = makeGenerationClient(generationOutcome());
+        mockDataAccess.services.postgrestClient = client;
+        const log = {
+          info: sandbox.stub(),
+          warn: sandbox.stub(),
+          error: sandbox.stub(),
+          debug: sandbox.stub(),
+        };
+        const controller = BrandsController(context, log, mockEnv);
+
+        const response = await controller.createPromptsByBrand({
+          ...context,
+          env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' },
+          attributes: { authInfo: serviceAuthInfo(true) },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: {
+            prompts,
+            generationId: GENERATION_ID,
+            generationStartedAt: GENERATION_STARTED_AT,
+            source: 'gsc',
+            reconcile: true,
+          },
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(400);
+        expect(await response.json()).to.deep.equal({ message });
+        expect(client.rpc).to.not.have.been.called;
+        expect(log.error).to.not.have.been.called;
+        expect(log.warn).to.have.been.calledWith('Prompt generation request rejected', {
+          org: ORGANIZATION_ID,
+          brand: BRAND_UUID,
+          source: 'gsc',
+          run_id: GENERATION_ID,
+          status: 400,
+          reason: message,
+        });
+      });
+    });
+
+    it('returns 409 without prompt rows when an older generation is rejected', async () => {
+      const logSpy = sandbox.stub(console, 'log');
+      const appliedGenerationId = '33333333-3333-4333-b333-333333333333';
+      const appliedGenerationStartedAt = '2026-09-18T09:30:00Z';
+      const client = makeGenerationClient(generationOutcome({
+        stale_generation: true,
+        created_count: 0,
+        candidate_count: 0,
+        active_after: 5,
+        applied_generation_id: appliedGenerationId,
+        applied_generation_started_at: appliedGenerationStartedAt,
+      }));
+      mockDataAccess.services.postgrestClient = client;
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        env: { ...mockEnv, PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true' },
+        attributes: { authInfo: serviceAuthInfo(true) },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{ prompt: 'P', regions: ['us'], origin: 'human' }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'citation_attempt',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(409);
+      const body = await response.json();
+      expect(body.prompts).to.deep.equal([]);
+      expect(body.reconciliation).to.include({
+        staleGeneration: true,
+        refused: false,
+        appliedGenerationId,
+        appliedGenerationStartedAt,
+      });
+      expect(loggerStub.warn).to.have.been.calledWith(
+        'Stale prompt generation rejected',
+        sinon.match({ source: 'citation-attempt' }),
+      );
+      const staleMetric = logSpy.getCalls()
+        .map((call) => call.args[0])
+        .find((line) => typeof line === 'string' && line.includes('StalePromptGenerationRejected'));
+      expect(staleMetric, 'expected a stale-generation EMF line').to.be.a('string');
+      expect(JSON.parse(staleMetric).Source).to.equal('citation-attempt');
+    });
+
+    it('reports successful enabled reconciliation and warns on an invalid fraction override', async () => {
+      const logSpy = sandbox.stub(console, 'log');
+      const client = makeGenerationClient(generationOutcome({
+        created_count: 0,
+        updated_count: 1,
+        refused: false,
+        candidate_count: 1,
+        expired_count: 1,
+        active_after: 4,
+        expire_fraction: 0.2,
+      }));
+      mockDataAccess.services.postgrestClient = client;
+
+      const response = await brandsController.createPromptsByBrand({
+        ...context,
+        env: {
+          ...mockEnv,
+          PROMPT_GENERATION_RECONCILIATION_ENABLED: 'true',
+          PROMPT_GENERATION_MAX_EXPIRE_FRACTION: 'invalid',
+        },
+        attributes: {
+          authInfo: serviceAuthInfo(true),
+        },
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          prompts: [{
+            id: 'existing-1',
+            prompt: 'Existing prompt',
+            regions: ['us'],
+            origin: 'ai',
+          }],
+          generationId: GENERATION_ID,
+          generationStartedAt: GENERATION_STARTED_AT,
+          source: 'gsc',
+          reconcile: true,
+        },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(201);
+      const successBody = await response.json();
+      expect(successBody).to.include({ created: 0, updated: 1, skipped: 0 });
+      expect(successBody.prompts).to.deep.equal([]);
+      expect(successBody.reconciliation).to.deep.equal({
+        staleGeneration: false,
+        refused: false,
+        candidateCount: 1,
+        expiredCount: 1,
+        activeAfter: 4,
+        expireFraction: 0.2,
+        appliedGenerationId: GENERATION_ID,
+        appliedGenerationStartedAt: GENERATION_STARTED_AT,
+      });
+      expect(client.rpc.firstCall.args[1]).to.include({
+        p_generation_id: GENERATION_ID,
+        p_generation_started_at: GENERATION_STARTED_AT,
+        p_max_expire_fraction: 0.9,
+      });
+      expect(client.rpc.firstCall.args[1].p_prompts[0]).to.include({
+        origin: 'ai',
+        source: 'gsc',
+        generation_id: GENERATION_ID,
+      });
+      expect(loggerStub.warn).to.have.been.calledWith(
+        'Invalid prompt generation max expire fraction; using default',
+      );
+      expect(loggerStub.info).to.have.been.calledWith(
+        'Prompt generation reconciliation completed',
+      );
+      const emfLine = logSpy.getCalls()
+        .map((call) => call.args[0])
+        .find((line) => typeof line === 'string' && line.includes('ExpiredPromptCount'));
+      expect(emfLine, 'expected a successful reconciliation EMF line').to.be.a('string');
+      const envelope = JSON.parse(emfLine);
+      expect(envelope.ExpiredPromptCount).to.equal(1);
+      expect(envelope.Outcome).to.equal('completed');
+    });
+
     it('createPromptsByBrand honours an S2S consumer\'s origin: ai (DRS contract, origin-dimension.md §3)', async () => {
       // An S2S consumer (e.g. DRS) authenticates with a JWT — authType is `jwt`,
       // identical to an end-user session — but is a SERVICE principal, identified
@@ -1313,12 +1971,17 @@ describe('Brands Controller', () => {
       const response = await brandsController.createPromptsByBrand({
         ...serviceContext,
         params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
-        data: [{ prompt: 'P', regions: ['us'], origin: 'ai' }],
+        data: [{
+          prompt: 'P', regions: ['us'], origin: 'ai', source: 'gsc',
+        }],
         dataAccess: mockDataAccess,
       });
 
       expect(response.status).to.equal(201);
-      expect(insertStub.firstCall.args[0][0].origin).to.equal('ai');
+      expect(insertStub.firstCall.args[0][0]).to.include({
+        origin: 'ai',
+        source: 'config',
+      });
     });
 
     // FIX (MysticatBot nit): direct controller coverage of the fail-safe branch

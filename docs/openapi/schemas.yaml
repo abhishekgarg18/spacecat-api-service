@@ -6809,7 +6809,7 @@ V2Prompt:
       description: Topic business key
     status:
       type: string
-      enum: [active, pending, deleted]
+      enum: [active, pending, ignored, deleted, expired]
       default: active
     origin:
       type: string
@@ -6817,13 +6817,17 @@ V2Prompt:
       default: human
     source:
       type: string
-      readOnly: true
       description: >-
-        The producing system (source-dimension.md). READ-ONLY: server-owned, with
-        no write surface — a create/update body cannot set it. Returned in its
-        CANONICAL form (`lower(replace(source, '_', '-'))`), so `agentic_traffic`
-        reads as `agentic-traffic`.
+        The producing system (source-dimension.md). End-user writes cannot set it;
+        service principals may set it through the generation-aware bulk-create
+        envelope. Returned in its CANONICAL form
+        (`lower(replace(source, '_', '-'))`), so `agentic_traffic` reads as
+        `agentic-traffic`.
       example: "config"
+    generationId:
+      type: [string, 'null']
+      format: uuid
+      description: Generation run that most recently wrote or expired this prompt.
     intent:
       type: [string, 'null']
       description: >-
@@ -6913,6 +6917,11 @@ V2PromptInput:
       type: string
       enum: [active, pending, deleted]
       default: active
+      description: >-
+        Client-writable creation status. Generation-envelope prompts use
+        `V2PromptGenerationInput`, which accepts only `active` and `pending`.
+        `ignored` and `expired` are lifecycle-owned states and cannot be assigned
+        through create/upsert.
     origin:
       type: string
       enum: [ai, human]
@@ -6942,6 +6951,19 @@ V2PromptInput:
         input: legacy aliases (`statistical`, `navigational`, `commercial`)
         are accepted and normalized on write.
       example: informational
+
+V2PromptGenerationInput:
+  description: >-
+    Prompt item of a generation envelope. Same fields as `V2PromptInput`, but
+    `status` is limited to `active` and `pending`.
+  allOf:
+    - $ref: '#/V2PromptInput'
+    - type: object
+      properties:
+        status:
+          type: string
+          enum: [active, pending]
+          default: active
 
 V2PromptBulkDeleteRequest:
   type: object

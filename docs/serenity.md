@@ -15,6 +15,64 @@ api-service exposes the Serenity endpoint surface documented in OpenAPI and fron
 | `SEMRUSH_PROJECTS_BASE_URL` | yes (no source default) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Upstream host for the Semrush AIO REST API. Must be `https://…`. Trailing slashes are stripped. Per-environment value so the production target can differ from the hackathon host without a code change. |
 | `PROMPT_INTENT_CLASSIFICATION_DEPLOYMENT_NAME` | no (falls back to `AZURE_OPEN_AI_API_DEPLOYMENT_NAME`) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Classifier-scoped Azure OpenAI deployment (model) name for server-side prompt-intent classification (serenity-docs#32). Takes precedence over the shared `AZURE_OPEN_AI_API_DEPLOYMENT_NAME` other Azure consumers use (e.g. `org-detector`), so intent classification can target a different model without affecting them. Unset ⇒ shared deployment; behavior unchanged until explicitly configured. |
 | `SERENITY_TARGETED_CREATE_LOOKUP` | no (**default ON**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Kill-switch for the create/upsert-path existing-prompt dedup strategy. See the subsection below. |
+| `PROMPT_GENERATION_RECONCILIATION_ENABLED` | no (**default OFF**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Enables atomic generated-prompt writes and reconciliation. When disabled, generation envelopes are rejected without writes. `expired` prompts remain hidden independently of this kill switch. |
+| `PROMPT_GENERATION_MAX_EXPIRE_FRACTION` | no (**default `0.9`**) | Vault `dx_mysticat/<env>/api-service`; locally `.env` | Refuses a reconciliation that would expire more than this fraction of the brand's current `active`/`pending` prompt library. Must be greater than 0 and at most 1. |
+
+### Generated-prompt reconciliation rollout and incident response
+
+Deploy in dependency order: data-service schema and fenced generation function, api-service with
+`PROMPT_GENERATION_RECONCILIATION_ENABLED=false`, then the DRS caller. Enable the DRS and
+api-service flags in dev, stage, and prod in that order, after provisioning the DRS consumer with
+`promptGeneration:write`. Both flags are environment-wide rather than per-brand canaries: the
+release owner must serialize a documented set of controlled complete-source jobs during each
+environment's observation window. Before rollout, record the release owner, operational approver,
+on-call responder, selected brands/sources, and observation duration in the change record. Do not
+enable the next environment until the current gate has zero unexpected
+`StalePromptGenerationRejected` or `PromptGenerationReconciliationRefused` events and the sampled
+prompt libraries match the source outputs.
+
+An HTTP `409` generation response means either the fraction guard refused the expiry or the durable
+job token was older than the latest successful generation. In both cases the atomic transaction
+leaves prompts and the generation ledger unchanged. Identify the batch from `org`, `brand`,
+`source`, `run_id`, and `generation_started_at`. Do not raise the fraction until the generated
+current set is confirmed. Logs contain identifiers and counts only, never prompt text. The API
+rejects a `generationStartedAt` more than 5 minutes in the future with HTTP `400`, so caller clock
+skew cannot advance the fence past later legitimate runs. `wrpc_apply_prompt_generation` itself
+only rejects values more than 1 day ahead (SQLSTATE `22023`), so a `postgrest_writer` caller that
+bypasses the API can still move the fence up to 1 day ahead. Route every generation write through
+the API.
+
+To stop further generation writes, disable the DRS flag first, wait for in-flight jobs to finish,
+then set `PROMPT_GENERATION_RECONCILIATION_ENABLED=false` in api-service. The API rejects any
+remaining generation envelopes without mutation. Default reads and region-removal checks continue
+to exclude `expired` prompts, so the kill switch never re-exposes superseded content.
+
+To roll back a confirmed bad batch, restore only its expired AI prompts using the logged dimensions:
+
+```sql
+UPDATE public.prompts
+SET status = 'active',
+    updated_by = '<operator>'
+WHERE organization_id = '<organization-uuid>'
+  AND brand_id = '<brand-uuid>'
+  AND source_canonical = '<canonical-source>'
+  AND generation_id = '<run-uuid>'
+  AND origin = 'ai'
+  AND status = 'expired';
+```
+
+Run and review the matching `SELECT count(*)` before the update. `deleted`, `ignored`, human, and
+other-source prompts are outside both reconciliation and rollback. This rollback only reactivates
+rows removed by that reconciliation run; it does not restore historical prompt text, regions,
+category, topic, intent, or other mutable values changed by an upsert in the same generation.
+The durable fence in `public.prompt_generation_ledger` remains at the applied generation by design.
+Do not delete or rewind that row: a prior job token must remain stale. Submit a new complete-source
+job with a new durable generation tuple after verifying the restored library.
+
+To reconcile a pre-existing backlog safely, rerun the owning source pipeline with a confirmed
+complete output set and a new generation ID after the flags are enabled. Do not bulk-expire rows
+with ad hoc SQL: reconciliation depends on seeing the source's complete current set, applies the
+fraction guard atomically, and records the run ID needed for incident recovery.
 
 ### Create-path dedup kill-switch (`SERENITY_TARGETED_CREATE_LOOKUP`)
 

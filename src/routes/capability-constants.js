@@ -36,3 +36,5 @@ export const CAP_SUGGESTION_WRITE = 'suggestion:write';
 export const CAP_TRIAL_USER_READ = 'trialUser:read';
 
 export const CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE = 'promptSuggestionSchedule:write';
+
+export const CAP_PROMPT_GENERATION_WRITE = 'promptGeneration:write';
