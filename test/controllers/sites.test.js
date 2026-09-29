@@ -961,6 +961,24 @@ describe('Sites Controller', () => {
     expect(updated).to.have.property('baseURL', 'https://site1.com/new-path');
   });
 
+  it('saves the SpaceCat URL after Semrush stages it but publish is pending', async () => {
+    const site = sites[0];
+    site.save = sandbox.spy(site.save);
+    getBrandBySiteStub.resolves({
+      id: 'brand-1', name: 'Acme', semrushSubWorkspaceId: 'sub-ws-123', brandAliases: [],
+    });
+    propagateSiteUrlToSemrushStub.resolves({ projectsUpdated: 1, publishPending: true });
+    const response = await sitesController.updateSite({
+      params: { siteId: SITE_IDS[0] },
+      data: { baseURL: 'https://site1.com/new-path', deliveryType: 'other' },
+      dataAccess: { services: { postgrestClient: { from: () => {} } } },
+      ...defaultAuthAttributes,
+    });
+    expect(response.status).to.equal(200);
+    expect(site.save).to.have.been.calledOnce;
+    expect(await response.json()).to.include({ baseURL: 'https://site1.com/new-path', publishPending: true });
+  });
+
   it('normalizes a trailing slash before comparing/colliding/persisting a baseURL change', async () => {
     // A trailing-slash-only variant of the current baseURL must be treated as a no-op:
     // no brand lookup, no Semrush call, no save -- matching the existing "unchanged URL"

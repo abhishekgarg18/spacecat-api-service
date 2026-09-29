@@ -1147,6 +1147,24 @@ describe('competitor-benchmarks helpers', () => {
       expect(transport.publishProject).to.have.been.calledOnce;
     });
 
+    it('stages and publishes a second market after the first publish conflicts', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us'), projectWith('p-de', 'de')] }),
+        listBenchmarks: sandbox.stub().resolves({ aio_benchmarks: [] }),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['x'], existing_count: 0 }),
+        deleteBenchmarks: sandbox.stub().resolves(null),
+        publishProject: sandbox.stub().resolves({}),
+        getPublishStatus: sandbox.stub().resolves({ status: 'running' }),
+      };
+      transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+      const error = await syncCompetitorBenchmarksAcrossMarkets(transport, [
+        { name: 'Rival', url: 'https://rival.com' },
+      ], [], WS).catch((e) => e);
+      expect(error).to.include({ status: 409, code: 'publishPending' });
+      expect(transport.createBenchmarks.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
+      expect(transport.publishProject.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
+    });
+
     it('reuses a pre-fetched project listing instead of calling listProjects', async () => {
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [] }), // would be empty if called
@@ -1161,8 +1179,7 @@ describe('competitor-benchmarks helpers', () => {
         [],
         WS,
         undefined,
-        [],
-        [projectWith('p-us', 'us')],
+        { prefetchedProjects: [projectWith('p-us', 'us')] },
       );
       expect(transport.listProjects).to.not.have.been.called;
       expect(result.markets).to.equal(1);
@@ -1194,7 +1211,7 @@ describe('competitor-benchmarks helpers', () => {
         [],
         WS,
         undefined,
-        ['https://shop.brand.io'], // brand's own website URL → reserved
+        { brandOwnUrls: ['https://shop.brand.io'] }, // brand's own website URL → reserved
       );
       // Only the real rival survives for p-us; the three self-references (own
       // primary brand.com, other-market brand.de, own website shop.brand.io) drop.

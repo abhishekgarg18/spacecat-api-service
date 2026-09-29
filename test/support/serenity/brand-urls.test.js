@@ -1050,7 +1050,7 @@ describe('brand-urls helpers', () => {
         { urls: ['https://acme.com'] },
         WS,
         undefined,
-        [projectWith('p-us', 'us')],
+        { prefetchedProjects: [projectWith('p-us', 'us')] },
       );
 
       expect(transport.listProjects).to.not.have.been.called;
@@ -1171,6 +1171,24 @@ describe('brand-urls helpers', () => {
       expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
       expect(transport.createBrandUrls).to.have.been.calledOnce;
       expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
+    it('stages and publishes the later market despite an earlier pending conflict', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us'), projectWith('p-de', 'de')] }),
+        listBenchmarks: sandbox.stub().resolves(benchOk()),
+        listBrandUrls: sandbox.stub().resolves({ brand_urls: [] }),
+        createBrandUrls: sandbox.stub().resolves({}),
+        deleteBrandUrls: sandbox.stub().resolves({}),
+        publishProject: sandbox.stub().resolves({}),
+        getPublishStatus: sandbox.stub().resolves({ status: 'running' }),
+      };
+      transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+      const error = await syncBrandUrlsAcrossMarkets(transport, { urls: ['https://acme.com'] }, WS)
+        .catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(transport.createBrandUrls.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
+      expect(transport.publishProject.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
     });
 
     it('propagates a non-429 publish error without misclassifying it as quota', async () => {

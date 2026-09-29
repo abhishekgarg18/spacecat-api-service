@@ -453,15 +453,21 @@ All `/serenity/*` endpoints require `Authorization: Bearer <ims_user_token>` and
 All upstream project publishes use `POST /v2/workspaces/{id}/projects/{project_id}/aio/publish`.
 202 acknowledges a start, not publication. Confirming paths read `/aio/publish/status` before POST and
 only accept `done` or terminal failure when its upstream `started_at` differs from the pre-POST
-attempt (404 means no previous attempt); unreadable baselines and unchanged previous `done` stay
-pending. This compares upstream attempt identities, never upstream time against the Lambda clock.
-A 409 can mean an in-flight publish or a paused project: tag, alias, competitor, site/brand URL
-edits leave the staged data intact and return a static 409 `publishPending` signal instead of
-claiming the edit is live. Brand edits with an already committed DB row surface that conflict
-through the Serenity UI or return `semrushSyncPending: true` for the non-UI path. A flat market
-create retains its project mapping and returns `publishPending: true`; subworkspace market create
-and model sync also expose `publishPending: true`. Resume the project if paused, then use the
-prompt-finalize endpoint for the affected slices to submit a fresh publish. The publish endpoint's
+attempt (404 means no previous attempt). The import worker retries unreadable baselines within
+its deadline and returns a retryable 503 without posting if no valid identity can be read.
+After a conflict settles, the retried start is compared against that settled attempt rather than
+the original baseline. Immediate post-202 status 404 remains pending while the record appears.
+This compares upstream attempt identities, never upstream time against the Lambda clock.
+A 409 can mean an in-flight publish or a paused project: tag, alias, competitor and brand-URL
+edits leave staged data intact and report `publishPending` rather than claiming the edit is live.
+Multi-market edits stage every market even when an earlier market's publish conflicts; their
+aggregate pending result is surfaced after the fanout. Brand edits with an already committed DB
+row surface that conflict through the Serenity UI or return `semrushSyncPending: true` for the
+non-UI path. Site URL updates and primary-site switches persist the SpaceCat URL/link after
+Semrush staging and return `publishPending: true` if publication conflicts. A flat market create
+retains its project mapping and returns `publishPending: true`; subworkspace market create and
+model sync also expose `publishPending: true`. Resume the project if paused, then use the
+prompt-finalize endpoint for affected slices to submit a fresh publish. The publish endpoint's
 429 project/prompt limit response maps to the stable public `quotaExceeded` contract.
 
 | Method | Path | Purpose | OperationId |

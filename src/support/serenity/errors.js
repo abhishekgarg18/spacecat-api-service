@@ -282,7 +282,7 @@ export function toQuotaExceededError() {
  */
 export function toPublishPendingError(projectId) {
   const error = /** @type {ErrorWithStatusCode & { projectId?: string }} */ (
-    new ErrorWithStatusCode('Changes are staged; publish is pending. Retry finalize.', 409)
+    new ErrorWithStatusCode('Changes are staged; publication is pending. Publish again when the project is ready.', 409)
   );
   error.code = ERROR_CODES.PUBLISH_PENDING;
   error.projectId = projectId;

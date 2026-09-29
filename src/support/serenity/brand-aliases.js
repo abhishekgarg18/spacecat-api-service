@@ -32,6 +32,7 @@ import {
   rejectedAliasesFrom,
 } from './aliases.js';
 import { resolveProjects } from './resolve-projects.js';
+import { ERROR_CODES, toPublishPendingError } from './errors.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -85,15 +86,17 @@ export function collectAliasNames(aliases, market) {
  *   + first `brand_names` entry).
  * @param {string} workspaceId - the brand's sub-workspace id.
  * @param {object} [log]
- * @param {Array<object>|null} [prefetchedProjects=null] - a pre-fetched project listing
- *   to reuse (the brand-edit path lists once and shares it across the URL/competitor/alias
- *   syncs); null/undefined lists here. An explicit `[]` reuses the prefetch (no re-list).
- * @param {Array<{name: string, regions?: string[]}>} [previousAliases=[]] - the brand's
+ * @param {object} [options]
+ * @param {Array<object>|null} [options.prefetchedProjects] - a pre-fetched project listing
+ *   to reuse; null/undefined lists here. An explicit `[]` reuses the empty prefetch.
+ * @param {Array<{name: string, regions?: string[]}>} [options.previousAliases] - the brand's
  *   aliases as they were BEFORE this edit, read by the caller ahead of the row write.
  *   Region-filtered per market like the desired set, so the ones this edit dropped
  *   from a given market are the only values removed from that market's benchmark;
  *   everything else Semrush had added there is carried forward. An empty list makes
  *   the benchmark write purely additive.
+ * @param {Set<string>} [options.pendingProjects] - optional shared collector across brand-edit
+ *   fanouts; without it, raise one pending conflict after staging every market.
  * @returns {Promise<{markets: number, projectsUpdated: number,
  *   benchmarksUpdated: number, rejected: {projectId: string, market: string,
  *   domain: string|null, aliases: string[]}[]}>}
@@ -104,9 +107,11 @@ export async function syncBrandAliasesAcrossMarkets(
   displayName,
   workspaceId,
   log,
-  prefetchedProjects = null,
-  previousAliases = [],
+  options = {},
 ) {
+  const { prefetchedProjects = null, previousAliases = [], pendingProjects } = options;
+  const ownPending = pendingProjects === undefined;
+  const pending = pendingProjects ?? new Set();
   // Reuse a pre-fetched project listing when supplied (the brand-edit path lists
   // once and shares it across the URL/competitor/alias syncs), else list here.
   const projects = await resolveProjects(transport, workspaceId, prefetchedProjects);
@@ -251,6 +256,12 @@ export async function syncBrandAliasesAcrossMarkets(
         await republish(transport, workspaceId, projectId, log);
       }
     } catch (e) {
+      if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
+        pending.add(projectId);
+        log?.warn?.('brand-aliases: staged market publish pending', { workspaceId, projectId, market });
+        // eslint-disable-next-line no-continue
+        continue;
+      }
       // Name WHICH market split so the brand-edit hard-fail (brands.js) is
       // diagnosable per market (status only — the upstream text carries the URL).
       log?.error?.('brand-aliases: market sync failed', {
@@ -258,6 +269,9 @@ export async function syncBrandAliasesAcrossMarkets(
       });
       throw e;
     }
+  }
+  if (ownPending && pending.size > 0) {
+    throw toPublishPendingError();
   }
 
   log?.info?.('brand-aliases: re-synced across markets', {

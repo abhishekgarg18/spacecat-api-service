@@ -156,7 +156,7 @@ export async function finalizeProjectPublish(
       semrushWorkspaceId,
       projectId,
       log,
-      true,
+      { failOnRepeatedConflict: true },
     );
     if (publishStart === 'pending') {
       return { outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'running' };

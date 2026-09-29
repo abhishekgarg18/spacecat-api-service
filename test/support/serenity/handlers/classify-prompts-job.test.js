@@ -490,7 +490,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         expect(context.log.error).to.have.been.calledOnce;
       });
 
-      it('fails after an accepted publish when the status endpoint returns a permanent error', async () => {
+      it('does not POST when a 400 status prevents establishing a baseline', async () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();
         transport.getPublishStatus.rejects(
           Object.assign(new Error('invalid project'), { status: 400 }),
@@ -498,10 +498,10 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
         const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
 
-        expect(transport.publishProject).to.have.been.calledOnce;
-        expect(transport.getPublishStatus).to.have.been.calledTwice;
+        expect(transport.publishProject).to.not.have.been.called;
+        expect(transport.getPublishStatus).to.have.been.calledThrice;
         expect(result.publishResults).to.deep.equal([{
-          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 400,
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 503,
         }]);
       });
 
@@ -531,7 +531,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         }
       });
 
-      it('fails fast on a permanent status error after publishing', async () => {
+      it('does not POST when a 403 status prevents establishing a baseline', async () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();
         transport.getPublishStatus.rejects(
           Object.assign(new Error('forbidden'), { status: 403 }),
@@ -539,10 +539,10 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
 
         const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
 
-        expect(transport.publishProject).to.have.been.calledOnce;
-        expect(transport.getPublishStatus).to.have.been.calledTwice;
+        expect(transport.publishProject).to.not.have.been.called;
+        expect(transport.getPublishStatus).to.have.been.calledThrice;
         expect(result.publishResults).to.deep.equal([{
-          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 403,
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 503,
         }]);
       });
 
@@ -589,6 +589,83 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         expect(transport.publishProject).to.have.been.calledOnce;
       });
 
+      [
+        Object.assign(new Error('unavailable'), { status: 503 }),
+        { status: 'done' },
+      ].forEach((unreadable) => {
+        it(`does not POST without a usable baseline (${unreadable.status || 'missing started_at'})`, async () => {
+          const { classifyPromptsHandler } = await loadPromptImportHandler();
+          if (unreadable instanceof Error) {
+            transport.getPublishStatus.rejects(unreadable);
+          } else {
+            transport.getPublishStatus.resolves(unreadable);
+          }
+          const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+          expect(transport.getPublishStatus).to.have.been.calledThrice;
+          expect(transport.publishProject).to.not.have.been.called;
+          expect(result.publishResults).to.deep.equal([{
+            projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 503,
+          }]);
+        });
+      });
+
+      it('retries a transient baseline failure before posting and confirms its own attempt', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.getPublishStatus.onFirstCall().rejects(Object.assign(new Error('unavailable'), { status: 503 }));
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+        expect(transport.getPublishStatus).to.have.been.calledThrice;
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(result.publishResults[0]).to.include({ published: true, publishStatus: 'done' });
+      });
+
+      it('waits when a newly accepted publish has no status record yet', async () => {
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          const { classifyPromptsHandler } = await loadPromptImportHandler();
+          transport.getPublishStatus.onCall(1).rejects(Object.assign(new Error('not ready'), { status: 404 }));
+          const promise = classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+          await clock.runAllAsync();
+          const result = await promise;
+          expect(transport.publishProject).to.have.been.calledOnce;
+          expect(result.publishResults[0]).to.include({ published: true, publishStatus: 'done' });
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('returns a paused conflict when status is 404 while waiting for a competing publish', async () => {
+        const { classifyPromptsHandler } = await loadPromptImportHandler();
+        transport.publishProject.rejects(Object.assign(new Error('paused'), { status: 409 }));
+        transport.getPublishStatus.onCall(1).rejects(Object.assign(new Error('not found'), { status: 404 }));
+        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
+        expect(transport.publishProject).to.have.been.calledOnce;
+        expect(result.publishResults).to.deep.equal([{
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 409,
+        }]);
+      });
+
+      [null, 'unknown'].forEach((conflictStatus) => {
+        it(`does not retry while competing status is ${conflictStatus}`, async () => {
+          const now = 1_000_000;
+          const clock = sinon.useFakeTimers({ now, toFake: ['Date'] });
+          try {
+            const { classifyPromptsHandler } = await loadPromptImportHandler();
+            transport.publishProject.rejects(Object.assign(new Error('running'), { status: 409 }));
+            transport.getPublishStatus.onCall(1).callsFake(async () => {
+              clock.setSystemTime(now + 15 * 60 * 1000);
+              return { status: conflictStatus, started_at: '2020-01-01T00:00:00Z' };
+            });
+            const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt(), now), 'token');
+            expect(transport.publishProject).to.have.been.calledOnce;
+            expect(result.publishResults[0]).to.include({
+              published: false, publishStatus: conflictStatus,
+            });
+          } finally {
+            clock.restore();
+          }
+        });
+      });
+
       it('backs off after a settled 409 followed by an ambiguous 503 without another POST', async () => {
         const now = Date.now();
         const clock = sinon.useFakeTimers({ now, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -620,7 +697,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
       it('records a repeated conflict without claiming imported prompts are published', async () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();
         transport.publishProject.rejects(Object.assign(new Error('paused'), { status: 409 }));
-        transport.getPublishStatus.resolves({ status: 'done' });
+        transport.getPublishStatus.resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' });
         const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
         expect(transport.publishProject).to.have.been.calledTwice;
         expect(result.publishResults).to.deep.equal([{
@@ -653,7 +730,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
             if (transport.publishProject.called) {
               clock.setSystemTime(now + 15 * 60 * 1000);
             }
-            return { status: 'running' };
+            return { status: 'running', started_at: '2020-01-01T00:00:00Z' };
           });
           const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt(), now), 'token');
           expect(transport.publishProject).to.have.been.calledOnce;
@@ -708,7 +785,8 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();
         transport.getPublishStatus.rejects(new TypeError('getPublishStatus is not a function'));
         const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
-        expect(transport.getPublishStatus).to.have.been.calledTwice;
+        expect(transport.getPublishStatus).to.have.been.calledThrice;
+        expect(transport.publishProject).to.not.have.been.called;
         expect(result.publishResults).to.deep.equal([{
           projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 503,
         }]);

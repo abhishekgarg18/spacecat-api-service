@@ -81,7 +81,7 @@ export function isFreshPublishAttempt(startedAt, baselineStartedAt) {
 
 /**
  * Reads the latest attempt before POST. A 404 means the project has never been published;
- * other failures leave freshness unknown, never proof of a new attempt.
+ * other failures or missing/invalid started_at leave freshness unknown.
  * @param {import('../rest-transport.js').SerenityTransport} transport
  * @param {string} workspaceId
  * @param {string} projectId
@@ -91,7 +91,12 @@ export function isFreshPublishAttempt(startedAt, baselineStartedAt) {
 export async function publishAttemptBaseline(transport, workspaceId, projectId, log) {
   try {
     const response = await transport.getPublishStatus(workspaceId, projectId);
-    return response?.started_at;
+    if (typeof response?.started_at === 'string'
+      && Number.isFinite(Date.parse(response.started_at))) {
+      return response.started_at;
+    }
+    log?.warn?.('publishAttemptBaseline: attempt identity missing', { projectId });
+    return undefined;
   } catch (error) {
     if (error?.status === 404) {
       return null;
@@ -111,16 +116,13 @@ export async function publishAttemptBaseline(transport, workspaceId, projectId, 
  * @param {string} workspaceId
  * @param {string} projectId
  * @param {object} [log]
- * @param {boolean} [failOnRepeatedConflict=false]
+ * @param {{failOnRepeatedConflict?: boolean,
+ *   onSettledConflict?: (startedAt: string|undefined) => boolean}} [options]
+ *   Controls paused-project conflicts and whether a settled attempt permits retry.
  * @returns {Promise<'accepted'|'pending'>}
  */
-export async function startProjectPublish(
-  transport,
-  workspaceId,
-  projectId,
-  log,
-  failOnRepeatedConflict = false,
-) {
+export async function startProjectPublish(transport, workspaceId, projectId, log, options = {}) {
+  const { failOnRepeatedConflict = false, onSettledConflict } = options;
   let conflictError;
   try {
     await transport.publishProject(workspaceId, projectId);
@@ -133,9 +135,16 @@ export async function startProjectPublish(
   }
   log?.warn?.('startProjectPublish: another publish is running or project is paused', { projectId });
   try {
-    const status = readPublishStatus(await transport.getPublishStatus(workspaceId, projectId));
+    const response = await transport.getPublishStatus(workspaceId, projectId);
+    const status = readPublishStatus(response);
     if (status !== PUBLISH_STATUS.DONE && status !== PUBLISH_STATUS.FAILED
       && status !== PUBLISH_STATUS.TIMED_OUT) {
+      return 'pending';
+    }
+    if (onSettledConflict && onSettledConflict(
+      typeof response?.started_at === 'string'
+        && Number.isFinite(Date.parse(response.started_at)) ? response.started_at : undefined,
+    ) === false) {
       return 'pending';
     }
   } catch (error) {

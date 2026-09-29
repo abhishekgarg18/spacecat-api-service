@@ -29,6 +29,7 @@ import {
   rejectedAliasesFrom,
 } from './aliases.js';
 import { resolveProjects } from './resolve-projects.js';
+import { ERROR_CODES, toPublishPendingError } from './errors.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -684,9 +685,9 @@ export async function syncCompetitorBenchmarksForProject(
  * Re-syncs a brand's competitors as benchmarks across every market/project in
  * its sub-workspace (the brand-edit path): per project, region-filter + create
  * additions + update alias drift + delete removals, then republish when anything
- * changed. Create/update/delete/republish errors propagate. `rejected` aggregates
- * the per-market competitor aliases Semrush refused, tagged with their project/market, so the
- * caller can surface them.
+ * changed. Create/update/delete errors propagate; per-market pending publishes are collected
+ * until all markets have been staged. `rejected` aggregates the per-market competitor aliases
+ * Semrush refused, tagged with their project/market, so the caller can surface them.
  *
  * @param {SerenityTransport} transport
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
@@ -697,16 +698,18 @@ export async function syncCompetitorBenchmarksForProject(
  *   {@link removedCompetitors}.
  * @param {string} workspaceId - the brand's sub-workspace id.
  * @param {object} [log]
- * @param {Array<string|{value:string}>} [brandOwnUrls=[]] - the brand's own
+ * @param {object} [options]
+ * @param {Array<string|{value:string}>} [options.brandOwnUrls] - the brand's own
  *   website URLs, reserved (with every project domain) so a competitor can't be
  *   one of the brand's own properties.
- * @param {Array<object>|null} [prefetchedProjects=null] - a pre-fetched project listing
- *   to reuse (the brand-edit path lists once and shares it across the URL/competitor/alias
- *   syncs); null/undefined lists here. An explicit `[]` reuses the prefetch (no re-list).
+ * @param {Array<object>|null} [options.prefetchedProjects] - a pre-fetched project listing
+ *   to reuse; null/undefined lists here. An explicit `[]` reuses the empty prefetch.
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
- *   [previousCompetitors=[]] - the competitors as they were BEFORE this edit (the same
+ *   [options.previousCompetitors] - the competitors as they were BEFORE this edit (the same
  *   list `removed` was computed from), so each benchmark's alias write removes
  *   only what this edit dropped and carries Semrush's enrichment forward.
+ * @param {Set<string>} [options.pendingProjects] - optional shared collector across brand-edit
+ *   fanouts; without it, raise one pending conflict after staging every market.
  * @returns {Promise<{markets: number, created: number, updated: number,
  *   deleted: number, rejected: {projectId: string, market: string,
  *   name: string|null, domain: string|null, aliases: string[]}[]}>}
@@ -717,10 +720,13 @@ export async function syncCompetitorBenchmarksAcrossMarkets(
   removed,
   workspaceId,
   log,
-  brandOwnUrls = [],
-  prefetchedProjects = null,
-  previousCompetitors = [],
+  options = {},
 ) {
+  const {
+    brandOwnUrls = [], prefetchedProjects = null, previousCompetitors = [], pendingProjects,
+  } = options;
+  const ownPending = pendingProjects === undefined;
+  const pending = pendingProjects ?? new Set();
   // Reuse a pre-fetched project listing when supplied (the brand-edit path lists
   // once and shares it across the URL/competitor/alias syncs), else list here.
   const projects = await resolveProjects(transport, workspaceId, prefetchedProjects);
@@ -770,6 +776,12 @@ export async function syncCompetitorBenchmarksAcrossMarkets(
         await republish(transport, workspaceId, projectId, log);
       }
     } catch (e) {
+      if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
+        pending.add(projectId);
+        log?.warn?.('competitor-benchmarks: staged market publish pending', { workspaceId, projectId, market });
+        // eslint-disable-next-line no-continue
+        continue;
+      }
       // A mid-fan-out failure must name WHICH market split so the brand-edit
       // hard-fail (brands.js) is diagnosable per market, not just by the
       // aggregate count the caller logs. Record the failing project/market
@@ -782,6 +794,9 @@ export async function syncCompetitorBenchmarksAcrossMarkets(
     }
   }
 
+  if (ownPending && pending.size > 0) {
+    throw toPublishPendingError();
+  }
   log?.info?.('competitor-benchmarks: re-synced across markets', {
     workspaceId, markets, created, updated, deleted, rejected: rejected.length,
   });

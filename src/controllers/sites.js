@@ -1243,6 +1243,7 @@ function SitesController(ctx, log, env) {
     // decision (issue #349 workstream 4) this change does not make. The brand lookup runs
     // only when a URL change is actually requested, so the common patch path (no baseURL)
     // pays no extra query.
+    let publishPending = false;
     if (hasText(nextBaseURL) && nextBaseURL !== site.getBaseURL()) {
       if (!isValidUrl(nextBaseURL)) {
         return badRequest('baseURL must be a valid URL');
@@ -1293,7 +1294,7 @@ function SitesController(ctx, log, env) {
 
         if (hasText(attachedBrand?.semrushSubWorkspaceId)) {
           try {
-            await propagateSiteUrlToSemrush({
+            const propagation = await propagateSiteUrlToSemrush({
               dataAccess: context.dataAccess,
               transport: createSerenityTransport({
                 env: context.env,
@@ -1306,6 +1307,7 @@ function SitesController(ctx, log, env) {
               newBaseURL: nextBaseURL,
               log,
             });
+            publishPending = propagation?.publishPending === true;
           } catch (propagationError) {
             const err = unwrapTransportCause(propagationError);
             log.error('updateSite: Semrush URL propagation failed', {
@@ -1326,8 +1328,8 @@ function SitesController(ctx, log, env) {
             }, status);
             // toQuotaExceededError() sets status=409, code='quotaExceeded' — passes through above.
           }
-          // NOT persisted on failure: the Semrush call runs BEFORE site.save() below, so a
-          // thrown error here returns before `updates` is ever set for baseURL.
+          // A staging failure prevents site.save(); a pending publish does not, because
+          // Semrush already has the new URL in its draft. Surface it on the saved response.
         }
       }
     }
@@ -1518,7 +1520,10 @@ function SitesController(ctx, log, env) {
     if (updates) {
       site.setUpdatedBy(profile.email || 'system');
       const updatedSite = await site.save();
-      return ok(SiteDto.toJSON(updatedSite));
+      return ok({
+        ...SiteDto.toJSON(updatedSite),
+        ...(publishPending ? { publishPending: true } : {}),
+      });
     }
 
     return badRequest('No updates provided');

@@ -80,7 +80,7 @@ import {
 import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
 import {
-  ERROR_CODES, isSemrushTransportError, unwrapTransportCause,
+  ERROR_CODES, isSemrushTransportError, unwrapTransportCause, toPublishPendingError,
 } from '../support/serenity/errors.js';
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
 import { buildBrandMarketsResponse } from '../support/serenity/brand-markets.js';
@@ -2326,15 +2326,16 @@ function BrandsController(ctx, log, env) {
       // serenity-docs#349 (re-point): a user picks an EXISTING onboarded Site in the
       // org to become this brand's primary site. This replaces the earlier free-text
       // baseURL-rename flow — the frontend now sends `{ baseSiteId }` here rather than
-      // calling PATCH /sites with a new baseURL. Validation + Semrush propagation run
-      // BEFORE the row is persisted, so a rejected target or a Semrush failure fails
-      // the whole re-point rather than leaving SpaceCat ahead of Semrush.
+      // calling PATCH /sites with a new baseURL. Validation + Semrush staging run
+      // BEFORE the row is persisted. A staging failure stops the re-point, while a
+      // pending publish permits persistence with an explicit warning in the response.
       // Hoisted out of the `hasText(updates.baseSiteId)` block below so the
       // post-write verification (right before the `return ok(updated)`) can tell
       // a genuine re-point request apart from a same-site no-op resubmit or a
       // plain field edit that never touched baseSiteId at all.
       let repointOldSiteId = null;
       let repointRequested = false;
+      let sitePublishPending = false;
       if (hasText(updates.baseSiteId)) {
         const current = await getBrandById(spaceCatId, brandUuid, postgrestClient);
         const oldSiteId = current?.baseSiteId || null;
@@ -2378,7 +2379,7 @@ function BrandsController(ctx, log, env) {
             if (current.status === 'active' && hasText(current.semrushSubWorkspaceId)) {
               const rows = await projectsForSite(context.dataAccess, brandUuid, oldSiteId);
               try {
-                await propagateSiteUrlToSemrush({
+                const propagation = await propagateSiteUrlToSemrush({
                   dataAccess: context.dataAccess,
                   transport: createSerenityTransport({
                     env: context.env,
@@ -2392,6 +2393,7 @@ function BrandsController(ctx, log, env) {
                   log,
                   rows,
                 });
+                sitePublishPending = propagation?.publishPending === true;
               } catch (propagationError) {
                 const err = /** @type {{status?: number, message?: string, code?: string}} */ (
                   unwrapTransportCause(propagationError)
@@ -2491,6 +2493,7 @@ function BrandsController(ctx, log, env) {
       // Aliases Semrush silently refused on this re-sync (own-brand or competitor
       // benchmarks), surfaced on the response so the UI can warn the operator.
       const rejectedAliases = [];
+      const pendingProjects = new Set();
       // No serenity check here, deliberately. A PROVISIONED-but-unreleased brand
       // must never fan out — its sub-workspace is bound at migration time, well
       // before the wave that releases it — and the per-brand gate earlier in this
@@ -2535,7 +2538,7 @@ function BrandsController(ctx, log, env) {
               },
               updated.semrushSubWorkspaceId,
               log,
-              sharedProjects,
+              { prefetchedProjects: sharedProjects, pendingProjects },
             );
           }
           if (competitorsTouched) {
@@ -2549,9 +2552,12 @@ function BrandsController(ctx, log, env) {
               // Reserve the brand's own website URLs (every market/project domain
               // is reserved from the project listing) so a competitor can't be one
               // of the brand's own properties.
-              updated.urls,
-              sharedProjects,
-              oldCompetitors,
+              {
+                brandOwnUrls: updated.urls,
+                prefetchedProjects: sharedProjects,
+                previousCompetitors: oldCompetitors,
+                pendingProjects,
+              },
             );
             rejectedAliases.push(...(competitorResult?.rejected ?? []));
           }
@@ -2562,10 +2568,19 @@ function BrandsController(ctx, log, env) {
               updated.name,
               updated.semrushSubWorkspaceId,
               log,
-              sharedProjects,
-              oldAliases,
+              {
+                prefetchedProjects: sharedProjects,
+                previousAliases: oldAliases,
+                pendingProjects,
+              },
             );
             rejectedAliases.push(...(aliasResult?.rejected ?? []));
+          }
+          if (pendingProjects.size > 0) {
+            log.warn('serenity: brand-edit market publications pending', {
+              brandId, pendingProjects: [...pendingProjects],
+            });
+            throw toPublishPendingError();
           }
         } catch (syncError) {
           // LLMO-6545: Accept drift — DB is already committed so hard-failing returns
@@ -2603,6 +2618,7 @@ function BrandsController(ctx, log, env) {
           return ok({
             ...updated,
             semrushSyncPending: true,
+            ...(sitePublishPending ? { publishPending: true } : {}),
             ...(rejectedAliases.length > 0 && { semrushRejectedAliases: rejectedAliases }),
           });
         }
@@ -2617,10 +2633,14 @@ function BrandsController(ctx, log, env) {
           semrushSubWorkspaceId: updated.semrushSubWorkspaceId,
           rejected: rejectedAliases,
         });
-        return ok({ ...updated, semrushRejectedAliases: rejectedAliases });
+        return ok({
+          ...updated,
+          semrushRejectedAliases: rejectedAliases,
+          ...(sitePublishPending ? { publishPending: true } : {}),
+        });
       }
 
-      return ok(updated);
+      return ok({ ...updated, ...(sitePublishPending ? { publishPending: true } : {}) });
     } catch (error) {
       if (error.code === 'brand_status_demotion_not_allowed') {
         emitBrandDemotionBlocked(context, 'updateBrand');

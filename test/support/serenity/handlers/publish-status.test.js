@@ -113,7 +113,7 @@ describe('handlers/publish-status.js (async AIO publish)', () => {
         getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'never published')),
       };
       try {
-        await startProjectPublish(transport, WS, PID, fakeLog(), true);
+        await startProjectPublish(transport, WS, PID, fakeLog(), { failOnRepeatedConflict: true });
         expect.fail('expected publish conflict');
       } catch (error) {
         expect(error.status).to.equal(409);

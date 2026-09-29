@@ -178,7 +178,19 @@ function isPermanentPublishError(error) {
  */
 async function confirmPublished(transport, workspaceId, projectId, deadline, log) {
   let status = null;
-  let baselineStartedAt = await publishAttemptBaseline(transport, workspaceId, projectId, log);
+  let baselineStartedAt;
+  // Establish an upstream attempt identity before POST; an unreadable baseline cannot prove
+  // that any subsequent done belongs to this import. Keep reads bounded by the job deadline.
+  for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    baselineStartedAt = await publishAttemptBaseline(transport, workspaceId, projectId, log);
+    if (baselineStartedAt !== undefined) {
+      break;
+    }
+  }
+  if (baselineStartedAt === undefined || Date.now() >= deadline) {
+    return { published: false, publishStatus: null, errorStatus: 503 };
+  }
   let accepted = false;
   let waitingForConflictingPublish = false;
   let startAttempts = 0;
@@ -234,10 +246,14 @@ async function confirmPublished(transport, workspaceId, projectId, deadline, log
       status = readPublishStatus(response);
 
       if (waitingForConflictingPublish) {
-        if (status === PUBLISH_STATUS.DONE || status === PUBLISH_STATUS.FAILED
-          || status === PUBLISH_STATUS.TIMED_OUT) {
+        if (isFreshPublishAttempt(response?.started_at, null)
+          && (status === PUBLISH_STATUS.DONE || status === PUBLISH_STATUS.FAILED
+            || status === PUBLISH_STATUS.TIMED_OUT)) {
           // The prior attempt settled; it is now the baseline for this import's retry.
           baselineStartedAt = response?.started_at;
+          if (Date.now() >= deadline) {
+            return { published: false, publishStatus: status };
+          }
           // eslint-disable-next-line no-await-in-loop
           const retryFailure = await start();
           if (retryFailure) {
@@ -263,9 +279,9 @@ async function confirmPublished(transport, workspaceId, projectId, deadline, log
         log?.warn?.('serenity prompt import: conflicting publish has no status (project paused)', { projectId });
         return { published: false, publishStatus: status, errorStatus: 409 };
       }
-      if (isPermanentPublishError(error) || error?.status === 409
+      if (error?.status !== 404 && (isPermanentPublishError(error) || error?.status === 409
         || (!isTransientWriteError(error) && !isSemrushTransportError(error)
-          && !Number.isInteger(error?.status))) {
+          && !Number.isInteger(error?.status)))) {
         log?.error?.('serenity prompt import: permanent publish status error', {
           projectId, status: error.status,
         });
@@ -275,8 +291,11 @@ async function confirmPublished(transport, workspaceId, projectId, deadline, log
           errorStatus: Number.isInteger(error?.status) ? error.status : 503,
         };
       }
+      if (error?.status === 404) {
+        status = null;
+      }
       log?.warn?.('serenity prompt import: publish status read failed', {
-        projectId, error: error.message,
+        projectId, status: error?.status,
       });
     }
 

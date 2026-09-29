@@ -324,9 +324,16 @@ export async function finalizeSerenityProjects(
       break;
     }
     // Only a changed upstream attempt identity can confirm this invocation's POST.
-    const baselineStartedAt = canConfirm
+    let baselineStartedAt = canConfirm
       // eslint-disable-next-line no-await-in-loop
       ? await publishAttemptBaseline(transport, semrushWorkspaceId, projectId, log) : undefined;
+    if (deadlineMs && Date.now() + WALL_SAFETY_MS >= deadlineMs) {
+      for (const remaining of publishable.slice(i)) {
+        publishPending.push({ projectId: remaining, status: null, reason: 'deadline' });
+      }
+      break;
+    }
+    let retryDeferred = false;
     try {
       // eslint-disable-next-line no-await-in-loop
       const publishStart = await startProjectPublish(
@@ -334,10 +341,21 @@ export async function finalizeSerenityProjects(
         semrushWorkspaceId,
         projectId,
         log,
-        true,
+        {
+          failOnRepeatedConflict: true,
+          onSettledConflict: (settledStartedAt) => {
+            baselineStartedAt = settledStartedAt;
+            retryDeferred = Boolean(deadlineMs && Date.now() + WALL_SAFETY_MS >= deadlineMs);
+            return settledStartedAt !== undefined && !retryDeferred;
+          },
+        },
       );
       if (publishStart === 'pending') {
-        publishPending.push({ projectId, status: 'running', reason: 'conflict' });
+        publishPending.push({
+          projectId,
+          status: retryDeferred ? null : 'running',
+          reason: retryDeferred ? 'deadline' : 'conflict',
+        });
         // eslint-disable-next-line no-continue
         continue;
       }

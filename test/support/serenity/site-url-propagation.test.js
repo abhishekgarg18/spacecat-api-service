@@ -240,7 +240,7 @@ describe('propagateSiteUrlToSemrush', () => {
     const transport = makeTransport();
     transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
     transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
-    const error = await propagateSiteUrlToSemrush({
+    const result = await propagateSiteUrlToSemrush({
       dataAccess: dataAccessWithRows([fakeRow('proj-1')]),
       transport,
       workspaceId: WS,
@@ -248,10 +248,28 @@ describe('propagateSiteUrlToSemrush', () => {
       siteId: SITE_ID,
       brandIdentity: BRAND_IDENTITY,
       newBaseURL: NEW_URL,
-    }).catch((e) => e);
-    expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+    });
+    expect(result).to.deep.equal({ projectsUpdated: 1, publishPending: true });
     expect(transport.updateProject).to.have.been.calledOnce;
     expect(transport.publishProject).to.have.been.calledOnce;
+  });
+
+  it('continues re-pointing later projects when the first publish conflicts', async () => {
+    const transport = makeTransport();
+    transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    const result = await propagateSiteUrlToSemrush({
+      dataAccess: dataAccessWithRows([fakeRow('proj-1'), fakeRow('proj-2')]),
+      transport,
+      workspaceId: WS,
+      brandId: BRAND_ID,
+      siteId: SITE_ID,
+      brandIdentity: BRAND_IDENTITY,
+      newBaseURL: NEW_URL,
+    });
+    expect(result).to.deep.equal({ projectsUpdated: 2, publishPending: true });
+    expect(transport.updateProject.getCalls().map((call) => call.args[1])).to.deep.equal(['proj-1', 'proj-2']);
+    expect(transport.publishProject.getCalls().map((call) => call.args[1])).to.deep.equal(['proj-1', 'proj-2']);
   });
 
   it('propagates a non-quota transport error from updateProject', async () => {

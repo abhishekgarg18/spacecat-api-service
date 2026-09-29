@@ -630,6 +630,11 @@ Site:
     baseURL:
       description: The base URL of the site
       $ref: '#/URL'
+    publishPending:
+      type: boolean
+      description: >-
+        Present and true on an update response when the new site URL was saved and staged in
+        Semrush, but a competing publish has not accepted it. It is not confirmed live.
     name:
       description: The name of the site
       type: string
@@ -8100,6 +8105,11 @@ V2BrandUpdateResponse:
             Returned only for organizations still inside the Semrush migration
             window. An org carrying the `LLMO/serenity_ui` feature flag gets the
             upstream failure reported instead (401/403/502), never this field.
+        publishPending:
+          type: boolean
+          description: >-
+            Present and true when a primary-site switch persisted and updated the Semrush
+            draft, but a competing publish has not accepted the change. Not confirmed live.
         semrushRejectedAliases:
           type: array
           description: >-

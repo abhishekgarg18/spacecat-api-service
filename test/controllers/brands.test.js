@@ -6708,6 +6708,28 @@ describe('Brands Controller', () => {
         expect(stubs.propagateSiteUrlToSemrush).to.have.been.calledBefore(stubs.relinkSiteForRows);
       });
 
+      it('re-links and saves the new primary site despite pending publication', async () => {
+        const current = {
+          id: BRAND_UUID,
+          name: 'Acme',
+          status: 'active',
+          baseSiteId: OLD_SITE,
+          semrushSubWorkspaceId: 'ws-9',
+          brandAliases: [],
+        };
+        const { controller, stubs } = await buildRepointController({
+          current,
+          propagateSiteUrlToSemrush: sinon.stub().resolves({
+            projectsUpdated: 1, publishPending: true,
+          }),
+        });
+        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest()));
+        expect(response.status).to.equal(200);
+        expect(stubs.relinkSiteForRows).to.have.been.calledOnce;
+        expect(stubs.updateBrand).to.have.been.calledOnce;
+        expect(await response.json()).to.include({ baseSiteId: NEW_SITE, publishPending: true });
+      });
+
       it('returns 409 siteUrlTaken when the target is another active brand\'s primary site', async () => {
         const current = {
           id: BRAND_UUID, name: 'Acme', status: 'active', baseSiteId: OLD_SITE, semrushSubWorkspaceId: 'ws-9',
@@ -7668,6 +7690,31 @@ describe('Brands Controller', () => {
         // The gateway URL stays out of the response on this path too.
         expect(JSON.stringify(body)).to.not.contain('gw.internal');
         expect(response.headers.get('x-error') || '').to.not.contain('gw.internal');
+      });
+
+      it('runs alias synchronization after URL publication conflicts, then reports pending', async () => {
+        const syncUrls = sinon.stub().callsFake(async (...args) => {
+          args[4].pendingProjects.add('proj-1');
+        });
+        const syncAliases = sinon.stub().resolves({ rejected: [] });
+        const controller = await buildUpdateController({
+          updateBrand: sinon.stub().resolves(SUB_WORKSPACE_BRAND),
+          syncBrandUrlsAcrossMarkets: syncUrls,
+          syncBrandAliasesAcrossMarkets: syncAliases,
+          createSerenityTransport: sinon.stub().returns({
+            listProjects: sinon.stub().resolves({ items: [] }),
+          }),
+          isSerenityUiActiveForOrg: sinon.stub().resolves(true),
+        });
+        const response = await controller.updateBrandForOrg({
+          ...urlEditRequest(),
+          data: { urls: [{ value: 'https://acme.com' }], brandAliases: [{ name: 'Acme' }] },
+        });
+        expect(syncUrls).to.have.been.calledOnce;
+        expect(syncAliases).to.have.been.calledOnce;
+        expect(response.status).to.equal(409);
+        const body = await response.json();
+        expect(body.code || body.error).to.equal('publishPending');
       });
 
       it('returns a static conflict for staged brand edits when publish remains pending', async () => {
@@ -8651,7 +8698,7 @@ describe('Brands Controller', () => {
         expect(response.status).to.equal(200);
         expect(aliasSyncStub).to.have.been.calledOnce;
         // Empty fallback array passed to the alias sync (sharedProjects === []).
-        expect(aliasSyncStub.firstCall.args[5]).to.deep.equal([]);
+        expect(aliasSyncStub.firstCall.args[5].prefetchedProjects).to.deep.equal([]);
         const body = await response.json();
         // No rejected aliases accumulated (aliasResult?.rejected ?? [] → []), so
         // the response omits the semrushRejectedAliases key entirely.

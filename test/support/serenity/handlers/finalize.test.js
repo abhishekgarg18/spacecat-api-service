@@ -147,6 +147,19 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'done' }]);
   });
 
+  it('re-baselines a settled conflict before confirming the retried publish', async () => {
+    transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+    transport.getPublishStatus.onCall(0).resolves({ status: 'running', started_at: '2020-01-01T00:00:00Z' });
+    transport.getPublishStatus.onCall(1).resolves({ status: 'done', started_at: '2021-01-01T00:00:00Z' });
+    transport.getPublishStatus.onCall(2).resolves({ status: 'done', started_at: '2021-01-01T00:00:00Z' });
+    const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
+      models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
+    }, noopLog);
+    expect(transport.publishProject).to.have.been.calledTwice;
+    expect(out.published).to.deep.equal([]);
+    expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'done' }]);
+  });
+
   it('reports a paused project with no previous attempt as a conflict failure', async () => {
     transport.publishProject.rejects(new SerenityTransportError(409, 'project paused'));
     transport.getPublishStatus.rejects(new SerenityTransportError(404, 'never published'));
@@ -338,6 +351,24 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(out.published).to.be.empty;
     expect(out.publishPending).to.have.lengthOf(2);
     expect(out.publishPending.every((p) => p.reason === 'deadline')).to.be.true;
+  });
+
+  it('defers without a POST if reading the baseline consumes the deadline', async () => {
+    const now = 1_000_000;
+    const clock = sinon.useFakeTimers({ now, toFake: ['Date'] });
+    try {
+      transport.getPublishStatus.callsFake(async () => {
+        clock.setSystemTime(now + 10_000);
+        return { status: 'running', started_at: '2020-01-01T00:00:00Z' };
+      });
+      const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
+        models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
+      }, noopLog, undefined, { deadlineMs: now + 11_000 });
+      expect(transport.publishProject).to.not.have.been.called;
+      expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: null, reason: 'deadline' }]);
+    } finally {
+      clock.restore();
+    }
   });
 
   it('caps the per-project confirm poll at 3 reads regardless of confirmAttempts', async () => {
