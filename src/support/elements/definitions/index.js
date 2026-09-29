@@ -18,7 +18,6 @@ export {
 } from './content-types.js';
 export {
   buildTopicsPayload,
-  transformTopicsForFilterDimensions,
   transformCategoriesToFilterDimensions,
   transformIntentsToFilterDimensions,
   transformOriginsToFilterDimensions,
@@ -55,7 +54,10 @@ export { buildSubredditsPayload, transformSubredditsResponse } from './subreddit
 export { buildRedditThreadsPayload, transformRedditThreadsResponse } from './reddit-threads.js';
 export { buildYoutubeVideosPayload, transformYoutubeVideosResponse } from './youtube-videos.js';
 export { buildTopicPromptsPayload, transformTopicPromptsResponse } from './topic-prompts.js';
-export { aggregateTopicsFromPrompts } from './topics-insights.js';
+export {
+  aggregateTopicsFromPrompts,
+  transformPromptTopicsToFilterDimensions,
+} from './topics-insights.js';
 export {
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
@@ -114,3 +116,22 @@ export {
   normalizePerformance,
   normalizeSourceAnalysisFilterRows,
 } from './source-analysis.js';
+export {
+  SENTIMENT_ANALYSIS_ELEMENTS,
+  SENTIMENT_ANALYSIS_DATA_ELEMENT_KEYS,
+  SENTIMENT_ANALYSIS_FILTER_ELEMENTS,
+  SENTIMENT_ANALYSIS_FILTER_NAMES,
+  SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS,
+  sentimentAnalysisSortOptions,
+  buildSentimentAnalysisSortColumns,
+  buildSentimentAnalysisPayload,
+  buildSentimentAnalysisFilterPayload,
+  normalizeSentimentAnalysisRow,
+  normalizeSentimentAnalysisPage,
+  normalizeSentimentAnalysisLeaderboard,
+  normalizeSentimentAnalysisMetric,
+  normalizeSentimentAnalysisMentions,
+  normalizeSentimentAnalysisOverTime,
+  normalizeSentimentAnalysisFilterRows,
+  searchAndPaginateFilterRows,
+} from './sentiment-analysis.js';

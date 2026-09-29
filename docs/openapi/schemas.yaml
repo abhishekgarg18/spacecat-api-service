@@ -12246,6 +12246,13 @@ SerenityPrompt:
       description: BCP-47 primary subtag (lowercase) for the slice.
     text:
       type: string
+    rowNumber:
+      type: integer
+      minimum: 1
+      description: >
+        submission index for JSON, or 1-based CSV record index (header is
+        record 1). Quoted multiline CSV cells can span several physical lines.
+        Absent on prompt list and synchronous create responses.
     tags:
       type: array
       items: { $ref: '#/SerenityPromptTag' }
@@ -12430,14 +12437,42 @@ SerenityCreatePromptsRequest:
       type: boolean
       default: false
       description: >
-        When true, the request is processed ASYNCHRONOUSLY: instead of
-        classifying + creating + publishing inline, the whole write is enqueued
-        to a background job and the endpoint returns 202 with a job id to poll
-        via `GET .../serenity/prompts/jobs/{jobId}` (serenity-docs#33).
+        When true, the request uses the pre-existing asynchronous classify-prompts
+        worker and returns its legacy 202 envelope. To opt into the durable
+        prompt-import contract for a manual request, also send `Idempotency-Key`.
+        Both job types are polled via
+        `GET .../serenity/prompts/jobs/{jobId}` (serenity-docs#33).
         Deliberately distinct from `deferPublish` (a synchronous publish-batching
         hint) so that the synchronous CSV-chunking client — which sets
         `deferPublish` on every non-final chunk — is never routed to async
         unexpectedly. Omitted/false processes synchronously as usual.
+
+SerenityPromptCsvImportRequest:
+  type: object
+  additionalProperties: false
+  required: [file, geoTargetId, languageCode]
+  properties:
+    file:
+      type: string
+      format: binary
+      description: |
+        Original CSV file. `prompt`/`Prompt` and `category`/`Category` headers
+        are required. Subcategory also accepts the legacy `topic`/`Topic`;
+        custom tag families use `tags`/`Tags`, separated
+        by `;`, with path segments separated by `›` or `>`. Export-only columns
+        such as origin, source, intent, type, market, updatedAt, and updatedBy
+        are ignored. Maximum file size is 5 MiB, maximum prompt-row count is
+        3,000, and each row may contain at most 50 authored taxonomy segments
+        including its category and optional subcategory. Missing headers,
+        malformed CSV, and oversized files are rejected before durable acceptance.
+        Invalid individual row text or tag names are reported in the job result
+        without creating tags for those rows.
+    geoTargetId:
+      type: integer
+      minimum: 1
+    languageCode:
+      type: string
+      pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
 
 SerenityCreatePromptsResponse:
   type: object
@@ -12446,7 +12481,9 @@ SerenityCreatePromptsResponse:
   properties:
     created:
       type: array
-      description: Prompts that did not previously exist in the project and were created.
+      description: >
+        Prompts newly created in the project. Complete for synchronous creates;
+        limited to the current `resultPage` window for durable prompt-import jobs.
       items: { $ref: '#/SerenityPrompt' }
     updated:
       type: array
@@ -12461,21 +12498,26 @@ SerenityCreatePromptsResponse:
         otherwise leave the prompt carrying several categories at once.
 
         Always present on a live response. NOT in `required` because an async
-        job's stored `result` may have been persisted before this field existed
-        (`GET .../serenity/prompts/jobs/{jobId}` replays that stored payload
-        verbatim); treat an absent value as an empty list.
+        job's stored `result` may have been persisted before this field existed;
+        treat an absent value as an empty list. Durable prompt-import job status
+        returns only the current `resultPage` window.
       items: { $ref: '#/SerenityPrompt' }
     skipped:
       type: array
-      description: Prompts skipped (e.g. unknown slice).
+      description: >
+        Prompts skipped (e.g. unknown slice). Paged for durable prompt-import
+        job status; complete for synchronous creates.
       items:
         type: object
         properties:
           text: { type: string }
           reason: { type: string }
+          rowNumber: { type: integer, minimum: 1 }
     failed:
       type: array
-      description: Prompts that hit an upstream error.
+      description: >
+        Prompts that hit an upstream error. Paged for durable prompt-import
+        job status; complete for synchronous creates.
       items:
         type: object
         properties:
@@ -12484,6 +12526,27 @@ SerenityCreatePromptsResponse:
           languageCode: { type: string }
           status: { type: integer }
           message: { type: string }
+          rowNumber: { type: integer, minimum: 1 }
+    resultPage:
+      type: object
+      additionalProperties: false
+      required: [counts, nextCursor]
+      description: >
+        Present only on completed durable prompt-import job status. Each of
+        created, updated, skipped, and failed contains at most 100 rows from
+        the same offset. Follow `nextCursor` to retrieve every row; totals
+        remain accurate even on a partial-failure outcome.
+      properties:
+        counts:
+          type: object
+          additionalProperties: false
+          required: [created, updated, skipped, failed]
+          properties:
+            created: { type: integer, minimum: 0 }
+            updated: { type: integer, minimum: 0 }
+            skipped: { type: integer, minimum: 0 }
+            failed: { type: integer, minimum: 0 }
+        nextCursor: { type: [string, 'null'] }
     published:
       type: boolean
       description: >
@@ -12505,6 +12568,33 @@ SerenityCreatePromptsResponse:
         completion, and treat the returned `created`/`failed` as provisional (a
         still-running quota rollback may move a `created` row to `failed`). NOT in
         `required`; consumers must tolerate its absence.
+    outcome:
+      type: string
+      enum: [SUCCEEDED, PARTIAL_FAILURE, FAILED]
+      description: >
+        Terminal business outcome for a durable prompt import. Optional because
+        synchronous create responses and jobs persisted before this field existed
+        do not carry it. `PARTIAL_FAILURE` includes publication failure after one
+        or more prompt writes succeeded.
+    publishResults:
+      type: array
+      description: >
+        Per-project publication confirmation for a durable prompt import.
+        Optional on synchronous responses and older stored job results. Publication
+        failures are reported here and do not inflate the `failed` prompt-row list.
+      items:
+        type: object
+        additionalProperties: false
+        required: [projectId, published]
+        properties:
+          projectId: { type: string }
+          published: { type: boolean }
+          publishStatus:
+            type: [string, 'null']
+            description: Last observed upstream publish status; null if no status was available (deadline or read failure).
+          errorStatus:
+            type: integer
+            description: Permanent upstream 4xx that stopped publication without polling until the deadline.
     pendingClassificationCount:
       type: integer
       minimum: 0
@@ -12572,9 +12662,34 @@ SerenityFinalizeSliceResult:
 SerenityPromptsJobAccepted:
   type: object
   description: |
-    202 body for an async prompt-create (`async: true`). The write runs
-    asynchronously on the job runner; poll `jobId` at
-    `GET .../serenity/prompts/jobs/{jobId}`.
+    Fixed 202 body for a durably accepted manual prompt submission or whole-file
+    CSV import.
+  additionalProperties: false
+  required: [jobId, jobType, status, acceptedAt, deadlineAt]
+  properties:
+    jobId:
+      type: string
+      format: uuid
+    jobType:
+      type: string
+      enum: [promptImport]
+    status:
+      type: string
+      description: The job's initial state (IN_PROGRESS at enqueue time).
+      enum: [IN_PROGRESS, COMPLETED, FAILED]
+    acceptedAt:
+      type: string
+      format: date-time
+    deadlineAt:
+      type: string
+      format: date-time
+      description: Absolute accepted-to-terminal deadline, 15 minutes after acceptance.
+
+SerenityLegacyClassifyPromptsJobAccepted:
+  type: object
+  description: |
+    Backwards-compatible 202 body for JSON requests using only `async: true`.
+  additionalProperties: false
   required: [jobId, jobType, status]
   properties:
     jobId:
@@ -12585,7 +12700,6 @@ SerenityPromptsJobAccepted:
       enum: [classifyPrompts]
     status:
       type: string
-      description: The job's initial state (IN_PROGRESS at enqueue time).
       enum: [IN_PROGRESS, COMPLETED, FAILED]
 
 SerenityPromptsJobStatus:
@@ -12595,6 +12709,10 @@ SerenityPromptsJobStatus:
     internal metadata (promise token etc.) is never exposed. `COMPLETED` means
     processing is terminal, not necessarily full business success: a bulk-tags
     caller must inspect `result.outcome`, `failureCount`, and `publish.state`.
+    For `promptImport`, a persisted `IN_PROGRESS` job whose `deadlineAt` passed
+    more than 60 seconds ago is represented as `FAILED` with a sanitized,
+    retryable `jobFailed` error. This read-time fallback does not mutate the job;
+    a late delivery that wins its lease persists the same terminal failure.
   required: [jobId, jobType, status, result, error]
   properties:
     jobId:
@@ -12602,16 +12720,16 @@ SerenityPromptsJobStatus:
       format: uuid
     jobType:
       type: string
-      enum: [classifyPrompts, bulkTags, tagImpact]
+      enum: [classifyPrompts, promptImport, bulkTags, tagImpact]
     status:
       type: string
       enum: [IN_PROGRESS, COMPLETED, FAILED]
     result:
       description: >
-        The job result once COMPLETED (the same envelope the synchronous create
-        returns: created/skipped/failed/published, plus
-        pendingClassificationCount/requeuedJobId). Null while IN_PROGRESS or on
-        FAILED.
+        Job result once COMPLETED, null otherwise. For promptImport only,
+        created/updated/skipped/failed arrays are paged and resultPage carries
+        total counts and a continuation cursor. Other job result shapes remain
+        unchanged.
       oneOf:
         - { $ref: '#/SerenityCreatePromptsResponse' }
         - { $ref: '#/SerenityBulkTagsResult' }
@@ -14052,12 +14170,32 @@ SerenityFilterDimensionItem:
     parent_id: { type: string }
     parent_label: { type: string }
 
+SerenityPromptTopicFilterItem:
+  type: object
+  description: |
+    A topic option derived from the `prompt_topic` field returned by the
+    PROMPTS_BY_TOPIC element. `id` is the exact source topic name for exact
+    `CBF_topic` lookup; `label` is the topic name with surrounding whitespace
+    trimmed. Prompt topic options do not include tag prefixes or parent fields.
+    Blank topic names are omitted. Exact IDs differing only by surrounding
+    whitespace remain distinct and may have the same label. Options are ordered
+    by aggregate prompt volume descending.
+  required: [id, label]
+  properties:
+    id: { type: string }
+    label: { type: string }
+  additionalProperties: false
+
 SerenityUrlInspectorFilterDimensions:
   type: object
   description: |
     Filter dimensions for the Serenity (Semrush Elements-backed) URL Inspector
-    dashboard, sourced from the Semrush Brands, Markets, Topics, and Content
-    Types elements.
+    dashboard. Brands, regions, categories, intents, origins, and other tag
+    dimensions are sourced from the Semrush Brands, Markets, Topics, and Content
+    Types elements. Topic options are sourced separately from PROMPTS_BY_TOPIC
+    and contain exact `prompt_topic` names as IDs without parent fields. Topic
+    options use model and optional project scope, but are not scoped by date or
+    tags.
 
     `brands`, `regions`, `topics`, `categories`, `page_intents`, `origins`,
     `content_types`, and `tags` are always present (empty array when Semrush
@@ -14100,8 +14238,8 @@ SerenityUrlInspectorFilterDimensions:
           languageCode: { type: [string, 'null'] }
     topics:
       type: array
-      description: Distinct `topic__`-prefixed tags.
-      items: { $ref: '#/SerenityFilterDimensionItem' }
+      description: Distinct non-blank exact `prompt_topic` names, with trimmed labels, ordered by aggregate prompt volume descending.
+      items: { $ref: '#/SerenityPromptTopicFilterItem' }
     categories:
       type: array
       description: Distinct `category__`-prefixed tags.
@@ -15993,3 +16131,646 @@ SourceAnalysisCitationsPageResponse:
       required: [scope]
       properties:
         scope: { $ref: '#/SourceAnalysisScope' }
+
+SentimentAnalysisBrand:
+  type: object
+  required: [id, name]
+  properties:
+    id: { type: string, format: uuid }
+    name: { type: string, maxLength: 500 }
+
+SentimentAnalysisFilterScope:
+  type: object
+  required: [organizationId, brand, projectId, markets]
+  properties:
+    organizationId: { type: string, format: uuid }
+    brand: { $ref: '#/SentimentAnalysisBrand' }
+    projectId: { type: string }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+
+SentimentAnalysisScope:
+  allOf:
+    - $ref: '#/SentimentAnalysisFilterScope'
+    - type: object
+      required: [brands, tags, products, models, window, comparisonWindow]
+      properties:
+        brands:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        tags:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        products:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        models:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { type: string, maxLength: 128 }
+        window: { $ref: '#/SourceAnalysisEffectiveWindow' }
+        comparisonWindow: { $ref: '#/SourceAnalysisEffectiveWindow' }
+
+SentimentAnalysisFilterOption:
+  type: object
+  required: [value, label]
+  properties:
+    value: { type: string, maxLength: 500 }
+    label: { type: string, maxLength: 500 }
+    iconName: { type: string, maxLength: 500 }
+    faviconDomain: { type: string, maxLength: 500 }
+    defaultSelected: { type: boolean }
+    count: { type: number }
+
+SentimentAnalysisFilterPage:
+  type: object
+  required: [rows, offset, limit, hasMore]
+  properties:
+    rows:
+      type: array
+      maxItems: 100
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    offset: { type: integer, minimum: 0 }
+    limit: { type: integer, minimum: 1, maximum: 100 }
+    hasMore: { type: boolean }
+    nextOffset: { type: integer, minimum: 0 }
+
+SentimentAnalysisFiltersResponse:
+  type: object
+  required: [scope]
+  properties:
+    scope: { $ref: '#/SentimentAnalysisFilterScope' }
+    models:
+      type: array
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    tags:
+      type: array
+      items: { $ref: '#/SentimentAnalysisFilterOption' }
+    availableDates:
+      type: array
+      items: { type: string, format: date }
+    brands: { $ref: '#/SentimentAnalysisFilterPage' }
+    products: { $ref: '#/SentimentAnalysisFilterPage' }
+
+SentimentAnalysisMarketChoices:
+  type: object
+  required: [error, message, markets]
+  properties:
+    error: { type: string, enum: [projectIdRequired] }
+    message: { type: string }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+
+SentimentAnalysisNeedsProjectSelection:
+  type: object
+  required: [needsProjectSelection, markets, note]
+  properties:
+    needsProjectSelection: { type: boolean, enum: [true] }
+    markets:
+      type: array
+      items: { $ref: '#/SourceAnalysisMarket' }
+    note: { type: string }
+
+SentimentAnalysisPageEnvelope:
+  type: object
+  required: [offset, limit, hasMore]
+  properties:
+    offset: { type: integer, minimum: 0 }
+    limit: { type: integer, minimum: 1, maximum: 100 }
+    hasMore: { type: boolean }
+    nextOffset: { type: integer, minimum: 0 }
+
+SentimentAnalysisChangeRow:
+  type: object
+  required: [brandName, concept, prompt, model, sentimentStart, sentimentEnd, sentimentChange, product, value]
+  properties:
+    brandName: { type: [string, 'null'], maxLength: 500 }
+    concept: { type: [string, 'null'], maxLength: 500 }
+    prompt: { type: [string, 'null'], maxLength: 2000 }
+    model: { type: [string, 'null'], maxLength: 500 }
+    sentimentStart: { type: [string, 'null'], maxLength: 500 }
+    sentimentEnd: { type: [string, 'null'], maxLength: 500 }
+    sentimentChange: { type: [string, 'null'], maxLength: 500 }
+    product: { type: [string, 'null'], maxLength: 500 }
+    value: { type: [number, 'null'] }
+
+SentimentAnalysisProductRow:
+  type: object
+  required: [product, positive, neutral, negative]
+  properties:
+    product: { type: [string, 'null'], maxLength: 500 }
+    positive: { type: [number, 'null'] }
+    neutral: { type: [number, 'null'] }
+    negative: { type: [number, 'null'] }
+
+SentimentAnalysisTagRow:
+  type: object
+  required: [tag, positive, neutral, negative]
+  properties:
+    tag: { type: [string, 'null'], maxLength: 500 }
+    positive: { type: [number, 'null'] }
+    neutral: { type: [number, 'null'] }
+    negative: { type: [number, 'null'] }
+
+SentimentAnalysisConceptRow:
+  type: object
+  required: [concept, date, model, prompt, quote, sentiment, brandName, product]
+  properties:
+    concept: { type: [string, 'null'], maxLength: 500 }
+    date: { type: string, format: date }
+    model: { type: [string, 'null'], maxLength: 500 }
+    prompt: { type: [string, 'null'], maxLength: 2000 }
+    quote: { type: [string, 'null'], maxLength: 4000 }
+    sentiment: { type: [string, 'null'], maxLength: 500 }
+    brandName: { type: [string, 'null'], maxLength: 500 }
+    product: { type: [string, 'null'], maxLength: 500 }
+
+SentimentAnalysisChangesPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisChangeRow' }
+
+SentimentAnalysisProductSentimentPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisProductRow' }
+
+SentimentAnalysisTagSentimentPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisTagRow' }
+
+SentimentAnalysisConceptsPage:
+  allOf:
+    - $ref: '#/SentimentAnalysisPageEnvelope'
+    - type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/SentimentAnalysisConceptRow' }
+
+SentimentAnalysisChangesPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisChangesPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisProductSentimentPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisProductSentimentPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisTagSentimentPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisTagSentimentPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisConceptsPageResponse:
+  allOf:
+    - $ref: '#/SentimentAnalysisConceptsPage'
+    - type: object
+      required: [scope]
+      properties:
+        scope: { $ref: '#/SentimentAnalysisScope' }
+
+SentimentAnalysisMetric:
+  type: object
+  required: [value]
+  properties:
+    value: { type: number }
+
+SentimentAnalysisMentions:
+  type: object
+  required: [positive, neutral, negative, total]
+  properties:
+    positive: { type: number }
+    neutral: { type: number }
+    negative: { type: number }
+    total: { type: number }
+
+SentimentAnalysisLeaderboardRow:
+  type: object
+  required: [brand, positive, neutral, negative, total]
+  properties:
+    brand: { type: string, maxLength: 500 }
+    positive: { type: number }
+    neutral: { type: number }
+    negative: { type: number }
+    total: { type: number }
+
+SentimentAnalysisLeaderboard:
+  type: object
+  required: [rows, limit]
+  properties:
+    rows:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/SentimentAnalysisLeaderboardRow' }
+    limit: { type: integer, enum: [25] }
+
+SentimentAnalysisTimePoint:
+  type: object
+  required: [date, positive, neutral, negative, total]
+  properties:
+    date: { type: string, format: date }
+    positive: { type: number }
+    neutral: { type: number }
+    negative: { type: number }
+    total: { type: number }
+
+SentimentAnalysisNote:
+  type: object
+  required: [date, title, description, icon, externalLink]
+  properties:
+    date: { type: string, format: date }
+    title: { type: [string, 'null'], maxLength: 500 }
+    description: { type: [string, 'null'], maxLength: 500 }
+    icon: { type: [string, 'null'], maxLength: 500 }
+    externalLink: { type: [string, 'null'], maxLength: 500 }
+
+SentimentAnalysisOverTime:
+  type: object
+  required: [granularity, points, notes]
+  properties:
+    granularity: { type: string, enum: [day, week, month] }
+    points:
+      type: array
+      maxItems: 366
+      items: { $ref: '#/SentimentAnalysisTimePoint' }
+    notes:
+      type: array
+      maxItems: 25
+      items: { $ref: '#/SentimentAnalysisNote' }
+
+SentimentAnalysisBlockError:
+  type: object
+  required: [block, status, message]
+  properties:
+    block:
+      type: string
+      enum:
+        - sentimentChanges
+        - productSentiment
+        - neutral
+        - tagSentiment
+        - negative
+        - positive
+        - leaderboard
+        - overTime
+        - mentions
+        - concepts
+    status: { type: [integer, 'null'] }
+    message: { type: string }
+
+SentimentAnalysisDashboard:
+  type: object
+  required: [scope, metrics, sentimentChanges, productSentiment, tagSentiment, concepts, leaderboard, overTime, partial]
+  properties:
+    scope: { $ref: '#/SentimentAnalysisScope' }
+    metrics:
+      type: object
+      required: [positive, neutral, negative, mentions]
+      properties:
+        positive:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMetric'
+            - type: 'null'
+        neutral:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMetric'
+            - type: 'null'
+        negative:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMetric'
+            - type: 'null'
+        mentions:
+          oneOf:
+            - $ref: '#/SentimentAnalysisMentions'
+            - type: 'null'
+    sentimentChanges:
+      oneOf:
+        - $ref: '#/SentimentAnalysisChangesPage'
+        - type: 'null'
+    productSentiment:
+      oneOf:
+        - $ref: '#/SentimentAnalysisProductSentimentPage'
+        - type: 'null'
+    tagSentiment:
+      oneOf:
+        - $ref: '#/SentimentAnalysisTagSentimentPage'
+        - type: 'null'
+    concepts:
+      oneOf:
+        - $ref: '#/SentimentAnalysisConceptsPage'
+        - type: 'null'
+    leaderboard:
+      oneOf:
+        - $ref: '#/SentimentAnalysisLeaderboard'
+        - type: 'null'
+    overTime:
+      oneOf:
+        - $ref: '#/SentimentAnalysisOverTime'
+        - type: 'null'
+    partial: { type: boolean }
+    errors:
+      type: array
+      items: { $ref: '#/SentimentAnalysisBlockError' }
+MarketDiscoveryMention:
+  type: object
+  description: |
+    A single mention of the brand. Every field is always present, null when the
+    provider omitted it. `url` and `host` are additionally never null — a
+    mention without a usable link or resolvable host is omitted from the
+    response entirely.
+  readOnly: true
+  required:
+    - date
+    - time
+    - title
+    - content
+    - url
+    - host
+    - category
+    - tags
+    - sentiment
+  properties:
+    date:
+      type:
+        - string
+        - 'null'
+      format: date
+      description: Date the mention was published, `YYYY-MM-DD`.
+    time:
+      type:
+        - string
+        - 'null'
+      description: Time the mention was published, `HH:MM:SS`.
+    title:
+      type:
+        - string
+        - 'null'
+      description: >-
+        Title of the mentioning page or post, with provider markup stripped.
+    content:
+      type:
+        - string
+        - 'null'
+      description: >-
+        Extract of the mentioning text, with provider markup stripped. Still
+        third-party text from an arbitrary page or post, so escape it on
+        render.
+    url:
+      type: string
+      format: uri
+      description: Link to the mention. Always an `http(s)` URL.
+    host:
+      type: string
+      description: Host the mention was found on.
+    category:
+      type:
+        - string
+        - 'null'
+      description: Source category, e.g. `news`, `facebook`, `tiktok`.
+    tags:
+      type: array
+      description: Provider-assigned tags. Empty when none.
+      items:
+        type: string
+    sentiment:
+      type: string
+      enum:
+        - positive
+        - neutral
+        - negative
+      description: Sentiment of the mention. Defaults to `neutral` when unscored.
+
+MarketDiscoveryMentions:
+  type: object
+  description: A page of brand mentions.
+  readOnly: true
+  required:
+    - mentions
+    - hasMore
+    - cursor
+  properties:
+    mentions:
+      type: array
+      items:
+        $ref: '#/MarketDiscoveryMention'
+    hasMore:
+      type: boolean
+      description: Whether further pages exist.
+    cursor:
+      type: string
+      description: |
+        Cursor for the next page, or an empty string when there are none.
+        Always present, never null. `hasMore` is only true when a cursor was
+        issued, so the two can be trusted together.
+
+MarketDiscoveryDailyMetricDay:
+  type: object
+  description: |
+    Mention, reach, sentiment and engagement totals for one day. Every field is
+    always present, null when the provider omitted it.
+  readOnly: true
+  required:
+    - date
+    - mentionsCount
+    - reachTotal
+    - sentiment
+    - engagement
+  properties:
+    date:
+      type:
+        - string
+        - 'null'
+      format: date
+    mentionsCount:
+      type:
+        - integer
+        - 'null'
+    reachTotal:
+      type:
+        - integer
+        - 'null'
+      description: Estimated number of people reached.
+    sentiment:
+      type: object
+      required:
+        - positive
+        - neutral
+        - negative
+      properties:
+        positive:
+          type:
+            - integer
+            - 'null'
+        neutral:
+          type:
+            - integer
+            - 'null'
+        negative:
+          type:
+            - integer
+            - 'null'
+    engagement:
+      type: object
+      required:
+        - likes
+        - comments
+        - shares
+      properties:
+        likes:
+          type:
+            - integer
+            - 'null'
+        comments:
+          type:
+            - integer
+            - 'null'
+        shares:
+          type:
+            - integer
+            - 'null'
+
+MarketDiscoveryEvent:
+  type: object
+  description: |
+    An anomaly detected in the brand's mention volume or reach. The `is*` flags
+    say which detectors fired; more than one can be true for the same event.
+  readOnly: true
+  required:
+    - date
+    - description
+    - peakMentions
+    - peakReach
+    - isHashtagAnomaly
+    - isUserDiscussionAnomaly
+    - isEmotionalAnomaly
+    - isNewsAnomaly
+    - isSocialMediaAnomaly
+    - isNonSocialMediaAnomaly
+  properties:
+    date:
+      type:
+        - string
+        - 'null'
+      format: date
+      description: Date the anomaly was detected.
+    description:
+      type:
+        - string
+        - 'null'
+      description: Human-readable description, with provider markup stripped.
+    peakMentions:
+      type:
+        - integer
+        - 'null'
+    peakReach:
+      type:
+        - integer
+        - 'null'
+    isHashtagAnomaly:
+      type: boolean
+    isUserDiscussionAnomaly:
+      type: boolean
+    isEmotionalAnomaly:
+      type: boolean
+    isNewsAnomaly:
+      type: boolean
+    isSocialMediaAnomaly:
+      type: boolean
+    isNonSocialMediaAnomaly:
+      type: boolean
+
+MarketDiscoveryEvents:
+  type: object
+  description: Anomalies detected for the brand in the requested window.
+  readOnly: true
+  required:
+    - events
+    - total
+  properties:
+    events:
+      type: array
+      items:
+        $ref: '#/MarketDiscoveryEvent'
+    total:
+      type: integer
+      description: Total number of anomalies in the window, ignoring `limit`.
+
+MarketDiscoveryAiSummary:
+  type: object
+  description: AI-generated prose summary of the brand's mentions.
+  readOnly: true
+  required:
+    - summary
+  properties:
+    summary:
+      type:
+        - string
+        - 'null'
+      description: Null when the provider has generated no summary for the window.
+
+MarketDiscoveryAiInsights:
+  type: object
+  description: |
+    AI-generated insights for the brand. Every field is null when the provider
+    has produced no insights for the window, so the shape never varies.
+  readOnly: true
+  required:
+    - headline
+    - trends
+    - insights
+    - recommendations
+  properties:
+    headline:
+      type:
+        - string
+        - 'null'
+    trends:
+      type:
+        - string
+        - 'null'
+    insights:
+      type:
+        - string
+        - 'null'
+    recommendations:
+      type:
+        - string
+        - 'null'

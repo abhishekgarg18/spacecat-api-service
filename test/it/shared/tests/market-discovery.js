@@ -1,0 +1,350 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { expect } from 'chai';
+
+import {
+  ORG_1_ID, ORG_2_ID, BRAND_1_ID, NON_EXISTENT_BRAND_ID,
+} from '../seed-ids.js';
+import { IT_BRAND24_PROJECT_ID } from '../../env.js';
+
+/**
+ * Shared IT for the Market Discovery endpoints —
+ * `GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/*`.
+ *
+ * Exercises the full lifecycle against a real PostgreSQL brand row and a real HTTP vendor mock:
+ * brand resolution, the configured brand → project-id mapping, upstream request construction
+ * (including the per-endpoint date-range param names), vendor-shape mapping, mention filtering,
+ * and the 4xx/5xx split for upstream failures. Only the vendor itself is a mock.
+ *
+ * @param {() => object} getHttpClient - Getter returning the initialized HTTP client
+ * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
+ * @param {() => object} getBrand24Mock - Getter returning the running Brand24 mock
+ */
+export default function marketDiscoveryTests(getHttpClient, resetData, getBrand24Mock) {
+  describe('Market Discovery — GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/*', () => {
+    const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/market-discovery`;
+    const range = 'startDate=2026-01-01&endDate=2026-01-31';
+
+    before(async () => {
+      await resetData();
+    });
+
+    beforeEach(() => {
+      getBrand24Mock().reset();
+    });
+
+    describe('mentions', () => {
+      it('returns a private cache header, so a dashboard repaint does not re-spend vendor quota', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('cache-control')).to.match(/^private, max-age=\d+$/);
+      });
+
+      it('returns the mapped camelCase shape, dropping mentions with no usable link', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}&limit=50`);
+
+        expect(res.status).to.equal(200);
+        // The vendor returned three mentions; the one whose `source` is a bare tweet id is not
+        // presentable as a source and must not reach the client.
+        expect(res.body.mentions).to.have.lengthOf(2);
+        expect(res.body).to.deep.equal({
+          mentions: [
+            {
+              date: '2026-01-14',
+              time: '09:12:44',
+              title: 'Hands-on with the new lineup',
+              // Provider markup stripped, same as the event description below.
+              content: 'The new lineup is comfortable and easy to reconfigure.',
+              url: 'https://example-review.com/hands-on',
+              host: 'example-review.com',
+              category: 'news',
+              tags: ['review'],
+              sentiment: 'positive',
+            },
+            {
+              date: '2026-01-13',
+              time: '17:40:02',
+              title: 'Anyone else tried these?',
+              content: 'Ordered last week.',
+              url: 'https://forum.example.net/threads/anyone-else',
+              host: 'forum.example.net',
+              category: 'forum',
+              tags: [],
+              sentiment: 'neutral',
+            },
+          ],
+          hasMore: true,
+          cursor: 'next-page-cursor',
+        });
+      });
+
+      it('addresses the configured project and sends the API key, neither of which reach the client', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(200);
+
+        // Exactly one upstream call: a retry or an accidental double-fetch would otherwise be
+        // invisible to a `lastRequest()` assertion.
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
+        const upstream = getBrand24Mock().lastRequest();
+        expect(upstream.path).to.equal(`/api-data/v1/project/${IT_BRAND24_PROJECT_ID}/mentions`);
+        expect(upstream.apiKey).to.equal('it-brand24-api-key');
+
+        // Neither the vendor's project id nor its key is observable in the response.
+        const serialized = JSON.stringify(res.body);
+        expect(serialized).to.not.include(IT_BRAND24_PROJECT_ID);
+        expect(serialized).to.not.include('it-brand24-api-key');
+      });
+
+      it('forwards only allow-listed query params, translating the uniform date range', async () => {
+        const res = await getHttpClient().admin.get(
+          `${base}/mentions?${range}&limit=10&sentiment=positive&somethingElse=nope`,
+        );
+        expect(res.status).to.equal(200);
+
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({
+          limit: '10',
+          sentiment: 'positive',
+          date_from: '2026-01-01',
+          date_to: '2026-01-31',
+        });
+      });
+    });
+
+    describe('daily-metrics', () => {
+      it('maps the vendor day shape and sends from/to, not date_from/date_to', async () => {
+        const res = await getHttpClient().admin.get(`${base}/daily-metrics?${range}`);
+
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal([{
+          date: '2026-01-13',
+          mentionsCount: 42,
+          reachTotal: 128400,
+          sentiment: { positive: 25, neutral: 14, negative: 3 },
+          engagement: { likes: 310, comments: 48, shares: 17 },
+        }]);
+
+        // This endpoint is the one that takes `from`/`to` upstream; sending `date_from` would be
+        // silently ignored by the vendor and return its own default window instead.
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({
+          from: '2026-01-01',
+          to: '2026-01-31',
+        });
+      });
+    });
+
+    describe('project-events', () => {
+      it('maps anomalies and strips vendor markup from the description', async () => {
+        const res = await getHttpClient().admin.get(`${base}/project-events?${range}`);
+
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({
+          events: [{
+            date: '2026-01-14',
+            description: 'Mention volume rose after major coverage.',
+            peakMentions: 57,
+            peakReach: 201750,
+            isHashtagAnomaly: false,
+            isUserDiscussionAnomaly: false,
+            isEmotionalAnomaly: false,
+            isNewsAnomaly: true,
+            isSocialMediaAnomaly: false,
+            isNonSocialMediaAnomaly: true,
+          }],
+          total: 1,
+        });
+      });
+    });
+
+    describe('ai-summary and ai-insights', () => {
+      it('returns the summary', async () => {
+        const res = await getHttpClient().admin.get(`${base}/ai-summary?${range}`);
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({ summary: 'Coverage was largely positive.' });
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
+        expect(getBrand24Mock().lastRequest().path)
+          .to.equal(`/api-data/v1/project/${IT_BRAND24_PROJECT_ID}/ai-summary`);
+      });
+
+      it('returns every insights field, so the shape is stable', async () => {
+        const res = await getHttpClient().admin.get(`${base}/ai-insights?${range}`);
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({
+          headline: 'Positive review coverage led the period',
+          trends: 'Volume grew 36% week over week.',
+          insights: 'Comfort is the attribute reviewers name most often.',
+          recommendations: 'Set delivery-time expectations post-purchase.',
+        });
+      });
+    });
+
+    describe('date-range validation', () => {
+      it('rejects one date without the other, before calling upstream', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions?startDate=2026-01-01`);
+        expect(res.status).to.equal(400);
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+
+      it('rejects a range wider than the endpoint allows', async () => {
+        const res = await getHttpClient().admin.get(
+          `${base}/ai-summary?startDate=2026-01-01&endDate=2026-06-01`,
+        );
+        expect(res.status).to.equal(400);
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+
+      it('rejects a malformed date', async () => {
+        const res = await getHttpClient().admin.get(
+          `${base}/mentions?startDate=01-01-2026&endDate=2026-01-31`,
+        );
+        expect(res.status).to.equal(400);
+      });
+
+      it('allows the range to be omitted entirely', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions`);
+        expect(res.status).to.equal(200);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({});
+      });
+
+      it('treats an empty date param as absent, the way a blank form field serializes', async () => {
+        const res = await getHttpClient().admin.get(`${base}/mentions?startDate=&endDate=`);
+        expect(res.status).to.equal(200);
+        expect(getBrand24Mock().lastRequest().query).to.deep.equal({});
+      });
+
+      it('rejects a limit outside the published ceiling before calling upstream', async () => {
+        for (const limit of ['0', '501', 'abc']) {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await getHttpClient().admin.get(`${base}/mentions?limit=${limit}`);
+          expect(res.status, limit).to.equal(400);
+        }
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+    });
+
+    describe('brand resolution', () => {
+      it('returns 404 for an unknown brand', async () => {
+        const res = await getHttpClient().admin.get(
+          `/v2/orgs/${ORG_1_ID}/brands/${NON_EXISTENT_BRAND_ID}/market-discovery/mentions`,
+        );
+        expect(res.status).to.equal(404);
+        expect(JSON.stringify(res.body)).to.include('Brand not found');
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+
+      it('returns 404 for a brand owned by another organization', async () => {
+        // admin, so the org-access gate passes and the org-scoped brand resolve is what denies.
+        const res = await getHttpClient().admin.get(
+          `/v2/orgs/${ORG_2_ID}/brands/${BRAND_1_ID}/market-discovery/mentions`,
+        );
+        expect(res.status).to.equal(404);
+      });
+
+      it('returns 404 without calling upstream for a brand that has no configured project', async () => {
+        const http = getHttpClient();
+        const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+          name: 'Unmapped Market Discovery Brand', region: ['US'], status: 'pending',
+        });
+        expect(create.status).to.equal(201);
+
+        const res = await http.admin.get(
+          `/v2/orgs/${ORG_1_ID}/brands/${create.body.id}/market-discovery/mentions`,
+        );
+        expect(res.status).to.equal(404);
+        // Asserted on the message, because "unknown brand" is also a 404 with no upstream call.
+        expect(JSON.stringify(res.body)).to.include('not configured for this brand');
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+
+      it('returns 400 for a non-UUID brand id, including the literal "all"', async () => {
+        for (const brandId of ['all', 'not-a-uuid']) {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await getHttpClient().admin.get(
+            `/v2/orgs/${ORG_1_ID}/brands/${brandId}/market-discovery/mentions`,
+          );
+          expect(res.status, brandId).to.equal(400);
+        }
+        expect(getBrand24Mock().requests).to.have.lengthOf(0);
+      });
+
+      it('returns 400 for a non-UUID organization id', async () => {
+        const res = await getHttpClient().admin.get(
+          `/v2/orgs/not-a-uuid/brands/${BRAND_1_ID}/market-discovery/mentions`,
+        );
+        expect(res.status).to.equal(400);
+      });
+    });
+
+    describe('access control', () => {
+      it('user: reads its own organization through the tenant-admission path', async () => {
+        const res = await getHttpClient().user.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(200);
+      });
+
+      it('user: is denied another organization', async () => {
+        const res = await getHttpClient().user.get(
+          `/v2/orgs/${ORG_2_ID}/brands/${BRAND_1_ID}/market-discovery/mentions`,
+        );
+        expect(res.status).to.be.oneOf([403, 404]);
+      });
+
+      it('rejects an unauthenticated request', async () => {
+        // Authorization: null strips the default bearer token.
+        const res = await getHttpClient().admin.get(`${base}/mentions`, { Authorization: null });
+        expect(res.status).to.equal(401);
+      });
+    });
+
+    describe('upstream failures keep their own status class', () => {
+      it('maps a vendor 401 to 502 rather than blaming the caller', async () => {
+        getBrand24Mock().failWith(401, { status: 'error', message: 'invalid api key' });
+
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(502);
+        // Neither the vendor's wording nor the vendor's name reaches the client.
+        expect(JSON.stringify(res.body)).to.not.include('invalid api key');
+        expect(JSON.stringify(res.body)).to.not.match(/brand24/i);
+      });
+
+      it('maps a vendor 404 to 502, since a missing project means our mapping is stale', async () => {
+        getBrand24Mock().failWith(404, { status: 'error', message: 'unknown project' });
+
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(502);
+      });
+
+      it('maps a vendor rate limit to 503', async () => {
+        getBrand24Mock().failWith(429, { status: 'error', message: 'slow down' });
+
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(503);
+      });
+
+      it('maps a vendor 5xx to 502', async () => {
+        getBrand24Mock().failWith(500, { status: 'error', message: 'boom' });
+
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(502);
+      });
+
+      it('passes a 200-with-error-envelope through as 400 with the vendor message', async () => {
+        getBrand24Mock().failWith(200, { status: 'error', message: 'invalid date range' });
+
+        const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
+        expect(res.status).to.equal(400);
+        expect(JSON.stringify(res.body)).to.include('invalid date range');
+      });
+    });
+  });
+}

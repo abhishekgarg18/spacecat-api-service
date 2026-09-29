@@ -141,8 +141,9 @@ const REAUTH_STATUS_PATTERN = /status: (401|403)\b/;
  *   path (the worker has no request headers); from a request it defaults to the
  *   `x-promise-audience` header. Persisted so the worker exchanges/invalidates on the
  *   same pair.
- * @param {string} [params.jobId] - Optional deterministic UUID used by callers
- *   that require durable idempotency across Lambda containers.
+ * @param {string} [params.jobId] - Optional deterministic UUID, persisted as
+ *   the AsyncJob model's `asyncJobId` (not the unmapped `id` alias). Required by
+ *   callers that reserve a job id before storing CSV input or an idempotency claim.
  * @param {string} [params.requirePair] - When set, the resolved promise pair MUST
  *   equal this value or the enqueue **fails** before any token is minted (Gap 1).
  *   A token-bearing Semrush-write job type passes {@link PROMISE_PAIR_SEMRUSH} here
@@ -192,7 +193,7 @@ export async function createAndEnqueueJob(
   assertTypedPromiseToken(promiseTokenResponse);
 
   const job = await dataAccess.AsyncJob.create({
-    ...(jobId ? { id: jobId } : {}),
+    ...(jobId ? { asyncJobId: jobId } : {}),
     status: 'IN_PROGRESS',
     metadata: {
       ...metadata,
@@ -289,9 +290,11 @@ export async function exchangeAndPersistPromiseToken(context, job) {
  * the job from reaching a terminal status.
  * @param {object} context
  * @param {object} job - An AsyncJob instance.
+ * @param {object} [source] - Original token metadata when the terminal job
+ *   was durably saved without credentials before invalidation.
  */
-export async function invalidateJobPromiseToken(context, job) {
-  const { promiseToken, promisePair } = job.getMetadata() ?? {};
+export async function invalidateJobPromiseToken(context, job, source = job.getMetadata() ?? {}) {
+  const { promiseToken, promisePair } = source;
   if (!promiseToken?.promise_token) {
     return;
   }
@@ -310,9 +313,9 @@ export async function invalidateJobPromiseToken(context, job) {
     context.log?.warn(`[serenity-job-runner] Failed to invalidate promise token for job ${job.getId()}: ${error.message}`);
   }
 
-  // Scrub the token from the record regardless of whether the invalidate call
-  // itself succeeded — the caller persists this via its own job.save(). A dead
-  // job record should not retain a credential indefinitely at rest.
+  // Ordinary callers persist this in-memory scrub with their next job.save().
+  // Prompt-import terminal callers already saved credential-free metadata and
+  // supplied the original token separately for this best-effort invalidation.
   const metadata = { ...(job.getMetadata() ?? {}) };
   delete metadata.promiseToken;
   job.setMetadata(metadata);

@@ -40,6 +40,34 @@ function round2(n) {
 }
 
 /**
+ * Builds lightweight filter options directly from the PROMPTS_BY_TOPIC response.
+ * IDs preserve the exact source topic so the value remains usable by CBF_topic;
+ * labels trim surrounding whitespace for display. Whitespace-distinct source
+ * values remain separate options because they are distinct exact-match filters.
+ *
+ * @param {object} raw - Raw PROMPTS_BY_TOPIC Elements response.
+ * @returns {Array<{id: string, label: string}>} Topic options ordered by aggregate volume.
+ */
+export function transformPromptTopicsToFilterDimensions(raw) {
+  const rows = Array.isArray(raw?.blocks?.data) ? raw.blocks.data : [];
+  const topicsByName = new Map();
+
+  for (const row of rows) {
+    const topic = typeof row?.prompt_topic === 'string' ? row.prompt_topic : '';
+    if (!topic.trim()) {
+      // eslint-disable-next-line no-continue
+      continue;
+    }
+    topicsByName.set(topic, (topicsByName.get(topic) || 0) + (Number(row?.volume) || 0));
+  }
+
+  return [...topicsByName.entries()]
+    .map(([topic, volume]) => ({ id: topic, label: topic.trim(), volume }))
+    .sort((a, b) => b.volume - a.volume)
+    .map(({ id, label }) => ({ id, label }));
+}
+
+/**
  * Groups clean per-prompt rows (as returned by transformTopicPromptsResponse) into
  * per-topic aggregate rows, sorted by total search volume descending (most prominent
  * topics first).

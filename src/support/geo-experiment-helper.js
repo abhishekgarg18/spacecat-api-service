@@ -11,8 +11,100 @@
  */
 
 import { GeoExperiment } from '@adobe/spacecat-shared-data-access';
+import { hasText, isNonEmptyObject } from '@adobe/spacecat-shared-utils';
 
 const { STATUSES, PHASES } = GeoExperiment;
+
+// Measurement windows: 0 = baseline (pre-deployment), 1 = the first post-analysis, ≥ 2 =
+// extension runs of the post-analysis. Mirrors GeoExperiment.INSIGHTS_TYPES in spacecat-shared;
+// duplicated here so this service handles both storage shapes before that release is picked up.
+export const INSIGHTS_TYPES = {
+  BASELINE: 'baseline',
+  POST_ANALYSIS: 'post_analysis',
+  EXTENSION: 'extension',
+};
+const POST_ANALYSIS_WINDOW = 1;
+const INSIGHTS_TYPE_VALUES = Object.values(INSIGHTS_TYPES);
+
+/**
+ * An insights entry's type: the stored `type` when it is one of INSIGHTS_TYPES, otherwise
+ * classified by window (0 = baseline, 1 = post-analysis, 2+ = extension).
+ *
+ * @param {Object} entry - an insights entry.
+ * @returns {string} one of INSIGHTS_TYPES.
+ */
+export function getInsightsEntryType(entry) {
+  if (INSIGHTS_TYPE_VALUES.includes(entry.type)) {
+    return entry.type;
+  }
+  if (entry.window === 0) {
+    return INSIGHTS_TYPES.BASELINE;
+  }
+  return entry.window === POST_ANALYSIS_WINDOW
+    ? INSIGHTS_TYPES.POST_ANALYSIS
+    : INSIGHTS_TYPES.EXTENSION;
+}
+
+const toEntry = ({
+  window, label, runRange, location, completedAt, ...rest
+}) => Object.fromEntries(Object.entries({
+  window, type: getInsightsEntryType({ window, ...rest }), label, runRange, location, completedAt,
+}).filter(([, value]) => value !== undefined));
+
+/**
+ * A GeoExperiment's insights entries (`{ window, type, label, runRange, location, completedAt }`),
+ * sorted by window. Read from `insightsList`; when it has no window 1 entry, the legacy
+ * `insightsLocation` key (experiments written before the list, or by an older writer) is added
+ * as the post-analysis (window 1) entry. Entries without an integer `window ≥ 0` or a `location`
+ * are dropped, and only the documented fields are kept. Never throws.
+ *
+ * @param {Object} geoExperiment
+ * @returns {Array<Object>} insights entries, ascending by window.
+ */
+export function getInsightsEntries(geoExperiment) {
+  const list = geoExperiment.getInsightsList?.();
+  const entries = Array.isArray(list)
+    ? list
+      .filter((entry) => isNonEmptyObject(entry)
+        && Number.isInteger(entry.window) && entry.window >= 0
+        && hasText(entry.location))
+      .map(toEntry)
+    : [];
+  const location = geoExperiment.getInsightsLocation?.();
+  const hasPostAnalysis = entries.some((entry) => entry.window === POST_ANALYSIS_WINDOW);
+  if (!hasPostAnalysis && hasText(location) && location.trim()) {
+    entries.push({
+      window: POST_ANALYSIS_WINDOW,
+      type: INSIGHTS_TYPES.POST_ANALYSIS,
+      label: 'Post-analysis',
+      location,
+    });
+  }
+  return entries.sort((a, b) => a.window - b.window);
+}
+
+/**
+ * The entry the results endpoint serves: the latest post-deployment window (≥ 1). Baseline
+ * (window 0) is never a result on its own. Returns undefined when there is none yet.
+ *
+ * @param {Array<Object>} entries - output of getInsightsEntries.
+ * @returns {Object|undefined}
+ */
+export function getLatestResultsEntry(entries) {
+  return entries.filter((entry) => entry.window >= POST_ANALYSIS_WINDOW).at(-1);
+}
+
+/**
+ * The latest entry of an insights type (`baseline`, `post_analysis`, `extension`), e.g. the
+ * most recent extension run. Returns undefined when there is none.
+ *
+ * @param {Array<Object>} entries - output of getInsightsEntries.
+ * @param {string} type - one of INSIGHTS_TYPES.
+ * @returns {Object|undefined}
+ */
+export function getLatestEntryOfType(entries, type) {
+  return entries.filter((entry) => getInsightsEntryType(entry) === type).at(-1);
+}
 
 // Phases at which the experiment has reached (or passed) post-analysis, i.e. there is DRS
 // post-analysis data for Mystique to measure. Earlier phases have nothing to measure yet.
@@ -94,13 +186,15 @@ export function getImpactMeasurementOutcome(geoExperiment) {
   // Measurement has reached its terminal phase: success iff insights were written. Keyed on phase
   // (not status) so a transient non-COMPLETED status mid engine-update still reports the outcome
   // rather than misleadingly claiming nothing is in flight.
+  // A baseline-only entry is not a measurement result, so only a post-deployment window counts.
+  const hasResults = Boolean(getLatestResultsEntry(getInsightsEntries(geoExperiment)));
   if (geoExperiment.getPhase() === PHASES.IMPACT_MEASUREMENT_DONE) {
-    return geoExperiment.getInsightsLocation()
+    return hasResults
       ? IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED
       : IMPACT_MEASUREMENT_OUTCOME.COMPLETED_WITHOUT_INSIGHTS;
   }
   // Completed at an earlier phase with no insights — the engine's `#completeWithoutInsights` path.
-  if (geoExperiment.getStatus() === STATUSES.COMPLETED && !geoExperiment.getInsightsLocation()) {
+  if (geoExperiment.getStatus() === STATUSES.COMPLETED && !hasResults) {
     return IMPACT_MEASUREMENT_OUTCOME.COMPLETED_WITHOUT_INSIGHTS;
   }
   return IMPACT_MEASUREMENT_OUTCOME.NOT_APPLICABLE;
@@ -279,4 +373,22 @@ export async function presignInsightsRawData(insights, s3Ctx, log) {
     }
   }));
   return { ...insights, analyses: presignedAnalyses };
+}
+
+/**
+ * Reads one ExperimentInsights document from the Mystique assets bucket and presigns its
+ * analyses' rawDataUrls. Throws when the object is missing or is not valid JSON; callers
+ * decide whether that is a 404 or a null field.
+ *
+ * @param {string} key - S3 key of the insights JSON.
+ * @param {string} bucket - the Mystique assets bucket (S3_MYSTIQUE_BUCKET).
+ * @param {object} s3Ctx - context.s3.
+ * @param {object} log - logger.
+ * @returns {Promise<object>} the insights document with presigned rawDataUrls.
+ */
+export async function loadInsightsDocument(key, bucket, s3Ctx, log) {
+  const { s3Client, GetObjectCommand } = s3Ctx;
+  const response = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  const insights = JSON.parse(await response.Body.transformToString());
+  return presignInsightsRawData(insights, s3Ctx, log);
 }

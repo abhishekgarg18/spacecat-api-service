@@ -20,7 +20,13 @@ import {
   isImpactMeasurementEligible,
   isImpactMeasurementCheckEligible,
   getImpactMeasurementOutcome,
+  getInsightsEntries,
+  getLatestResultsEntry,
+  getLatestEntryOfType,
+  getInsightsEntryType,
+  loadInsightsDocument,
   IMPACT_MEASUREMENT_OUTCOME,
+  INSIGHTS_TYPES,
 } from '../../src/support/geo-experiment-helper.js';
 
 const {
@@ -312,10 +318,13 @@ describe('geo-experiment-helper', () => {
   });
 
   describe('getImpactMeasurementOutcome', () => {
-    const makeGeo = ({ phase, status, insightsLocation }) => ({
+    const makeGeo = ({
+      phase, status, insightsLocation, insightsList,
+    }) => ({
       getPhase: () => phase,
       getStatus: () => status,
       getInsightsLocation: () => insightsLocation,
+      getInsightsList: () => insightsList,
     });
 
     it('is IN_FLIGHT at impact_measurement_started', () => {
@@ -361,6 +370,186 @@ describe('geo-experiment-helper', () => {
     it('is NOT_APPLICABLE for an earlier, non-terminal phase', () => {
       const geo = makeGeo({ phase: PHASES.PRE_ANALYSIS_STARTED, status: STATUSES.IN_PROGRESS });
       expect(getImpactMeasurementOutcome(geo)).to.equal(IMPACT_MEASUREMENT_OUTCOME.NOT_APPLICABLE);
+    });
+
+    it('is SUCCEEDED at impact_measurement_done with a post-analysis entry', () => {
+      const geo = makeGeo({
+        phase: PHASES.IMPACT_MEASUREMENT_DONE,
+        status: STATUSES.COMPLETED,
+        insightsList: [
+          { window: 0, type: 'baseline', location: 'k/baseline.json' },
+          { window: 1, type: 'post_analysis', location: 'k/insights.json' },
+        ],
+      });
+      expect(getImpactMeasurementOutcome(geo)).to.equal(IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED);
+    });
+
+    it('does not count a baseline-only entry as insights', () => {
+      const insightsList = [{ window: 0, type: 'baseline', location: 'k/baseline.json' }];
+      expect(getImpactMeasurementOutcome(makeGeo({
+        phase: PHASES.IMPACT_MEASUREMENT_DONE, status: STATUSES.COMPLETED, insightsList,
+      }))).to.equal(IMPACT_MEASUREMENT_OUTCOME.COMPLETED_WITHOUT_INSIGHTS);
+      expect(getImpactMeasurementOutcome(makeGeo({
+        phase: PHASES.POST_ANALYSIS_DONE, status: STATUSES.COMPLETED, insightsList,
+      }))).to.equal(IMPACT_MEASUREMENT_OUTCOME.COMPLETED_WITHOUT_INSIGHTS);
+    });
+  });
+
+  describe('getInsightsEntries', () => {
+    const makeGeo = (insightsLocation, insightsList) => ({
+      getInsightsLocation: () => insightsLocation,
+      getInsightsList: () => insightsList,
+    });
+
+    it('maps a legacy string key to a single post-analysis entry', () => {
+      expect(getInsightsEntries(makeGeo('geo-experiments/x/insights.json'))).to.deep.equal([{
+        window: 1,
+        type: INSIGHTS_TYPES.POST_ANALYSIS,
+        label: 'Post-analysis',
+        location: 'geo-experiments/x/insights.json',
+      }]);
+    });
+
+    it('returns an empty list for a blank string, null, a non-string, or no accessors', () => {
+      expect(getInsightsEntries(makeGeo('   '))).to.deep.equal([]);
+      expect(getInsightsEntries(makeGeo(null))).to.deep.equal([]);
+      expect(getInsightsEntries(makeGeo({ window: 1, location: 'k' }))).to.deep.equal([]);
+      expect(getInsightsEntries(makeGeo(null, { window: 1, location: 'k' }))).to.deep.equal([]);
+      expect(getInsightsEntries({})).to.deep.equal([]);
+    });
+
+    it('prefers the list window 1 over the legacy key, and adds the legacy key when window 1 is missing', () => {
+      const baseline = { window: 0, type: 'baseline', location: 'k/baseline/insights.json' };
+      const post = { window: 1, type: 'post_analysis', location: 'k/insights/post_analysis/insights.json' };
+      const legacyEntry = {
+        window: 1, type: INSIGHTS_TYPES.POST_ANALYSIS, label: 'Post-analysis', location: 'k/insights.json',
+      };
+      expect(getInsightsEntries(makeGeo('k/insights.json', [baseline, post]))).to.deep.equal([baseline, post]);
+      expect(getInsightsEntries(makeGeo('k/insights.json', [baseline]))).to.deep.equal([baseline, legacyEntry]);
+      expect(getInsightsEntries(makeGeo('k/insights.json', []))).to.deep.equal([legacyEntry]);
+    });
+
+    it('keeps only documented fields and trusts only a known type', () => {
+      const entries = getInsightsEntries(makeGeo(undefined, [
+        {
+          window: 0, type: 'baseline', label: 'Baseline', location: 'k/b.json', runRange: { from: 1, to: 14 }, completedAt: 't', extra: 'x',
+        },
+        { window: 1, type: 'post-analysis', location: 'k/p.json' },
+        { window: 2, type: 'typo', location: 'k/e.json' },
+      ]));
+      expect(entries).to.deep.equal([
+        {
+          window: 0, type: 'baseline', label: 'Baseline', runRange: { from: 1, to: 14 }, location: 'k/b.json', completedAt: 't',
+        },
+        { window: 1, type: 'post_analysis', location: 'k/p.json' },
+        { window: 2, type: 'extension', location: 'k/e.json' },
+      ]);
+    });
+
+    it('drops malformed array entries and sorts the rest by window', () => {
+      const post = { window: 1, type: 'post_analysis', location: 'k/insights.json' };
+      const extension = { window: 2, type: 'extension', location: 'k/w2/insights.json' };
+      const baseline = { window: 0, type: 'baseline', location: 'k/baseline/insights.json' };
+      const entries = getInsightsEntries(makeGeo(undefined, [
+        extension,
+        null,
+        { window: -1, location: 'k' },
+        { window: 1.5, location: 'k' },
+        { window: 3 },
+        post,
+        baseline,
+      ]));
+      expect(entries).to.deep.equal([baseline, post, extension]);
+    });
+  });
+
+  describe('getLatestResultsEntry', () => {
+    it('returns the highest post-deployment window', () => {
+      const entries = [
+        { window: 0, location: 'a' },
+        { window: 1, location: 'b' },
+        { window: 2, location: 'c' },
+      ];
+      expect(getLatestResultsEntry(entries)).to.deep.equal({ window: 2, location: 'c' });
+    });
+
+    it('returns undefined when only a baseline exists', () => {
+      expect(getLatestResultsEntry([{ window: 0, location: 'a' }])).to.equal(undefined);
+      expect(getLatestResultsEntry([])).to.equal(undefined);
+    });
+  });
+
+  describe('getInsightsEntryType', () => {
+    it('returns the stored type when present', () => {
+      expect(getInsightsEntryType({ window: 5, type: 'baseline' })).to.equal('baseline');
+    });
+
+    it('classifies an untyped entry by its window', () => {
+      expect(getInsightsEntryType({ window: 0 })).to.equal('baseline');
+      expect(getInsightsEntryType({ window: 1 })).to.equal('post_analysis');
+      expect(getInsightsEntryType({ window: 2 })).to.equal('extension');
+    });
+  });
+
+  describe('getLatestEntryOfType', () => {
+    const entries = [
+      { window: 0, type: 'baseline', location: 'a' },
+      { window: 1, location: 'b' },
+      { window: 2, type: 'extension', location: 'c' },
+      { window: 3, location: 'd' },
+    ];
+
+    it('returns the latest entry of the type', () => {
+      expect(getLatestEntryOfType(entries, 'baseline').location).to.equal('a');
+      expect(getLatestEntryOfType(entries, 'post_analysis').location).to.equal('b');
+      expect(getLatestEntryOfType(entries, 'extension').location).to.equal('d');
+    });
+
+    it('returns undefined when there is no entry of the type', () => {
+      expect(getLatestEntryOfType(entries.slice(1), 'baseline')).to.equal(undefined);
+      expect(getLatestEntryOfType([], 'extension')).to.equal(undefined);
+    });
+  });
+
+  describe('loadInsightsDocument', () => {
+    class StubGetObjectCommand {
+      constructor(input) {
+        Object.assign(this, input);
+      }
+    }
+
+    it('reads the document from the given bucket and presigns rawDataUrls', async () => {
+      const doc = { analyses: [{ kind: 'citation_rate', rawDataUrl: 's3://mb/k/citation_rate.json' }] };
+      const s3Ctx = {
+        s3Client: {
+          send: sinon.stub().resolves({
+            Body: { transformToString: sinon.stub().resolves(JSON.stringify(doc)) },
+          }),
+        },
+        GetObjectCommand: StubGetObjectCommand,
+        getSignedUrl: sinon.stub().resolves('https://signed.example/citation_rate.json'),
+      };
+      const result = await loadInsightsDocument('k/insights.json', 'mb', s3Ctx, { info: sinon.stub() });
+      expect(result.analyses[0].rawDataUrl).to.equal('https://signed.example/citation_rate.json');
+      const [command] = s3Ctx.s3Client.send.firstCall.args;
+      expect(command.Bucket).to.equal('mb');
+      expect(command.Key).to.equal('k/insights.json');
+    });
+
+    it('rejects when the object is not valid JSON', async () => {
+      const s3Ctx = {
+        s3Client: {
+          send: sinon.stub().resolves({ Body: { transformToString: sinon.stub().resolves('{') } }),
+        },
+        GetObjectCommand: StubGetObjectCommand,
+      };
+      let error;
+      try {
+        await loadInsightsDocument('k', 'mb', s3Ctx, { info: sinon.stub() });
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.be.instanceOf(SyntaxError);
     });
   });
 });

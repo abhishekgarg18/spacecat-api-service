@@ -36,7 +36,6 @@ import {
   buildContentTypesPayload,
   transformContentTypesToFilterDimensions,
   buildTopicsPayload,
-  transformTopicsForFilterDimensions,
   transformCategoriesToFilterDimensions,
   transformIntentsToFilterDimensions,
   transformOriginsToFilterDimensions,
@@ -61,6 +60,7 @@ import {
   buildTopicPromptsPayload,
   transformTopicPromptsResponse,
   aggregateTopicsFromPrompts,
+  transformPromptTopicsToFilterDimensions,
   buildSentimentOverviewPayload,
   transformSentimentOverviewResponse,
   buildOwnedUrlsStatsPayload,
@@ -102,6 +102,20 @@ import {
   normalizeCitations,
   normalizePerformance,
   normalizeSourceAnalysisFilterRows,
+  sourceAnalysisDataRows,
+  SENTIMENT_ANALYSIS_ELEMENTS,
+  SENTIMENT_ANALYSIS_DATA_ELEMENT_KEYS,
+  SENTIMENT_ANALYSIS_FILTER_ELEMENTS,
+  SENTIMENT_ANALYSIS_FILTER_NAMES,
+  buildSentimentAnalysisPayload,
+  buildSentimentAnalysisFilterPayload,
+  normalizeSentimentAnalysisPage,
+  normalizeSentimentAnalysisLeaderboard,
+  normalizeSentimentAnalysisMetric,
+  normalizeSentimentAnalysisMentions,
+  normalizeSentimentAnalysisOverTime,
+  normalizeSentimentAnalysisFilterRows,
+  searchAndPaginateFilterRows,
 } from './definitions/index.js';
 
 // Tightened per-call budget for getSourceVisibilityHeadline's two SEQUENTIAL
@@ -139,6 +153,117 @@ const SOURCE_ANALYSIS_CALL_OPTIONS = Object.freeze({
   maxRetries: SOURCE_ANALYSIS_CALL_MAX_RETRIES,
 });
 
+// Sentiment Analysis (LLMO-7837): bounded fan-out width for the ten-element dashboard
+// fetch and the five-element filters fetch. Matches the captured request-grammar spec's
+// own limits for this dashboard (concurrency 5, 12s timeout, zero retries).
+const SENTIMENT_ANALYSIS_DASHBOARD_CONCURRENCY = 5;
+const SENTIMENT_ANALYSIS_FILTERS_CONCURRENCY = 5;
+const SENTIMENT_ANALYSIS_CALL_TIMEOUT_MS = 12_000;
+const SENTIMENT_ANALYSIS_CALL_MAX_RETRIES = 0;
+const SENTIMENT_ANALYSIS_CALL_OPTIONS = Object.freeze({
+  timeoutMs: SENTIMENT_ANALYSIS_CALL_TIMEOUT_MS,
+  maxRetries: SENTIMENT_ANALYSIS_CALL_MAX_RETRIES,
+});
+
+/**
+ * True when a resolved transport value is NOT a usable element response envelope — `null`,
+ * `undefined`, an array, or anything else that is not a plain object. Semrush's real
+ * response shape is always an object (typically `{ blocks: {...} }`); a resolved-but-empty
+ * or malformed body from the upstream (as opposed to a thrown transport error) must still
+ * be treated as a failed block rather than silently normalized into a success-shaped empty
+ * dataset. A valid object envelope with empty row arrays inside (e.g. `{ blocks: { data: []
+ * } }`) is NOT malformed and must NOT match this check.
+ *
+ * @param {*} value
+ * @returns {boolean}
+ */
+function isMalformedElementResponse(value) {
+  return value === null || value === undefined
+    || Array.isArray(value) || typeof value !== 'object';
+}
+
+function elementResponseKind(value) {
+  if (value === null) {
+    return 'null';
+  }
+  if (Array.isArray(value)) {
+    return 'array';
+  }
+  return typeof value;
+}
+
+function malformedElementResponseDetail(value, elementId) {
+  return isMalformedElementResponse(value)
+    ? `Element ${elementId} resolved with an unusable response (${elementResponseKind(value)})`
+    : null;
+}
+
+async function fetchUsableElement(transport, workspaceId, elementId, payload, options) {
+  const value = await transport.fetchElement(workspaceId, elementId, payload, options);
+  const detail = malformedElementResponseDetail(value, elementId);
+  if (detail) {
+    throw new ElementsTransportError(502, detail);
+  }
+  return value;
+}
+
+/**
+ * Wraps one Sentiment Analysis element fetch so an upstream failure becomes a typed result
+ * instead of an exception — the dashboard fetch fans out across ten independent elements
+ * and must report a per-block error for the ones that fail while still returning the ones
+ * that succeeded (never a success-shaped empty fallback for a failed block). A transport
+ * call that resolves (no thrown error) with `null`/`undefined`/an array/a non-object value
+ * is likewise reported as a failed block — a safe block failure with a sanitized message —
+ * rather than passed through as a success; the raw resolved value is never included in the
+ * error entry, only its stable response kind in the log. Source Analysis uses the same
+ * malformed-response rule. Anything other than an {@link ElementsTransportError} (a
+ * programmer error, e.g. a bad payload) is NOT swallowed here — it rethrows so it surfaces
+ * as a real 500 rather than a silently-partial dashboard.
+ *
+ * @param {string} workspaceId
+ * @param {string} elementId
+ * @param {object} payload
+ * @returns {Promise<
+ *   {success: true, value: object}
+ *   |{success: false, status: number|null, message: string}
+ * >}
+ */
+async function fetchSentimentAnalysisBlock(
+  transport,
+  workspaceId,
+  elementId,
+  payload,
+) {
+  try {
+    const value = await transport.fetchElement(
+      workspaceId,
+      elementId,
+      payload,
+      SENTIMENT_ANALYSIS_CALL_OPTIONS,
+    );
+    const detail = malformedElementResponseDetail(value, elementId);
+    if (detail) {
+      return {
+        success: false,
+        status: null,
+        message: 'Upstream response was empty or malformed',
+        logMessage: detail,
+      };
+    }
+    return { success: true, value };
+  } catch (e) {
+    if (e instanceof ElementsTransportError) {
+      return {
+        success: false,
+        status: e.status,
+        message: 'Upstream request failed',
+        logMessage: e.message,
+      };
+    }
+    throw e;
+  }
+}
+
 /**
  * Dimension key used to look up a Performance tab's page for the dashboard fetch, keyed
  * by the SAME element key `SOURCE_ANALYSIS_DATA_ELEMENT_KEYS` enumerates.
@@ -154,17 +279,18 @@ const SOURCE_ANALYSIS_PERFORMANCE_DIMENSION_BY_ELEMENT = Object.freeze({
  * Wraps one Source Analysis element fetch so an upstream failure becomes a typed result
  * instead of an exception — the dashboard fetch fans out across eight independent elements
  * and must report a per-block error for the ones that fail while still returning the ones
- * that succeeded (never a success-shaped empty fallback for a failed block). Anything other
- * than an {@link ElementsTransportError} (a programmer error, e.g. a bad payload) is NOT
- * swallowed here — it rethrows so it surfaces as a real 500 rather than a silently-partial
- * dashboard.
+ * that succeeded (never a success-shaped empty fallback for a failed block). Resolved
+ * malformed values follow the same safe partial-result path as Sentiment Analysis. Anything
+ * other than an {@link ElementsTransportError} (a programmer error, e.g. a bad payload) is
+ * NOT swallowed here — it rethrows so it surfaces as a real 500 rather than a
+ * silently-partial dashboard.
  *
  * @param {string} workspaceId
  * @param {string} elementId
  * @param {object} payload
  * @returns {Promise<
  *   {success: true, value: object}
- *   |{success: false, status: number, message: string}
+ *   |{success: false, status: number|null, message: string}
  * >}
  */
 async function fetchSourceAnalysisBlock(
@@ -180,6 +306,15 @@ async function fetchSourceAnalysisBlock(
       payload,
       SOURCE_ANALYSIS_CALL_OPTIONS,
     );
+    const detail = malformedElementResponseDetail(value, elementId);
+    if (detail) {
+      return {
+        success: false,
+        status: null,
+        message: 'Upstream response was empty or malformed',
+        logMessage: detail,
+      };
+    }
     return { success: true, value };
   } catch (e) {
     if (e instanceof ElementsTransportError) {
@@ -202,12 +337,47 @@ async function fetchSourceAnalysisBlock(
  * @param {object} [log] - Optional logger (`{ warn }`) for non-fatal degradation paths.
  */
 export function createElementsService(transport, log) {
+  // Keep the topic source shared by the Data Insights endpoint and filter dimensions.
+  async function fetchTopicsFromPromptElement(workspaceId, params) {
+    const raw = await transport.fetchElement(
+      workspaceId,
+      ELEMENT_IDS.PROMPTS_BY_TOPIC,
+      buildTopicPromptsPayload({ ...params, topic: undefined }),
+    );
+    return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
+  }
+
+  async function fetchFilterDimensionTopics(workspaceId, params) {
+    const topicParams = {
+      model: params?.model,
+      platform: params?.platform,
+      projectIds: params?.projectIds,
+    };
+    try {
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPTS_BY_TOPIC,
+        buildTopicPromptsPayload(topicParams),
+      );
+      return transformPromptTopicsToFilterDimensions(raw);
+    } catch (error) {
+      log?.warn?.(
+        'url-inspector-filter-dimensions: PROMPTS_BY_TOPIC failed; returning empty topics',
+        { error: error?.message },
+      );
+      return [];
+    }
+  }
+
   return {
     /**
-     * Fetches filter dimensions for the URL Inspector dashboard.
+     * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
+     * from PROMPTS_BY_TOPIC; other tag dimensions continue to come from the TOPICS
+     * element. The prompt-topic options are unscoped by date/tags but retain model
+     * and project scoping.
      *
      * @param {string} workspaceId - Semrush workspace UUID.
-     * @param {object} params - Query parameters (startDate, endDate, model, etc.).
+     * @param {object} params - Query parameters (model, platform, projectIds, etc.).
      * @param {Array<{id: string, name: string}>} [spacecatBrands=[]] - SpaceCat brands for the org,
      *   used to resolve `spacecat_brand_id` on each brand entry by name match.
      * @returns {Promise<object>}
@@ -218,7 +388,7 @@ export function createElementsService(transport, log) {
       spacecatBrands = [],
       brandSemrushProjects = [],
     ) {
-      const [rawTopics, rawBrands, rawMarkets, rawContentTypes] = await Promise.all([
+      const [rawTopics, rawBrands, rawMarkets, rawContentTypes, promptTopics] = await Promise.all([
         transport.fetchElement(workspaceId, ELEMENT_IDS.TOPICS, buildTopicsPayload(params)),
         transport.fetchElement(workspaceId, ELEMENT_IDS.BRANDS, buildBrandsPayload(params)),
         transport.fetchElement(workspaceId, ELEMENT_IDS.MARKETS, buildMarketsPayload({})),
@@ -227,11 +397,12 @@ export function createElementsService(transport, log) {
           ELEMENT_IDS.CONTENT_TYPES,
           buildContentTypesPayload(params),
         ),
+        fetchFilterDimensionTopics(workspaceId, params),
       ]);
       const result = {
         brands: transformBrandsToFilterDimensions(rawBrands, spacecatBrands),
         regions: transformMarketsToFilterDimensions(rawMarkets, brandSemrushProjects),
-        topics: transformTopicsForFilterDimensions(rawTopics),
+        topics: promptTopics,
         categories: transformCategoriesToFilterDimensions(rawTopics),
         page_intents: transformIntentsToFilterDimensions(rawTopics),
         origins: transformOriginsToFilterDimensions(rawTopics),
@@ -703,13 +874,7 @@ export function createElementsService(transport, log) {
      */
     /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
     async getTopics(workspaceId, params) {
-      const raw = await transport.fetchElement(
-        workspaceId,
-        ELEMENT_IDS.PROMPTS_BY_TOPIC,
-        // Omit `topic` so the element returns prompts across ALL topics to group.
-        buildTopicPromptsPayload({ ...params, topic: undefined }),
-      );
-      return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
+      return fetchTopicsFromPromptElement(workspaceId, params);
     },
     /* c8 ignore stop */
 
@@ -1579,6 +1744,277 @@ export function createElementsService(transport, log) {
         SOURCE_ANALYSIS_CALL_OPTIONS,
       );
       return normalizePerformance(dimension, raw, page);
+    },
+
+    /**
+     * Fetches the five Sentiment Analysis filter elements (brand, tags, product, model,
+     * dates) scoped to one Semrush project, and normalizes them into the curated
+     * `/sentiment-analysis/filters` contract. Markets are NOT fetched here — the caller
+     * supplies the brand's markets separately, never from a Semrush element (LLMO-7837).
+     *
+     * The Brand and Product catalogs are large (tens of thousands of rows) and Semrush
+     * offers no server-side search — every call fetches the FULL catalog and searches/
+     * paginates it locally (see `searchAndPaginateFilterRows`), so the response is always
+     * bounded regardless of catalog size.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {string} projectId - Semrush project UUID (single resolved market).
+     * @param {object} [params]
+     * @param {'brands'|'products'} [params.filter] - When set, returns ONLY that bounded,
+     *   searchable dimension (a typeahead follow-up query) — omits every other dimension.
+     * @param {string} [params.search] - Case-insensitive substring filter for brands/products.
+     * @param {number} [params.limit]
+     * @param {number} [params.offset]
+     * @returns {Promise<object>} `{ brands }` / `{ products }` when `filter` is set, else
+     *   `{ models, tags, availableDates, brands, products }`.
+     */
+    async getSentimentAnalysisFilters(workspaceId, projectId, {
+      filter, search, limit = 25, offset = 0,
+    } = {}) {
+      const payload = buildSentimentAnalysisFilterPayload(projectId);
+      let names = SENTIMENT_ANALYSIS_FILTER_NAMES;
+      if (filter === 'brands') {
+        names = ['brand'];
+      } else if (filter === 'products') {
+        names = ['product'];
+      }
+      const results = await mapWithConcurrency(
+        names,
+        SENTIMENT_ANALYSIS_FILTERS_CONCURRENCY,
+        async (name) => fetchUsableElement(
+          transport,
+          workspaceId,
+          SENTIMENT_ANALYSIS_FILTER_ELEMENTS[name],
+          payload,
+          SENTIMENT_ANALYSIS_CALL_OPTIONS,
+        ),
+      );
+      const byName = new Map(names.map((name, i) => [name, results[i]]));
+
+      if (filter === 'brands') {
+        return {
+          brands: searchAndPaginateFilterRows(
+            normalizeSentimentAnalysisFilterRows(byName.get('brand')),
+            { search, limit, offset },
+          ),
+        };
+      }
+      if (filter === 'products') {
+        return {
+          products: searchAndPaginateFilterRows(
+            normalizeSentimentAnalysisFilterRows(byName.get('product')),
+            { search, limit, offset },
+          ),
+        };
+      }
+
+      const brandPage = searchAndPaginateFilterRows(
+        normalizeSentimentAnalysisFilterRows(byName.get('brand')),
+        { limit, offset },
+      );
+      const productPage = searchAndPaginateFilterRows(
+        normalizeSentimentAnalysisFilterRows(byName.get('product')),
+        { limit, offset },
+      );
+
+      const dates = [
+        ...sourceAnalysisDataRows(byName.get('dates'), 'value'),
+        ...sourceAnalysisDataRows(byName.get('dates'), 'comparison'),
+      ]
+        .map((row) => (typeof row.value === 'string' ? row.value.slice(0, 10) : ''))
+        .filter((value) => value.length > 0);
+
+      return {
+        models: normalizeSentimentAnalysisFilterRows(byName.get('model')),
+        tags: normalizeSentimentAnalysisFilterRows(byName.get('tags')),
+        availableDates: [...new Set(dates)].sort().reverse(),
+        brands: brandPage,
+        products: productPage,
+      };
+    },
+
+    /**
+     * Fetches all ten Sentiment Analysis dashboard data elements with bounded concurrency
+     * and normalizes each into its compact contract. Independent per-block failures are
+     * captured (never thrown) so the dashboard returns every block that DID succeed
+     * alongside an `errors` list for the ones that did not — a failed block is reported as
+     * absent (`null` normalized value) plus an error entry, NEVER as a success-shaped empty
+     * dataset (LLMO-7837). Mirrors {@link getSourceAnalysisDashboard}.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
+     * @param {object} pages - Per-table pagination:
+     *   `{ sentimentChanges, productSentiment, tagSentiment, concepts }` (each bounded to
+     *   the dashboard's 5-row table limit by the caller).
+     * @param {number} spanDays - Inclusive primary-window day span, for the Sentiment Over
+     *   Time element's day/week/month bucketing (see `normalizeSentimentAnalysisOverTime`).
+     * @returns {Promise<object>}
+     */
+    async getSentimentAnalysisDashboard(workspaceId, filters, pages, spanDays) {
+      const pageForElement = (elementKey) => pages[elementKey];
+      const fetched = await mapWithConcurrency(
+        SENTIMENT_ANALYSIS_DATA_ELEMENT_KEYS,
+        SENTIMENT_ANALYSIS_DASHBOARD_CONCURRENCY,
+        async (elementKey) => {
+          const result = await fetchSentimentAnalysisBlock(
+            transport,
+            workspaceId,
+            SENTIMENT_ANALYSIS_ELEMENTS[elementKey],
+            buildSentimentAnalysisPayload(
+              elementKey,
+              filters,
+              { page: pageForElement(elementKey) },
+            ),
+          );
+          return { elementKey, result };
+        },
+      );
+
+      const errors = [];
+      const valueFor = (elementKey) => {
+        const entry = fetched.find((f) => f.elementKey === elementKey);
+        if (!entry.result.success) {
+          errors.push({
+            block: elementKey,
+            status: entry.result.status ?? null,
+            message: entry.result.message,
+          });
+          if (log?.warn) {
+            log.warn(`Sentiment Analysis dashboard block '${elementKey}' failed`, {
+              status: entry.result.status,
+              message: entry.result.logMessage,
+            });
+          }
+          return undefined;
+        }
+        return entry.result.value;
+      };
+
+      const sentimentChangesRaw = valueFor('sentimentChanges');
+      const productSentimentRaw = valueFor('productSentiment');
+      const neutralRaw = valueFor('neutral');
+      const tagSentimentRaw = valueFor('tagSentiment');
+      const negativeRaw = valueFor('negative');
+      const positiveRaw = valueFor('positive');
+      const leaderboardRaw = valueFor('leaderboard');
+      const overTimeRaw = valueFor('overTime');
+      const mentionsRaw = valueFor('mentions');
+      const conceptsRaw = valueFor('concepts');
+
+      return {
+        metrics: {
+          positive: positiveRaw ? normalizeSentimentAnalysisMetric(positiveRaw) : null,
+          neutral: neutralRaw ? normalizeSentimentAnalysisMetric(neutralRaw) : null,
+          negative: negativeRaw ? normalizeSentimentAnalysisMetric(negativeRaw) : null,
+          mentions: mentionsRaw
+            ? normalizeSentimentAnalysisMentions(mentionsRaw)
+            : null,
+        },
+        sentimentChanges: sentimentChangesRaw
+          ? normalizeSentimentAnalysisPage(
+            'sentimentChanges',
+            sentimentChangesRaw,
+            pages.sentimentChanges,
+          ) : null,
+        productSentiment: productSentimentRaw
+          ? normalizeSentimentAnalysisPage(
+            'productSentiment',
+            productSentimentRaw,
+            pages.productSentiment,
+          ) : null,
+        tagSentiment: tagSentimentRaw
+          ? normalizeSentimentAnalysisPage(
+            'tagSentiment',
+            tagSentimentRaw,
+            pages.tagSentiment,
+          ) : null,
+        concepts: conceptsRaw
+          ? normalizeSentimentAnalysisPage('concepts', conceptsRaw, pages.concepts) : null,
+        leaderboard: leaderboardRaw
+          ? normalizeSentimentAnalysisLeaderboard(leaderboardRaw) : null,
+        overTime: overTimeRaw
+          ? normalizeSentimentAnalysisOverTime(overTimeRaw, spanDays) : null,
+        partial: errors.length > 0,
+        ...(errors.length > 0 ? { errors } : {}),
+      };
+    },
+
+    /**
+     * Fetches one page of the Sentiment Change table.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisPage} page
+     * @returns {Promise<object>} Normalized page (see normalizeSentimentAnalysisPage).
+     */
+    async getSentimentAnalysisChanges(workspaceId, filters, page) {
+      const raw = await fetchUsableElement(
+        transport,
+        workspaceId,
+        SENTIMENT_ANALYSIS_ELEMENTS.sentimentChanges,
+        buildSentimentAnalysisPayload('sentimentChanges', filters, { page }),
+        SENTIMENT_ANALYSIS_CALL_OPTIONS,
+      );
+      return normalizeSentimentAnalysisPage('sentimentChanges', raw, page);
+    },
+
+    /**
+     * Fetches one page of the Sentiments Over Product table.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisPage} page
+     * @returns {Promise<object>} Normalized page (see normalizeSentimentAnalysisPage).
+     */
+    async getSentimentAnalysisProductSentiment(workspaceId, filters, page) {
+      const raw = await fetchUsableElement(
+        transport,
+        workspaceId,
+        SENTIMENT_ANALYSIS_ELEMENTS.productSentiment,
+        buildSentimentAnalysisPayload('productSentiment', filters, { page }),
+        SENTIMENT_ANALYSIS_CALL_OPTIONS,
+      );
+      return normalizeSentimentAnalysisPage('productSentiment', raw, page);
+    },
+
+    /**
+     * Fetches one page of the Sentiment by Tag table.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisPage} page
+     * @returns {Promise<object>} Normalized page (see normalizeSentimentAnalysisPage).
+     */
+    async getSentimentAnalysisTagSentiment(workspaceId, filters, page) {
+      const raw = await fetchUsableElement(
+        transport,
+        workspaceId,
+        SENTIMENT_ANALYSIS_ELEMENTS.tagSentiment,
+        buildSentimentAnalysisPayload('tagSentiment', filters, { page }),
+        SENTIMENT_ANALYSIS_CALL_OPTIONS,
+      );
+      return normalizeSentimentAnalysisPage('tagSentiment', raw, page);
+    },
+
+    /**
+     * Fetches one page of the Concept Sentiment Explained table (82k+ rows upstream;
+     * vendor-side pagination only, no exact total is ever returned — see
+     * `normalizeSentimentAnalysisPage`/`pageEnvelope`).
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
+     * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisPage} page
+     * @returns {Promise<object>} Normalized page (see normalizeSentimentAnalysisPage).
+     */
+    async getSentimentAnalysisConcepts(workspaceId, filters, page) {
+      const raw = await fetchUsableElement(
+        transport,
+        workspaceId,
+        SENTIMENT_ANALYSIS_ELEMENTS.concepts,
+        buildSentimentAnalysisPayload('concepts', filters, { page }),
+        SENTIMENT_ANALYSIS_CALL_OPTIONS,
+      );
+      return normalizeSentimentAnalysisPage('concepts', raw, page);
     },
   };
 }

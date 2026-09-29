@@ -1,3 +1,104 @@
+## [1.825.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.825.0...v1.825.1) (2026-09-28)
+
+
+### Bug Fixes
+
+* **auth:** restrict scoped API keys to allowlisted orgs (SITES-52228 phase 1) ([9393a68](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9393a68a352b420d3c1f924039a2fbefc1a362b0)), closes [#9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/9)
+* **auth:** scoped API keys are not admin ([ff9751e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ff9751e7ca0f03ee0ef14a0c30fd0c103c0314dc))
+
+# [1.825.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.2...v1.825.0) (2026-09-28)
+
+
+### Bug Fixes
+
+* **geo-experiments:** keep includeInsights response unchanged ([90a28a5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/90a28a571b16d0eb0e6f93dc202981097af57e36))
+* **geo-experiments:** normalize insights entries, trust only known types, and keep the legacy window 1 next to the list ([69f1e99](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/69f1e99dfd814fd47b6ecd520e270a81fbad2d05))
+
+
+### Features
+
+* **geo-experiments:** expose per-window insights as insightsList, keeping insightsLocation unchanged ([5a873bf](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5a873bf19ed25f679ff5fc2805d7631f69403fd7))
+* **geo-experiments:** select results by insights type instead of window ([c35892e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c35892ecdac5098ba1569084b34e25c6c4f8b1bc))
+* **geo-experiments:** serve a chosen insights window via /results?window=N ([55d0e48](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/55d0e48f6e27d0739831bf1f78b4655e7e4b3070))
+
+## [1.824.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.1...v1.824.2) (2026-09-28)
+
+
+### Bug Fixes
+
+* handle prompt topic filter failures ([fa7757c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fa7757c6bdd28d837a57b5581e47cabb17d50248))
+* populate topic filter from prompt data ([55d0e7f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/55d0e7f4ddfa14ff2f699bdabfa409bef448d8cb))
+* refine filter dimension topic options ([d674d97](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d674d979b4e0d7465fd66928b01eba02c9fe0aaf))
+
+## [1.824.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.824.0...v1.824.1) (2026-09-28)
+
+
+### Bug Fixes
+
+* **ci:** skip dry release after branch deletion ([#46](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/46)) ([d287be0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d287be0fc21025fdc7dc86e684a2d5052203ba24))
+
+# [1.824.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.823.1...v1.824.0) (2026-09-28)
+
+
+### Features
+
+* add sentiment analysis dashboard API ([#28](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/28)) ([63c4aff](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/63c4aff40b27873b98a60db19e33949ad8b9e00b))
+* process Serenity prompt imports asynchronously ([#24](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/24)) ([940684a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/940684ae389dac66d9c0353d77e28fc7b790664f))
+
+## [1.823.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.823.0...v1.823.1) (2026-09-28)
+
+
+### Bug Fixes
+
+* address scrape review feedback ([4ee7c43](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4ee7c43752651154b6f1c9bead20790151e28b6b))
+* detect purged/missing S3 content before redirecting to a stale pre-signed URL ([679a0e5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/679a0e51ce35153636e1d97b7038270524f85c9d)), closes [hi#volume](https://github.com/hi/issues/volume) [hi#volume](https://github.com/hi/issues/volume)
+* keep default (verifyKeyExists unset) path byte-for-byte identical to main ([898027e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/898027e597806bad530454e68c93135cf23b099f))
+* keep generic FILE_NOT_FOUND log tag (revert bot's SCRAPED_FILE_NOT_FOUND) ([f92f36e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f92f36ecb54c23b55fd7c6d0267de82bd87084a8))
+* revert baseURL sanitization, inconsistent with codebase convention ([aced45b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/aced45bfaf97769d391d1b5e4e7f1d7f0363bee8))
+* sanitize baseURL in log line and protect auth headers from override ([80f66f7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/80f66f71f0c0ad953d369cb7f92ac945344eac5c))
+
+# [1.823.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.3...v1.823.0) (2026-09-28)
+
+
+### Bug Fixes
+
+* **market-discovery:** error statuses, contract gaps, false-green test ([438f6c5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/438f6c504a1202f50672b306fdfa7f9e2d969d59))
+
+
+### Features
+
+* **llmo-7064:** Add market discovery ([b551775](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b551775b72f277d06883479fa3c4536f7e9e7bca))
+* **LLMO-7064:** Brand24 Proxy ([2cc4c31](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2cc4c315d8e842bf7ac0d799d925a0c3906617ad))
+* **market-discovery:** Add back deleted files, cleanup in progress ([b5b500f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b5b500f54c0e9a9862ee749f7ff7d4cbf135eefb))
+* **market-discovery:** Address review issues ([1e65aac](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1e65aac5e70cc671e7277fdca71bde94921b667b))
+* **market-discovery:** brand-scoped endpoints backed by Brand24 ([1c483d6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1c483d6821de9c8cb88b4e75dd5268a93ac8868e))
+* **market-discovery:** classify routes, add controller unit tests ([3a88725](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3a887257a4ec053de775b7b485fa83b544901ec0)), closes [#3261](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3261)
+* **market-discovery:** Cleanup and match UI ([6581635](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6581635b1fe032fecf737b12f0741fc45d657bcd))
+
+## [1.822.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.2...v1.822.3) (2026-09-28)
+
+
+### Bug Fixes
+
+* **llmo-akamai:** block deploy when an OAE rule already exists (any name) ([d50fe98](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d50fe98a393445cc0dbf57493e60572213c808c5))
+* **llmo-akamai:** expose already-configured version as newVersion (UI back-compat) ([8085125](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/808512575c5c2992edced60572851973e6b2d250))
+* **llmo-akamai:** harden OAE-present guard (review follow-ups) ([bcf450f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/bcf450f7445001d03c154652c73e046a928099c0))
+* **llmo-akamai:** use request-host built-in for Site Failover alternate hostname ([897aad4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/897aad463f1e516bb34e992da271011174f28ddb))
+
+## [1.822.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.1...v1.822.2) (2026-09-25)
+
+
+### Bug Fixes
+
+* **preflight:** restore checks property in the response ([fd2728b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fd2728bbfd9b2ce1f2ce33644043f4e81f0bc57d))
+
+## [1.822.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.822.0...v1.822.1) (2026-09-25)
+
+
+### Bug Fixes
+
+* **organizations:** restrict tenant re-binding (imsOrgId, project organizationId) to admins ([ce755dd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ce755dd9046f3a677029ab0059593f3f5667d278))
+
 # [1.822.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.821.0...v1.822.0) (2026-09-24)
 
 

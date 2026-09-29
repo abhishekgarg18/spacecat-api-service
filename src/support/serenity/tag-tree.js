@@ -121,6 +121,10 @@ export {
 // Backward-compatible name retained for existing callers/tests.
 export const MAX_TREE_READS = MAX_TREE_PARENT_READS;
 
+function hasEveryName(byName, names) {
+  return names.every((name) => byName.has(name));
+}
+
 function treeReadError(message, code, details) {
   const error = new ErrorWithStatusCode(message, 503);
   error.code = code;
@@ -275,6 +279,10 @@ export async function indexLevelByName(transport, semrushWorkspaceId, projectId,
  *   is unaffected.
  * @param {Map<string, string>} [initialExisting] - a level index already read
  *   by the caller, reused to avoid a duplicate upstream read.
+ * @param {{ retryServiceUnavailableOnce?: boolean, deadline?: number,
+ *   verificationAttempts?: number }} [options] - Prompt-processing-only guarded
+ *   503 retry. Existing Brand Management callers omit this and retain the
+ *   original single-create behavior.
  * @returns {Promise<{ byName: Map<string, string>, createdNames: string[] }>}
  *   `byName` maps every wanted name (and any literal tree name it did not ask
  *   for) to its tag id.
@@ -288,7 +296,13 @@ export async function ensureChildren(
   log,
   aliasesOf = () => [],
   initialExisting = undefined,
+  options = {},
 ) {
+  const {
+    retryServiceUnavailableOnce = false,
+    deadline = Number.POSITIVE_INFINITY,
+    verificationAttempts = 3,
+  } = options;
   const existing = initialExisting
     ?? await indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log);
   const missing = [];
@@ -311,6 +325,30 @@ export async function ensureChildren(
     return { byName: existing, createdNames: [] };
   }
 
+  const verifyPersisted = async () => {
+    let latest = new Map();
+    for (let attempt = 0; attempt < verificationAttempts; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      latest = await indexLevelByName(
+        transport,
+        semrushWorkspaceId,
+        projectId,
+        parentId,
+        log,
+      );
+      if (hasEveryName(latest, missing)) {
+        return latest;
+      }
+      if (attempt < verificationAttempts - 1 && Date.now() < deadline) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          setTimeout(resolve, 250);
+        });
+      }
+    }
+    return latest;
+  };
+
   let echoed;
   try {
     echoed = await transport.createProjectTags(
@@ -328,13 +366,47 @@ export async function ensureChildren(
     // before deciding this is a failure. The batch is all-or-nothing upstream,
     // so one collision also fails the names we were not racing on.
     const reread = await indexLevelByName(transport, semrushWorkspaceId, projectId, parentId, log);
-    if (!missing.every((name) => reread.has(name))) {
+    if (missing.every((name) => reread.has(name))) {
+      log?.info?.('ensureChildren: lost a create race; resolved the names a concurrent writer minted', {
+        semrushWorkspaceId, projectId, parentId, resolved: missing,
+      });
+      return { byName: reread, createdNames: [] };
+    }
+    if (!retryServiceUnavailableOnce || e?.status !== 503 || Date.now() >= deadline) {
       throw e;
     }
-    log?.info?.('ensureChildren: lost a create race; resolved the names a concurrent writer minted', {
-      semrushWorkspaceId, projectId, parentId, resolved: missing,
-    });
-    return { byName: reread, createdNames: [] };
+
+    const stillMissing = missing.filter((name) => !reread.has(name));
+    let retryError;
+    try {
+      await transport.createProjectTags(
+        semrushWorkspaceId,
+        projectId,
+        stillMissing,
+        parentId ? { parentId } : {},
+      );
+    } catch (secondError) {
+      retryError = secondError;
+    }
+    invalidateTagCacheForProject(semrushWorkspaceId, projectId);
+    const verified = await verifyPersisted();
+    if (missing.every((name) => verified.has(name))) {
+      return { byName: verified, createdNames: missing };
+    }
+    throw retryError ?? e;
+  }
+
+  if (retryServiceUnavailableOnce) {
+    invalidateTagCacheForProject(semrushWorkspaceId, projectId);
+    const verified = await verifyPersisted();
+    const unresolved = missing.filter((name) => !verified.has(name));
+    if (unresolved.length > 0) {
+      throw new ErrorWithStatusCode(
+        `upstream did not persist the tag(s): ${unresolved.join(', ')}`,
+        502,
+      );
+    }
+    return { byName: verified, createdNames: missing };
   }
 
   // createProjectTags resolves to a LIST of the created nodes, in request order.
@@ -486,9 +558,18 @@ function valueAliasesOf(dimension) {
  * @param {string} semrushWorkspaceId
  * @param {string} projectId
  * @param {object} [log] - logger.
+ * @param {{ retryServiceUnavailableOnce?: boolean, deadline?: number,
+ *   verificationAttempts?: number }} [options] - forwarded only by prompt
+ *   processing; other callers retain the existing behavior.
  * @returns {Promise<Map<string, string>>} dimension → tag id, in provisioning order.
  */
-export async function ensureDimensionRoots(transport, semrushWorkspaceId, projectId, log) {
+export async function ensureDimensionRoots(
+  transport,
+  semrushWorkspaceId,
+  projectId,
+  log,
+  options = {},
+) {
   const rootLevel = await indexLevelByName(transport, semrushWorkspaceId, projectId, '', log);
   const caseVariantTagRoot = [...rootLevel.keys()]
     .find((name) => name.toLowerCase() === DIMENSION.TAG && name !== DIMENSION.TAG);
@@ -512,6 +593,7 @@ export async function ensureDimensionRoots(transport, semrushWorkspaceId, projec
     log,
     rootAliasesOf,
     rootLevel,
+    options,
   );
 
   // Observability guardrail (no tolerance, no behavior change): freshly minting `origin`

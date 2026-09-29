@@ -1,6 +1,6 @@
 {
   "name": "@adobe/spacecat-api-service",
-  "version": "1.822.0",
+  "version": "1.825.1",
   "description": "SpaceCat API Service",
   "main": "src/index.js",
   "type": "module",
@@ -21,7 +21,7 @@
     "type-check:strict": "tsc -p tsconfig.strict.json",
     "logs": "aws logs tail /aws/lambda/spacecat-services--api-service",
     "semantic-release": "semantic-release",
-    "semantic-release-dry": "semantic-release --dry-run --no-ci --branches $CI_BRANCH",
+    "semantic-release-dry": "node scripts/semantic-release-dry.mjs",
     "build": "hedy -v --test-bundle",
     "deploy": "hedy -v --deploy --aws-deploy-bucket=spacecat-prod-deploy --pkgVersion=latest",
     "deploy-stage": "hedy -v --deploy --aws-deploy-bucket=spacecat-stage-deploy --pkgVersion=latest",

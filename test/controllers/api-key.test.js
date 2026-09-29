@@ -108,6 +108,7 @@ describe('ApiKeyController tests', () => {
       },
       env: {
         API_KEY_CONFIGURATION: JSON.stringify({ maxDomainsPerApiKey: 1, maxApiKeys: 3 }),
+        SCOPED_API_KEY_ALLOWED_IMS_ORGS: 'test-org',
       },
       attributes: {
         authInfo: makeAuthInfo(),
@@ -252,6 +253,68 @@ describe('ApiKeyController tests', () => {
       expect(responseJson.apiKey).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     });
 
+    describe('org allowlist (SCOPED_API_KEY_ALLOWED_IMS_ORGS)', () => {
+      beforeEach(() => {
+        context.dataAccess.ApiKey.allByImsOrgIdAndImsUserId.returns([]);
+        context.dataAccess.ApiKey.create = sinon.spy(context.dataAccess.ApiKey.create);
+      });
+
+      it('returns 403 and does not touch the data layer when the org is not allowlisted', async () => {
+        context.env.SCOPED_API_KEY_ALLOWED_IMS_ORGS = 'another-org';
+        apiKeyController = ApiKeyController(context);
+        const response = await apiKeyController.createApiKey({ ...requestContext });
+        expect(response.status).to.equal(STATUS_FORBIDDEN);
+        expect(response.headers.get('x-error')).to.equal('Forbidden: API key creation is not enabled for this organization');
+        expect(context.dataAccess.ApiKey.allByImsOrgIdAndImsUserId).to.not.have.been.called;
+        expect(context.dataAccess.ApiKey.create).to.not.have.been.called;
+      });
+
+      it('returns 403 for an admin caller too (no admin exemption)', async () => {
+        context.env.SCOPED_API_KEY_ALLOWED_IMS_ORGS = 'another-org';
+        context.attributes.authInfo = makeAuthInfo({ orgs: [], isAdmin: true, type: 'jwt' });
+        apiKeyController = ApiKeyController(context);
+        const response = await apiKeyController.createApiKey({ ...requestContext });
+        expect(response.status).to.equal(STATUS_FORBIDDEN);
+        expect(context.dataAccess.ApiKey.create).to.not.have.been.called;
+      });
+
+      it('fails closed with 403 when the allowlist is unset', async () => {
+        delete context.env.SCOPED_API_KEY_ALLOWED_IMS_ORGS;
+        apiKeyController = ApiKeyController(context);
+        const response = await apiKeyController.createApiKey({ ...requestContext });
+        expect(response.status).to.equal(STATUS_FORBIDDEN);
+        expect(context.dataAccess.ApiKey.create).to.not.have.been.called;
+      });
+
+      it('checks the allowlist before validating the request body', async () => {
+        context.env.SCOPED_API_KEY_ALLOWED_IMS_ORGS = 'another-org';
+        apiKeyController = ApiKeyController(context);
+        const response = await apiKeyController
+          .createApiKey({ ...requestContext, data: undefined });
+        expect(response.status).to.equal(STATUS_FORBIDDEN);
+      });
+
+      it('still authenticates the caller before the allowlist check', async () => {
+        context.env.SCOPED_API_KEY_ALLOWED_IMS_ORGS = 'another-org';
+        context.attributes.authInfo = makeAuthInfo({ orgs: ['some-other-org'] });
+        apiKeyController = ApiKeyController(context);
+        const response = await apiKeyController.createApiKey({ ...requestContext });
+        expect(response.status).to.equal(STATUS_UNAUTHORIZED);
+      });
+
+      it('creates the key when the org is allowlisted (matched with or without @AdobeOrg)', async () => {
+        requestContext.pathInfo.headers['x-gw-ims-org-id'] = 'test-org@AdobeOrg';
+        context.env.SCOPED_API_KEY_ALLOWED_IMS_ORGS = 'other-org, test-org';
+        context.attributes.authInfo = makeAuthInfo({ orgs: ['test-org@AdobeOrg'] });
+        apiKeyController = ApiKeyController(context);
+        const response = await apiKeyController.createApiKey({ ...requestContext });
+        expect(response.status).to.equal(STATUS_CREATED);
+        expect(context.dataAccess.ApiKey.create).to.have.been.calledOnce;
+        expect(context.dataAccess.ApiKey.create.firstCall.args[0].scopes.map((s) => s.name))
+          .to.not.include('admin');
+      });
+    });
+
     it('should throw an error if the number of domains exceeds the limit', async () => {
       requestContext.data.domains = ['https://example.com', 'https://another.com'];
       const response = await apiKeyController.createApiKey({ ...requestContext });
@@ -342,7 +405,7 @@ describe('ApiKeyController tests', () => {
       const ctx = {
         ...context,
         log: { error: logErrorStub },
-        env: { API_KEY_CONFIGURATION: 'not-json' },
+        env: { API_KEY_CONFIGURATION: 'not-json', SCOPED_API_KEY_ALLOWED_IMS_ORGS: 'test-org' },
       };
       const ctrl = ApiKeyController(ctx);
       ctx.dataAccess.ApiKey.allByImsOrgIdAndImsUserId.returns([]);

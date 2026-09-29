@@ -162,21 +162,59 @@ v2-serenity-prompts:
       '500': { $ref: './responses.yaml#/500' }
   post:
     tags: [serenity]
-    summary: Bulk-create Serenity prompts
+    summary: Create Serenity prompts or accept a whole-file CSV import
     description: |
-      Creates up to 500 prompts in one call. Each input must carry
-      (geoTargetId, languageCode, text, tagIds). Tags are addressed by upstream
-      id: a bare name cannot identify a tag, because names are unique only per
-      (project, parent). Inputs are grouped by slice; each affected upstream
-      project is published once at the end.
+      JSON preserves the existing prompt, market, language, and selected-tag
+      semantics. When the organization-level LLMO feature flag
+      `serenity_async_classification` is enabled, supplying `Idempotency-Key`
+      durably accepts the manual submission and returns the fixed prompt-import
+      202 response, even if the body also carries `async: true`. When the flag
+      is disabled, JSON with only that header remains synchronous and
+      `async: true` uses the legacy `classifyPrompts` 202 contract. Without an
+      idempotency key, `async: true` also uses that legacy contract when enabled.
+
+      Multipart requests upload one complete CSV in `file`, plus the selected
+      `geoTargetId` and `languageCode`, and require the same feature flag.
+      Before acceptance, the API rejects files larger than 5 MiB, malformed CSV,
+      missing `prompt`/`Prompt` or `category`/`Category` headers, files over
+      3,000 prompt rows, and rows whose category, subcategory, and custom-tag
+      path segments exceed the 50-tag creation budget. It then stores the
+      original file before returning 202 and is authoritative for per-row
+      validation, tag resolution, prompt upsert, and final publication.
+
+      Within each project, prompt text matching is case-insensitive; for
+      duplicates in one submission, the last row wins.
+
+      Legacy JSON callers that omit both `Idempotency-Key` and `async: true`
+      retain the synchronous 200 behavior.
     operationId: createSerenityPrompts
     security:
       - session_token: []
+    parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: |
+          Client-generated key (maximum 256 characters). Replaying an accepted
+          key with the same request returns the original prompt-import job;
+          reusing it for a different request returns 409. While an identical
+          request is still being enqueued, 409 means retry the same key after
+          a short delay; no provisional job is returned before SQS acceptance.
+          If enqueue succeeded but confirming the idempotency claim failed,
+          acceptance returns 503; retry this key to recover the original job
+          once persistence or worker delivery is confirmed, not a second job.
+          Once accepted, that key replays the original job even when it later
+          fails. Use a new key to resubmit after a terminal failure.
+        schema:
+          type: string
+          maxLength: 256
     requestBody:
       required: true
       content:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityCreatePromptsRequest' }
+        multipart/form-data:
+          schema: { $ref: './schemas.yaml#/SerenityPromptCsvImportRequest' }
     responses:
       '200':
         description: Bulk create completed (mixed success allowed).
@@ -185,18 +223,31 @@ v2-serenity-prompts:
             schema: { $ref: './schemas.yaml#/SerenityCreatePromptsResponse' }
       '202':
         description: |
-          The request was a CSV import (`deferPublish: true`) and was routed to
-          the async job runner (serenity-docs#33). The prompts are classified,
-          created, and published off the request thread. Poll the returned
-          `jobId` at `GET .../serenity/prompts/jobs/{jobId}` for status + result.
+          For multipart CSV and manual requests carrying `Idempotency-Key`,
+          durable acceptance completed: the input is stored, the AsyncJob exists,
+          the SQS message was sent, the idempotency claim is durably confirmed
+          when a key is supplied, and `acceptedAt`/`deadlineAt` are persisted.
+          Structurally valid accepted work can still terminate with a FAILED
+          result if tag resolution, upstream writes, or publication fail. The
+          worker only reports publication success after Semrush is confirmed
+          `live`.
+
+          JSON requests using only the legacy `async: true` flag retain the
+          pre-existing `classifyPrompts` acceptance envelope and worker behavior.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityPromptsJobAccepted' }
+            schema:
+              oneOf:
+                - { $ref: './schemas.yaml#/SerenityPromptsJobAccepted' }
+                - { $ref: './schemas.yaml#/SerenityLegacyClassifyPromptsJobAccepted' }
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
       '409':
-        description: A prompt supplied more than 50 caller-owned tag ids (`tagLimitExceeded`).
+        description: |
+          A prompt supplied more than 50 caller-owned tag ids
+          (`tagLimitExceeded`), an idempotency key was reused for different
+          input, or whole-file CSV import is disabled for the organization.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -206,7 +257,11 @@ v2-serenity-prompts:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '503':
-        description: The complete taxonomy required to validate prompt tags could not be established.
+        description: |
+          The taxonomy required to validate prompt tags could not be established,
+          the dedicated queue is unavailable, or an already-queued prompt import
+          could not durably confirm its idempotency claim. In the last case,
+          retry with the same Idempotency-Key; do not submit a new job.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -513,8 +568,21 @@ v2-serenity-prompts-job-by-id:
       the project publish succeeded. For `bulkTags`, inspect
       `result.outcome`: `PARTIAL_FAILURE` accompanies item failures and/or a
       failed publish, with item details paged through `failureCursor`.
-      `result.publish.state=SKIPPED` means no update landed. Transient publish
-      failures keep the job `IN_PROGRESS` while bounded publish-only retries run.
+      `result.publish.state=SKIPPED` means no update landed.
+
+      For `promptImport`, an `IN_PROGRESS` job is reported as `FAILED` with the
+      sanitized `jobFailed` error and `retryable: true` when its persisted
+      `deadlineAt` has passed by more than 60 seconds. The grace period lets an
+      in-flight Lambda persist its terminal result during shutdown. This
+      read-time status does not mutate the stored job or expose its metadata;
+      a later delivery that wins its lease persists the same failure without
+      exchanging the token or executing expired work. Other job types and
+      persisted terminal statuses are unaffected.
+
+      Completed `promptImport` result arrays are returned in bounded pages
+      (at most 100 entries per array). `result.resultPage.counts` contains the
+      totals; pass `result.resultPage.nextCursor` as `resultCursor` to read more.
+      Synchronous create and legacy `classifyPrompts` responses are unchanged.
     operationId: getSerenityPromptsJobStatus
     security:
       - session_token: []
@@ -526,6 +594,16 @@ v2-serenity-prompts-job-by-id:
       - name: failureLimit
         in: query
         required: false
+        schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      - name: resultCursor
+        in: query
+        required: false
+        description: Opaque continuation for completed `promptImport` result arrays only.
+        schema: { type: string }
+      - name: resultLimit
+        in: query
+        required: false
+        description: Maximum entries in each returned prompt-import result array.
         schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
     responses:
       '200':
@@ -1826,20 +1904,26 @@ v2-serenity-url-inspector-filter-dimensions:
     description: |
       Returns the option universe for the URL Inspector Brand/Region/Topic/
       Category/Intent/Origin/Content-Type filter dropdowns, sourced from the
-      Semrush Brands, Markets, Topics, and Content Types elements (not from
-      Adobe Postgres). Unlike the cascading `/brand-presence/filter-dimensions`
-      endpoint, this read is not itself filtered by any of the dimensions it
-      returns — it defines what those dropdowns can show.
+      Semrush Brands, Markets, Topics, Content Types, and PROMPTS_BY_TOPIC
+      elements (not from Adobe Postgres). It applies the requested model and
+      project scope, but is not scoped by the date or tag filters accepted by
+      `/topics`; it defines the topic options for the workspace rather than
+      only topics with measurable presence for this brand.
 
-      `topics`/`categories`/`page_intents`/`origins` are derived from the same
-      underlying Topics element response, split apart by their `topic__`/
-      `category__`/`$abv_tags$intent__`/`source__` tag prefix. A tag prefix is the
-      name of the dimension's root tag. Any other tag prefix Semrush
+      `topics` are distinct prompt topic names from the `prompt_topic` field in
+      PROMPTS_BY_TOPIC; each option uses the exact source topic name as `id`
+      (for exact `CBF_topic` lookups) and a whitespace-trimmed name as `label`,
+      with no parent fields. Exact IDs differing only by surrounding whitespace
+      remain distinct and may have the same label. Options are ordered by
+      aggregate prompt volume descending. `categories`/`page_intents`/`origins`
+      are derived from the Topics element response, split apart by their
+      `category__`/`$abv_tags$intent__`/`source__` tag prefix. A tag prefix is
+      the name of the dimension's root tag. Any other tag prefix Semrush
       introduces later (e.g. `type__branded`) surfaces automatically as an extra
       array property keyed by that prefix. Bare prefix declarations with no
       value (e.g. a lone `category` row) are ignored. `content_types` is
       sourced from a separate Content Types element (Semrush `domain_type`
-      values) scoped to the same `model`/date window — see
+      values) — see
       `SerenityUrlInspectorFilterDimensions`.
     operationId: listSerenityUrlInspectorFilterDimensions
     security:
@@ -1849,7 +1933,7 @@ v2-serenity-url-inspector-filter-dimensions:
         in: query
         required: false
         description: |
-          AI model to scope brands/topics to. Accepts a Semrush Elements model
+          AI model to scope brands and topic options to. Accepts a Semrush Elements model
           name directly, or a SpaceCat/UI platform code (translated
           server-side). Defaults to `search-gpt` when omitted or unrecognized.
         schema:
@@ -1880,9 +1964,10 @@ v2-serenity-url-inspector-filter-dimensions:
         in: query
         required: false
         description: |
-          Comma-separated Semrush project UUIDs to scope the Topics element to
-          (e.g. `projectId=<uuid1>,<uuid2>`). Alias `project_id`. Omitted →
-          the Topics element is unscoped. Maximum 8 ids; each must be a valid UUID (400 otherwise).
+          Comma-separated Semrush project UUIDs to scope prompt topic options
+          and tag-backed dimensions to (e.g. `projectId=<uuid1>,<uuid2>`).
+          Alias `project_id`. Omitted → those elements are unscoped. Maximum 8
+          ids; each must be a valid UUID (400 otherwise).
         schema: { type: string, pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(,[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}){0,7}$' }
       - name: project_id
         in: query
@@ -1893,15 +1978,16 @@ v2-serenity-url-inspector-filter-dimensions:
         in: query
         required: false
         description: |
-          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date window.
-          Defaults to 28 days before `endDate`.
+          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date
+          window. Prompt topics are not date-filtered. Defaults to 28 days
+          before `endDate`.
         schema: { type: string, format: date }
       - name: endDate
         in: query
         required: false
         description: |
-          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date window.
-          Defaults to today.
+          ISO date (`YYYY-MM-DD`) scoping the Content Types element's date
+          window. Prompt topics are not date-filtered. Defaults to today.
         schema: { type: string, format: date }
     responses:
       '200':
@@ -4882,3 +4968,520 @@ v2-serenity-source-analysis-performance:
           application/json:
             schema: { $ref: './schemas.yaml#/SourceAnalysisPerformancePageResponse' }
       <<: *sourceAnalysisErrorResponses
+
+# ─── Sentiment Analysis (LLMO-7837) ────────────────────────────────────────
+# SpaceCat owns Semrush auth, transport, workspace/project resolution, and the
+# normalized response contracts for these six curated routes. No arbitrary
+# element id or raw Semrush filter AST is ever accepted from a caller.
+
+x-sentiment-analysis-project-id-parameter: &sentimentAnalysisProjectIdParameter
+  name: projectId
+  in: query
+  required: false
+  description: |
+    Semrush project UUID (a single market). Must be owned by this brand
+    (403 otherwise). Alias `project_id`. Omitted → auto-selected when the
+    brand has exactly one market; when the brand has multiple markets, a
+    400 is returned with the safe `markets` choices to retry with (the
+    `/filters` route instead answers 200 with `needsProjectSelection: true`).
+  schema: { type: string, format: uuid }
+
+x-sentiment-analysis-project-id-snake-parameter: &sentimentAnalysisProjectIdSnakeParameter
+  name: project_id
+  in: query
+  required: false
+  description: Snake_case alias for `projectId`.
+  schema: { type: string, format: uuid }
+
+x-sentiment-analysis-model-parameter: &sentimentAnalysisModelParameter
+  name: model
+  in: query
+  required: false
+  description: |
+    Comma-separated Semrush model names to OR together (`CBF_model`). Values
+    come from `GET .../sentiment-analysis/filters`'s `models[].value`. At most
+    50 values are accepted; each value must contain at most 128 printable
+    characters. Omitted → defaults to `search-gpt`.
+  schema: { type: string }
+
+x-sentiment-analysis-models-parameter: &sentimentAnalysisModelsParameter
+  name: models
+  in: query
+  required: false
+  description: Alias for `model`; the same count, length, and character limits apply.
+  schema: { type: string }
+
+x-sentiment-analysis-brand-parameter: &sentimentAnalysisBrandParameter
+  name: brand
+  in: query
+  required: false
+  description: |
+    Comma-separated Semrush brand names to OR together (`CBF_brand`). These
+    are filter values, not SpaceCat brand resource IDs. Values come from
+    `GET .../sentiment-analysis/filters?filter=brands`'s
+    `brands.rows[].value`. At most 50 values are accepted; each value must
+    contain at most 128 printable characters. Omitted → no brand filter.
+  schema: { type: string }
+
+x-sentiment-analysis-brands-parameter: &sentimentAnalysisBrandsParameter
+  name: brands
+  in: query
+  required: false
+  description: Alias for the `brand` Semrush-name filter; the same count, length, and character limits apply.
+  schema: { type: string }
+
+x-sentiment-analysis-product-parameter: &sentimentAnalysisProductParameter
+  name: product
+  in: query
+  required: false
+  description: |
+    Comma-separated product values to OR together (`CBF_product`). Values come
+    from `GET .../sentiment-analysis/filters?filter=products`'s `products.rows[].value`.
+    At most 50 values are accepted; each value must contain at most 128
+    printable characters. Omitted → no product filter.
+  schema: { type: string }
+
+x-sentiment-analysis-products-parameter: &sentimentAnalysisProductsParameter
+  name: products
+  in: query
+  required: false
+  description: Alias for `product`; the same count, length, and character limits apply.
+  schema: { type: string }
+
+x-sentiment-analysis-tag-paths-parameter: &sentimentAnalysisTagPathsParameter
+  name: tagPaths
+  in: query
+  required: false
+  description: |
+    Comma-separated alias for the repeated `tagPath` parameter, e.g.
+    `tagPaths=category__Brand,tag__X`. Merged with any `tagPath` values into one
+    deduplicated set (max 50 combined). Shares the same hierarchical tag
+    catalog and grammar as Source Analysis's `tagPath`/`tagPaths` — no
+    `tagFilterMode` is required or read here either.
+  schema: { type: string }
+
+x-sentiment-analysis-start-date-parameter: &sentimentAnalysisStartDateParameter
+  name: startDate
+  in: query
+  required: false
+  description: |
+    Primary window start (YYYY-MM-DD). Must be supplied together with `endDate`
+    (a complete pair) — supplying only one is rejected. Defaults, when both are
+    omitted, to 29 days before today. The effective `[startDate, endDate]` span
+    must not exceed 1826 days (5 years).
+  schema: { type: string, format: date }
+
+x-sentiment-analysis-end-date-parameter: &sentimentAnalysisEndDateParameter
+  name: endDate
+  in: query
+  required: false
+  description: Primary window end (YYYY-MM-DD). See `startDate` for the complete-pair requirement.
+  schema: { type: string, format: date }
+
+x-sentiment-analysis-comparison-start-date-parameter: &sentimentAnalysisComparisonStartDateParameter
+  name: comparisonStartDate
+  in: query
+  required: false
+  description: |
+    Comparison window start (YYYY-MM-DD). Must be supplied together with
+    `comparisonEndDate` (a complete pair). Defaults, when both are omitted, to
+    a window of the same length immediately preceding the primary window. The
+    comparison window's length MUST equal the primary window's length exactly.
+  schema: { type: string, format: date }
+
+x-sentiment-analysis-comparison-end-date-parameter: &sentimentAnalysisComparisonEndDateParameter
+  name: comparisonEndDate
+  in: query
+  required: false
+  description: Comparison window end (YYYY-MM-DD). See `comparisonStartDate` for the complete-pair and equal-length requirements.
+  schema: { type: string, format: date }
+
+x-sentiment-analysis-sort-direction-parameter: &sentimentAnalysisSortDirectionParameter
+  name: sortDirection
+  in: query
+  required: false
+  description: Sort direction for `sortBy`. Defaults to `desc`.
+  schema: { type: string, enum: [asc, desc], default: desc }
+
+x-sentiment-analysis-limit-parameter: &sentimentAnalysisLimitParameter
+  name: limit
+  in: query
+  required: false
+  description: Page size, clamped to [1, 100]. Defaults to 25.
+  schema: { type: integer, default: 25 }
+
+x-sentiment-analysis-offset-parameter: &sentimentAnalysisOffsetParameter
+  name: offset
+  in: query
+  required: false
+  description: Row offset. Defaults to 0.
+  schema: { type: integer, default: 0 }
+
+x-sentiment-analysis-error-responses: &sentimentAnalysisErrorResponses
+  '400':
+    description: |
+      Invalid request — a malformed/invalid `projectId`, an invalid, inverted,
+      incomplete-pair, or over-long date range, a comparison window whose
+      length differs from the primary window, an invalid `sortBy`/
+      `sortDirection`, or (when `projectId` is omitted and the brand has more
+      than one market) the safe `markets` choices to retry with.
+    content:
+      application/json:
+        schema:
+          oneOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/SentimentAnalysisMarketChoices'
+  '403':
+    description: Caller lacks access to the organization, or the supplied `projectId` is not owned by this brand.
+  '404':
+    description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (omitted `projectId`) the brand has no Semrush market projects.
+  '502':
+    description: Upstream returned a non-2xx response.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '503':
+    description: PostgREST client not configured for this deployment.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-sentiment-analysis-filters:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: Sentiment Analysis filter dimensions for a brand
+    description: |
+      Returns markets (from this brand's authoritative BrandSemrushProject
+      rows — never a Semrush element call), plus models/tags/availableDates
+      and bounded, searchable Brand/Product pages, scoped to a single resolved
+      Semrush project (market).
+
+      Preserves the Source Analysis market-selection UX: when `projectId` is
+      omitted and the brand has multiple markets, this answers 200 with
+      `needsProjectSelection: true` and the safe `markets` choices — NOT 400.
+      A malformed `projectId` is still 400; an unowned one is still 403.
+
+      `filter` (`brands`|`products`, optional) narrows the response to ONLY
+      that bounded, searchable dimension — a typeahead follow-up query over
+      the oversized raw catalog (41,530 brand rows / 14,248 product rows) —
+      combined with `search` (max 200 characters) and `limit`/`offset`. The
+      raw catalogs are never returned unbounded.
+    operationId: getSerenitySentimentAnalysisFilters
+    security:
+      - session_token: []
+    parameters:
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - name: filter
+        in: query
+        required: false
+        description: Narrows the response to ONLY this bounded, searchable dimension.
+        schema: { type: string, enum: [brands, products] }
+      - name: search
+        in: query
+        required: false
+        description: Case-insensitive substring match on the Brand/Product catalog. Max 200 characters.
+        schema: { type: string, maxLength: 200 }
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: |
+          Sentiment Analysis filter dimensions retrieved, OR — when `projectId`
+          is omitted and the brand has multiple markets — a
+          `needsProjectSelection` envelope with the safe market choices to
+          retry with. Always 200 for this case; never 400.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: './schemas.yaml#/SentimentAnalysisFiltersResponse'
+                - $ref: './schemas.yaml#/SentimentAnalysisNeedsProjectSelection'
+      '400':
+        description: Invalid request — `projectId` is not a valid UUID, `filter` is unrecognized, or `search` exceeds 200 characters.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      <<: *sentimentAnalysisErrorResponses
+
+v2-serenity-sentiment-analysis-dashboard:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: Compact Sentiment Analysis dashboard for a brand
+    description: |
+      Fetches all ten Sentiment Analysis data elements (Sentiment Change,
+      Sentiments Over Product, Neutral/Negative/Positive Sentiment, Sentiment
+      by Tag, the Brand Sentiment Leaderboard, Sentiment Over Time, Mentions by
+      sentiment, and Concept Sentiment Explained) with bounded concurrency,
+      each table capped at 5 rows, the leaderboard capped at its own fixed
+      25-row bound, and Sentiment Over Time aggregated to day/week/month
+      buckets (Semrush ignores the requested bucketing for this element).
+      Independent per-block failures are reported via `errors`/`partial` — a
+      failed block is `null`, never a success-shaped empty dataset.
+    operationId: getSerenitySentimentAnalysisDashboard
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *sentimentAnalysisModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *sentimentAnalysisBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+    responses:
+      '200':
+        description: |
+          Compact dashboard retrieved. Always 200 even when `partial` is true —
+          check `partial`/`errors` for per-block failures rather than the HTTP status.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SentimentAnalysisDashboard' }
+      <<: *sentimentAnalysisErrorResponses
+
+v2-serenity-sentiment-analysis-sentiment-changes:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: Paginated Sentiment Change rows for a brand
+    description: |
+      Returns a bounded page of normalized Sentiment Change rows.
+      `sortBy`/`sortDirection` select from a server-owned allowlist plus a
+      deterministic tie-breaker — never a caller-supplied Semrush column.
+      Reports `hasMore`/`nextOffset`, never a fabricated `total`.
+    operationId: listSerenitySentimentAnalysisChanges
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *sentimentAnalysisModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *sentimentAnalysisBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: Omitted uses the verified UI default `sentiment_end asc, concept asc, prompt asc`.
+        schema: { type: string, enum: [sentiment, concept, prompt, model, product] }
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Sentiment Change page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SentimentAnalysisChangesPageResponse' }
+      <<: *sentimentAnalysisErrorResponses
+
+v2-serenity-sentiment-analysis-product-sentiment:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: Paginated Sentiments Over Product rows for a brand
+    description: |
+      Returns a bounded page of normalized Sentiments Over Product rows.
+      `sortBy`/`sortDirection` select from a server-owned allowlist plus a
+      deterministic tie-breaker. Reports `hasMore`/`nextOffset`, never a
+      fabricated `total`.
+    operationId: listSerenitySentimentAnalysisProductSentiment
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *sentimentAnalysisModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *sentimentAnalysisBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: Omitted uses the verified UI default `positive desc, product asc`.
+        schema: { type: string, enum: [positive, neutral, negative, product] }
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Sentiments Over Product page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SentimentAnalysisProductSentimentPageResponse' }
+      <<: *sentimentAnalysisErrorResponses
+
+v2-serenity-sentiment-analysis-tag-sentiment:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: Paginated Sentiment by Tag rows for a brand
+    description: |
+      Returns a bounded page of normalized Sentiment by Tag rows.
+      `sortBy`/`sortDirection` select from a server-owned allowlist plus a
+      deterministic tie-breaker. Reports `hasMore`/`nextOffset`, never a
+      fabricated `total`.
+    operationId: listSerenitySentimentAnalysisTagSentiment
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *sentimentAnalysisModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *sentimentAnalysisBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: Omitted uses the verified UI default `positive desc, tag asc`.
+        schema: { type: string, enum: [positive, neutral, negative, tag] }
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Sentiment by Tag page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SentimentAnalysisTagSentimentPageResponse' }
+      <<: *sentimentAnalysisErrorResponses
+
+v2-serenity-sentiment-analysis-concepts:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: Paginated Concept Sentiment Explained rows for a brand
+    description: |
+      Returns a bounded page of normalized Concept Sentiment Explained rows
+      (82,173 rows upstream for the current scope). `sortBy`/`sortDirection`
+      select from a server-owned allowlist plus a deterministic tie-breaker.
+      No exact total is ever returned — `hasMore` is derived from the raw
+      upstream page length equalling the requested limit.
+    operationId: listSerenitySentimentAnalysisConcepts
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *sentimentAnalysisTagPathsParameter
+      - *sentimentAnalysisProjectIdParameter
+      - *sentimentAnalysisProjectIdSnakeParameter
+      - *sentimentAnalysisModelParameter
+      - *sentimentAnalysisModelsParameter
+      - *sentimentAnalysisBrandParameter
+      - *sentimentAnalysisBrandsParameter
+      - *sentimentAnalysisProductParameter
+      - *sentimentAnalysisProductsParameter
+      - *sentimentAnalysisStartDateParameter
+      - *sentimentAnalysisEndDateParameter
+      - *sentimentAnalysisComparisonStartDateParameter
+      - *sentimentAnalysisComparisonEndDateParameter
+      - name: sortBy
+        in: query
+        required: false
+        description: Omitted uses the verified UI default `date desc, concept asc, prompt asc`.
+        schema: { type: string, enum: [date, concept, model, prompt, sentiment, brand, product] }
+      - *sentimentAnalysisSortDirectionParameter
+      - *sentimentAnalysisLimitParameter
+      - *sentimentAnalysisOffsetParameter
+    responses:
+      '200':
+        description: Concept Sentiment Explained page retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SentimentAnalysisConceptsPageResponse' }
+      <<: *sentimentAnalysisErrorResponses

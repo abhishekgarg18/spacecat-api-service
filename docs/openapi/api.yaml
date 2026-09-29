@@ -84,6 +84,10 @@ tags:
       Hybrid permission model — state-layer access mappings + capability views.
   - name: semrush-onboarding
     description: Semrush onboarding notification operations
+  - name: market-discovery
+    description: |
+      Market Discovery — brand-scoped reads of a brand's mention corpus
+      (mentions, daily metrics, anomalies, AI summary and insights).
 
 paths:
   /audits/latest/{auditType}:
@@ -246,6 +250,18 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-source-analysis-citations'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/performance:
     $ref: './serenity-api.yaml#/v2-serenity-source-analysis-performance'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/filters:
+    $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-filters'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/dashboard:
+    $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-dashboard'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/sentiment-changes:
+    $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-sentiment-changes'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/product-sentiment:
+    $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-product-sentiment'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/tag-sentiment:
+    $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-tag-sentiment'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/concepts:
+    $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-concepts'
   /organizations/{organizationId}/sites:
     $ref: './sites-api.yaml#/sites-for-organization'
   /organizations/{organizationId}/entitlements:
@@ -720,6 +736,16 @@ paths:
     $ref: './llmo-api.yaml#/llmo-referral-traffic-weeks'
   /org/{spaceCatId}/brands/{brandId}/fanout-report:
     $ref: './fanout-report-api.yaml#/fanout-report'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/mentions:
+    $ref: './market-discovery-api.yaml#/market-discovery-mentions'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/daily-metrics:
+    $ref: './market-discovery-api.yaml#/market-discovery-daily-metrics'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/project-events:
+    $ref: './market-discovery-api.yaml#/market-discovery-project-events'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-summary:
+    $ref: './market-discovery-api.yaml#/market-discovery-ai-summary'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-insights:
+    $ref: './market-discovery-api.yaml#/market-discovery-ai-insights'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/filter-dimensions:
     $ref: './llmo-api.yaml#/brand-presence-filter-dimensions'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/prompt-execution-status:

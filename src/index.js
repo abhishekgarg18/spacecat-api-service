@@ -22,7 +22,6 @@ import {
   notFound,
   authWrapper,
   enrichPathInfo,
-  ScopedApiKeyHandler,
   JwtHandler,
   s2sAuthWrapper,
   readOnlyAdminWrapper,
@@ -122,12 +121,14 @@ import AuditPolicyController from './controllers/audit-policy.js';
 import SerenityController from './controllers/serenity.js';
 import ElementsController from './controllers/elements.js';
 import ProxyController from './controllers/proxy.js';
+import MarketDiscoveryController from './controllers/market-discovery.js';
 import OnboardingController from './controllers/onboarding.js';
 import GitHubWebhookHmacHandler from './support/github-webhook-hmac-handler.js';
 import { slackSignatureWrapper } from './support/slack/signature-wrapper.js';
 import AsoOverlayKeyHandler from './support/aso-overlay-key-handler.js';
 import ApiKeyImsHandler from './support/api-key-ims-handler.js';
 import RouteScopedLegacyApiKeyHandler from './support/route-scoped-legacy-api-key-handler.js';
+import AllowlistedScopedApiKeyHandler from './support/allowlisted-scoped-api-key-handler.js';
 
 // Accept any RFC 4122 / 9562-defined UUID version (v1..v8) instead of
 // v4-only. Version nibble `[1-8]` covers all allocated versions; v0/nil
@@ -306,6 +307,7 @@ async function run(request, context) {
     const serenityController = SerenityController(context, log, context.env);
     const elementsController = ElementsController(context, log, context.env);
     const proxyController = ProxyController();
+    const marketDiscoveryController = MarketDiscoveryController(context, log, context.env);
     const taskManagementController = TaskManagementController(context);
     const onboardingController = OnboardingController(context, log, context.env);
     const promptSuggestionSchedulesController = PromptSuggestionSchedulesController(context);
@@ -375,6 +377,7 @@ async function run(request, context) {
       serenityController,
       elementsController,
       proxyController,
+      marketDiscoveryController,
       taskManagementController,
       onboardingController,
       redirectsController,
@@ -466,7 +469,12 @@ const { WORKSPACE_EXTERNAL } = SLACK_TARGETS;
 //    session tokens (see the SpaceCat Authentication wiki / IMS-removal
 //    announcement). Keeping this scoped handler does not re-introduce a global
 //    IMS backdoor; it stays until IaaS callers move to JWT (ASO-607).
-//  - ScopedApiKeyHandler: scoped API-key auth for Import-as-a-Service.
+//  - AllowlistedScopedApiKeyHandler: scoped API-key auth for Import-as-a-Service
+//    (subclass of the shared ScopedApiKeyHandler, SITES-52228 phase 1). Accepts
+//    only valid keys whose IMS org is in SCOPED_API_KEY_ALLOWED_IMS_ORGS
+//    (fail-closed) and adds the `admin` scope to them so existing consumers keep
+//    their access; every other key returns null -> 401. Phase 2 drops the admin
+//    scope and limits keys to /tools/import/jobs* once consumers move to S2S.
 //  - RouteScopedLegacyApiKeyHandler: the only remaining legacy-key surface. Owns
 //    exactly two routes whose external callers cannot be onboarded as IMS S2S
 //    consumers: POST /event/fulfillment (external fulfillment webhook) and
@@ -482,7 +490,7 @@ const AUTH_HANDLERS = [
   AsoOverlayKeyHandler,
   JwtHandler,
   ApiKeyImsHandler,
-  ScopedApiKeyHandler,
+  AllowlistedScopedApiKeyHandler,
   RouteScopedLegacyApiKeyHandler,
 ];
 

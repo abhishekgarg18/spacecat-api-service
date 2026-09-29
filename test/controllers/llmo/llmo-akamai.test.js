@@ -445,6 +445,83 @@ describe('LlmoAkamaiController', () => {
       expect(patchVersion).to.equal(9);
     });
 
+    it('blocks and reports "already configured" when the base version already has an OAE rule '
+      + '(detected by signature under a custom name) — no version minted, no wrapper written', async () => {
+      const oaeTree = {
+        rules: {
+          name: 'default',
+          behaviors: [{ name: 'origin', options: { verificationMode: 'CUSTOM' } }],
+          // OAE routing rule the customer renamed — detected by its *.edgeoptimize.net origin.
+          children: [{
+            name: 'My Custom Bot Routing',
+            behaviors: [{ name: 'origin', options: { hostname: 'live.edgeoptimize.net' } }],
+          }],
+          variables: [],
+        },
+      };
+      mockAkamaiClient.getRuleTree.resolves({ ruleTree: oaeTree, ruleFormat: 'v2024-01-01', etag: 'e' });
+      const res = await controller.deploy(withData({ ...propertyRef }));
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.alreadyConfigured).to.equal(true);
+      expect(body.ruleName).to.equal('My Custom Bot Routing');
+      expect(body.version).to.equal(7);
+      // Back-compat: existing version also exposed as newVersion for un-updated UIs.
+      expect(body.newVersion).to.equal(7);
+      expect(mockAkamaiClient.createVersion).to.not.have.been.called;
+      expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
+    });
+
+    it('reports "already configured" even when the metaconfig/api-key is unavailable '
+      + '(guard runs before resolveRuleConfig — LLMO-7806)', async () => {
+      // A property that already has OAE, whose LLMO metaconfig fetch fails: the idempotent no-op
+      // must still win (200 alreadyConfigured), not surface a 502 — detecting existing OAE needs
+      // only the rule tree, never the api-key.
+      const oaeTree = {
+        rules: {
+          name: 'default',
+          children: [{
+            name: 'ABV - Optimize at Edge',
+            behaviors: [{ name: 'origin', options: { hostname: 'live.edgeoptimize.net' } }],
+          }],
+          variables: [],
+        },
+      };
+      mockAkamaiClient.getRuleTree.resolves({ ruleTree: oaeTree, ruleFormat: 'v2024-01-01', etag: 'e' });
+      mockTokowakaClient.fetchMetaconfig.rejects(new Error('metaconfig down'));
+      const res = await controller.deploy(withData({ ...propertyRef }));
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.alreadyConfigured).to.equal(true);
+      expect(body.version).to.equal(7);
+      expect(mockAkamaiClient.createVersion).to.not.have.been.called;
+      expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
+    });
+
+    it('blocks on retry when the resume version already carries an OAE rule (no duplicate wrapper)', async () => {
+      // base (v7) is clean; resume version (9) already holds the OAE wrapper from a prior attempt.
+      mockAkamaiClient.getRuleTree.withArgs(PROPERTY_ID, 9).resolves({
+        ruleTree: {
+          rules: {
+            name: 'default',
+            children: [{
+              name: 'ABV - Optimize at Edge',
+              behaviors: [{ name: 'origin', options: { hostname: 'dev.edgeoptimize.net' } }],
+            }],
+            variables: [],
+          },
+        },
+      });
+      const res = await controller.deploy(withData({ ...propertyRef, retryVersion: 9 }));
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.alreadyConfigured).to.equal(true);
+      expect(body.version).to.equal(9);
+      expect(body.newVersion).to.equal(9);
+      expect(mockAkamaiClient.createVersion).to.not.have.been.called;
+      expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
+    });
+
     it('rejects a non-positive-integer retryVersion', async () => {
       const res = await controller.deploy(withData({ ...propertyRef, retryVersion: '0' }));
       expect(res.status).to.equal(400);

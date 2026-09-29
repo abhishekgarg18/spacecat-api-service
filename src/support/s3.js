@@ -13,6 +13,7 @@
 import {
   S3Client,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   ListObjectsV2Command,
   DeleteObjectCommand,
@@ -49,6 +50,7 @@ export function s3ClientWrapper(fn) {
         s3Bucket: bucket,
         getSignedUrl,
         GetObjectCommand,
+        HeadObjectCommand,
         PutObjectCommand,
         ListObjectsV2Command,
         DeleteObjectCommand,

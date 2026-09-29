@@ -103,7 +103,8 @@
       $ref: './headers.yaml#/xError'
 '403-max-api-keys-exceeded':
   description: |
-    Forbidden. The maximum number of API keys that can be created per client has been exceeded.
+    Forbidden. Either the organization is not enabled for scoped API keys, or the maximum number of
+    API keys that can be created per client has been exceeded. The X-Error header carries the reason.
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'

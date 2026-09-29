@@ -103,6 +103,7 @@ function fakeContext({
   promiseToken = undefined,
   promiseAudience = undefined,
   headers = {},
+  multipartFormData = undefined,
 } = {}) {
   return {
     env,
@@ -124,6 +125,7 @@ function fakeContext({
     },
     params: { spaceCatId: ORG, brandId, ...params },
     data,
+    multipartFormData,
   };
 }
 
@@ -208,6 +210,7 @@ describe('SerenityController', () => {
   let tombstoneAllForBrandStub;
   let createAndEnqueueJobStub;
   let maybeEnqueueMarketGenerationStub;
+  let readFeatureFlagStub;
   let MockTransportError;
   let SerenityController;
 
@@ -259,13 +262,22 @@ describe('SerenityController', () => {
     linkSiteToLiveRowsStub = sinon.stub().resolves();
     linkSiteToRowStub = sinon.stub().resolves();
     tombstoneAllForBrandStub = sinon.stub().resolves();
-    createAndEnqueueJobStub = sinon.stub().resolves({
-      getId: () => 'job-abc', getStatus: () => 'IN_PROGRESS',
-    });
+    createAndEnqueueJobStub = sinon.stub().callsFake(async (...args) => (
+      args.length === 2
+        ? { getId: () => 'job-abc', getStatus: () => 'IN_PROGRESS' }
+        : {
+          jobId: 'job-abc',
+          jobType: 'promptImport',
+          status: 'IN_PROGRESS',
+          acceptedAt: '2026-09-24T12:00:00.000Z',
+          deadlineAt: '2026-09-24T12:15:00.000Z',
+        }
+    ));
     // Default: no async generation handle (flag off / not requested). The async
     // paths override this per-test. Only this export is overridden; the rest of
     // async-prompt-gen (isAsyncPromptGenEnabled etc.) stays real via esmock merge.
     maybeEnqueueMarketGenerationStub = sinon.stub().resolves(null);
+    readFeatureFlagStub = sinon.stub().resolves(true);
     // Alias the REAL SerenityTransportError so instances are recognised by errors.js's
     // isSemrushTransportError (which mapError now delegates to). Same (status, message, body)
     // constructor signature the tests already use.
@@ -404,8 +416,14 @@ describe('SerenityController', () => {
       '../../src/support/serenity/async-job-runner.js': {
         createAndEnqueueJob: createAndEnqueueJobStub,
       },
+      '../../src/support/serenity/prompt-import.js': {
+        acceptPromptImport: createAndEnqueueJobStub,
+      },
       '../../src/support/serenity/async-prompt-gen.js': {
         maybeEnqueueMarketGeneration: maybeEnqueueMarketGenerationStub,
+      },
+      '../../src/support/feature-flags-storage.js': {
+        readFeatureFlag: readFeatureFlagStub,
       },
       '../../src/support/serenity/handlers/classify-prompts-job.js': {
         CLASSIFY_PROMPTS_JOB_TYPE: 'serenity-classify-prompts',
@@ -4046,10 +4064,6 @@ describe('SerenityController', () => {
         expect(enqueueArgs.promiseToken).to.deep.equal({ promise_token: 'promise-token-xyz' });
         expect(enqueueArgs.promisePair).to.equal(getSemrushPair());
         expect(enqueueArgs.metadata).to.deep.equal({
-          // callerId captured at enqueue time (LLMO-6289) — no auth profile on the
-          // test context, so it resolves to the `unknown` sentinel. The default
-          // resolveBrandWorkspaceStub is flat mode, so authMode is 'flat' and both
-          // workspace ids are the org parent WORKSPACE.
           mode: 'create',
           brandId: BRAND,
           semrushWorkspaceId: WORKSPACE,
@@ -4115,13 +4129,9 @@ describe('SerenityController', () => {
         expect(enqueueArgs.metadata).to.deep.equal({
           mode: 'create',
           brandId: BRAND,
-          // In subworkspace mode `auth.workspaceId` IS the sub-workspace, and it is
-          // carried under both `semrushWorkspaceId` (backwards-compatible worker
-          // key) and the explicit `workspaceId`. `parentWorkspaceId` is the org
-          // parent; `authMode` selects the worker's subworkspace create branch.
           semrushWorkspaceId: SUBWS,
-          authMode: 'subworkspace',
           workspaceId: SUBWS,
+          authMode: 'subworkspace',
           parentWorkspaceId: WORKSPACE,
           prompts,
           originValue: 'human',
@@ -4210,6 +4220,192 @@ describe('SerenityController', () => {
 
         const [, enqueueArgs] = createAndEnqueueJobStub.firstCall.args;
         expect(enqueueArgs.metadata.originValue).to.equal('ai');
+      });
+
+      it('uses the durable prompt-import contract for manual requests with an idempotency key', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const prompts = [{
+          text: 'What is your return policy?', geoTargetId: 2840, languageCode: 'en',
+        }];
+        const response = await controller.createPrompts(fakeContext({
+          data: { prompts },
+          promiseToken: 'promise-token-xyz',
+          promiseAudience: 'semrush',
+          headers: { 'Idempotency-Key': 'manual-import-1' },
+        }));
+
+        expect(response.status).to.equal(202);
+        expect(await readBody(response)).to.deep.equal({
+          jobId: 'job-abc',
+          jobType: 'promptImport',
+          status: 'IN_PROGRESS',
+          acceptedAt: '2026-09-24T12:00:00.000Z',
+          deadlineAt: '2026-09-24T12:15:00.000Z',
+        });
+        const [args] = createAndEnqueueJobStub.firstCall.args;
+        expect(args).to.deep.include({
+          idempotencyKey: 'manual-import-1',
+          input: { kind: 'manual', prompts },
+        });
+        expect(readFeatureFlagStub).to.have.been.calledOnceWith({
+          organizationId: ORG,
+          product: 'LLMO',
+          flagName: 'serenity_async_classification',
+          postgrestClient: sinon.match.object,
+        });
+      });
+
+      it('routes async plus idempotency key to durable prompt import when enabled', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const prompts = [{
+          text: 'What is your return policy?', geoTargetId: 2840, languageCode: 'en',
+        }];
+
+        const response = await controller.createPrompts(fakeContext({
+          data: { async: true, prompts },
+          promiseToken: 'promise-token-xyz',
+          promiseAudience: 'semrush',
+          headers: { 'Idempotency-Key': 'async-import-1' },
+        }));
+
+        expect(response.status).to.equal(202);
+        expect(await readBody(response)).to.deep.equal({
+          jobId: 'job-abc',
+          jobType: 'promptImport',
+          status: 'IN_PROGRESS',
+          acceptedAt: '2026-09-24T12:00:00.000Z',
+          deadlineAt: '2026-09-24T12:15:00.000Z',
+        });
+        expect(createAndEnqueueJobStub).to.have.been.calledOnce;
+        expect(createAndEnqueueJobStub.firstCall.args).to.have.lengthOf(1);
+        expect(createAndEnqueueJobStub.firstCall.firstArg).to.deep.include({
+          idempotencyKey: 'async-import-1',
+          input: { kind: 'manual', prompts },
+        });
+      });
+
+      it('retains synchronous manual creation when durable prompt import is disabled', async () => {
+        readFeatureFlagStub.resolves(false);
+        handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const prompts = [{
+          text: 'What is your return policy?', geoTargetId: 2840, languageCode: 'en',
+        }];
+
+        const response = await controller.createPrompts(fakeContext({
+          data: { prompts },
+          headers: { 'Idempotency-Key': 'manual-import-disabled' },
+        }));
+
+        expect(response.status).to.equal(200);
+        expect(handlers.handleCreatePrompts).to.have.been.calledOnce;
+        expect(createAndEnqueueJobStub).to.not.have.been.called;
+      });
+
+      it('retains legacy async routing when the durable flag is disabled', async () => {
+        readFeatureFlagStub.resolves(false);
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const prompts = [{
+          text: 'What is your return policy?', geoTargetId: 2840, languageCode: 'en',
+        }];
+
+        const response = await controller.createPrompts(fakeContext({
+          data: { async: true, prompts },
+          promiseToken: 'promise-token-xyz',
+          promiseAudience: 'semrush',
+          headers: { 'Idempotency-Key': 'legacy-async-disabled' },
+        }));
+
+        expect(response.status).to.equal(202);
+        expect(await readBody(response)).to.deep.equal({
+          jobId: 'job-abc',
+          jobType: 'classifyPrompts',
+          status: 'IN_PROGRESS',
+        });
+        expect(createAndEnqueueJobStub).to.have.been.calledOnce;
+        const [, enqueueArgs] = createAndEnqueueJobStub.firstCall.args;
+        expect(enqueueArgs.metadata.mode).to.equal('create');
+      });
+
+      it('accepts a whole-file multipart CSV import with the fixed async contract', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.createPrompts(fakeContext({
+          promiseToken: 'promise-token',
+          promiseAudience: 'semrush',
+          headers: { 'Idempotency-Key': 'csv-1' },
+          multipartFormData: {
+            file: 'prompt,category\nWhat is Adobe?,Brand',
+            geoTargetId: '2840',
+            languageCode: 'en',
+          },
+        }));
+
+        expect(response.status).to.equal(202);
+        const [args] = createAndEnqueueJobStub.firstCall.args;
+        expect(args).to.deep.include({
+          idempotencyKey: 'csv-1',
+          input: {
+            kind: 'csv',
+            csv: 'prompt,category\nWhat is Adobe?,Brand',
+            geoTargetId: 2840,
+            languageCode: 'en',
+          },
+        });
+      });
+
+      it('rejects whole-file CSV import when durable prompt import is disabled', async () => {
+        readFeatureFlagStub.resolves(false);
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+        const response = await controller.createPrompts(fakeContext({
+          headers: { 'Idempotency-Key': 'csv-disabled' },
+          multipartFormData: {
+            file: 'prompt,category\nWhat is Adobe?,Brand',
+            geoTargetId: '2840',
+            languageCode: 'en',
+          },
+        }));
+
+        expect(response.status).to.equal(409);
+        expect(await readBody(response)).to.deep.equal({
+          error: 'featureDisabled',
+          message: 'Whole-file prompt CSV import is not enabled for this organization',
+        });
+        expect(createAndEnqueueJobStub).to.not.have.been.called;
+      });
+
+      it('rejects malformed CSV before accepting durable work', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.createPrompts(fakeContext({
+          promiseToken: 'promise-token',
+          promiseAudience: 'semrush',
+          multipartFormData: {
+            file: 'prompt,category\n"unterminated,Brand',
+            geoTargetId: '2840',
+            languageCode: 'en',
+          },
+        }));
+
+        expect(response.status).to.equal(400);
+        expect((await readBody(response)).message).to.match(/invalid csv/i);
+        expect(createAndEnqueueJobStub).to.not.have.been.called;
+      });
+
+      it('rejects oversized CSV before accepting durable work', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.createPrompts(fakeContext({
+          promiseToken: 'promise-token',
+          promiseAudience: 'semrush',
+          multipartFormData: {
+            file: `prompt\n${'x'.repeat((5 * 1024 * 1024) + 1)}`,
+            geoTargetId: '2840',
+            languageCode: 'en',
+          },
+        }));
+
+        expect(response.status).to.equal(400);
+        expect((await readBody(response)).message).to.match(/csv exceeds.*5 mib/i);
+        expect(createAndEnqueueJobStub).to.not.have.been.called;
       });
 
       it('stays synchronous (no enqueue) when async is absent, even for a large batch', async () => {
@@ -4305,6 +4501,8 @@ describe('SerenityController', () => {
         error = null,
         brandId = BRAND,
         jobType = undefined,
+        mode = undefined,
+        deadlineAt = undefined,
       } = {}) {
         return {
           getId: () => id,
@@ -4315,6 +4513,8 @@ describe('SerenityController', () => {
             brandId,
             promiseToken: { promise_token: 'secret' },
             ...(jobType ? { jobType } : {}),
+            ...(mode ? { mode } : {}),
+            ...(deadlineAt !== undefined ? { deadlineAt } : {}),
           }),
         };
       }
@@ -4338,6 +4538,347 @@ describe('SerenityController', () => {
         });
         // Secrets on the job metadata are never exposed.
         expect(body).to.not.have.property('metadata');
+      });
+
+      it('reports promptImport for jobs accepted through the new durable contract', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.getPromptsJobStatus(
+          ctxWithJob(makeAsyncJob({
+            status: 'IN_PROGRESS',
+            jobType: 'serenity-classify-prompts',
+            mode: 'promptImport',
+          })),
+        );
+
+        expect(response.status).to.equal(200);
+        expect(await readBody(response)).to.deep.equal({
+          jobId: JOB,
+          jobType: 'promptImport',
+          status: 'IN_PROGRESS',
+          result: null,
+          error: null,
+        });
+      });
+
+      [
+        {
+          boundary: 'before',
+          now: '2026-09-24T12:15:59.999Z',
+          expectedStatus: 'IN_PROGRESS',
+          expectedError: null,
+        },
+        {
+          boundary: 'at',
+          now: '2026-09-24T12:16:00.000Z',
+          expectedStatus: 'IN_PROGRESS',
+          expectedError: null,
+        },
+        {
+          boundary: 'after',
+          now: '2026-09-24T12:16:00.001Z',
+          expectedStatus: 'FAILED',
+          expectedError: {
+            code: 'jobFailed',
+            message: 'The background job failed',
+            retryable: true,
+          },
+        },
+      ].forEach(({
+        boundary, now, expectedStatus, expectedError,
+      }) => {
+        it(`keeps promptImport polling deterministic ${boundary} deadline plus grace`, async () => {
+          const clock = sinon.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
+          try {
+            const logger = fakeLog();
+            const controller = SerenityController({ env: {} }, logger, {});
+            const job = makeAsyncJob({
+              status: 'IN_PROGRESS',
+              mode: 'promptImport',
+              deadlineAt: '2026-09-24T12:15:00.000Z',
+            });
+            job.setStatus = sinon.spy();
+            job.setError = sinon.spy();
+            job.save = sinon.spy();
+
+            const body = await readBody(await controller.getPromptsJobStatus(ctxWithJob(job)));
+
+            expect(body).to.deep.equal({
+              jobId: JOB,
+              jobType: 'promptImport',
+              status: expectedStatus,
+              result: null,
+              error: expectedError,
+            });
+            expect(body).not.to.have.property('metadata');
+            expect(JSON.stringify(body)).not.to.include('promiseToken');
+            expect(job.setStatus).not.to.have.been.called;
+            expect(job.setError).not.to.have.been.called;
+            expect(job.save).not.to.have.been.called;
+            if (expectedStatus === 'FAILED') {
+              expect(logger.warn).to.have.been.calledOnceWith(
+                'serenity getPromptsJobStatus: prompt import exceeded deadline grace',
+                {
+                  jobId: JOB,
+                  deadlineAt: '2026-09-24T12:15:00.000Z',
+                },
+              );
+            } else {
+              expect(logger.warn).not.to.have.been.called;
+            }
+          } finally {
+            clock.restore();
+          }
+        });
+      });
+
+      it('keeps the same FAILED response when a late SQS delivery persists the deadline failure', async () => {
+        const clock = sinon.useFakeTimers({
+          now: new Date('2026-09-24T12:20:00.000Z'), toFake: ['Date'],
+        });
+        try {
+          const job = makeAsyncJob({
+            status: 'IN_PROGRESS',
+            jobType: 'serenity-classify-prompts',
+            mode: 'promptImport',
+            deadlineAt: '2026-09-24T12:15:00.000Z',
+          });
+          let storedMetadata = job.getMetadata();
+          job.getMetadata = () => storedMetadata;
+          job.setMetadata = (value) => {
+            storedMetadata = value;
+          };
+          let storedStatus = 'IN_PROGRESS';
+          let storedError = null;
+          job.getStatus = () => storedStatus;
+          job.setStatus = (value) => {
+            storedStatus = value;
+          };
+          job.getError = () => storedError;
+          job.setError = (value) => {
+            storedError = value;
+          };
+          job.save = sinon.stub().callsFake(async () => {
+            expect(job.getMetadata()).not.to.have.property('promiseToken');
+            expect(job.getMetadata()).not.to.have.property('promisePair');
+          });
+          const context = ctxWithJob(job);
+          const log = fakeLog();
+          context.log = log;
+          const controller = SerenityController({ env: {} }, log, {});
+          const before = await readBody(await controller.getPromptsJobStatus(context));
+
+          const { classifyPromptsHandler } = await import('../../src/support/serenity/handlers/classify-prompts-job.js');
+          const handler = sinon.spy(classifyPromptsHandler);
+          const invalidate = sinon.stub().resolves();
+          const claim = sinon.stub().resolves(true);
+          const { run } = await esmock('../../src/serenity-prompt-classification/index.js', {
+            '../../src/support/serenity/async-job-runner.js': {
+              exchangeAndPersistPromiseToken: sinon.stub(),
+              invalidateJobPromiseToken: invalidate,
+            },
+            '../../src/support/serenity/job-lease.js': {
+              claimJobLease: claim, clearJobLease: sinon.stub(), newLeaseToken: () => 'lease-token',
+            },
+            '../../src/support/serenity/handlers/classify-prompts-job.js': {
+              classifyPromptsHandler: handler, CLASSIFY_PROMPTS_JOB_TYPE: 'serenity-classify-prompts',
+            },
+          });
+          await run({ jobId: JOB, type: 'serenity-classify-prompts' }, context);
+          const after = await readBody(await controller.getPromptsJobStatus(context));
+
+          expect(before).to.deep.equal({
+            jobId: JOB,
+            jobType: 'promptImport',
+            status: 'FAILED',
+            result: null,
+            error: { code: 'jobFailed', message: 'The background job failed', retryable: true },
+          });
+          expect(after).to.deep.equal(before);
+          expect(job.save).to.have.been.calledOnce;
+          expect(job.save.firstCall).to.have.been.calledBefore(invalidate.firstCall);
+          expect(invalidate).to.have.been.calledOnce;
+          expect(claim).to.have.been.calledOnce;
+          expect(handler).not.to.have.been.called;
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('leaves a persisted terminal promptImport result unchanged after its deadline', async () => {
+        const clock = sinon.useFakeTimers({
+          now: new Date('2026-09-24T12:20:00.000Z'), toFake: ['Date'],
+        });
+        try {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const result = {
+            outcome: 'SUCCEEDED',
+            created: [{ semrushPromptId: 'p1' }],
+            updated: [],
+            skipped: [],
+            failed: [],
+            published: true,
+          };
+          const body = await readBody(await controller.getPromptsJobStatus(ctxWithJob(makeAsyncJob({
+            status: 'COMPLETED',
+            result,
+            mode: 'promptImport',
+            deadlineAt: '2026-09-24T12:15:00.000Z',
+          }))));
+
+          expect(body.status).to.equal('COMPLETED');
+          expect(body.error).to.equal(null);
+          expect(body.result).to.deep.include({
+            outcome: 'SUCCEEDED',
+            created: [{ semrushPromptId: 'p1' }],
+            published: true,
+          });
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('leaves a persisted FAILED promptImport error authoritative after its deadline', async () => {
+        const clock = sinon.useFakeTimers({
+          now: new Date('2026-09-24T12:20:00.000Z'), toFake: ['Date'],
+        });
+        try {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const body = await readBody(await controller.getPromptsJobStatus(ctxWithJob(makeAsyncJob({
+            status: 'FAILED',
+            error: {
+              code: ERROR_CODES.JOB_FAILED,
+              message: 'Lease expired after token exchange',
+              details: { promiseToken: 'secret' },
+              retryable: true,
+            },
+            mode: 'promptImport',
+            deadlineAt: '2026-09-24T12:15:00.000Z',
+          }))));
+
+          expect(body).to.deep.equal({
+            jobId: JOB,
+            jobType: 'promptImport',
+            status: 'FAILED',
+            result: null,
+            error: {
+              code: 'jobFailed',
+              message: 'The background job failed',
+              retryable: true,
+            },
+          });
+          expect(JSON.stringify(body)).not.to.include('Lease expired');
+          expect(JSON.stringify(body)).not.to.include('promiseToken');
+        } finally {
+          clock.restore();
+        }
+      });
+
+      [undefined, 'not-a-date'].forEach((deadlineAt) => {
+        it(`leaves IN_PROGRESS unchanged for ${deadlineAt ? 'invalid' : 'missing'} deadline metadata`, async () => {
+          const clock = sinon.useFakeTimers({
+            now: new Date('2026-09-24T12:20:00.000Z'), toFake: ['Date'],
+          });
+          try {
+            const controller = SerenityController({ env: {} }, fakeLog(), {});
+            const job = makeAsyncJob({ status: 'IN_PROGRESS', mode: 'promptImport', deadlineAt });
+            const body = await readBody(await controller.getPromptsJobStatus(ctxWithJob(job)));
+
+            expect(body).to.deep.include({ status: 'IN_PROGRESS', result: null, error: null });
+          } finally {
+            clock.restore();
+          }
+        });
+      });
+
+      it('does not expire other IN_PROGRESS job types that carry an old deadline', async () => {
+        const clock = sinon.useFakeTimers({
+          now: new Date('2026-09-24T12:20:00.000Z'), toFake: ['Date'],
+        });
+        try {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const body = await readBody(await controller.getPromptsJobStatus(ctxWithJob(makeAsyncJob({
+            status: 'IN_PROGRESS',
+            jobType: 'serenity-bulk-tags',
+            deadlineAt: '2026-09-24T12:15:00.000Z',
+          }))));
+
+          expect(body).to.deep.include({
+            jobType: 'bulkTags', status: 'IN_PROGRESS', result: null, error: null,
+          });
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('pages a maximum-size import result without truncating its stored rows', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const rows = Array.from({ length: 3000 }, (_, index) => ({
+          text: `prompt-${index + 1}`,
+          semrushPromptId: `p-${index + 1}`,
+          rowNumber: index + 2,
+          tagIds: Array.from({ length: 50 }, (_, tag) => `tag-${tag}`),
+        }));
+        const result = {
+          outcome: 'SUCCEEDED', created: rows, updated: [], skipped: [], failed: [], published: true,
+        };
+        const ctx = ctxWithJob(makeAsyncJob({
+          status: 'COMPLETED', result, mode: 'promptImport',
+        }));
+        ctx.request = { url: `https://api.example.test/prompts/jobs/${JOB}` };
+
+        const first = await readBody(await controller.getPromptsJobStatus(ctx));
+        expect(first.jobType).to.equal('promptImport');
+        expect(first.result.created).to.have.lengthOf(100);
+        expect(first.result.created[0]).to.include({ rowNumber: 2, text: 'prompt-1' });
+        expect(first.result.resultPage).to.deep.equal({
+          counts: {
+            created: 3000, updated: 0, skipped: 0, failed: 0,
+          },
+          nextCursor: Buffer.from('100').toString('base64url'),
+        });
+        expect(Buffer.byteLength(JSON.stringify(first), 'utf8')).to.be.lessThan(512 * 1024);
+
+        ctx.request.url = `https://api.example.test/prompts/jobs/${JOB}?resultCursor=${first.result.resultPage.nextCursor}&resultLimit=25`;
+        const second = await readBody(await controller.getPromptsJobStatus(ctx));
+        expect(second.result.created).to.have.lengthOf(25);
+        expect(second.result.created[0]).to.include({ rowNumber: 102, text: 'prompt-101' });
+        expect(second.result.resultPage.nextCursor).to.equal(Buffer.from('125').toString('base64url'));
+
+        ctx.request.url = `https://api.example.test/prompts/jobs/${JOB}?resultCursor=${Buffer.from('2900').toString('base64url')}`;
+        const last = await readBody(await controller.getPromptsJobStatus(ctx));
+        expect(last.result.created).to.have.lengthOf(100);
+        expect(last.result.created.at(-1)).to.include({ rowNumber: 3001, text: 'prompt-3000' });
+        expect(last.result.resultPage.nextCursor).to.equal(null);
+        expect(result.created).to.have.lengthOf(3000);
+      });
+
+      it('pages failed rows while retaining partial-failure totals', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const result = {
+          outcome: 'PARTIAL_FAILURE',
+          created: [],
+          updated: [{ text: 'updated' }],
+          skipped: [{ text: 'skipped', reason: 'unknown slice' }],
+          failed: Array.from({ length: 150 }, (_, index) => ({
+            text: `failed-${index + 1}`, rowNumber: index + 2, status: 503,
+          })),
+          published: false,
+        };
+        const ctx = ctxWithJob(makeAsyncJob({ status: 'COMPLETED', result, mode: 'promptImport' }));
+        ctx.request = { url: `https://api.example.test/prompts/jobs/${JOB}` };
+
+        const first = await readBody(await controller.getPromptsJobStatus(ctx));
+        expect(first.result.failed).to.have.lengthOf(100);
+        expect(first.result.updated).to.have.lengthOf(1);
+        expect(first.result.resultPage.counts).to.deep.equal({
+          created: 0, updated: 1, skipped: 1, failed: 150,
+        });
+        ctx.request.url = `https://api.example.test/prompts/jobs/${JOB}?resultCursor=${first.result.resultPage.nextCursor}`;
+        const second = await readBody(await controller.getPromptsJobStatus(ctx));
+        expect(second.result.failed).to.have.lengthOf(50);
+        expect(second.result.failed[0].rowNumber).to.equal(102);
+        expect(second.result.updated).to.deep.equal([]);
+        expect(second.result.resultPage.nextCursor).to.equal(null);
       });
 
       it('exposes an explicit partial-failure outcome for a completed bulk-tags job', async () => {
@@ -4451,12 +4992,24 @@ describe('SerenityController', () => {
         expect(response.status).to.equal(404);
       });
 
-      it('404s (does not leak) when the job belongs to another brand', async () => {
-        const controller = SerenityController({ env: {} }, fakeLog(), {});
-        const response = await controller.getPromptsJobStatus(
-          ctxWithJob(makeAsyncJob({ brandId: 'some-other-brand' })),
-        );
-        expect(response.status).to.equal(404);
+      it('404s before synthesizing failure for an expired job owned by another brand', async () => {
+        const clock = sinon.useFakeTimers({ now: new Date('2026-09-24T12:20:00.000Z') });
+        try {
+          const logger = fakeLog();
+          const controller = SerenityController({ env: {} }, logger, {});
+          const response = await controller.getPromptsJobStatus(
+            ctxWithJob(makeAsyncJob({
+              brandId: 'some-other-brand',
+              status: 'IN_PROGRESS',
+              mode: 'promptImport',
+              deadlineAt: '2026-09-24T12:15:00.000Z',
+            })),
+          );
+          expect(logger.warn).not.to.have.been.called;
+          expect(response.status).to.equal(404);
+        } finally {
+          clock.restore();
+        }
       });
 
       it('400s on a non-UUID jobId', async () => {

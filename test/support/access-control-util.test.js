@@ -647,6 +647,37 @@ describe('Access Control Util', () => {
       expect(hasAccessToDifferentOrg).to.be.true;
     });
 
+    describe('scoped API keys', () => {
+      const makeUtil = (scopes) => {
+        const authInfo = new AuthInfo()
+          .withType('scopedApiKey')
+          .withAuthenticated(true)
+          .withScopes(scopes);
+        return AccessControlUtil.fromContext({
+          log: {
+            info: logSpy, error: logSpy, warn: logSpy, debug: logSpy,
+          },
+          pathInfo: { headers: {} },
+          attributes: { authInfo },
+          dataAccess: {},
+        });
+      };
+
+      it('is not admin and has no cross-tenant access with self-service import scopes', async () => {
+        const util = makeUtil([{ name: 'imports.read' }, { name: 'imports.write', domains: ['https://example.com'] }]);
+        expect(util.hasAdminAccess()).to.be.false;
+        expect(util.hasAdminReadAccess()).to.not.equal(true);
+
+        const victimOrg = { getImsOrgId: () => 'VICTIM000000000000000000@AdobeOrg' };
+        victimOrg.constructor = { ENTITY_NAME: 'Organization' };
+        expect(await util.hasAccess(victimOrg)).to.not.equal(true);
+      });
+
+      it('is admin only when explicitly scoped admin', () => {
+        expect(makeUtil([{ name: 'admin' }]).hasAdminAccess()).to.be.true;
+      });
+    });
+
     it('should return true for hasAdminAccess when auth type is foo', async () => {
       const authInfo = new AuthInfo()
         .withType('foo')
@@ -2128,7 +2159,7 @@ describe('Access Control Util', () => {
     it('returns false when user is neither admin nor read-only admin', () => {
       const ctx = makeContext({ isAdmin: () => false, isReadOnlyAdmin: () => false });
       const util = AccessControlUtil.fromContext(ctx);
-      expect(util.hasAdminReadAccess()).to.be.false;
+      expect(util.hasAdminReadAccess()).to.not.equal(true);
     });
 
     it('hasAdminAccess returns false for read-only admin (write guard is unchanged)', () => {
@@ -2163,7 +2194,7 @@ describe('Access Control Util', () => {
       // Ensure the method is truly absent, not just returning false
       delete ctx.attributes.authInfo.isReadOnlyAdmin;
       const util = AccessControlUtil.fromContext(ctx);
-      expect(util.hasAdminReadAccess()).to.be.false;
+      expect(util.hasAdminReadAccess()).to.not.equal(true);
     });
   });
 

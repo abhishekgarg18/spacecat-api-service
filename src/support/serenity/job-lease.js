@@ -29,13 +29,15 @@ import { randomUUID } from 'crypto';
  * We therefore claim the lease with ONE conditional PostgREST `UPDATE` against the
  * `async_jobs` table, guarded so it matches only when the job is still
  * `IN_PROGRESS` AND no live lease is held (the `lease` sub-object is absent or its
- * `expiresAt` has passed). Under READ COMMITTED the row lock serialises concurrent
- * claimers and the guard is re-evaluated after each commit, so **exactly one**
- * claimer gets a row back — the DB, not the worker, decides the winner.
+ * `expiresAt` has passed), or the live lease already carries this claimer's
+ * unguessable token. Under READ COMMITTED the row lock serialises concurrent
+ * claimers and the guard is re-evaluated after each commit, so exactly one
+ * distinct token wins — while retrying the same token safely reconciles a claim
+ * whose committed response was lost.
  *
- * The lease TTL must sit safely ABOVE the worker's own timeout and the SQS
- * visibility timeout (owned by spacecat-infrastructure#780) so a lease only frees
- * for reclaim once its holder is genuinely dead, never mid-run.
+ * The lease TTL must sit ABOVE the worker's own timeout but BELOW the SQS
+ * visibility timeout of the dedicated lease-aware market/prompt-import queue.
+ * The shared classify/bulk-tags queue does not satisfy this ordering.
  */
 
 /** The physical table backing the `AsyncJob` model. */
@@ -75,7 +77,10 @@ function requirePostgrestClient(context) {
 
 /**
  * Atomically claims the processing lease for a job. Wins iff the DB updates
- * exactly this one row under the compare-and-set guard.
+ * exactly this one row under the compare-and-set guard. Repeating a claim with
+ * the same unguessable token is idempotent: this lets a caller reconcile a
+ * committed claim whose response was lost without allowing a different delivery
+ * to process the job.
  *
  * On a win, the claimed `lease` is also reflected onto the in-memory `job` so the
  * worker's own subsequent `job.save()` calls (which write the full metadata) keep
@@ -87,10 +92,10 @@ function requirePostgrestClient(context) {
  * @param {string} opts.leaseToken - this worker's lease token (see {@link newLeaseToken}).
  * @param {number} [opts.ttlMs] - lease lifetime in ms (default {@link DEFAULT_LEASE_TTL_MS}).
  * @param {number} [opts.now] - injectable clock (ms epoch) for tests.
- * @returns {Promise<boolean>} true iff this worker won the lease.
+ * @returns {Promise<boolean>} true iff this worker won or already owns the lease.
  * @throws when the PostgREST client is unavailable or the claim query errors —
- *   the caller must treat this as "not claimed" and let SQS redeliver rather than
- *   process unguarded.
+ *   the caller must not process unguarded; it may retry with the same token or
+ *   leave the message for redelivery.
  */
 export async function claimJobLease(context, job, {
   leaseToken, ttlMs = DEFAULT_LEASE_TTL_MS, now = Date.now(),
@@ -101,19 +106,24 @@ export async function claimJobLease(context, job, {
   const expiresAt = new Date(now + ttlMs).toISOString();
   const currentMeta = job.getMetadata?.() ?? {};
   const nextMeta = { ...currentMeta, lease: { token: leaseToken, expiresAt } };
+  const claimableLeaseFilter = 'metadata->lease.is.null,'
+    + `metadata->lease->>expiresAt.lt.${nowIso},`
+    + `metadata->lease->>token.eq.${leaseToken}`;
 
-  const { data, error } = await postgrestClient
+  const { data, error, status } = await postgrestClient
     .from(ASYNC_JOBS_TABLE)
     .update({ metadata: nextMeta })
     .eq('id', jobId)
     .eq('status', 'IN_PROGRESS')
-    // Free lease = the sub-object is absent, or its expiry has already passed.
-    .or(`metadata->lease.is.null,metadata->lease->>expiresAt.lt.${nowIso}`)
+    // Free lease = absent/expired. Repeating this invocation's unguessable token
+    // reconciles an ambiguous committed claim without admitting another worker.
+    .or(claimableLeaseFilter)
     .select('id');
 
   if (error) {
     const claimError = new Error(`[job-lease] lease claim query failed for job ${jobId}: ${error.message}`);
     /** @type {any} */ (claimError).cause = error;
+    /** @type {any} */ (claimError).status = status;
     throw claimError;
   }
 
