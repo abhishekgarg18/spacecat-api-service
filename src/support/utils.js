@@ -443,16 +443,20 @@ export const triggerA11yCodefixForOpportunity = async (
  * @param {string} triggeredBy - Identity of the caller, for the engine's log line
  *   (e.g. an IMS user id/email resolved from the request's auth profile).
  * @param {Object} lambdaContext - The Lambda context object (sqs, env).
+ * @param {string} [measurementType] - 'baseline' or 'post_analysis'; the engine defaults to
+ *   post_analysis. Baseline submits a baseline-only task without changing the experiment's state.
  * @return {Promise} - A promise representing the SQS send operation.
  */
 export const triggerGeoExperimentImpactMeasurement = async (
   geoExperimentId,
   triggeredBy,
   lambdaContext,
+  measurementType,
 ) => lambdaContext.sqs.sendMessage(lambdaContext.env.LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL, {
   type: 'TRIGGER_IMPACT_MEASUREMENT',
   geoExperimentId,
   triggeredBy: triggeredBy || 'unknown',
+  ...(measurementType && { measurementType }),
 });
 
 /**
@@ -470,16 +474,20 @@ export const triggerGeoExperimentImpactMeasurement = async (
  * @param {string} geoExperimentId - The GeoExperiment ID to check.
  * @param {string} triggeredBy - Identity of the caller, for the engine's log line.
  * @param {Object} lambdaContext - The Lambda context object (sqs, env).
+ * @param {string} [measurementType] - 'baseline' checks a manually triggered baseline task;
+ *   omitted (or 'post_analysis') checks the in-flight impact measurement.
  * @return {Promise} - A promise representing the SQS send operation.
  */
 export const checkGeoExperimentImpactMeasurement = async (
   geoExperimentId,
   triggeredBy,
   lambdaContext,
+  measurementType,
 ) => lambdaContext.sqs.sendMessage(lambdaContext.env.LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL, {
   type: 'CHECK_IMPACT_MEASUREMENT',
   geoExperimentId,
   triggeredBy: triggeredBy || 'unknown',
+  ...(measurementType && { measurementType }),
 });
 
 // todo: prototype - untested

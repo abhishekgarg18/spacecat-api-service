@@ -2481,6 +2481,19 @@ describe('utils', () => {
   });
 
   describe('triggerGeoExperimentImpactMeasurement', () => {
+    it('includes measurementType when given', async () => {
+      const sqs = { sendMessage: sinon.stub().resolves() };
+      const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };
+
+      await triggerGeoExperimentImpactMeasurement('geo-exp-1', 'me', lambdaContext, 'baseline');
+
+      expect(sqs.sendMessage).to.have.been.calledOnceWithExactly('queue-url', {
+        type: 'TRIGGER_IMPACT_MEASUREMENT',
+        geoExperimentId: 'geo-exp-1',
+        triggeredBy: 'me',
+        measurementType: 'baseline',
+      });
+    });
     it('sends a TRIGGER_IMPACT_MEASUREMENT message with the given triggeredBy', async () => {
       const sqs = { sendMessage: sinon.stub().resolves() };
       const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };
@@ -2509,6 +2522,19 @@ describe('utils', () => {
   });
 
   describe('checkGeoExperimentImpactMeasurement', () => {
+    it('includes measurementType when given', async () => {
+      const sqs = { sendMessage: sinon.stub().resolves() };
+      const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };
+
+      await checkGeoExperimentImpactMeasurement('geo-exp-1', 'me', lambdaContext, 'baseline');
+
+      expect(sqs.sendMessage).to.have.been.calledOnceWithExactly('queue-url', {
+        type: 'CHECK_IMPACT_MEASUREMENT',
+        geoExperimentId: 'geo-exp-1',
+        triggeredBy: 'me',
+        measurementType: 'baseline',
+      });
+    });
     it('sends a CHECK_IMPACT_MEASUREMENT message with the given triggeredBy', async () => {
       const sqs = { sendMessage: sinon.stub().resolves() };
       const lambdaContext = { sqs, env: { LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'queue-url' } };

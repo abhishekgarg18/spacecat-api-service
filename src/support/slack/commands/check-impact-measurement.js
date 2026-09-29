@@ -12,29 +12,48 @@
 
 import { checkGeoExperimentImpactMeasurement } from '../../utils.js';
 import {
+  getBaselineMeasurementOutcome,
   getImpactMeasurementOutcome,
   getInsightsEntries,
+  getLatestEntryOfType,
   getLatestResultsEntry,
   IMPACT_MEASUREMENT_OUTCOME,
+  INSIGHTS_TYPES,
+  MEASUREMENT_TYPES,
 } from '../../geo-experiment-helper.js';
-import { resolveGeoExperiment } from './impact-measurement-helper.js';
+import { parseImpactMeasurementArgs, resolveGeoExperiment } from './impact-measurement-helper.js';
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput, postErrorMessage, postSiteNotFoundMessage } from '../../../utils/slack/base.js';
 
 const PHRASES = ['check-impact-measurement'];
 
+// Replies for the baseline outcomes; IN_FLIGHT falls through to the async check.
+const BASELINE_REPLIES = {
+  [IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED]: (id, baseURL, geoExperiment) => {
+    const { location } = getLatestEntryOfType(
+      getInsightsEntries(geoExperiment),
+      INSIGHTS_TYPES.BASELINE,
+    );
+    return `:white_check_mark: GeoExperiment ${id} for '${baseURL}' has a baseline measurement `
+      + `at \`${location}\`.`;
+  },
+  [IMPACT_MEASUREMENT_OUTCOME.NOT_APPLICABLE]: (id, baseURL) => `:warning: GeoExperiment ${id} `
+    + `for '${baseURL}' has no baseline measurement in flight to check. Use `
+    + '`trigger-impact-measurement ... baseline` first.',
+};
+
 // Manually requests a check of an in-flight Mystique impact-measurement task for a site's
 // geo-experiment, resolved by domain (most recent) or an optional explicit geoExperimentId.
 // Fire-and-request: the engine updates the experiment asynchronously if Mystique has finished.
 // Entry point for a COMPLETED experiment re-armed by trigger-impact-measurement (which the
-// engine's own cron sweep can't see).
+// engine's own cron sweep can't see). `baseline` checks a manually triggered baseline task.
 export default function CheckImpactMeasurementCommand(context) {
   const baseCommand = BaseCommand({
     id: 'check-impact-measurement',
     name: 'Check Impact Measurement',
-    description: 'Manually checks an in-flight Mystique impact-measurement task for a site\'s geo-experiment.',
+    description: 'Manually checks an in-flight Mystique impact-measurement (post_analysis, default) or baseline task for a site\'s geo-experiment.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} {baseURL} [geoExperimentId]`,
+    usageText: `${PHRASES[0]} {baseURL} [geoExperimentId] [baseline|post_analysis]`,
   });
 
   const { dataAccess, log, sqs } = context;
@@ -44,7 +63,9 @@ export default function CheckImpactMeasurementCommand(context) {
     const { say, user } = slackContext;
 
     try {
-      const [baseURLInput, geoExperimentIdInput] = args;
+      const {
+        baseURLInput, geoExperimentIdInput, measurementType,
+      } = parseImpactMeasurementArgs(args);
       const baseURL = extractURLFromSlackInput(baseURLInput);
 
       if (!baseURL) {
@@ -67,7 +88,15 @@ export default function CheckImpactMeasurementCommand(context) {
       }
 
       const geoExperimentId = geoExperiment.getId();
-      const outcome = getImpactMeasurementOutcome(geoExperiment);
+      const isBaseline = measurementType === MEASUREMENT_TYPES.BASELINE;
+      const outcome = isBaseline
+        ? getBaselineMeasurementOutcome(geoExperiment)
+        : getImpactMeasurementOutcome(geoExperiment);
+
+      if (isBaseline && outcome !== IMPACT_MEASUREMENT_OUTCOME.IN_FLIGHT) {
+        await say(BASELINE_REPLIES[outcome](geoExperimentId, baseURL, geoExperiment));
+        return;
+      }
 
       // Already terminal: report success/failure based on whether insights actually got filled,
       // rather than refusing because no task is in flight.
@@ -104,9 +133,11 @@ export default function CheckImpactMeasurementCommand(context) {
         geoExperimentId,
         triggeredBy,
         { sqs, env: context.env },
+        isBaseline ? MEASUREMENT_TYPES.BASELINE : undefined,
       );
 
-      await say(`:mag: Requested a check of GeoExperiment ${geoExperimentId}'s impact measurement `
+      await say(`:mag: Requested a check of GeoExperiment ${geoExperimentId}'s `
+        + `${isBaseline ? 'baseline' : 'impact'} measurement `
         + `('${baseURL}'). If Mystique has finished, the experimentation engine will update it `
         + 'shortly; re-run check-impact-measurement to see the result.');
     } catch (error) {

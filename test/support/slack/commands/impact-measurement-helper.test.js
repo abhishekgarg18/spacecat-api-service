@@ -14,7 +14,7 @@ import { expect, use } from 'chai';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 
-import { resolveGeoExperiment } from '../../../../src/support/slack/commands/impact-measurement-helper.js';
+import { parseImpactMeasurementArgs, resolveGeoExperiment } from '../../../../src/support/slack/commands/impact-measurement-helper.js';
 
 use(sinonChai);
 
@@ -26,6 +26,23 @@ function mockGeoExperiment({ id = 'geo-exp-1', siteId = 'site-1' } = {}) {
     getSiteId: () => siteId,
   };
 }
+
+describe('parseImpactMeasurementArgs', () => {
+  [
+    [['example.com'], undefined, 'post_analysis'],
+    [['example.com', VALID_GEO_EXP_ID], VALID_GEO_EXP_ID, 'post_analysis'],
+    [['example.com', 'baseline'], undefined, 'baseline'],
+    [['example.com', VALID_GEO_EXP_ID, 'baseline'], VALID_GEO_EXP_ID, 'baseline'],
+    [['example.com', 'post_analysis', VALID_GEO_EXP_ID], VALID_GEO_EXP_ID, 'post_analysis'],
+    [['example.com', 'not-a-type'], 'not-a-type', 'post_analysis'],
+  ].forEach(([args, geoExperimentIdInput, measurementType]) => {
+    it(`parses ${JSON.stringify(args)}`, () => {
+      expect(parseImpactMeasurementArgs(args)).to.deep.equal({
+        baseURLInput: 'example.com', geoExperimentIdInput, measurementType,
+      });
+    });
+  });
+});
 
 describe('resolveGeoExperiment', () => {
   let GeoExperiment;

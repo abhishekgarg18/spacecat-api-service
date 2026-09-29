@@ -27,6 +27,7 @@ function mockGeoExperiment({
   siteId = 'site-1',
   insightsLocation,
   insightsList,
+  metadata,
 } = {}) {
   return {
     getId: () => id,
@@ -35,6 +36,7 @@ function mockGeoExperiment({
     getSiteId: () => siteId,
     getInsightsLocation: () => insightsLocation,
     getInsightsList: () => insightsList,
+    getMetadata: () => metadata,
   };
 }
 
@@ -236,6 +238,7 @@ describe('CheckImpactMeasurementCommand', () => {
       'geo-exp-latest',
       'U01USER',
       { sqs: sqsStub, env: context.env },
+      undefined,
     );
     expect(slackContext.say.firstCall.args[0]).to.include('geo-exp-latest');
   });
@@ -252,6 +255,7 @@ describe('CheckImpactMeasurementCommand', () => {
       'geo-exp-1',
       'unknown',
       { sqs: sqsStub, env: context.env },
+      undefined,
     );
   });
 
@@ -271,6 +275,7 @@ describe('CheckImpactMeasurementCommand', () => {
       VALID_GEO_EXP_ID,
       'U01USER',
       { sqs: sqsStub, env: context.env },
+      undefined,
     );
   });
 
@@ -323,5 +328,63 @@ describe('CheckImpactMeasurementCommand', () => {
     expect(postErrorMessageStub).to.have.been.calledOnce;
     expect(postErrorMessageStub.firstCall.args[0]).to.equal(slackContext.say);
     expect(postErrorMessageStub.firstCall.args[1]).to.be.instanceOf(Error);
+  });
+
+  describe('baseline', () => {
+    const BASELINE_KEY = 'geo-experiments/geo-exp-1/insights/baseline/insights.json';
+
+    beforeEach(() => {
+      extractURLFromSlackInputStub.returns('https://example.com');
+      dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'site-1' });
+    });
+
+    it('requests a baseline check when a manual baseline task is in flight', async () => {
+      dataAccessStub.GeoExperiment.allBySiteId.resolves({
+        data: [mockGeoExperiment({
+          phase: 'impact_measurement_done',
+          metadata: { baselineMeasurement: { retrigger: { taskId: 'task-b' } } },
+        })],
+      });
+      const command = CheckImpactMeasurementCommand(context);
+
+      await command.handleExecution(['example.com', 'baseline'], slackContext);
+
+      expect(getImpactMeasurementOutcomeStub).to.not.have.been.called;
+      expect(checkGeoExperimentImpactMeasurementStub).to.have.been.calledOnceWithExactly(
+        'geo-exp-1',
+        'U01USER',
+        { sqs: sqsStub, env: context.env },
+        'baseline',
+      );
+      expect(slackContext.say.firstCall.args[0]).to.include("geo-exp-1's baseline measurement");
+    });
+
+    it('reports the recorded baseline without sending a check', async () => {
+      dataAccessStub.GeoExperiment.allBySiteId.resolves({
+        data: [mockGeoExperiment({
+          phase: 'impact_measurement_done',
+          insightsList: [{ window: 0, type: 'baseline', location: BASELINE_KEY }],
+        })],
+      });
+      const command = CheckImpactMeasurementCommand(context);
+
+      await command.handleExecution(['example.com', 'baseline'], slackContext);
+
+      expect(checkGeoExperimentImpactMeasurementStub).to.not.have.been.called;
+      expect(slackContext.say.firstCall.args[0]).to.include(`has a baseline measurement at \`${BASELINE_KEY}\``);
+    });
+
+    it('tells the user to trigger a baseline first when none is in flight or recorded', async () => {
+      dataAccessStub.GeoExperiment.findById.resolves(
+        mockGeoExperiment({ id: VALID_GEO_EXP_ID, phase: 'deployment_done' }),
+      );
+      const command = CheckImpactMeasurementCommand(context);
+
+      await command.handleExecution(['example.com', 'baseline', VALID_GEO_EXP_ID], slackContext);
+
+      expect(dataAccessStub.GeoExperiment.findById).to.have.been.calledOnceWith(VALID_GEO_EXP_ID);
+      expect(checkGeoExperimentImpactMeasurementStub).to.not.have.been.called;
+      expect(slackContext.say.firstCall.args[0]).to.include('no baseline measurement in flight');
+    });
   });
 });

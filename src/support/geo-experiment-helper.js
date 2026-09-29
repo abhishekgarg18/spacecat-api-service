@@ -156,6 +156,40 @@ export function isImpactMeasurementCheckEligible(geoExperiment) {
   return geoExperiment.getPhase() === PHASES.IMPACT_MEASUREMENT_STARTED;
 }
 
+// measurementType on the TRIGGER_/CHECK_IMPACT_MEASUREMENT engine messages.
+export const MEASUREMENT_TYPES = {
+  BASELINE: INSIGHTS_TYPES.BASELINE,
+  POST_ANALYSIS: INSIGHTS_TYPES.POST_ANALYSIS,
+};
+
+// Organic baseline step over (done or skipped), so a manual baseline can't race the engine's own.
+const BASELINE_ELIGIBLE_PHASES = [
+  PHASES.PRE_ANALYSIS_MEASUREMENT_DONE,
+  PHASES.DEPLOYMENT_DONE,
+  PHASES.POST_ANALYSIS_STARTED,
+  ...MEASUREMENT_ELIGIBLE_PHASES,
+];
+const BASELINE_ELIGIBLE_STATUSES = [
+  STATUSES.GENERATING_BASELINE,
+  STATUSES.IN_PROGRESS,
+  STATUSES.COMPLETED,
+];
+
+/**
+ * Whether a manual baseline (window 0) measurement can be triggered: the organic baseline
+ * step is over (PRE_ANALYSIS_MEASUREMENT_DONE or later) and the status is GENERATING_BASELINE,
+ * IN_PROGRESS or COMPLETED. It never changes the experiment's phase or status.
+ *
+ * Mirrors llmo-experimentation-engine's check in handlers/trigger-impact-measurement.js, which
+ * is authoritative (the engine re-validates on receipt). Keep the two in sync.
+ * @param {Object} geoExperiment
+ * @returns {boolean}
+ */
+export function isBaselineMeasurementEligible(geoExperiment) {
+  return BASELINE_ELIGIBLE_PHASES.includes(geoExperiment.getPhase())
+    && BASELINE_ELIGIBLE_STATUSES.includes(geoExperiment.getStatus());
+}
+
 /**
  * Observable outcomes of a geo-experiment's impact measurement, so the check command can report
  * success/failure based on whether data actually got filled, instead of blindly refusing once no
@@ -198,6 +232,26 @@ export function getImpactMeasurementOutcome(geoExperiment) {
     return IMPACT_MEASUREMENT_OUTCOME.COMPLETED_WITHOUT_INSIGHTS;
   }
   return IMPACT_MEASUREMENT_OUTCOME.NOT_APPLICABLE;
+}
+
+/**
+ * The baseline counterpart of getImpactMeasurementOutcome:
+ * - IN_FLIGHT: a manually triggered baseline task is stored at
+ *   metadata.baselineMeasurement.retrigger (the engine's contract) — a check is useful.
+ * - SUCCEEDED: a window 0 (baseline) insights entry exists.
+ * - NOT_APPLICABLE: neither — nothing to check; trigger a baseline first.
+ *
+ * @param {Object} geoExperiment
+ * @returns {string} one of IMPACT_MEASUREMENT_OUTCOME
+ */
+export function getBaselineMeasurementOutcome(geoExperiment) {
+  if (geoExperiment.getMetadata()?.baselineMeasurement?.retrigger?.taskId) {
+    return IMPACT_MEASUREMENT_OUTCOME.IN_FLIGHT;
+  }
+  const baseline = getLatestEntryOfType(getInsightsEntries(geoExperiment), INSIGHTS_TYPES.BASELINE);
+  return baseline
+    ? IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED
+    : IMPACT_MEASUREMENT_OUTCOME.NOT_APPLICABLE;
 }
 
 /**

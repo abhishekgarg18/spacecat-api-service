@@ -19,6 +19,8 @@ import {
   buildExperimentMetadata,
   isImpactMeasurementEligible,
   isImpactMeasurementCheckEligible,
+  isBaselineMeasurementEligible,
+  getBaselineMeasurementOutcome,
   getImpactMeasurementOutcome,
   getInsightsEntries,
   getLatestResultsEntry,
@@ -314,6 +316,70 @@ describe('geo-experiment-helper', () => {
         const geoExperiment = { getPhase: () => phase, getStatus: () => STATUSES.COMPLETED };
         expect(isImpactMeasurementCheckEligible(geoExperiment)).to.be.false;
       });
+    });
+  });
+
+  describe('isBaselineMeasurementEligible', () => {
+    it('returns true from pre_analysis_measurement_done onwards with a non-failed status', () => {
+      [
+        PHASES.PRE_ANALYSIS_MEASUREMENT_DONE,
+        PHASES.DEPLOYMENT_DONE,
+        PHASES.POST_ANALYSIS_STARTED,
+        PHASES.POST_ANALYSIS_DONE,
+        PHASES.IMPACT_MEASUREMENT_STARTED,
+        PHASES.IMPACT_MEASUREMENT_DONE,
+      ].forEach((phase) => {
+        const statuses = [STATUSES.GENERATING_BASELINE, STATUSES.IN_PROGRESS, STATUSES.COMPLETED];
+        statuses.forEach((status) => {
+          const geoExperiment = { getPhase: () => phase, getStatus: () => status };
+          expect(isBaselineMeasurementEligible(geoExperiment)).to.be.true;
+        });
+      });
+    });
+
+    it('returns false before the automatic baseline step is over, or when failed', () => {
+      [
+        [PHASES.INITIATED, STATUSES.GENERATING_BASELINE],
+        [PHASES.ROUTING_VALIDATION, STATUSES.GENERATING_BASELINE],
+        [PHASES.PROMPT_GENERATION_STARTED, STATUSES.GENERATING_BASELINE],
+        [PHASES.PROMPT_GENERATION_COMPLETED, STATUSES.GENERATING_BASELINE],
+        [PHASES.PRE_ANALYSIS_STARTED, STATUSES.GENERATING_BASELINE],
+        [PHASES.PRE_ANALYSIS_DONE, STATUSES.GENERATING_BASELINE],
+        [PHASES.PRE_ANALYSIS_MEASUREMENT_STARTED, STATUSES.GENERATING_BASELINE],
+        [PHASES.PRE_ANALYSIS_MEASUREMENT_DONE, STATUSES.FAILED],
+        [PHASES.IMPACT_MEASUREMENT_DONE, STATUSES.FAILED],
+      ].forEach(([phase, status]) => {
+        const geoExperiment = { getPhase: () => phase, getStatus: () => status };
+        expect(isBaselineMeasurementEligible(geoExperiment)).to.be.false;
+      });
+    });
+  });
+
+  describe('getBaselineMeasurementOutcome', () => {
+    const makeGeo = (metadata, insightsList) => ({
+      getMetadata: () => metadata,
+      getInsightsList: () => insightsList,
+      getInsightsLocation: () => undefined,
+    });
+
+    it('is IN_FLIGHT when a manual baseline task is stored', () => {
+      const geo = makeGeo({ baselineMeasurement: { retrigger: { taskId: 't' } } }, [
+        { window: 0, type: 'baseline', location: 'k' },
+      ]);
+      expect(getBaselineMeasurementOutcome(geo)).to.equal(IMPACT_MEASUREMENT_OUTCOME.IN_FLIGHT);
+    });
+
+    it('is SUCCEEDED when a baseline entry exists', () => {
+      const geo = makeGeo({ baselineMeasurement: { taskId: 'organic' } }, [
+        { window: 0, type: 'baseline', location: 'k' },
+      ]);
+      expect(getBaselineMeasurementOutcome(geo)).to.equal(IMPACT_MEASUREMENT_OUTCOME.SUCCEEDED);
+    });
+
+    it('is NOT_APPLICABLE with neither', () => {
+      const geo = makeGeo(undefined, [{ window: 1, type: 'post_analysis', location: 'k' }]);
+      expect(getBaselineMeasurementOutcome(geo))
+        .to.equal(IMPACT_MEASUREMENT_OUTCOME.NOT_APPLICABLE);
     });
   });
 

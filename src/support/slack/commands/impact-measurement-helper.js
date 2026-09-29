@@ -11,6 +11,19 @@
  */
 
 import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { MEASUREMENT_TYPES } from '../../geo-experiment-helper.js';
+
+const MEASUREMENT_TYPE_VALUES = Object.values(MEASUREMENT_TYPES);
+
+// Splits `{baseURL} [geoExperimentId] [baseline|post_analysis]` (the optional args in either
+// order). A measurement type is recognised by value; anything else is the geo-experiment id.
+export function parseImpactMeasurementArgs(args) {
+  const [baseURLInput, ...rest] = args;
+  const measurementType = rest.find((arg) => MEASUREMENT_TYPE_VALUES.includes(arg))
+    ?? MEASUREMENT_TYPES.POST_ANALYSIS;
+  const geoExperimentIdInput = rest.find((arg) => !MEASUREMENT_TYPE_VALUES.includes(arg));
+  return { baseURLInput, geoExperimentIdInput, measurementType };
+}
 
 // Resolves the GeoExperiment to act on: the explicit id if given (validated against the site),
 // else the site's most recently updated one. Returns { geoExperiment } or { errorMessage }.

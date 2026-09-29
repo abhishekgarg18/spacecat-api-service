@@ -174,6 +174,7 @@ describe('TriggerImpactMeasurementCommand', () => {
       'geo-exp-latest',
       'U01USER',
       { sqs: sqsStub, env: context.env },
+      undefined,
     );
     expect(slackContext.say.firstCall.args[0]).to.include('geo-exp-latest');
   });
@@ -190,6 +191,7 @@ describe('TriggerImpactMeasurementCommand', () => {
       'geo-exp-1',
       'unknown',
       { sqs: sqsStub, env: context.env },
+      undefined,
     );
   });
 
@@ -209,6 +211,7 @@ describe('TriggerImpactMeasurementCommand', () => {
       VALID_GEO_EXP_ID,
       'U01USER',
       { sqs: sqsStub, env: context.env },
+      undefined,
     );
   });
 
@@ -261,5 +264,75 @@ describe('TriggerImpactMeasurementCommand', () => {
     expect(postErrorMessageStub).to.have.been.calledOnce;
     expect(postErrorMessageStub.firstCall.args[0]).to.equal(slackContext.say);
     expect(postErrorMessageStub.firstCall.args[1]).to.be.instanceOf(Error);
+  });
+
+  describe('baseline', () => {
+    beforeEach(() => {
+      extractURLFromSlackInputStub.returns('https://example.com');
+      dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'site-1' });
+    });
+
+    it('sends a baseline trigger for a deployed experiment, without the post-analysis check', async () => {
+      dataAccessStub.GeoExperiment.findById.resolves(mockGeoExperiment({
+        id: VALID_GEO_EXP_ID, phase: 'deployment_done', status: 'IN_PROGRESS',
+      }));
+      const command = TriggerImpactMeasurementCommand(context);
+
+      await command.handleExecution(['example.com', 'baseline', VALID_GEO_EXP_ID], slackContext);
+
+      expect(isImpactMeasurementEligibleStub).to.not.have.been.called;
+      expect(triggerGeoExperimentImpactMeasurementStub).to.have.been.calledOnceWithExactly(
+        VALID_GEO_EXP_ID,
+        'U01USER',
+        { sqs: sqsStub, env: context.env },
+        'baseline',
+      );
+      const reply = slackContext.say.firstCall.args[0];
+      expect(reply).to.include('Triggered the baseline measurement');
+      expect(reply).to.include(`check-impact-measurement https://example.com ${VALID_GEO_EXP_ID} baseline`);
+    });
+
+    it('treats an explicit post_analysis like the default', async () => {
+      dataAccessStub.GeoExperiment.allBySiteId.resolves({ data: [mockGeoExperiment()] });
+      const command = TriggerImpactMeasurementCommand(context);
+
+      await command.handleExecution(['example.com', 'post_analysis'], slackContext);
+
+      expect(isImpactMeasurementEligibleStub).to.have.been.calledOnce;
+      expect(triggerGeoExperimentImpactMeasurementStub).to.have.been.calledOnceWithExactly(
+        'geo-exp-1',
+        'U01USER',
+        { sqs: sqsStub, env: context.env },
+        undefined,
+      );
+    });
+
+    it('refuses a baseline while the automatic baseline step is running', async () => {
+      dataAccessStub.GeoExperiment.allBySiteId.resolves({
+        data: [mockGeoExperiment({ phase: 'pre_analysis_measurement_started', status: 'GENERATING_BASELINE' })],
+      });
+      const command = TriggerImpactMeasurementCommand(context);
+
+      await command.handleExecution(['example.com', 'baseline'], slackContext);
+
+      expect(triggerGeoExperimentImpactMeasurementStub).to.not.have.been.called;
+      expect(slackContext.say.firstCall.args[0]).to.include('the baseline measurement can only be triggered once the automatic baseline step is over');
+    });
+
+    it('sends a baseline trigger at pre_analysis_measurement_done while generating the baseline', async () => {
+      dataAccessStub.GeoExperiment.allBySiteId.resolves({
+        data: [mockGeoExperiment({ phase: 'pre_analysis_measurement_done', status: 'GENERATING_BASELINE' })],
+      });
+      const command = TriggerImpactMeasurementCommand(context);
+
+      await command.handleExecution(['example.com', 'baseline'], slackContext);
+
+      expect(triggerGeoExperimentImpactMeasurementStub).to.have.been.calledOnceWithExactly(
+        'geo-exp-1',
+        'U01USER',
+        { sqs: sqsStub, env: context.env },
+        'baseline',
+      );
+    });
   });
 });

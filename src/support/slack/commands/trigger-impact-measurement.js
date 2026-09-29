@@ -11,8 +11,12 @@
  */
 
 import { triggerGeoExperimentImpactMeasurement } from '../../utils.js';
-import { isImpactMeasurementEligible } from '../../geo-experiment-helper.js';
-import { resolveGeoExperiment } from './impact-measurement-helper.js';
+import {
+  isBaselineMeasurementEligible,
+  isImpactMeasurementEligible,
+  MEASUREMENT_TYPES,
+} from '../../geo-experiment-helper.js';
+import { parseImpactMeasurementArgs, resolveGeoExperiment } from './impact-measurement-helper.js';
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput, postErrorMessage, postSiteNotFoundMessage } from '../../../utils/slack/base.js';
 
@@ -21,13 +25,15 @@ const PHRASES = ['trigger-impact-measurement'];
 // Manually (re-)triggers Mystique impact measurement for a site's geo-experiment, resolved by
 // domain (most recent) or an optional explicit geoExperimentId. Mirrors the HTTP
 // POST /sites/:siteId/geo-experiments/:geoExperimentId/trigger-impact-measurement endpoint.
+// `baseline` instead runs only the pre-deployment (window 0) measurement, without changing the
+// experiment's state; check-impact-measurement ... baseline records the result.
 export default function TriggerImpactMeasurementCommand(context) {
   const baseCommand = BaseCommand({
     id: 'trigger-impact-measurement',
     name: 'Trigger Impact Measurement',
-    description: 'Manually (re-)triggers Mystique impact measurement for a site\'s geo-experiment.',
+    description: 'Manually (re-)triggers Mystique impact measurement (post_analysis, default) or the baseline measurement for a site\'s geo-experiment.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} {baseURL} [geoExperimentId]`,
+    usageText: `${PHRASES[0]} {baseURL} [geoExperimentId] [baseline|post_analysis]`,
   });
 
   const { dataAccess, log, sqs } = context;
@@ -37,7 +43,9 @@ export default function TriggerImpactMeasurementCommand(context) {
     const { say, user } = slackContext;
 
     try {
-      const [baseURLInput, geoExperimentIdInput] = args;
+      const {
+        baseURLInput, geoExperimentIdInput, measurementType,
+      } = parseImpactMeasurementArgs(args);
       const baseURL = extractURLFromSlackInput(baseURLInput);
 
       if (!baseURL) {
@@ -60,8 +68,18 @@ export default function TriggerImpactMeasurementCommand(context) {
       }
 
       const geoExperimentId = geoExperiment.getId();
+      const isBaseline = measurementType === MEASUREMENT_TYPES.BASELINE;
 
-      if (!isImpactMeasurementEligible(geoExperiment)) {
+      if (isBaseline && !isBaselineMeasurementEligible(geoExperiment)) {
+        await say(`:warning: GeoExperiment ${geoExperimentId} for '${baseURL}' is at phase `
+          + `'${geoExperiment.getPhase()}' / status '${geoExperiment.getStatus()}' — the baseline `
+          + 'measurement can only be triggered once the automatic baseline step is over (phase '
+          + '\'pre_analysis_measurement_done\' or later) with status \'generating_baseline\', '
+          + '\'in_progress\' or \'completed\'.');
+        return;
+      }
+
+      if (!isBaseline && !isImpactMeasurementEligible(geoExperiment)) {
         await say(`:warning: GeoExperiment ${geoExperimentId} for '${baseURL}' is at phase `
           + `'${geoExperiment.getPhase()}' / status '${geoExperiment.getStatus()}' — impact `
           + 'measurement can only be triggered at phase \'post_analysis_done\', '
@@ -80,7 +98,16 @@ export default function TriggerImpactMeasurementCommand(context) {
         geoExperimentId,
         triggeredBy,
         { sqs, env: context.env },
+        isBaseline ? MEASUREMENT_TYPES.BASELINE : undefined,
       );
+
+      if (isBaseline) {
+        await say(':white_check_mark: Triggered the baseline measurement for GeoExperiment '
+          + `${geoExperimentId} ('${baseURL}'). The experiment's phase and status are unchanged; `
+          + `run \`check-impact-measurement ${baseURL} ${geoExperimentId} baseline\` to record the `
+          + 'result once Mystique finishes.');
+        return;
+      }
 
       await say(`:white_check_mark: Triggered impact measurement for GeoExperiment ${geoExperimentId} `
         + `('${baseURL}'). The experimentation engine will process it shortly.`);
