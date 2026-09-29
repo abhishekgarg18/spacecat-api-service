@@ -590,7 +590,8 @@ function SuggestionsController(ctx, sqs, env) {
     }
     if (opportunity && await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)) {
       try {
-        await grantSuggestionsForOpportunity(dataAccess, site, opportunity, ctx.log);
+        const funcVersion = ctx.func?.version;
+        await grantSuggestionsForOpportunity(dataAccess, site, opportunity, ctx.log, funcVersion);
       /* c8 ignore next 3 */
       } catch (err) {
         ctx.log?.warn?.('Grant suggestions handler failed', err?.message ?? err);

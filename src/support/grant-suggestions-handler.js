@@ -17,13 +17,6 @@ import {
 import { getTokenGrantConfigByOpportunity } from '@adobe/spacecat-shared-utils';
 
 /**
- * Bump this string whenever this file changes. Logged on every entry so RCA log
- * searches can immediately confirm which code revision actually executed in
- * production, without needing separate deploy/build-artifact lookups.
- */
-const HANDLER_INSTRUMENTATION_VERSION = 'grant-suggestions-handler-rca-v2-2026-09-28';
-
-/**
  * Extracts rank from a suggestion entity or plain object.
  */
 function getSuggestionRank(s) {
@@ -543,9 +536,18 @@ async function fillRemainingCapacity(
  * @param {Object} opportunity - Opportunity model
  *   (getId(), getType(), getStatus()).
  * @param {Object} [log] - Optional logger (e.g. ctx.log) for RCA instrumentation.
+ * @param {string} [funcVersion] - Deployed function version (e.g. ctx.func?.version) for
+ *   RCA log correlation. Sourced from the Lambda's own deploy metadata rather than a
+ *   hand-maintained constant, so it can't go stale.
  * @returns {Promise<void>}
  */
-export async function grantSuggestionsForOpportunity(dataAccess, site, opportunity, log) {
+export async function grantSuggestionsForOpportunity(
+  dataAccess,
+  site,
+  opportunity,
+  log,
+  funcVersion,
+) {
   const { Suggestion, SuggestionGrant, Token } = dataAccess ?? {};
   const siteId = site?.getId();
   const opptyId = opportunity?.getId();
@@ -564,7 +566,7 @@ export async function grantSuggestionsForOpportunity(dataAccess, site, opportuni
   const { grantedIds, grantIds, notGrantedIds } = await SuggestionGrant
     .splitSuggestionsByGrantStatus(newSuggestionIds);
 
-  log?.info?.(`[grant-suggestions][entry] version=${HANDLER_INSTRUMENTATION_VERSION} `
+  log?.info?.(`[grant-suggestions][entry] version=${funcVersion ?? 'unknown'} `
     + `siteId=${siteId} opptyId=${opptyId} `
     + `tokenType=${tokenType} newSuggestionIds=${newSuggestionIds.length} `
     + `grantedIds=${grantedIds?.length ?? 0} notGrantedIds=${notGrantedIds?.length ?? 0} `
