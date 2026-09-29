@@ -1,3 +1,23 @@
+# [1.828.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.827.0...v1.828.0) (2026-09-29)
+
+
+### Bug Fixes
+
+* **edge-deploy:** queue routing-validation against all non-pattern suggestions ([#25](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/25)) ([ea89f3a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ea89f3a03c4f2f9294aa768db187eb8b5e554af7))
+* **serenity:** align async publish contracts ([e9b4143](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e9b4143a9516b4ad27caf3bcacf1a37c7ac7d16e))
+* **serenity:** complete async publish review ([130f2b6](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/130f2b696eee894cc34b6e37c68b27e6c127d066))
+* **serenity:** contain publish baseline failures ([c699ed7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c699ed71cd4616da176dcf00e78bfe6be724a12a))
+* **serenity:** handle async publish conflicts ([2528720](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/25287202645f3c92978fcda1331ab3213077c12c))
+* **serenity:** harden publish reconciliation ([c6296e9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c6296e9f9ef0b939d9757e47fc181c0528b9d54c))
+* **serenity:** preserve pending publish edits ([ed17c3b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ed17c3be60f786a426e113e3f71a5ea62a82def7))
+* **serenity:** rebase prompt finalize after publish conflicts ([cc64758](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/cc64758383207301e494563cf3813f2d0f84082f))
+* **serenity:** report accepted prompt publishes as pending ([1384997](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/138499793788be8e2ff6d14194f69a966ae4a624))
+
+
+### Features
+
+* **abv:** ABV onboarding backend implementation (Phase-1) ([#36](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/36)) ([6b43481](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6b434812d079e7eeb8a77bd6873d2c1807b19402))
+
 # [1.827.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.826.0...v1.827.0) (2026-09-29)
 
 
