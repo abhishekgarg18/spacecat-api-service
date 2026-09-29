@@ -1,3 +1,24 @@
+# [1.826.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.825.1...v1.826.0) (2026-09-29)
+
+
+### Bug Fixes
+
+* address follow-up prompt generation review suggestions ([3c2bcd2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3c2bcd2d2634bc2b4c759b44f5949b4cd37bb127))
+* address MysticatBot prompt generation review ([49e8f21](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/49e8f21b26c53ca0f2ae80a326cfaaa780129a6a))
+* address prompt generation review findings ([2f5bd28](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2f5bd2874381d017e5ea5583ac3f8a81dab19753))
+* address prompt reconciliation reviews ([9f485a4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9f485a404102dac5c399fa440d3a66cba07afbc3))
+* atomically fence prompt generation writes ([0dfa2a2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0dfa2a2b25c449a61f3a8aff5c56497b4d24e61a))
+* harden prompt generation validation ([8b086ff](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8b086ffb1089bd8376363931d24eca1ebf41455e))
+* normalize Semrush StatsByCountry dates ([#44](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/44)) ([5813c86](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5813c86d25ee3edfa0bc56052c7b743ff6f58ea9))
+* preserve legacy prompt schema compatibility ([3db1f72](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3db1f72ec1bd0a7c15249af3a91e2f9c7adf73de))
+
+
+### Features
+
+* add custom tag telemetry ([d16632b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d16632b871296c667dcec68af388ab9b695e5ce8))
+* reconcile generated prompt generations ([27f69bc](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/27f69bcc7ca99d360d2efa49e0d9db6efe7266e8))
+* reconcile generated prompt generations ([#40](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/40)) ([6877d4e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6877d4e141861a01bf343f917491626ef955c73a))
+
 ## [1.825.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.825.0...v1.825.1) (2026-09-28)
 
 
