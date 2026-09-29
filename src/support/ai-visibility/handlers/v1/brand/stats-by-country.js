@@ -30,6 +30,11 @@ import {
   normalizeAiVisibilityTarget,
 } from '../../../grpc-utils.js';
 
+function normalizeTargetMonth(date) {
+  // Semrush currently returns NotFound for day-level StatsByCountry snapshots.
+  return /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date.slice(0, 7) : date;
+}
+
 export async function handleStatsByCountry(sp, clients) {
   const domain = normalizeAiVisibilityTarget(sp.get('domain'));
   if (!domain) {
@@ -39,7 +44,7 @@ export async function handleStatsByCountry(sp, clients) {
     };
   }
   const engine = engineToLlm(sp.get('engine')) || LLM_ENUM.ALL;
-  const date = sp.get('date');
+  const date = normalizeTargetMonth(sp.get('date'));
   const searchType = resolveSearchType(domain);
 
   let statsRequest;

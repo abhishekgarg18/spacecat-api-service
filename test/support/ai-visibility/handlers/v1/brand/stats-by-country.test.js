@@ -21,7 +21,7 @@ function sp(query) {
   return new URLSearchParams(query);
 }
 
-describe('AI Visibility – v1 brand/stats-by-country search_type (LLMO-7142)', () => {
+describe('AI Visibility – v1 brand/stats-by-country', () => {
   let sandbox;
   let clients;
 
@@ -39,6 +39,24 @@ describe('AI Visibility – v1 brand/stats-by-country search_type (LLMO-7142)', 
   afterEach(() => sandbox.restore());
 
   describe('handleStatsByCountry', () => {
+    it('normalizes a day-level target date to its month', async () => {
+      await handleStatsByCountry(sp('domain=intuit.com&date=2026-09-27'), clients);
+      expect(clients.brandClient.statsByCountry.firstCall.args[0].targetDate)
+        .to.equal('2026-09');
+    });
+
+    it('preserves a month-level target date', async () => {
+      await handleStatsByCountry(sp('domain=intuit.com&date=2026-09'), clients);
+      expect(clients.brandClient.statsByCountry.firstCall.args[0].targetDate)
+        .to.equal('2026-09');
+    });
+
+    it('leaves the target date unset when the query parameter is missing', async () => {
+      await handleStatsByCountry(sp('domain=intuit.com'), clients);
+      expect(clients.brandClient.statsByCountry.firstCall.args[0].targetDate)
+        .to.be.undefined;
+    });
+
     it('resolves search_type DOMAIN for an apex domain', async () => {
       await handleStatsByCountry(sp('domain=intuit.com'), clients);
       expect(clients.brandClient.statsByCountry.firstCall.args[0].searchType)
