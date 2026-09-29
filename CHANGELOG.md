@@ -1,3 +1,10 @@
+# [1.827.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.826.0...v1.827.0) (2026-09-29)
+
+
+### Features
+
+* **slack:** baseline|post_analysis option for trigger- and check-impact-measurement ([f083627](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f083627b1a15b9d33a45f6b575f502930e10913d))
+
 # [1.826.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.825.1...v1.826.0) (2026-09-29)
 
 
