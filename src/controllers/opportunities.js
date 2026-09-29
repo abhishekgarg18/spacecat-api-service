@@ -300,7 +300,7 @@ function OpportunitiesController(ctx) {
     }
     if (await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)) {
       try {
-        await grantSuggestionsForOpportunity(dataAccess, site, oppty);
+        await grantSuggestionsForOpportunity(dataAccess, site, oppty, ctx.log, ctx.func?.version);
       /* c8 ignore next 3 */
       } catch (err) {
         ctx.log?.warn?.('Grant suggestions handler failed', err?.message ?? err);
