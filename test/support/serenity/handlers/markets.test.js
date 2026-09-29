@@ -233,6 +233,7 @@ describe('handlers/markets.js — handleCreateMarket', () => {
       brandId: BRAND,
       geoTargetId: 2840,
       languageCode: 'en',
+      publishPending: true,
     });
     expect(result.body).not.to.have.property('name');
     expect(result.body).not.to.have.property('status');

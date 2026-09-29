@@ -107,17 +107,15 @@ describe('handlers/publish-status.js (async AIO publish)', () => {
       expect(log.warn).to.have.been.called;
     });
 
-    it('fails a paused project with no prior attempt when required by finalize', async () => {
+    it('keeps a conflict with status 404 pending; it cannot distinguish missing project from pause', async () => {
       const transport = {
         publishProject: sinon.stub().rejects(conflict()),
-        getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'never published')),
+        getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'no attempt')),
       };
-      try {
-        await startProjectPublish(transport, WS, PID, fakeLog(), { failOnRepeatedConflict: true });
-        expect.fail('expected publish conflict');
-      } catch (error) {
-        expect(error.status).to.equal(409);
-      }
+      const result = await startProjectPublish(transport, WS, PID, fakeLog(), {
+        failOnRepeatedConflict: true,
+      });
+      expect(result).to.equal('pending');
       expect(transport.publishProject).to.have.been.calledOnce;
     });
 
@@ -136,6 +134,11 @@ describe('handlers/publish-status.js (async AIO publish)', () => {
       const transport = { getPublishStatus: sinon.stub().resolves({ started_at: '2099-01-01T00:00:00.999Z' }) };
       const baseline = await publishAttemptBaseline(transport, WS, PID);
       expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', baseline)).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', baseline, {
+        baselineStatus: PUBLISH_STATUS.DONE,
+        baselineFinishedAt: '2099-01-01T00:00:02Z',
+        finishedAt: '2099-01-01T00:00:01Z',
+      })).to.equal(false);
       expect(isFreshPublishAttempt('2099-01-01T00:00:01Z', baseline)).to.equal(true);
       expect(isFreshPublishAttempt(baseline, baseline)).to.equal(false);
       expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', undefined)).to.equal(false);
@@ -214,6 +217,28 @@ describe('handlers/publish-status.js (async AIO publish)', () => {
       expect(result.error).to.equal('read 500');
       expect(transport.getPublishStatus).to.have.been.calledTwice;
       expect(log.warn).to.have.been.called;
+    });
+
+    it('does not let an older running status validate an unchanged baseline done', async () => {
+      const getPublishStatus = sinon.stub();
+      getPublishStatus.onFirstCall().resolves({
+        status: 'running', started_at: '2026-01-01T00:00:00Z',
+      });
+      getPublishStatus.onSecondCall().resolves({
+        status: 'done',
+        started_at: '2026-01-02T00:00:00Z',
+        finished_at: '2026-01-02T00:01:00Z',
+      });
+
+      const result = await pollProjectPublished({ getPublishStatus }, WS, PID, {
+        attempts: 2,
+        baselineStartedAt: '2026-01-02T00:00:00Z',
+        baselineFinishedAt: '2026-01-02T00:01:00Z',
+        baselineStatus: PUBLISH_STATUS.DONE,
+        requireFreshAttempt: true,
+      });
+
+      expect(result.outcome).to.equal(PUBLISH_OUTCOME.PENDING);
     });
 
     it('does not sleep when only a single attempt is requested', async () => {

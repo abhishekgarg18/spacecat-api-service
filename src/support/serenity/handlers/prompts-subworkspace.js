@@ -500,7 +500,7 @@ export async function handleCreatePromptsSubworkspace(
   // outstanding acceptance request makes the returned created/failed arrays provisional;
   // quota rollback still runs inside the same task.
   const alertContext = { orgId, brandId, env };
-  const { published, publishPending } = await publishAffectedWithinBudget({
+  const { published, publishPending, publishOutcome } = await publishAffectedWithinBudget({
     transport,
     workspaceId,
     projectIds: affectedProjectIds,
@@ -519,6 +519,7 @@ export async function handleCreatePromptsSubworkspace(
     failed: failed.length,
     published,
     publishPending,
+    publishOutcome,
     upstreamCallCount: stats.upstreamCalls,
     elapsedMs: Date.now() - startedAt,
     targetedLookup,
@@ -663,7 +664,17 @@ export async function handleUpdatePromptSubworkspace(
 
   invalidateTagCacheForProject(workspaceId, projectId);
 
-  await publishAffected(transport, workspaceId, [projectId], log);
+  let publishPending = false;
+  await publishAffected(
+    transport,
+    workspaceId,
+    [projectId],
+    log,
+    undefined,
+    null,
+    () => { publishPending = true; },
+    () => { publishPending = true; },
+  );
 
   return {
     status: 200,
@@ -673,6 +684,7 @@ export async function handleUpdatePromptSubworkspace(
       languageCode,
       text: nextText,
       tagIds: typed.tagIds,
+      ...(publishPending ? { publishPending: true } : {}),
     },
   };
 }
@@ -759,6 +771,7 @@ export async function handleBulkDeletePromptsSubworkspace(
     invalidateTagCacheForProject(workspaceId, pid);
   }
 
+  let publishPending = false;
   const publishErrors = await publishAffected(
     transport,
     workspaceId,
@@ -766,6 +779,8 @@ export async function handleBulkDeletePromptsSubworkspace(
     log,
     undefined,
     { orgId, brandId, env },
+    () => { publishPending = true; },
+    () => { publishPending = true; },
   );
   // pubErr is an already-redacted { projectId, message, code? } record (see above).
   publishErrors.forEach((pubErr) => {
@@ -778,5 +793,5 @@ export async function handleBulkDeletePromptsSubworkspace(
     }
   });
 
-  return { deleted, failed };
+  return { deleted, failed, ...(publishPending ? { publishPending: true } : {}) };
 }

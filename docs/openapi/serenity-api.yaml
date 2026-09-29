@@ -361,8 +361,8 @@ v2-serenity-prompt-by-id:
       to that id survives the edit. A `text` that exactly matches a
       DIFFERENT prompt's text in the same slice is refused with 409
       `conflict`, with nothing changed upstream. The edit lands in the
-      upstream draft layer and is published as part of the request (same
-      publish contract as create).
+      upstream draft layer and starts asynchronous publication; the response
+      carries `publishPending: true` until a finalize confirms it live.
     operationId: updateSerenityPrompt
     security:
       - session_token: []
@@ -376,7 +376,7 @@ v2-serenity-prompt-by-id:
         description: Prompt updated successfully.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityPrompt' }
+            schema: { $ref: './schemas.yaml#/SerenityPromptMutationResponse' }
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, slice, or prompt not found, or serenity is not active for the organization.
@@ -431,7 +431,8 @@ v2-serenity-prompts-bulk-delete:
           schema: { $ref: './schemas.yaml#/SerenityBulkDeletePromptsRequest' }
     responses:
       '200':
-        description: Bulk-delete completed.
+        description: >-
+          Bulk-delete completed. `publishPending: true` means deletion is staged but not confirmed live.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBulkDeletePromptsResponse' }

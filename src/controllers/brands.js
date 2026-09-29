@@ -1784,6 +1784,7 @@ function BrandsController(ctx, log, env) {
       const asyncGenBrand = isAsyncPromptGenEnabled(context.env) && generatePrompts;
       // Collected below when async generation is enqueued, merged into the 201 body.
       let brandPromptGeneration = null;
+      let brandPublishPending = false;
       // Semrush-mode detection (LLMO-6405). Mode is the ORG's serenity rollout flag,
       // NOT the create body: market-scoped inputs (market, AI models, generate-prompts)
       // have moved out of brand creation into market creation, so in a serenity-active
@@ -1896,6 +1897,7 @@ function BrandsController(ctx, log, env) {
             geoTargetId: provisioned.geoTargetId,
             languageCode: provisioned.languageCode,
           };
+          brandPublishPending = provisioned.publishPending === true;
           // Async prompt generation: enqueue the DRS-backed producer for the
           // just-provisioned initial market (best-effort; a producer hiccup must
           // never fail the brand create). Annotates the 201 body so the UI polls.
@@ -2025,9 +2027,11 @@ function BrandsController(ctx, log, env) {
 
       const createdBody = withSerenityState(created, serenityScopes);
       return createResponse(
-        brandPromptGeneration
-          ? { ...createdBody, promptGeneration: brandPromptGeneration }
-          : createdBody,
+        {
+          ...createdBody,
+          ...(brandPublishPending ? { publishPending: true } : {}),
+          ...(brandPromptGeneration ? { promptGeneration: brandPromptGeneration } : {}),
+        },
         201,
       );
     } catch (error) {

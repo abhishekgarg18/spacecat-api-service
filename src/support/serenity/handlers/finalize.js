@@ -323,10 +323,16 @@ export async function finalizeSerenityProjects(
       );
       break;
     }
-    // Only a changed upstream attempt identity can confirm this invocation's POST.
+    // Compare upstream attempt evidence; a changed finished_at can distinguish equal-resolution
+    // started_at timestamps without ever using this host's clock as an identity.
+    let baselineStatus;
+    let baselineFinishedAt;
     let baselineStartedAt = canConfirm
       // eslint-disable-next-line no-await-in-loop
-      ? await publishAttemptBaseline(transport, semrushWorkspaceId, projectId, log) : undefined;
+      ? await publishAttemptBaseline(transport, semrushWorkspaceId, projectId, log, (response) => {
+        baselineStatus = response.status;
+        baselineFinishedAt = response.finished_at;
+      }) : undefined;
     if (deadlineMs && Date.now() + WALL_SAFETY_MS >= deadlineMs) {
       for (const remaining of publishable.slice(i)) {
         publishPending.push({ projectId: remaining, status: null, reason: 'deadline' });
@@ -343,8 +349,10 @@ export async function finalizeSerenityProjects(
         log,
         {
           failOnRepeatedConflict: true,
-          onSettledConflict: (settledStartedAt) => {
+          onSettledConflict: (settledStartedAt, settled) => {
             baselineStartedAt = settledStartedAt;
+            baselineStatus = settled.status;
+            baselineFinishedAt = settled.finished_at;
             retryDeferred = Boolean(deadlineMs && Date.now() + WALL_SAFETY_MS >= deadlineMs);
             return settledStartedAt !== undefined && !retryDeferred;
           },
@@ -353,7 +361,7 @@ export async function finalizeSerenityProjects(
       if (publishStart === 'pending') {
         publishPending.push({
           projectId,
-          status: retryDeferred ? null : 'running',
+          status: null,
           reason: retryDeferred ? 'deadline' : 'conflict',
         });
         // eslint-disable-next-line no-continue
@@ -402,6 +410,8 @@ export async function finalizeSerenityProjects(
       intervalMs: confirmIntervalMs,
       log,
       baselineStartedAt,
+      baselineFinishedAt,
+      baselineStatus,
       requireFreshAttempt: true,
     });
     if (confirm.outcome === PUBLISH_OUTCOME.PUBLISHED) {

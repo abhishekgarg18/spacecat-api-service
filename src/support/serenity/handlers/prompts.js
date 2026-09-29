@@ -1203,7 +1203,7 @@ export async function reconcilePublishErrors(
  * publication: this bounded path never observes `done`, so `published` remains false and
  * `publishPending` stays true until finalize can confirm the affected project.
  *
- * @returns {Promise<{ published: boolean, publishPending: boolean }>}
+ * @returns {Promise<{ published: false, publishPending: boolean, publishOutcome: string }>}
  */
 export async function publishAffectedWithinBudget({
   transport, workspaceId, projectIds, created, failed, log, alertContext, startedAt,
@@ -1212,6 +1212,8 @@ export async function publishAffectedWithinBudget({
   let errored = false;
   let publishErrors = [];
   let publishPending = false;
+  let accepted = false;
+  let conflicted = false;
   // Kick off publish + reconcile as one task with its own rejection guard, so a
   // background failure after we return can never surface as an unhandled rejection.
   const task = (async () => {
@@ -1222,8 +1224,14 @@ export async function publishAffectedWithinBudget({
       log,
       undefined,
       alertContext,
-      () => { publishPending = true; },
-      () => { publishPending = true; },
+      () => {
+        publishPending = true;
+        conflicted = true;
+      },
+      () => {
+        publishPending = true;
+        accepted = true;
+      },
     );
     await reconcilePublishErrors(
       transport,
@@ -1258,9 +1266,22 @@ export async function publishAffectedWithinBudget({
   await Promise.race([task, budgetElapsed]);
   clearTimeout(budgetTimer);
 
+  let publishOutcome = 'none';
+  if (errored) {
+    publishOutcome = 'error';
+  } else if (!settled) {
+    publishOutcome = 'budget';
+  } else if (accepted) {
+    publishOutcome = 'accepted';
+  } else if (conflicted) {
+    publishOutcome = 'conflict';
+  } else if (publishErrors.length > 0) {
+    publishOutcome = 'failed';
+  }
   return {
     published: false,
     publishPending: publishPending || (!settled && !errored),
+    publishOutcome,
   };
 }
 
@@ -2721,6 +2742,7 @@ export async function handleCreatePrompts(
   // confirmed-live bookkeeping from finalizeSerenityProjects' own publish step).
   let published = false;
   let publishPending = false;
+  let publishOutcome = 'skipped';
   if (publish) {
     const alertContext = { orgId, brandId, env };
     // Quota rollback runs inside publishAffectedWithinBudget's publish+reconcile task. On the
@@ -2728,7 +2750,7 @@ export async function handleCreatePrompts(
     // so `created`/`failed` are a provisional snapshot; a later rejection may still move a created
     // row to failed. The staged write is durable and a later finalize call can safely submit a new
     // publish.
-    ({ published, publishPending } = await publishAffectedWithinBudget({
+    ({ published, publishPending, publishOutcome } = await publishAffectedWithinBudget({
       transport,
       workspaceId: semrushWorkspaceId,
       projectIds: affectedProjectIds,
@@ -2753,6 +2775,7 @@ export async function handleCreatePrompts(
     failed: failed.length,
     published,
     publishPending,
+    publishOutcome,
     upstreamCallCount: stats.upstreamCalls,
     elapsedMs: Date.now() - startedAt,
     targetedLookup,
@@ -2955,7 +2978,17 @@ export async function handleUpdatePrompt(
 
   invalidateTagCacheForProject(semrushWorkspaceId, projectId);
 
-  await publishAffected(transport, semrushWorkspaceId, [projectId], log);
+  let publishPending = false;
+  await publishAffected(
+    transport,
+    semrushWorkspaceId,
+    [projectId],
+    log,
+    undefined,
+    null,
+    () => { publishPending = true; },
+    () => { publishPending = true; },
+  );
 
   return {
     status: 200,
@@ -2965,6 +2998,7 @@ export async function handleUpdatePrompt(
       languageCode,
       text: nextText,
       tagIds: typed.tagIds,
+      ...(publishPending ? { publishPending: true } : {}),
     },
   };
 }
@@ -3064,6 +3098,7 @@ export async function handleBulkDeletePrompts(
     invalidateTagCacheForProject(semrushWorkspaceId, pid);
   }
 
+  let publishPending = false;
   const publishErrors = await publishAffected(
     transport,
     semrushWorkspaceId,
@@ -3071,6 +3106,8 @@ export async function handleBulkDeletePrompts(
     log,
     undefined,
     { orgId, brandId, env },
+    () => { publishPending = true; },
+    () => { publishPending = true; },
   );
   // pubErr is an already-redacted { projectId, message, code? } record (see above).
   publishErrors.forEach((pubErr) => {
@@ -3090,5 +3127,5 @@ export async function handleBulkDeletePrompts(
     }
   });
 
-  return { deleted, failed };
+  return { deleted, failed, ...(publishPending ? { publishPending: true } : {}) };
 }

@@ -24,7 +24,6 @@ import {
   BULK_CREATE_CONCURRENCY,
   listAllProjectPrompts,
   mapLimit,
-  publishAffected,
   resolveFacetedTagFilter,
   validateTagIds,
 } from './prompts.js';
@@ -35,6 +34,10 @@ import {
 } from './markets.js';
 import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
 import { dimensionOfRootName, isServerOwnedDimension } from '../prompt-tags.js';
+import {
+  confirmPublished,
+  publishConfirmationDeadline,
+} from './classify-prompts-job.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {Awaited<ReturnType<typeof readTagTreeSnapshot>>['items'][number]} TagTreeItem */
@@ -418,12 +421,16 @@ async function retryFailedPublish(context, job, metadata, result, cause) {
  * @returns {Promise<object>}
  */
 async function recoverFailedPublish(context, job, metadata, transport) {
-  const publishErrors = await publishAffected(
-    transport,
-    metadata.workspaceId,
-    metadata.projectId ? [metadata.projectId] : [],
-    context.log,
-  );
+  const { projectId } = metadata;
+  const confirmation = projectId
+    ? await confirmPublished(
+      transport,
+      metadata.workspaceId,
+      projectId,
+      publishConfirmationDeadline(context),
+      context.log,
+    )
+    : { published: true, publishStatus: null };
   const result = job.getResult?.() ?? {
     matchedCount: 0,
     updatedCount: 0,
@@ -431,11 +438,25 @@ async function recoverFailedPublish(context, job, metadata, transport) {
     failureCount: 0,
     failures: [],
   };
-  if (publishErrors.length === 0) {
+  if (confirmation.published) {
     return {
       ...result,
       outcome: result.failureCount === 0 ? 'SUCCEEDED' : 'PARTIAL_FAILURE',
       publish: { state: 'SUCCEEDED', error: null },
+    };
+  }
+  if (confirmation.errorStatus === 429) {
+    return {
+      ...result,
+      outcome: 'PARTIAL_FAILURE',
+      publish: {
+        state: 'FAILED',
+        error: {
+          code: ERROR_CODES.QUOTA_EXCEEDED,
+          message: 'Project or prompt limit exceeded',
+          retryable: false,
+        },
+      },
     };
   }
   const retrying = await retryFailedPublish(
@@ -443,7 +464,7 @@ async function recoverFailedPublish(context, job, metadata, transport) {
     job,
     metadata,
     result,
-    publishErrors[0],
+    new Error(`publish not confirmed: ${confirmation.publishStatus || 'unknown'}`),
   );
   return {
     ...result,
@@ -989,14 +1010,24 @@ export async function bulkTagsHandler(context, job, accessToken, injectedTranspo
    * }} */
   let publish = { state: 'SKIPPED', error: null };
   if (updatedCount > 0) {
-    const publishErrors = await publishAffected(
+    const confirmation = await confirmPublished(
       transport,
       metadata.workspaceId,
-      metadata.projectId ? [metadata.projectId] : [],
+      metadata.projectId,
+      publishConfirmationDeadline(context),
       context.log,
     );
-    if (publishErrors.length === 0) {
+    if (confirmation.published) {
       publish = { state: 'SUCCEEDED', error: null };
+    } else if (confirmation.errorStatus === 429) {
+      publish = {
+        state: 'FAILED',
+        error: {
+          code: ERROR_CODES.QUOTA_EXCEEDED,
+          message: 'Project or prompt limit exceeded',
+          retryable: false,
+        },
+      };
     } else {
       const result = {
         matchedCount: workItems.length,
@@ -1005,7 +1036,13 @@ export async function bulkTagsHandler(context, job, accessToken, injectedTranspo
         failureCount: failures.length,
         failures,
       };
-      await retryFailedPublish(context, job, metadata, result, publishErrors[0]);
+      await retryFailedPublish(
+        context,
+        job,
+        metadata,
+        result,
+        new Error(`publish not confirmed: ${confirmation.publishStatus || 'unknown'}`),
+      );
       publish = {
         state: 'FAILED',
         error: {

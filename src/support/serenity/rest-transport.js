@@ -28,10 +28,10 @@ import { endpointOf } from '../url-utils.js';
 // still importing it from here.
 export { SerenityTransportError } from './serenity-transport-error.js';
 
-// Two typed Semrush clients back this transport, each owning its own gateway
-// prefix, IMS-Bearer auth, and request shaping:
+// The generated clients use IMS Bearer for ordinary operations; the standalone async AIO
+// publish contract instead requires Auth-Data-Jwt, isolated below at its two wire calls.
 //  - Project Engine ('/enterprise/projects/api') — project / prompt / benchmark ops.
-//  - User Manager   ('/enterprise/users/api')    — sub-workspace lifecycle
+//  - User Manager ('/enterprise/users/api') — sub-workspace lifecycle
 //    (create child / status / family / resources transfer / delete). A DIFFERENT
 //    gateway than project ops (verified live 2026-06-15: the project prefix 404s
 //    these routes); the typed client appends the prefix internally.
@@ -325,39 +325,107 @@ function unwrap(method, result) {
 }
 
 /**
- * Preserves the shared Project Engine facade's error contract for operations invoked through the
- * raw client because its generated contract does not yet contain the standalone async-publish
- * paths. This is intentionally the same unwrap behavior as the shared facade: HTTP failures carry
- * status/body, while auth, network, and timeout failures are retained as the cause of a
- * status-less ProjectEngineApiError.
- *
- * @param {string} method
- * @param {Promise<FetchResult>} resultPromise
- * @returns {Promise<any>}
+ * Validates RFC 3339 timestamps, including calendar validity and mandatory timezone.
+ * The status endpoint's attempt identity must not be inferred from a malformed date.
+ * @param {unknown} value
+ * @returns {boolean}
  */
-async function unwrapProjectEngine(method, resultPromise) {
-  let result;
-  try {
-    result = await resultPromise;
-  } catch (cause) {
-    throw new ProjectEngineApiError(undefined, method, null, { cause });
+function isRfc3339DateTime(value) {
+  if (typeof value !== 'string') {
+    return false;
   }
-  const { data, error, response } = result;
-  if (!response.ok) {
-    const rawBody = error ?? data ?? null;
-    throw new ProjectEngineApiError(
-      response.status,
-      method,
-      rawBody === '' ? null : rawBody,
-    );
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
+  if (!match) {
+    return false;
   }
-  return data ?? null;
+  const [, year, month, day, hour, minute, second, , sign, offsetHour, offsetMinute] = match;
+  if (Number(month) < 1 || Number(month) > 12 || Number(hour) > 23
+    || Number(minute) > 59 || Number(second) > 59
+    || (sign && (Number(offsetHour) > 23 || Number(offsetMinute) > 59))) {
+    return false;
+  }
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  return calendar.getUTCFullYear() === Number(year)
+    && calendar.getUTCMonth() + 1 === Number(month) && calendar.getUTCDate() === Number(day)
+    && Number.isFinite(Date.parse(value));
+}
+
+/** @typedef {{status?: unknown, started_at?: unknown, finished_at?: unknown}}
+ *   UnknownPublishStatusPayload */
+
+/**
+ * @param {unknown} value
+ * @returns {value is {status: string, started_at: string, finished_at?: string}}
+ */
+function isPublishStatusPayload(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = /** @type {UnknownPublishStatusPayload} */ (value);
+  return typeof candidate.status === 'string'
+    && ['running', 'done', 'failed', 'timed_out'].includes(candidate.status)
+    && isRfc3339DateTime(candidate.started_at)
+    && (candidate.finished_at === undefined || isRfc3339DateTime(candidate.finished_at));
 }
 
 /**
- * Creates the Semrush HTTP client. Each request is authenticated with the
- * caller's IMS bearer token; the Adobe gateway exchanges it server-side for
- * Semrush's internal credential.
+ * Standalone operations predate the installed generated client. Do not pass them through its
+ * Bearer-auth middleware or its success-status widening. The gateway origin is already validated.
+ * @param {string} root
+ * @param {() => string} authToken
+ * @param {typeof globalThis.fetch} timedFetch
+ * @param {'POST'|'GET'} method
+ * @param {string} workspaceId
+ * @param {string} projectId
+ */
+async function requestAioPublish(root, authToken, timedFetch, method, workspaceId, projectId) {
+  let response;
+  try {
+    const jwt = authToken();
+    const url = `${root}/enterprise/projects/api/v2/workspaces/${encodeURIComponent(workspaceId)}`
+      + `/projects/${encodeURIComponent(projectId)}/aio/publish${method === 'GET' ? '/status' : ''}`;
+    response = await timedFetch(new Request(url, {
+      method,
+      redirect: 'manual',
+      headers: { 'Auth-Data-Jwt': jwt, Accept: 'application/json' },
+    }));
+  } catch (cause) {
+    throw new ProjectEngineApiError(undefined, method, null, { cause });
+  }
+  const expected = method === 'POST' ? 202 : 200;
+  if (response.status !== expected) {
+    // Error bodies are retained for internal classification only; public errors are redacted.
+    let body = null;
+    try {
+      const text = await response.text();
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = text;
+        }
+      }
+    } catch { /* Preserve the HTTP status even if its error body cannot be read. */ }
+    throw new ProjectEngineApiError(response.status, method, body);
+  }
+  if (method === 'POST') {
+    return null;
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch { /* A missing or malformed 200 body is an invalid upstream response. */ }
+  if (!isPublishStatusPayload(data)) {
+    throw new ProjectEngineApiError(502, method, null);
+  }
+  return data;
+}
+
+/**
+ * Creates the Semrush HTTP client. Ordinary operations use the caller's IMS Bearer token;
+ * the two standalone AIO publish operations send the same resolved JWT via Auth-Data-Jwt only.
+ * The Adobe gateway exchanges the credential server-side.
  *
  * Project-API operations are issued through the vendored typed Project Engine
  * client; the sub-workspace lifecycle operations remain hand-rolled against the
@@ -419,16 +487,13 @@ export function createSerenityTransport({ env, imsToken }) {
   // per-attempt timeout via the injected `createTimeoutFetch`, since the retry
   // layer wraps it and calls it once per attempt).
   const projects = createSerenityProjectEngineTransport(projectEngineOptions);
-
-  // Raw client for generated-contract operations missing only from the facade.
+  // Generated operations absent from the facade still use its Bearer auth; only the
+  // standalone async publish operations below bypass this raw client.
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
 
-  // POST 429 means a contractual project/prompt limit, so only the start operation disables
-  // generic retries. Status GET retains the shared client's 429/5xx backoff.
-  const aioPublishRaw = createSerenityProjectEngineApiClient({
-    ...projectEngineOptions,
-    maxRetries: 0,
-  });
+  // Standalone async publish uses a separate wire/auth contract from generated PE clients.
+  // No generic retry: POST 429 is a project/prompt limit, not transient throttling.
+  const aioPublishFetch = createTimeoutFetch(DEFAULT_TIMEOUT_MS);
 
   // Typed User Manager client over the sub-workspace lifecycle gateway (same
   // retry/timeout contract as above); appends '/enterprise/users/api'. Uses
@@ -735,27 +800,28 @@ export function createSerenityTransport({ env, imsToken }) {
      * @param {string} projectId
      */
     async publishProject(semrushWorkspaceId, projectId) {
-      return unwrapProjectEngine('POST', aioPublishRaw.POST(
-        // @ts-expect-error -- standalone async-publish contract; see aioPublishRaw declaration.
-        '/v2/workspaces/{id}/projects/{project_id}/aio/publish',
-        { params: { path: { id: semrushWorkspaceId, project_id: projectId } } },
-      ));
+      return requestAioPublish(root, authToken, aioPublishFetch, 'POST', semrushWorkspaceId, projectId);
     },
 
     /**
-     * GET /v2/workspaces/{ws}/projects/{pid}/aio/publish/status — reads the latest asynchronous
-     * AIO publish attempt. Status is one of running, done, failed, or timed_out.
-     *
+     * GET /v2/workspaces/{ws}/projects/{pid}/aio/publish/status — latest attempt only.
      * @param {string} semrushWorkspaceId
      * @param {string} projectId
      * @returns {Promise<{status: string, started_at: string, finished_at?: string}>}
      */
     async getPublishStatus(semrushWorkspaceId, projectId) {
-      return unwrapProjectEngine('GET', projectsRaw.GET(
-        // @ts-expect-error -- standalone async-publish contract; see aioPublishRaw declaration.
-        '/v2/workspaces/{id}/projects/{project_id}/aio/publish/status',
-        { params: { path: { id: semrushWorkspaceId, project_id: projectId } } },
-      ));
+      const result = await requestAioPublish(
+        root,
+        authToken,
+        aioPublishFetch,
+        'GET',
+        semrushWorkspaceId,
+        projectId,
+      );
+      if (result === null) {
+        throw new ProjectEngineApiError(502, 'GET', null);
+      }
+      return result;
     },
 
     /**

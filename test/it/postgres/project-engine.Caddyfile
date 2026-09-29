@@ -1,6 +1,7 @@
 # Extends the pinned Project Engine mock image with the standalone async AIO publish contract.
 # The installed client version pins the mock image (see docker-compose.yml and test/it/README.md);
-# that image predates these routes. POST rewrites to its stateful synchronous publish handler.
+# that image predates these routes. POST rewrites to its stateful synchronous publish handler;
+# only a successful legacy 200 is adapted to the async endpoint's required 202.
 # The status timestamp is generated on each read (not a fixed date): freshness checks compare
 # upstream started_at values across the pre-POST baseline and the post-POST confirmation.
 {
@@ -23,7 +24,12 @@ https://:8443 {
 	@aio_publish path_regexp aio_publish ^/enterprise/projects/api/v2/workspaces/([^/]+)/projects/([^/]+)/aio/publish$
 	handle @aio_publish {
 		rewrite * /enterprise/projects/api/v1/workspaces/{re.aio_publish.1}/projects/{re.aio_publish.2}/publish
-		reverse_proxy 127.0.0.1:4010
+		reverse_proxy 127.0.0.1:4010 {
+			@published status 200
+			handle_response @published {
+				respond "" 202
+			}
+		}
 	}
 
 	handle {

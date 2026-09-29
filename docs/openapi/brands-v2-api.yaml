@@ -78,7 +78,7 @@ v2-brands-for-org:
         content:
           application/json:
             schema:
-              $ref: './schemas.yaml#/V2Brand'
+              $ref: './schemas.yaml#/V2BrandUpdateResponse'
       '400':
         $ref: './responses.yaml#/400'
       '403':

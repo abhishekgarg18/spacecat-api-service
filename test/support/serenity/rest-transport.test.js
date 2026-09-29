@@ -66,6 +66,7 @@ async function callOf(stub, n = 0) {
     return {
       url: input.url,
       method: input.method,
+      redirect: input.redirect,
       body: text === '' ? undefined : text,
       header: (k) => input.headers.get(k),
     };
@@ -73,6 +74,7 @@ async function callOf(stub, n = 0) {
   return {
     url: input,
     method: init?.method,
+    redirect: init?.redirect,
     body: init?.body,
     header: (k) => (init?.headers ?? {})[k],
   };
@@ -109,22 +111,26 @@ describe('Semrush REST transport', () => {
       expect(err.cause.message).to.match(/Missing IMS bearer token/);
     });
 
-    it('sends Authorization: Bearer <ims> — no cookie, no Auth-Data-Jwt, no User-Agent', async () => {
-      fetchStub.resolves(fetchOk({ id: PROJECT_ID }));
+    it('sends Auth-Data-Jwt only for async publish while ordinary Project Engine calls keep Bearer', async () => {
+      fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
-
       await transport.publishProject(WORKSPACE_ID, PROJECT_ID);
-
-      const call = await callOf(fetchStub);
-      expect(call.header('Authorization')).to.equal(`Bearer ${IMS}`);
-      expect(call.header('Accept')).to.equal('application/json');
-      expect(call.header('Cookie')).to.equal(null);
-      expect(call.header('Auth-Data-Jwt')).to.equal(null);
-      expect(call.header('User-Agent')).to.equal(null);
+      const publish = await callOf(fetchStub);
+      expect(publish.header('Auth-Data-Jwt')).to.equal(IMS);
+      expect(publish.header('Authorization')).to.equal(null);
+      expect(publish.header('Cookie')).to.equal(null);
+      expect(publish.header('Content-Type')).to.equal(null);
+      expect(publish.redirect).to.equal('manual');
+      expect(publish.header('Accept')).to.equal('application/json');
+      fetchStub.resolves(fetchOk({ items: [] }));
+      await transport.listProjects(WORKSPACE_ID);
+      const ordinary = await callOf(fetchStub, 1);
+      expect(ordinary.header('Authorization')).to.equal(`Bearer ${IMS}`);
+      expect(ordinary.header('Auth-Data-Jwt')).to.equal(null);
     });
 
     it('uses the env-supplied base URL when constructing outbound URLs', async () => {
-      fetchStub.resolves(fetchOk(null));
+      fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       await transport.publishProject(WORKSPACE_ID, PROJECT_ID);
@@ -146,7 +152,7 @@ describe('Semrush REST transport', () => {
     });
 
     it('reads SEMRUSH_PROJECTS_BASE_URL from env and strips trailing slash', async () => {
-      fetchStub.resolves(fetchOk(null));
+      fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({
         env: { SEMRUSH_PROJECTS_BASE_URL: 'https://override.semrush.com/' },
         imsToken: IMS,
@@ -162,7 +168,7 @@ describe('Semrush REST transport', () => {
       // A misconfigured `https://host/path-prefix` would otherwise silently
       // prepend the path to every outbound request. baseUrl() returns the
       // origin only — no path, no query, no fragment.
-      fetchStub.resolves(fetchOk(null));
+      fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({
         env: { SEMRUSH_PROJECTS_BASE_URL: 'https://override.semrush.com/some/path?x=1#frag' },
         imsToken: IMS,
@@ -178,7 +184,7 @@ describe('Semrush REST transport', () => {
     });
 
     it('strips userinfo from the base URL so credentials never leak outbound', async () => {
-      fetchStub.resolves(fetchOk(null));
+      fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({
         env: { SEMRUSH_PROJECTS_BASE_URL: 'https://user:pass@override.semrush.com/' },
         imsToken: IMS,
@@ -232,7 +238,8 @@ describe('Semrush REST transport', () => {
     // falling back to SEMRUSH_PROJECTS_BASE_URL when unset. getWorkspaceStatus is a
     // User-Manager-gateway method; publishProject is a Project-Engine method.
     it('routes User Manager calls at SEMRUSH_USERS_BASE_URL when set, Project Engine at SEMRUSH_PROJECTS_BASE_URL', async () => {
-      fetchStub.resolves(fetchOk(null));
+      fetchStub.onFirstCall().resolves(fetchOk(null));
+      fetchStub.onSecondCall().resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({
         env: {
           SEMRUSH_PROJECTS_BASE_URL: 'https://projects.semrush.test',
@@ -660,8 +667,8 @@ describe('Semrush REST transport', () => {
       }
     });
 
-    it('returns null for an empty 2xx response body', async () => {
-      fetchStub.resolves(new Response(null, { status: 204 }));
+    it('returns null for an empty accepted 202 response body', async () => {
+      fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       const result = await transport.publishProject(WORKSPACE_ID, PROJECT_ID);
@@ -1054,11 +1061,31 @@ describe('Semrush REST transport', () => {
       expect(error.status).to.equal(429);
       expect(fetchStub).to.have.been.calledOnce;
     });
+
+    it('preserves each documented POST rejection and refuses any other 2xx', async () => {
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      for (const status of [400, 401, 403, 404, 409, 429, 200, 201, 204]) {
+        fetchStub.resolves(status === 204 ? new Response(null, { status }) : fetchFail(status));
+        // eslint-disable-next-line no-await-in-loop
+        const error = await transport.publishProject(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
+        expect(error).to.be.instanceOf(ProjectEngineApiError);
+        expect(error.status).to.equal(status);
+      }
+      expect(fetchStub.callCount).to.equal(9);
+    });
+
+    it('encodes both path IDs as individual segments', async () => {
+      fetchStub.resolves(new Response(null, { status: 202 }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      await transport.publishProject('workspace/escape', 'project?escape');
+      const call = await callOf(fetchStub);
+      expect(call.url).to.include('/workspaces/workspace%2Fescape/projects/project%3Fescape/aio/publish');
+    });
   });
 
   describe('getPublishStatus', () => {
     it('GETs /v2/workspaces/{ws}/projects/{pid}/aio/publish/status with no body', async () => {
-      fetchStub.resolves(fetchOk({ status: 'done', started_at: 'T0', finished_at: 'T1' }));
+      fetchStub.resolves(fetchOk({ status: 'done', started_at: '2026-09-29T00:00:00Z', finished_at: '2026-09-29T00:01:00Z' }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       const out = await transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID);
@@ -1069,20 +1096,52 @@ describe('Semrush REST transport', () => {
         new RegExp(`/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/publish/status$`),
       );
       expect(call.body).to.equal(undefined);
-      expect(out).to.deep.equal({ status: 'done', started_at: 'T0', finished_at: 'T1' });
+      expect(call.header('Auth-Data-Jwt')).to.equal(IMS);
+      expect(call.header('Authorization')).to.equal(null);
+      expect(call.header('Content-Type')).to.equal(null);
+      expect(call.redirect).to.equal('manual');
+      expect(out).to.deep.equal({ status: 'done', started_at: '2026-09-29T00:00:00Z', finished_at: '2026-09-29T00:01:00Z' });
     });
-    it('retries a transient 429 on status GET without retrying publish POST', async () => {
-      fetchStub.onFirstCall().resolves(fetchFail(429, { message: 'rate limited' }));
-      fetchStub.onSecondCall().resolves(fetchOk({ status: 'done', started_at: 'T0' }));
+    it('passes through each documented GET rejection status without a retry', async () => {
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
-      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      try {
-        const pending = transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID);
-        await clock.tickAsync(60_000);
-        expect(await pending).to.include({ status: 'done' });
-        expect(fetchStub).to.have.been.calledTwice;
-      } finally {
-        clock.restore();
+      for (const status of [400, 401, 403, 404]) {
+        fetchStub.resolves(fetchFail(status, { detail: 'private' }));
+        // eslint-disable-next-line no-await-in-loop
+        const error = await transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
+        expect(error).to.be.instanceOf(ProjectEngineApiError);
+        expect(error.status).to.equal(status);
+        expect(redactUpstreamMessage(error)).to.not.include('private');
+      }
+      expect(fetchStub.callCount).to.equal(4);
+    });
+    it('accepts every declared state with an RFC 3339 attempt identity', async () => {
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      for (const status of ['running', 'done', 'failed', 'timed_out']) {
+        const payload = { status, started_at: '2026-09-29T01:00:00.123+01:00' };
+        fetchStub.resolves(fetchOk(payload));
+        // eslint-disable-next-line no-await-in-loop
+        expect(await transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID)).to.deep.equal(payload);
+      }
+    });
+    it('rejects undeclared successes and malformed status bodies as typed errors', async () => {
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      for (const payload of [null, {}, { status: 'queued', started_at: '2026-09-29T00:00:00Z' },
+        { status: 'done', started_at: null }, { status: 'done', started_at: 'T0' },
+        { status: 'done', started_at: '2026-02-30T00:00:00Z' },
+        { status: 'done', started_at: '2026-09-29T00:00:00Z', finished_at: 'bad' }]) {
+        fetchStub.resolves(fetchOk(payload));
+        // eslint-disable-next-line no-await-in-loop
+        const error = await transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
+        expect(error).to.be.instanceOf(ProjectEngineApiError);
+        expect(error.status).to.equal(502);
+      }
+      for (const status of [201, 202, 204]) {
+        fetchStub.resolves(new Response(status === 204 ? null : '{}', { status }));
+        // eslint-disable-next-line no-await-in-loop
+        const wrongStatus = await transport.getPublishStatus(WORKSPACE_ID, PROJECT_ID)
+          .catch((e) => e);
+        expect(wrongStatus).to.be.instanceOf(ProjectEngineApiError);
+        expect(wrongStatus.status).to.equal(status);
       }
     });
   });

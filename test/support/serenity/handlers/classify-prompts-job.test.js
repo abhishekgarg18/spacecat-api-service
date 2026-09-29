@@ -499,9 +499,9 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
 
         expect(transport.publishProject).to.not.have.been.called;
-        expect(transport.getPublishStatus).to.have.been.calledThrice;
+        expect(transport.getPublishStatus).to.have.been.calledOnce;
         expect(result.publishResults).to.deep.equal([{
-          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 503,
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 400,
         }]);
       });
 
@@ -540,9 +540,9 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
 
         expect(transport.publishProject).to.not.have.been.called;
-        expect(transport.getPublishStatus).to.have.been.calledThrice;
+        expect(transport.getPublishStatus).to.have.been.calledOnce;
         expect(result.publishResults).to.deep.equal([{
-          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 503,
+          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 403,
         }]);
       });
 
@@ -633,15 +633,23 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         }
       });
 
-      it('returns a paused conflict when status is 404 while waiting for a competing publish', async () => {
-        const { classifyPromptsHandler } = await loadPromptImportHandler();
-        transport.publishProject.rejects(Object.assign(new Error('paused'), { status: 409 }));
-        transport.getPublishStatus.onCall(1).rejects(Object.assign(new Error('not found'), { status: 404 }));
-        const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
-        expect(transport.publishProject).to.have.been.calledOnce;
-        expect(result.publishResults).to.deep.equal([{
-          projectId: 'proj-1', published: false, publishStatus: null, errorStatus: 409,
-        }]);
+      it('keeps conflict-status 404 pending without claiming the project paused', async () => {
+        const now = 1_000_000;
+        const clock = sinon.useFakeTimers({ now, toFake: ['Date'] });
+        try {
+          const { classifyPromptsHandler } = await loadPromptImportHandler();
+          transport.publishProject.rejects(Object.assign(new Error('conflict'), { status: 409 }));
+          transport.getPublishStatus.onCall(1).callsFake(async () => {
+            clock.setSystemTime(now + 15 * 60 * 1000);
+            throw Object.assign(new Error('not found'), { status: 404 });
+          });
+          const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt(), now), 'token');
+          expect(transport.publishProject).to.have.been.calledOnce;
+          expect(result.publishResults[0]).to.include({ published: false, publishStatus: null });
+          expect(result.publishResults[0].errorStatus).to.not.equal(409);
+        } finally {
+          clock.restore();
+        }
       });
 
       [null, 'unknown'].forEach((conflictStatus) => {
@@ -766,7 +774,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         }
       });
 
-      it('reconciles a 5xx start against a matching later publish status', async () => {
+      it('never reports a concurrent done as this import’s publication after an unacknowledged 5xx', async () => {
         const { classifyPromptsHandler } = await loadPromptImportHandler();
         transport.publishProject.rejects(Object.assign(new Error('gateway timeout'), { status: 503 }));
         transport.getPublishStatus.callsFake(async () => ({
@@ -776,7 +784,7 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
         }));
         const result = await classifyPromptsHandler(oneProjectContext(), durableJob(onePrompt()), 'token');
         expect(result.publishResults).to.deep.equal([{
-          projectId: 'proj-1', published: true, publishStatus: 'done',
+          projectId: 'proj-1', published: false, publishStatus: 'done',
         }]);
         expect(result.failed).to.deep.equal([]);
       });

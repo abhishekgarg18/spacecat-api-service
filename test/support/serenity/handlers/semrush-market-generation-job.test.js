@@ -189,7 +189,7 @@ describe('semrush-market-generation-job — worker handler', () => {
   let provisionStub;
   let ensureServerOwnedValueStub;
   let resolveProjectStub;
-  let publishAffectedStub;
+  let confirmPublishedStub;
   let semrushMarketGenerationHandler;
   let fakeTransport;
   let invokeDrsStub;
@@ -202,7 +202,7 @@ describe('semrush-market-generation-job — worker handler', () => {
     ensureServerOwnedValueStub.withArgs(sinon.match.any, sinon.match.any, sinon.match.any, 'source').resolves({ id: 'source-id' });
     ensureServerOwnedValueStub.withArgs(sinon.match.any, sinon.match.any, sinon.match.any, 'origin').resolves({ id: 'origin-id' });
     resolveProjectStub = sandbox.stub().resolves({ id: 'project-9' });
-    publishAffectedStub = sandbox.stub().resolves([]);
+    confirmPublishedStub = sandbox.stub().resolves({ published: true, publishStatus: 'done' });
     fakeTransport = { createPromptsWithMetadata: sandbox.stub().resolves() };
     invokeDrsStub = sandbox.stub().resolves({
       prompts: [{ prompt: 'p1' }, { prompt: 'p2' }, { prompt: 'p1' }],
@@ -223,8 +223,11 @@ describe('semrush-market-generation-job — worker handler', () => {
           resolveProject: resolveProjectStub,
         },
         '../../../../src/support/serenity/handlers/prompts.js': {
-          publishAffected: publishAffectedStub,
           buildCreateMetadata: () => ({ created_by: 'user-1' }),
+        },
+        '../../../../src/support/serenity/handlers/classify-prompts-job.js': {
+          confirmPublished: confirmPublishedStub,
+          publishConfirmationDeadline: () => Date.now() + 600_000,
         },
       },
     ));
@@ -267,7 +270,9 @@ describe('semrush-market-generation-job — worker handler', () => {
     expect(items.map((i) => i.name)).to.deep.equal(['p1', 'p2']);
     // Server-owned source=semrush + origin=ai tags only.
     expect(tagIds).to.deep.equal(['source-id', 'origin-id']);
-    expect(publishAffectedStub).to.have.been.calledOnceWith(fakeTransport, 'ws-1', ['project-9']);
+    expect(confirmPublishedStub.firstCall.args.slice(0, 3)).to.deep.equal([
+      fakeTransport, 'ws-1', 'project-9',
+    ]);
     expect(result.published).to.equal(true);
     expect(result.promptCount).to.equal(3);
   });
@@ -291,7 +296,9 @@ describe('semrush-market-generation-job — worker handler', () => {
 
     expect(fakeTransport.createPromptsWithMetadata).to.not.have.been.called;
     expect(resolveProjectStub).to.not.have.been.called;
-    expect(publishAffectedStub).to.have.been.calledOnceWith(fakeTransport, 'ws-1', ['project-9']);
+    expect(confirmPublishedStub.firstCall.args.slice(0, 3)).to.deep.equal([
+      fakeTransport, 'ws-1', 'project-9',
+    ]);
   });
 
   it('throws TERMINAL (EMPTY) and never publishes when DRS ships zero prompts', async () => {
@@ -301,7 +308,7 @@ describe('semrush-market-generation-job — worker handler', () => {
     const err = await semrushMarketGenerationHandler(runCtx(), job, null, deps()).catch((e) => e);
     expect(err.message).to.match(/zero prompts/);
     expect(err.code).to.equal('PROMPT_GENERATION_EMPTY');
-    expect(publishAffectedStub).to.not.have.been.called;
+    expect(confirmPublishedStub).to.not.have.been.called;
   });
 
   it('is retryable when the project cannot be resolved yet', async () => {
@@ -311,15 +318,25 @@ describe('semrush-market-generation-job — worker handler', () => {
     const err = await semrushMarketGenerationHandler(runCtx(), job, null, deps())
       .catch((e) => e);
     expect(isRetryableJobError(err)).to.equal(true);
-    expect(publishAffectedStub).to.not.have.been.called;
+    expect(confirmPublishedStub).to.not.have.been.called;
   });
 
-  it('is retryable when publish fails', async () => {
-    publishAffectedStub.resolves([{ message: 'upstream 503' }]);
+  it('is retryable when publish is not confirmed', async () => {
+    confirmPublishedStub.resolves({ published: false, publishStatus: 'failed' });
     const job = makeJob(baseMeta());
 
     const err = await semrushMarketGenerationHandler(runCtx(), job, null, deps())
       .catch((e) => e);
     expect(isRetryableJobError(err)).to.equal(true);
+  });
+
+  it('treats publish quota rejection as terminal', async () => {
+    confirmPublishedStub.resolves({ published: false, publishStatus: null, errorStatus: 429 });
+    const job = makeJob(baseMeta());
+
+    const err = await semrushMarketGenerationHandler(runCtx(), job, null, deps())
+      .catch((e) => e);
+    expect(isRetryableJobError(err)).to.equal(false);
+    expect(err.code).to.equal('quotaExceeded');
   });
 });

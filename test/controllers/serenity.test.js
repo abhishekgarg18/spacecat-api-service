@@ -2785,7 +2785,7 @@ describe('SerenityController', () => {
       // Brand collection to tell our own interrupted create from a same-named
       // sibling brand's workspace. Without it the create path 500s on any
       // same-title family candidate — so the wiring must be pinned, not assumed.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({
@@ -2832,7 +2832,7 @@ describe('SerenityController', () => {
     });
 
     it('activate ensures the subworkspace ONCE for the batch and creates each market against it', async () => {
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       // Body-driven market provisioning runs ONLY for an already-active brand
       // (reactivation); a pending brand activates sub-workspace-only (LLMO-6405).
       const brand = makeBrandModel({ getStatus: () => 'active' });
@@ -2861,10 +2861,13 @@ describe('SerenityController', () => {
       // First market is freshly created (201, carries geoTargetId → annotate + enqueue);
       // second is already live (409 sliceExists → skipped, no enqueue).
       handlers.handleCreateMarketSubworkspace.onFirstCall().resolves({
-        status: 201, body: { geoTargetId: 2840, languageCode: 'en', workspaceId: SUBWS },
+        status: 201,
+        body: {
+          geoTargetId: 2840, languageCode: 'en', workspaceId: SUBWS, publishStatus: 'done',
+        },
       });
       handlers.handleCreateMarketSubworkspace.onSecondCall().resolves({
-        status: 409, body: { error: 'sliceExists', message: 'already live' },
+        status: 409, body: { error: 'sliceExists', message: 'already live', publishStatus: 'done' },
       });
       maybeEnqueueMarketGenerationStub.resolves({ jobId: 'gen-a', status: 'provisioning', reused: false });
       const brand = makeBrandModel({ getStatus: () => 'active' });
@@ -2893,7 +2896,7 @@ describe('SerenityController', () => {
     });
 
     it('activate mirrors the brand domain as a Site once (not per market) when any market goes live', async () => {
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
@@ -2917,7 +2920,7 @@ describe('SerenityController', () => {
       // every visible step reports success. (Only an already-active brand
       // reaches this path: a pending brand activates sub-workspace-only and
       // returns before it.)
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const brand = makeBrandModel({ getStatus: () => 'active', getOrganizationId: undefined });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
@@ -2931,7 +2934,7 @@ describe('SerenityController', () => {
     it('activate writes the status flip against the route organization on a brand with no org accessor', async () => {
       // The same defect one line further on, where it was NOT optional-chained: a
       // real Brand entity would throw a TypeError here rather than degrade.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       ensureMarketSiteStub.resolves('primary-site-uuid');
       const brand = makeBrandModel({ getStatus: () => 'active', getOrganizationId: undefined });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -2944,7 +2947,7 @@ describe('SerenityController', () => {
     });
 
     it('activate passes a body-supplied market\'s modelIds into the options arg (LLMs applied at activation)', async () => {
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
@@ -3069,7 +3072,7 @@ describe('SerenityController', () => {
     });
 
     it('activate reads the brand aliases once and applies them to every market', async () => {
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       getBrandAliasesStub.resolves(['Acme Inc']);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const ctx = fakeContext({
@@ -3090,6 +3093,7 @@ describe('SerenityController', () => {
         generateTopics: false,
         topicCap: 0,
         publishMode: 'require',
+        confirmPublish: true,
         brandAliases: ['Acme Inc'],
         brandUrlSources: { urls: [], socialAccounts: [], earnedContent: [] },
         competitors: [],
@@ -3117,7 +3121,7 @@ describe('SerenityController', () => {
     });
 
     it('activate reads the brand URL sources once and applies them to every market', async () => {
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const sources = { urls: [{ value: 'https://x.com' }], socialAccounts: [], earnedContent: [] };
       getBrandUrlSourcesStub.resolves(sources);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -3133,7 +3137,7 @@ describe('SerenityController', () => {
     });
 
     it('activate reads the brand competitors once and applies them to every market', async () => {
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const competitors = [{ url: 'https://rival.com' }];
       getBrandCompetitorsStub.resolves(competitors);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -3151,7 +3155,7 @@ describe('SerenityController', () => {
     it('activate provisions a single US/EN fallback project for an empty markets array + a brandDomain', async () => {
       // A URL but no market: project creation is gated on the URL, so a single
       // US/EN fallback project is provisioned (matches the direct-create default).
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
         brand: makeBrandModel({ getStatus: () => 'active' }),
@@ -3183,7 +3187,7 @@ describe('SerenityController', () => {
       // the reactivation is not fully successful, but an already-active brand is
       // never downgraded: it stays active and returns 207 Multi-Status.
       handlers.handleCreateMarketSubworkspace
-        .onFirstCall().resolves({ status: 201, body: {} })
+        .onFirstCall().resolves({ status: 201, body: { publishStatus: 'done' } })
         .onSecondCall().rejects(new ErrorWithStatusCode('upstream boom', 502));
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -3231,8 +3235,8 @@ describe('SerenityController', () => {
 
     it('activate returns 200 for a mixed 201 + 409 batch and reports both markets', async () => {
       handlers.handleCreateMarketSubworkspace
-        .onFirstCall().resolves({ status: 201, body: {} })
-        .onSecondCall().resolves({ status: 409, body: { error: 'sliceExists' } });
+        .onFirstCall().resolves({ status: 201, body: { publishStatus: 'done' } })
+        .onSecondCall().resolves({ status: 409, body: { error: 'sliceExists', publishStatus: 'done' } });
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
@@ -3248,6 +3252,34 @@ describe('SerenityController', () => {
       expect(markets.map((m) => m.status)).to.deep.equal([201, 409]);
       expect(updateBrandStub).to.have.been.calledOnce;
       expect(updateBrandStub.firstCall.args[0].updates.status).to.equal('active');
+    });
+    ['running', 'failed', 'timed_out', null].forEach((publishStatus) => {
+      it(`does not mark an accepted 202 market live while status is ${publishStatus}`, async () => {
+        handlers.handleCreateMarketSubworkspace.resolves({
+          status: 201, body: { published: true, publishStatus },
+        });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.activate(fakeContext({
+          brand: makeBrandModel({ getStatus: () => 'active' }),
+          data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }] },
+        }));
+        expect(response.status).to.equal(207);
+        expect(ensureMarketSiteStub).to.not.have.been.called;
+        expect(updateBrandStub).to.not.have.been.called;
+      });
+    });
+
+    it('does not trust a 409 slice as live without latest done status', async () => {
+      handlers.handleCreateMarketSubworkspace.resolves({
+        status: 409, body: { error: 'sliceExists', publishStatus: 'running' },
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.activate(fakeContext({
+        brand: makeBrandModel({ getStatus: () => 'active' }),
+        data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }] },
+      }));
+      expect(response.status).to.equal(207);
+      expect(updateBrandStub).to.not.have.been.called;
     });
 
     it('activate returns 207 and stays active when every market genuinely fails on reactivation', async () => {
@@ -3271,7 +3303,7 @@ describe('SerenityController', () => {
       // Re-activating a brand whose markets are all already live: every market
       // returns 409 sliceExists. That is a COMPLETE success, not a partial one -
       // the brand is active and the HTTP status is 200, never 207/pending.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 409, body: { error: 'sliceExists' } });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 409, body: { error: 'sliceExists', publishStatus: 'done' } });
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
@@ -3293,7 +3325,7 @@ describe('SerenityController', () => {
       // markets where every market provisions fresh (201) AND the site mirror
       // links → fullySucceeded → setStatus('active') + save, HTTP 200. (Distinct
       // from the all-409 idempotent case and the 207 partial-failure case.)
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       ensureMarketSiteStub.resolves('site-uuid-1');
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -3317,7 +3349,7 @@ describe('SerenityController', () => {
       // The core fix: an active Serenity brand is anchored by brands.site_id (the
       // primary domain's mirror Site), populated via updateBrand — same contract as
       // a non-Serenity brand — and echoed on the response.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       ensureMarketSiteStub.resolves('primary-site-uuid');
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
@@ -3340,7 +3372,7 @@ describe('SerenityController', () => {
       // brand's primary site. Markets are live upstream, but the brand cannot
       // activate on this domain — it stays pending and 409s (NOT the retryable
       // divergence seam; a retry re-collides forever). The operator picks another URL.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       ensureMarketSiteStub.resolves('taken-site-uuid');
       const conflict = new Error('This site is already the primary URL for another brand');
       conflict.status = 409;
@@ -3362,7 +3394,7 @@ describe('SerenityController', () => {
       // re-persisting the 'active' flip fails transiently (divergence). The seam
       // emits a distinct, alertable token; the already-active brand is not
       // downgraded, so it returns 207 with the per-market results preserved.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const brand = makeBrandModel({ getStatus: () => 'active' });
       // The active-flip write (updateBrand) fails transiently → divergence.
       updateBrandStub.rejects(new Error('db down'));
@@ -3382,12 +3414,12 @@ describe('SerenityController', () => {
       expect(log.error).to.have.been.calledWithMatch('SERENITY_ACTIVATE_SAVE_DIVERGENCE');
     });
 
-    it('counts an already-existing (409) market as live in the save-divergence log when the status save fails', async () => {
-      // A re-activate where the only market already exists upstream (409) is still
-      // "fully live"; when the active-flip save then fails, the divergence log's
-      // marketsLive count must include the 409 (the r.status === 409 side of the
-      // filter), not just freshly-created 201s.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 409, body: { error: 'sliceExists' } });
+    it('counts a legacy live 409 market without async status in the save-divergence log', async () => {
+      // A v1-published project has no v2 status record. The handler identifies it as alreadyLive
+      // from the project view rather than fabricating publishStatus:done.
+      handlers.handleCreateMarketSubworkspace.resolves({
+        status: 409, body: { error: 'sliceExists', publishStatus: null, alreadyLive: true },
+      });
       ensureMarketSiteStub.resolves('site-uuid-1');
       const brand = makeBrandModel({ getStatus: () => 'active' });
       // The active-flip write (updateBrand) fails transiently → divergence.
@@ -3415,7 +3447,7 @@ describe('SerenityController', () => {
       // reactivation is not fully successful (updateBrand is skipped). An
       // already-active brand is not downgraded → 207. ensureMarketSite returns
       // null on failure.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       ensureMarketSiteStub.resolves(null);
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const log = fakeLog();
@@ -3439,7 +3471,7 @@ describe('SerenityController', () => {
       // fails. All-or-nothing keeps a PENDING brand pending, but an already-active
       // brand is never downgraded — it stays active and reports 207 Multi-Status.
       handlers.handleCreateMarketSubworkspace
-        .onFirstCall().resolves({ status: 409, body: { error: 'sliceExists' } })
+        .onFirstCall().resolves({ status: 409, body: { error: 'sliceExists', publishStatus: 'done' } })
         .onSecondCall().resolves({ status: 502, body: { error: 'serenityUpstreamError' } });
       const brand = makeBrandModel({ getStatus: () => 'active' });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -4841,7 +4873,7 @@ describe('SerenityController', () => {
     });
 
     it('activate treats a non-array markets value as empty, falling back to US/EN when a brandDomain is present', async () => {
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: {} });
+      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.activate(fakeContext({
         brand: makeBrandModel({ getStatus: () => 'active' }),

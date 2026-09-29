@@ -8085,12 +8085,12 @@ V2Brand:
 
 V2BrandUpdateResponse:
   description: >-
-    A brand (as returned by GET) plus optional fields when a sub-workspace brand's
-    Semrush re-sync produced notable results. `semrushSyncPending` is set when the
-    row was committed but the re-sync could not be completed (Semrush unavailable or
-    user not provisioned) — the edit persisted and will be reconciled later.
-    `semrushRejectedAliases` is set when Semrush refused some aliases during an
-    otherwise successful re-sync.
+    A brand (as returned by GET) plus optional fields when initial Serenity publication or a
+    sub-workspace brand's Semrush re-sync produced notable results. `publishPending` is set when
+    an initial market or primary-site update was staged but its asynchronous publication is not
+    yet confirmed. `semrushSyncPending` is set when the row was committed but a re-sync could not
+    be completed (Semrush unavailable or user not provisioned). `semrushRejectedAliases` is set
+    when Semrush refused aliases during an otherwise successful re-sync.
   allOf:
     - $ref: '#/V2Brand'
     - type: object
@@ -8108,8 +8108,8 @@ V2BrandUpdateResponse:
         publishPending:
           type: boolean
           description: >-
-            Present and true when a primary-site switch persisted and updated the Semrush
-            draft, but a competing publish has not accepted the change. Not confirmed live.
+            Present and true when an initial market or primary-site switch persisted and updated
+            the Semrush draft, but its asynchronous publication has not been confirmed live.
         semrushRejectedAliases:
           type: array
           description: >-
@@ -12320,6 +12320,17 @@ SerenityPrompt:
         Opaque id of the caller that last edited the prompt (or the literal
         `unknown`). Null for an un-backfilled prompt.
 
+
+SerenityPromptMutationResponse:
+  allOf:
+    - { $ref: '#/SerenityPrompt' }
+    - type: object
+      properties:
+        publishPending:
+          type: boolean
+          description: >-
+            Present and true when the edit is staged and its asynchronous publish is not confirmed live.
+
 SerenityPromptTag:
   type: object
   description: |
@@ -12889,6 +12900,10 @@ SerenityBulkDeletePromptsResponse:
           languageCode: { type: string }
           status: { type: integer }
           message: { type: string }
+    publishPending:
+      type: boolean
+      description: >-
+        Present and true when deletions are staged and their asynchronous publish is not confirmed live.
 
 SerenityBulkTagsRequest:
   type: object
@@ -13268,10 +13283,11 @@ SerenitySubworkspaceMarketCreateResponse:
     projectId: { type: string }
     published:
       type: boolean
-      description: True when the async publish POST was accepted; not proof of completion.
+      description: True only when the latest async publish attempt was confirmed `done`.
     publishPending:
       type: boolean
-      description: Present and true when a conflicting publish left this market's staged edits pending.
+      description: >-
+        Present and true when an accepted or conflicting async publish has not been confirmed live.
     topicCount: { type: integer }
     promptCount: { type: integer }
 
@@ -13505,7 +13521,8 @@ SerenityModelListResponse:
       items: { $ref: '#/SerenityModel' }
     publishPending:
       type: boolean
-      description: Present and true when model changes are staged but a conflicting publish has not accepted them.
+      description: >-
+        Present and true when model changes are staged and their async publish is not confirmed live.
 
 SerenityLanguage:
   type: object

@@ -122,6 +122,7 @@ async function emptyWorkspaceBestEffort(transport, workspaceId, parentWorkspaceI
  *   semrushSubWorkspaceId: string,
  *   createdByThisRequest: boolean,
  *   published: boolean,
+ *   publishPending: boolean,
  *   projectId: string,
  *   geoTargetId: number | null,
  *   languageCode: string,
@@ -270,6 +271,7 @@ export async function provisionBrandSubworkspace(context, {
         brandUrlSources,
         competitors,
         publishMode,
+        confirmPublish: true,
         brandCollection: context?.dataAccess?.Brand,
         onWorkspaceCreated: (id) => { createdWorkspaceId = id; },
         // Caller identity for the created_* stamp on generated prompts (LLMO-6289),
@@ -293,7 +295,8 @@ export async function provisionBrandSubworkspace(context, {
   if (result?.status >= 400) {
     await emptyCapturedOnFailure();
     throw new ErrorWithStatusCode(
-      result.body?.message || 'Failed to provision Semrush sub-workspace',
+      result.body && 'message' in result.body
+        ? result.body.message : 'Failed to provision Semrush sub-workspace',
       result.status,
     );
   }
@@ -306,12 +309,17 @@ export async function provisionBrandSubworkspace(context, {
   // rather than re-deriving it.
   /** @type {any} */
   const resultBody = result.body || {};
+  if (resultBody.publishStatus === 'failed' || resultBody.publishStatus === 'timed_out') {
+    await emptyCapturedOnFailure();
+    throw new ErrorWithStatusCode('Initial market publish did not complete', 502);
+  }
   return {
     semrushSubWorkspaceId: capturedWorkspaceId,
     // See provisionBrandSubworkspaceBare's @returns: the caller's failure compensation must
     // gate on this so it never tears down a merely-adopted sibling brand's workspace.
     createdByThisRequest: createdWorkspaceId === capturedWorkspaceId,
     published: Boolean(resultBody.published),
+    publishPending: resultBody.publishPending === true,
     projectId: String(resultBody.projectId || ''),
     // Absent stays null (not 0) so upsertMappingRow's `!geoTargetId` guard
     // rejects an unresolvable slice explicitly rather than persisting a

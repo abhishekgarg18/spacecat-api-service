@@ -263,13 +263,12 @@ export async function createProvisionAndPublishProject(
       semrushProjectId,
       log,
     );
-    if (publishStart === 'pending') {
-      log?.warn?.(`${caller}: publish pending after conflict; retaining staged project`, {
-        ...logContext, semrushWorkspaceId, semrushProjectId,
-      });
-      // The project must remain linked even though this request cannot confirm acceptance.
-      throw toPublishPendingError(semrushProjectId);
-    }
+    log?.warn?.(`${caller}: async publish not yet confirmed; retaining staged project`, {
+      ...logContext, semrushWorkspaceId, semrushProjectId, publishStart,
+    });
+    // The request path cannot wait for async completion. Preserve the project id so the caller
+    // records the slice and exposes publishPending instead of deleting durable draft state.
+    throw toPublishPendingError(semrushProjectId);
   } catch (e) {
     if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
       throw e;

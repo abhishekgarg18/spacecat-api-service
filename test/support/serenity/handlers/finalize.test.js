@@ -160,14 +160,15 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'done' }]);
   });
 
-  it('reports a paused project with no previous attempt as a conflict failure', async () => {
-    transport.publishProject.rejects(new SerenityTransportError(409, 'project paused'));
+  it('keeps a conflict with no visible attempt pending', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(409, 'publish conflict'));
     transport.getPublishStatus.rejects(new SerenityTransportError(404, 'never published'));
     const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
       models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
     }, noopLog);
-    expect(out.publishFailed).to.deep.equal([{
-      projectId: 'proj-1', error: 'publish rejected: project paused', code: ERROR_CODES.PUBLISH_CONFLICT,
+    expect(out.publishFailed).to.deep.equal([]);
+    expect(out.publishPending).to.deep.equal([{
+      projectId: 'proj-1', status: null, reason: 'conflict',
     }]);
     expect(transport.publishProject).to.have.been.calledOnce;
   });
@@ -247,8 +248,22 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(out.published).to.deep.equal([]);
     expect(out.publishFailed).to.deep.equal([]);
     expect(out.publishPending).to.deep.equal([{
-      projectId: 'proj-1', status: 'running', reason: 'conflict',
+      projectId: 'proj-1', status: null, reason: 'conflict',
     }]);
+  });
+  it('does not infer pause or running from conflict-status 404', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(409, 'already running'));
+    transport.getPublishStatus.rejects(new SerenityTransportError(404, 'no attempt'));
+    const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
+      prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
+      models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
+    }, noopLog);
+    expect(out.published).to.be.empty;
+    expect(out.publishFailed).to.be.empty;
+    expect(out.publishPending).to.deep.equal([{
+      projectId: 'proj-1', status: null, reason: 'conflict',
+    }]);
+    expect(transport.publishProject).to.have.been.calledOnce;
   });
 
   it('records a generic publish error as (transient) publishFailed', async () => {

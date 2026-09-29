@@ -143,11 +143,17 @@ export async function finalizeProjectPublish(
   options = {},
 ) {
   const { confirmAttempts = 1, confirmIntervalMs = 0, log } = options;
+  let baselineStatus;
+  let baselineFinishedAt;
   let baselineStartedAt = await publishAttemptBaseline(
     transport,
     semrushWorkspaceId,
     projectId,
     log,
+    (response) => {
+      baselineStatus = response.status;
+      baselineFinishedAt = response.finished_at;
+    },
   );
 
   try {
@@ -158,14 +164,16 @@ export async function finalizeProjectPublish(
       log,
       {
         failOnRepeatedConflict: true,
-        onSettledConflict: (settledStartedAt) => {
+        onSettledConflict: (settledStartedAt, settled) => {
           baselineStartedAt = settledStartedAt;
+          baselineStatus = settled.status;
+          baselineFinishedAt = settled.finished_at;
           return settledStartedAt !== undefined;
         },
       },
     );
     if (publishStart === 'pending') {
-      return { outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'running' };
+      return { outcome: FINALIZE_OUTCOME.PENDING, publishStatus: null };
     }
   } catch (e) {
     if (isPublishQuotaExceeded(e)) {
@@ -201,6 +209,8 @@ export async function finalizeProjectPublish(
     intervalMs: confirmIntervalMs,
     log,
     baselineStartedAt,
+    baselineStatus,
+    baselineFinishedAt,
     requireFreshAttempt: true,
   });
   return outcomeFromConfirm(confirm);

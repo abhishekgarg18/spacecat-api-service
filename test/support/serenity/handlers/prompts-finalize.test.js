@@ -200,27 +200,43 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
       getPublishStatus: sinon.stub().resolves({ status: 'running' }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
-    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'running' });
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: null });
     expect(transport.getPublishStatus).to.have.been.calledTwice;
   });
 
-  it('reports a project that stays paused after a settled publish as failed', async () => {
+  it('keeps a repeated conflict pending because another publish may have won the retry race', async () => {
     const transport = {
-      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'project paused')),
-      getPublishStatus: sinon.stub().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' }),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'publish conflict')),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: '2020-01-01T00:00:00Z',
+      }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
-    expect(result).to.include({ outcome: FINALIZE_OUTCOME.FAILED, code: 'publishConflict' });
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: null });
     expect(transport.publishProject).to.have.been.calledTwice;
+    expect(transport.getPublishStatus).to.have.been.calledThrice;
   });
-  it('fails a paused project with no publish status instead of staying pending forever', async () => {
+  it('keeps an unreadable conflicting 404 pending instead of asserting pause', async () => {
     const transport = {
-      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'project paused')),
-      getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'never published')),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'conflict')),
+      getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'no attempt')),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
-    expect(result).to.include({ outcome: FINALIZE_OUTCOME.FAILED, code: 'publishConflict' });
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: null });
     expect(transport.publishProject).to.have.been.calledOnce;
+  });
+
+  it('does not confirm the settled conflicting attempt as this retry’s publish', async () => {
+    const publishProject = sinon.stub();
+    publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+    publishProject.onSecondCall().resolves();
+    const getPublishStatus = sinon.stub();
+    getPublishStatus.onFirstCall().resolves({ status: 'running', started_at: '2020-01-01T00:00:00Z' });
+    getPublishStatus.onSecondCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' });
+    getPublishStatus.onThirdCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' });
+    const result = await finalizeProjectPublish({ publishProject, getPublishStatus }, WS, 'proj-1', { log: noopLog });
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'done' });
+    expect(publishProject).to.have.been.calledTwice;
   });
 
   it('classifies the async publish 429 limit response as a permanent quota failure', async () => {

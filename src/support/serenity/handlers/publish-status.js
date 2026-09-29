@@ -65,32 +65,58 @@ export function readPublishStatus(response) {
 }
 
 /**
- * Compares two upstream attempt identities, never an upstream clock with this host's clock.
- * A missing baseline (status 404: never published) allows the first valid dated attempt;
- * an unreadable baseline cannot establish freshness and must stay pending.
+ * Compares timestamps emitted by the same upstream, never an upstream timestamp with this host's
+ * clock. A newer started_at proves a new attempt. Equal-resolution timestamps are possible, so a
+ * changed completion timestamp or a post-acceptance running → done transition also proves a new
+ * attempt. Older or otherwise indistinguishable evidence remains pending rather than risking a
+ * false published result.
  * @param {string|null|undefined} startedAt
  * @param {string|null|undefined} baselineStartedAt
+ * @param {{finishedAt?: string, baselineFinishedAt?: string, baselineStatus?: string,
+ *   observedRunning?: boolean}} [evidence]
  * @returns {boolean}
  */
-export function isFreshPublishAttempt(startedAt, baselineStartedAt) {
-  return typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt))
-    && (baselineStartedAt === null || (typeof baselineStartedAt === 'string'
-      && Number.isFinite(Date.parse(baselineStartedAt))
-      && Date.parse(startedAt) > Date.parse(baselineStartedAt)));
+export function isFreshPublishAttempt(startedAt, baselineStartedAt, evidence = {}) {
+  if (typeof startedAt !== 'string') {
+    return false;
+  }
+  const startedMs = Date.parse(startedAt);
+  if (!Number.isFinite(startedMs)) {
+    return false;
+  }
+  if (baselineStartedAt === null) {
+    return true;
+  }
+  if (typeof baselineStartedAt !== 'string') {
+    return false;
+  }
+  const baselineMs = Date.parse(baselineStartedAt);
+  if (!Number.isFinite(baselineMs) || startedMs < baselineMs) {
+    return false;
+  }
+  if (startedMs > baselineMs) {
+    return true;
+  }
+  return evidence.baselineStatus === PUBLISH_STATUS.DONE
+    && ((typeof evidence.finishedAt === 'string' && typeof evidence.baselineFinishedAt === 'string'
+      && evidence.finishedAt !== evidence.baselineFinishedAt) || evidence.observedRunning === true);
 }
 
 /**
- * Reads the latest attempt before POST. A 404 means the project has never been published;
- * other failures or missing/invalid started_at leave freshness unknown.
+ * Reads the latest attempt before POST. A 404 means never published; permanent 4xx responses are
+ * rethrown, while transient failures or missing/invalid started_at leave freshness unknown.
  * @param {import('../rest-transport.js').SerenityTransport} transport
  * @param {string} workspaceId
  * @param {string} projectId
  * @param {object} [log]
+ * @param {(response: {status: string, started_at: string,
+ *   finished_at?: string}) => void} [onRead] - Capture completion/status evidence.
  * @returns {Promise<string|null|undefined>}
  */
-export async function publishAttemptBaseline(transport, workspaceId, projectId, log) {
+export async function publishAttemptBaseline(transport, workspaceId, projectId, log, onRead) {
   try {
     const response = await transport.getPublishStatus(workspaceId, projectId);
+    onRead?.(response);
     if (typeof response?.started_at === 'string'
       && Number.isFinite(Date.parse(response.started_at))) {
       return response.started_at;
@@ -101,6 +127,10 @@ export async function publishAttemptBaseline(transport, workspaceId, projectId, 
     if (error?.status === 404) {
       return null;
     }
+    if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 500
+      && error.status !== 409 && error.status !== 429) {
+      throw error;
+    }
     log?.warn?.('publishAttemptBaseline: status unreadable', { projectId, status: error?.status });
     return undefined;
   }
@@ -110,20 +140,20 @@ export async function publishAttemptBaseline(transport, workspaceId, projectId, 
  * Starts this project's publish. A conflicting in-flight publish may not include our staged
  * writes: if it has already settled, retry the start once. Otherwise return pending and let
  * the caller expose that state (or invoke a later finalize); never claim it was published.
- * A second conflict remains pending on request paths; finalize callers may opt to treat a
- * repeated conflict after a settled attempt as a terminal paused-project error.
+ * A second conflict remains pending because another publisher may have won the retry race.
+ * Finalize callers may opt to re-read status before returning that pending result.
  * @param {import('../rest-transport.js').SerenityTransport} transport
  * @param {string} workspaceId
  * @param {string} projectId
  * @param {object} [log]
  * @param {{failOnRepeatedConflict?: boolean,
- *   onSettledConflict?: (startedAt: string|undefined) => boolean}} [options]
+ *   onSettledConflict?: (startedAt: string|undefined,
+ *     response: {status: string, started_at: string, finished_at?: string}) => boolean}} [options]
  *   Controls paused-project conflicts and whether a settled attempt permits retry.
  * @returns {Promise<'accepted'|'pending'>}
  */
 export async function startProjectPublish(transport, workspaceId, projectId, log, options = {}) {
   const { failOnRepeatedConflict = false, onSettledConflict } = options;
-  let conflictError;
   try {
     await transport.publishProject(workspaceId, projectId);
     return 'accepted';
@@ -131,7 +161,6 @@ export async function startProjectPublish(transport, workspaceId, projectId, log
     if (!isPublishConflict(error)) {
       throw error;
     }
-    conflictError = error;
   }
   log?.warn?.('startProjectPublish: another publish is running or project is paused', { projectId });
   try {
@@ -144,16 +173,13 @@ export async function startProjectPublish(transport, workspaceId, projectId, log
     if (onSettledConflict && onSettledConflict(
       typeof response?.started_at === 'string'
         && Number.isFinite(Date.parse(response.started_at)) ? response.started_at : undefined,
+      response,
     ) === false) {
       return 'pending';
     }
   } catch (error) {
-    // A paused project with no async publish yet has no status record (404).
-    if (failOnRepeatedConflict && error?.status === 404) {
-      throw conflictError;
-    }
-    // A status read cannot tell whether the conflict was a paused project. Do not erase the
-    // staged write or report success; a later finalize can submit it once the state is known.
+    // A missing/unreadable status cannot distinguish an in-flight publish, a not-yet-visible
+    // attempt, and a paused project. Keep the durable draft pending rather than assert failure.
     log?.warn?.('startProjectPublish: conflict status unreadable', {
       projectId, error: error.message,
     });
@@ -163,10 +189,22 @@ export async function startProjectPublish(transport, workspaceId, projectId, log
     await transport.publishProject(workspaceId, projectId);
     return 'accepted';
   } catch (error) {
-    if (isPublishConflict(error) && !failOnRepeatedConflict) {
+    if (!isPublishConflict(error)) {
+      throw error;
+    }
+    if (!failOnRepeatedConflict) {
       return 'pending';
     }
-    throw error;
+    try {
+      await transport.getPublishStatus(workspaceId, projectId);
+      log?.warn?.('startProjectPublish: retry conflicted with another active publish', { projectId });
+      return 'pending';
+    } catch (statusError) {
+      log?.warn?.('startProjectPublish: retry conflict status unreadable', {
+        projectId, error: statusError.message,
+      });
+      return 'pending';
+    }
   }
 }
 
@@ -199,6 +237,8 @@ export function classifyPublishStatus(response) {
  * @param {number} [opts.intervalMs=0] - Delay between reads.
  * @param {object} [opts.log] - Logger.
  * @param {string|null|undefined} [opts.baselineStartedAt] - Upstream attempt before POST.
+ * @param {string} [opts.baselineFinishedAt] - Completion identity before POST when present.
+ * @param {string} [opts.baselineStatus] - Previous status for same-timestamp transitions.
  * @param {boolean} [opts.requireFreshAttempt=false] - Refuse stale/unknown attempt identity.
  * @param {function} [opts.sleep] - Injectable delay (tests pass a no-op).
  * @returns {Promise<{outcome:string, status:(string|null), startedAt:(string|null),
@@ -214,6 +254,8 @@ export async function pollProjectPublished(
     log,
     sleep = defaultSleep,
     baselineStartedAt,
+    baselineFinishedAt,
+    baselineStatus,
     requireFreshAttempt = false,
   } = {},
 ) {
@@ -227,6 +269,7 @@ export async function pollProjectPublished(
     finishedAt: null,
     attempts: 0,
   };
+  let observedRunning = false;
 
   for (let i = 0; i < total; i += 1) {
     let response;
@@ -243,9 +286,18 @@ export async function pollProjectPublished(
 
     if (!readError) {
       const status = readPublishStatus(response);
+      if (baselineStatus === PUBLISH_STATUS.DONE && status === PUBLISH_STATUS.RUNNING
+        && response?.started_at === baselineStartedAt) {
+        observedRunning = true;
+      }
       last = {
         outcome: requireFreshAttempt
-          && !isFreshPublishAttempt(response?.started_at, baselineStartedAt)
+          && !isFreshPublishAttempt(response?.started_at, baselineStartedAt, {
+            finishedAt: response?.finished_at,
+            baselineFinishedAt,
+            baselineStatus,
+            observedRunning,
+          })
           ? PUBLISH_OUTCOME.PENDING : classifyPublishStatus(response),
         status,
         startedAt: response?.started_at ?? null,

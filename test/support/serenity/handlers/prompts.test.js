@@ -1980,6 +1980,7 @@ describe('handlers/prompts.js — handleUpdatePrompt', () => {
       languageCode: 'en',
       text: 'next',
       tagIds: ['tag-cat-1', TAG_IDS.intentInformational],
+      publishPending: true,
     });
     expect(transport.patchPrompt).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-us-en', 'sem-1', patchTextMatch('next', undefined));
     // Replace-mode tag write with the injector's full output (caller tag + intent).
@@ -2201,6 +2202,7 @@ describe('handlers/prompts.js — handleUpdatePrompt', () => {
       languageCode: 'en',
       text: 'new text',
       tagIds: ['tag-fresh', TAG_IDS.intentInformational],
+      publishPending: true,
     });
     expect(transport.listPromptsByTags).to.have.callCount(0);
     expect(transport.patchPrompt).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-us-en', 'sem-1', patchTextMatch('new text', undefined));

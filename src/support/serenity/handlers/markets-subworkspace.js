@@ -61,7 +61,9 @@ import { collectAliasNames } from '../brand-aliases.js';
 import { upsertMappingRow, tombstoneMappingRow } from '../mapping-rows.js';
 import { primaryUrlPatchBody } from '../project-provisioning.js';
 
-import { startProjectPublish } from './publish-status.js';
+import {
+  startProjectPublish, publishAttemptBaseline, pollProjectPublished, PUBLISH_OUTCOME,
+} from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
 
@@ -543,6 +545,8 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   `assertMainBrandBenchmark` immediately before that publish, since project
  *   state can drift between the two calls; this function does not, and
  *   cannot, guarantee the invariant still holds at a publish it never makes.
+ * @param {boolean} [options.confirmPublish=false] - activation only: bounded confirmation
+ *   requires a fresh `done`, rather than treating an accepted 202 as live.
  * @param {any} [options.dataAccess] - when supplied, upserts the
  *   `brand_to_semrush_projects` mapping row for this project (best-effort,
  *   never fails the create). Omit for a `brand` that is not yet a persisted
@@ -582,6 +586,7 @@ export async function handleCreateMarketSubworkspace(
     brandUrlSources = null,
     competitors = [],
     publishMode = 'require',
+    confirmPublish = false,
     dataAccess = null,
     brandCollection = undefined,
     onWorkspaceCreated = undefined,
@@ -632,10 +637,32 @@ export async function handleCreateMarketSubworkspace(
   );
   let projectId;
   if (existing) {
-    if (LIVE_STATES.has(mapPublishStatus(existing.publish_status))) {
+    if (LIVE_STATES.has(mapPublishStatus(existing.publish_status))
+      && !(confirmPublish && mapPublishStatus(existing.publish_status) === 'live_with_unpublished_updates')) {
+      let publishStatus = null;
+      let alreadyLive = false;
+      if (confirmPublish) {
+        try {
+          const latest = await transport.getPublishStatus(workspaceId, String(existing.id));
+          publishStatus = latest.status;
+        } catch (e) {
+          if (e?.status === 404 && mapPublishStatus(existing.publish_status) === 'live') {
+            alreadyLive = true;
+          } else {
+            log?.warn?.('handleCreateMarketSubworkspace: existing market status unreadable', {
+              workspaceId, projectId: existing.id, status: e?.status,
+            });
+          }
+        }
+      }
       return {
         status: 409,
-        body: { error: 'sliceExists', message: 'Brand already has a live market for this slice' },
+        body: {
+          error: 'sliceExists',
+          message: 'Brand already has a live market for this slice',
+          ...(confirmPublish ? { publishStatus } : {}),
+          ...(alreadyLive ? { alreadyLive: true } : {}),
+        },
       };
     }
     // Leftover draft → adopt and resume (publish-once below).
@@ -848,9 +875,8 @@ export async function handleCreateMarketSubworkspace(
       reservedIdentities,
     );
   } catch (e) {
-    // Same non-self-healing best-effort seam as the URL attach above — distinct
-    // greppable token so a competitor-sync divergence on a live market is alertable.
-    log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_COMPETITOR_SYNC_DIVERGENCE — competitor benchmark sync failed (non-fatal); market live without competitor benchmarks', {
+    // Same best-effort seam as URL attach; a distinct token identifies draft divergence.
+    log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_COMPETITOR_SYNC_DIVERGENCE — competitor benchmark sync failed (non-fatal); market draft lacks competitor benchmarks', {
       workspaceId, projectId, error: e?.message,
     });
   }
@@ -860,11 +886,48 @@ export async function handleCreateMarketSubworkspace(
   // quotaExceeded response instead of leaving a staged project silently unpublished.
   let published = false;
   let publishPending = false;
+  let publishStatus = null;
+  let baselineStatus;
+  let baselineFinishedAt;
+  const captureBaseline = (response) => {
+    baselineStatus = response.status;
+    baselineFinishedAt = response.finished_at;
+  };
   if (publishMode === 'require') {
     try {
-      const publishStart = await startProjectPublish(transport, workspaceId, projectId, log);
-      published = publishStart === 'accepted';
-      publishPending = publishStart === 'pending';
+      let baselineStartedAt = confirmPublish
+        ? await publishAttemptBaseline(transport, workspaceId, projectId, log, captureBaseline)
+        : undefined;
+      const publishStart = await startProjectPublish(
+        transport,
+        workspaceId,
+        projectId,
+        log,
+        confirmPublish ? {
+          onSettledConflict: (settledStartedAt, settled) => {
+            baselineStartedAt = settledStartedAt;
+            baselineStatus = settled.status;
+            baselineFinishedAt = settled.finished_at;
+            return settledStartedAt !== undefined;
+          },
+        } : {},
+      );
+      published = false;
+      publishPending = publishStart === 'accepted' || publishStart === 'pending';
+      if (confirmPublish && publishStart === 'accepted') {
+        const confirmed = await pollProjectPublished(transport, workspaceId, projectId, {
+          attempts: 2,
+          intervalMs: 0,
+          log,
+          baselineStartedAt,
+          baselineStatus,
+          baselineFinishedAt,
+          requireFreshAttempt: true,
+        });
+        publishStatus = confirmed.status;
+        published = confirmed.outcome === PUBLISH_OUTCOME.PUBLISHED;
+        publishPending = confirmed.outcome === PUBLISH_OUTCOME.PENDING;
+      }
       if (publishPending) {
         log?.warn?.('handleCreateMarketSubworkspace: staged market publish pending', {
           workspaceId, projectId,
@@ -914,6 +977,7 @@ export async function handleCreateMarketSubworkspace(
       projectId,
       published,
       ...(publishPending ? { publishPending: true } : {}),
+      ...(confirmPublish ? { publishStatus } : {}),
       ...(generateTopics
         ? { topicCount: generated.topicCount, promptCount: generated.promptCount }
         : {}),

@@ -669,14 +669,16 @@ export async function attachBrandUrlsToProject(
   return { created: entries.length };
 }
 
-// Republish after an edit-time change. A competing publish may omit these staged writes;
-// callers must surface pending explicitly without claiming the edit is live.
+// Republish after an edit-time change. A conflicting publish may omit these staged writes;
+// throw a static publishPending conflict so edit callers cannot claim conflict completion.
 /** @param {SerenityTransport} transport */
 export async function republish(transport, workspaceId, projectId, log) {
   try {
     const start = await startProjectPublish(transport, workspaceId, projectId, log);
     if (start === 'pending') {
-      log?.warn?.('republish: staged changes pending after publish conflict', { workspaceId, projectId });
+      log?.warn?.('republish: staged changes pending after publish conflict', {
+        workspaceId, projectId,
+      });
       throw toPublishPendingError();
     }
     return start;

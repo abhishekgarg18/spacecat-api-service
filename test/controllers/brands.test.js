@@ -5367,6 +5367,27 @@ describe('Brands Controller', () => {
         expect(upsertArgs.semrushSubWorkspaceId).to.equal('ws-1');
       });
 
+      it('returns publishPending when the initial market is not confirmed live', async () => {
+        const provisionStub = sinon.stub().resolves({
+          semrushSubWorkspaceId: 'ws-1', publishPending: true,
+        });
+        const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+        const controller = await buildController({
+          provisionBrandSubworkspace: provisionStub, upsertBrand: upsertStub,
+        });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { ...semrushData },
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+
+        expect(response.status).to.equal(201);
+        expect(await response.json()).to.include({ publishPending: true });
+      });
+
       it('surfaces a duplicate-active-brand rejection as a 409 with its code (LLMO-7284 AC13)', async () => {
         // End-to-end seam the missing IT would otherwise cover: a typed 409 thrown by
         // upsertBrand must reach the client as a 409 body carrying brand_duplicate_active_name.

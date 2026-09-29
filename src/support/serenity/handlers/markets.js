@@ -1535,7 +1535,7 @@ export async function syncModelsForProject(
     added: toAdd.length,
     removed: toRemoveAssignmentIds.length,
   });
-  return { items, ...(publish && publishStart === 'pending' ? { publishPending: true } : {}) };
+  return { items, ...(publish ? { publishPending: true } : {}) };
 }
 
 /**

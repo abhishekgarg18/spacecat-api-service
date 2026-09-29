@@ -130,11 +130,16 @@ function makeTransport({ persistCreatedTags = true } = {}) {
         })),
       };
     }),
-    getPublishStatus: sinon.stub().callsFake(async () => ({
-      status: publishStatus,
-      started_at: publishStartedAt,
-      ...(publishStatus === 'done' ? { finished_at: new Date().toISOString() } : {}),
-    })),
+    getPublishStatus: sinon.stub().callsFake(async () => {
+      if (publishStatus === null) {
+        throw Object.assign(new Error('No async attempt'), { status: 404 });
+      }
+      return {
+        status: publishStatus,
+        started_at: publishStartedAt,
+        ...(publishStatus === 'done' ? { finished_at: publishStartedAt } : {}),
+      };
+    }),
     listProjectTags,
     listPromptsByTags: sinon.stub().resolves({
       page: 1,
