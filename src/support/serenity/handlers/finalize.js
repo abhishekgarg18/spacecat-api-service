@@ -15,7 +15,7 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
-import { ERROR_CODES, isPublishConflict, isPublishQuotaExceeded } from '../errors.js';
+import { ERROR_CODES, isPublishQuotaExceeded } from '../errors.js';
 import { handleCreatePrompts, resolveCallerId } from './prompts.js';
 import { handleUpdateModels } from './markets.js';
 import {
@@ -327,12 +327,34 @@ export async function finalizeSerenityProjects(
     // started_at timestamps without ever using this host's clock as an identity.
     let baselineStatus;
     let baselineFinishedAt;
-    let baselineStartedAt = canConfirm
-      // eslint-disable-next-line no-await-in-loop
-      ? await publishAttemptBaseline(transport, semrushWorkspaceId, projectId, log, (response) => {
-        baselineStatus = response.status;
-        baselineFinishedAt = response.finished_at;
-      }) : undefined;
+    let baselineStartedAt;
+    const captureBaseline = (response) => {
+      baselineStatus = response.status;
+      baselineFinishedAt = response.finished_at;
+    };
+    try {
+      if (canConfirm) {
+        // eslint-disable-next-line no-await-in-loop
+        baselineStartedAt = await publishAttemptBaseline(
+          transport,
+          semrushWorkspaceId,
+          projectId,
+          log,
+          captureBaseline,
+        );
+      }
+    } catch (e) {
+      log?.warn?.('finalizeSerenityProjects: publish baseline rejected', {
+        brandId, projectId, status: e?.status,
+      });
+      publishFailed.push({
+        projectId,
+        error: 'publish status could not be read',
+        code: ERROR_CODES.SERENITY_UPSTREAM_ERROR,
+      });
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     if (deadlineMs && Date.now() + WALL_SAFETY_MS >= deadlineMs) {
       for (const remaining of publishable.slice(i)) {
         publishPending.push({ projectId: remaining, status: null, reason: 'deadline' });
@@ -368,11 +390,6 @@ export async function finalizeSerenityProjects(
         continue;
       }
     } catch (e) {
-      if (isPublishConflict(e)) {
-        publishFailed.push({ projectId, error: 'publish rejected: project paused', code: ERROR_CODES.PUBLISH_CONFLICT });
-        // eslint-disable-next-line no-continue
-        continue;
-      }
       if (isPublishQuotaExceeded(e)) {
         log?.error?.(
           'finalizeSerenityProjects: async publish rejected — project or prompt limit exceeded '

@@ -15,7 +15,7 @@
 import { ErrorWithStatusCode } from '../../utils.js';
 import { redactUpstreamMessage } from '../rest-transport.js';
 import {
-  ERROR_CODES, isPublishConflict, isPublishQuotaExceeded,
+  ERROR_CODES, isPublishQuotaExceeded,
 } from '../errors.js';
 import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
 import {
@@ -145,16 +145,28 @@ export async function finalizeProjectPublish(
   const { confirmAttempts = 1, confirmIntervalMs = 0, log } = options;
   let baselineStatus;
   let baselineFinishedAt;
-  let baselineStartedAt = await publishAttemptBaseline(
-    transport,
-    semrushWorkspaceId,
-    projectId,
-    log,
-    (response) => {
-      baselineStatus = response.status;
-      baselineFinishedAt = response.finished_at;
-    },
-  );
+  let baselineStartedAt;
+  try {
+    baselineStartedAt = await publishAttemptBaseline(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      log,
+      (response) => {
+        baselineStatus = response.status;
+        baselineFinishedAt = response.finished_at;
+      },
+    );
+  } catch (e) {
+    log?.warn?.('finalizeProjectPublish: publish baseline rejected', {
+      projectId, status: e?.status,
+    });
+    return {
+      outcome: FINALIZE_OUTCOME.FAILED,
+      publishStatus: null,
+      error: redactUpstreamMessage(e),
+    };
+  }
 
   try {
     const publishStart = await startProjectPublish(
@@ -187,17 +199,6 @@ export async function finalizeProjectPublish(
         error: 'publish rejected: project or prompt limit exceeded',
         code: ERROR_CODES.PUBLISH_QUOTA_EXHAUSTED,
         permanent: true,
-      };
-    }
-    if (isPublishConflict(e)) {
-      log?.warn?.('finalizeProjectPublish: project still refuses publish after previous attempt', {
-        projectId,
-      });
-      return {
-        outcome: FINALIZE_OUTCOME.FAILED,
-        publishStatus: null,
-        error: 'publish rejected: project paused',
-        code: ERROR_CODES.PUBLISH_CONFLICT,
       };
     }
     log?.error?.('finalizeProjectPublish: publish failed', { projectId, error: e.message });

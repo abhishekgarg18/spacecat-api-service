@@ -25,6 +25,9 @@ https://:8443 {
 	handle @aio_publish {
 		rewrite * /enterprise/projects/api/v1/workspaces/{re.aio_publish.1}/projects/{re.aio_publish.2}/publish
 		reverse_proxy 127.0.0.1:4010 {
+			# The pinned legacy mock validates Bearer auth. Production receives Auth-Data-Jwt on
+			# the v2 route; translate only inside this test adapter before proxying to its v1 handler.
+			header_up Authorization "Bearer {http.request.header.Auth-Data-Jwt}"
 			@published status 200
 			handle_response @published {
 				respond "" 202

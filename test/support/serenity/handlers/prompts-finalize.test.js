@@ -194,6 +194,18 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
     expect(result.publishStatus).to.equal(null);
   });
 
+  it('returns a failed slice when its baseline read is permanently rejected', async () => {
+    const transport = {
+      publishProject: sinon.stub(),
+      getPublishStatus: sinon.stub().rejects(new SerenityTransportError(403, 'private upstream')),
+    };
+    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
+    expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
+    expect(result.publishStatus).to.equal(null);
+    expect(result.error).to.not.include('private upstream');
+    expect(transport.publishProject).to.not.have.been.called;
+  });
+
   it('reports pending while a conflicting publish is running', async () => {
     const transport = {
       publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'already running')),

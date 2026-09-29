@@ -135,6 +135,39 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'done' }]);
   });
 
+  it('contains a permanent baseline failure and continues publishing later projects', async () => {
+    dataAccess.BrandSemrushProject.allByBrandId.resolves([
+      row('proj-denied', 2840, 'en'),
+      row('proj-ok', 2276, 'de'),
+    ]);
+    let okReads = 0;
+    transport.getPublishStatus.callsFake(async (workspaceId, projectId) => {
+      if (projectId === 'proj-denied') {
+        throw new SerenityTransportError(403, 'forbidden');
+      }
+      okReads += 1;
+      if (okReads === 1) {
+        throw new SerenityTransportError(404, 'never published');
+      }
+      return { status: 'done', started_at: '2026-09-29T00:00:00Z' };
+    });
+
+    const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
+      models: [
+        { geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] },
+        { geoTargetId: 2276, languageCode: 'de', modelIds: ['m1'] },
+      ],
+    }, noopLog);
+
+    expect(out.publishFailed).to.deep.equal([{
+      projectId: 'proj-denied',
+      error: 'publish status could not be read',
+      code: ERROR_CODES.SERENITY_UPSTREAM_ERROR,
+    }]);
+    expect(out.published).to.deep.equal(['proj-ok']);
+    expect(transport.publishProject).to.have.been.calledOnceWithExactly(WS, 'proj-ok');
+  });
+
   it('leaves a POST pending when the pre-POST status cannot be read', async () => {
     transport.getPublishStatus.onFirstCall().rejects(new Error('status unavailable'));
     transport.getPublishStatus.onSecondCall().resolves({
