@@ -929,7 +929,7 @@ export async function handleCreateMarketSubworkspace(
         publishPending = confirmed.outcome === PUBLISH_OUTCOME.PENDING;
       }
       if (publishPending) {
-        log?.warn?.('handleCreateMarketSubworkspace: staged market publish pending', {
+        log?.info?.('handleCreateMarketSubworkspace: staged market publish pending', {
           workspaceId, projectId,
         });
       }

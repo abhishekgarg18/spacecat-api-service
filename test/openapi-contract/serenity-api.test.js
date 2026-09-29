@@ -519,7 +519,9 @@ const FIXTURES = {
     handlerName: 'handleCreateMarketSubworkspace',
     handlerResult: {
       status: 201,
-      body: { brandId: BRAND, geoTargetId: 2840, languageCode: 'en' },
+      body: {
+        brandId: BRAND, geoTargetId: 2840, languageCode: 'en', publishStatus: 'done',
+      },
     },
     data: {
       brandDomain: 'adobe.com',

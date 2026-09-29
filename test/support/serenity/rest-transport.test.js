@@ -1081,6 +1081,15 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.url).to.include('/workspaces/workspace%2Fescape/projects/project%3Fescape/aio/publish');
     });
+    it('rejects dot path segments before sending the Auth-Data-Jwt request', async () => {
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      const error = await transport.publishProject(WORKSPACE_ID, '..').catch((e) => e);
+
+      expect(error).to.be.instanceOf(ProjectEngineApiError);
+      expect(error.status).to.equal(400);
+      expect(fetchStub).to.not.have.been.called;
+    });
   });
 
   describe('getPublishStatus', () => {

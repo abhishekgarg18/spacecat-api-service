@@ -13250,7 +13250,9 @@ SerenityActivateResponse:
             type: string
           status:
             type: integer
-            description: Per-market HTTP-style status (201 live, 409 already-live, 4xx/5xx failure).
+            description: >-
+              Per-market HTTP-style status; the body confirms live only with
+              `publishStatus: done` (or `alreadyLive: true`).
           body:
             type: object
             additionalProperties: true

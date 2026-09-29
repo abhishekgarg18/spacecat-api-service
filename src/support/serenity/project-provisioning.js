@@ -120,7 +120,7 @@ export function primaryUrlPatchBody(primaryUrl) {
  * @param {object} [opts.log] - logger.
  * @param {object} [opts.logContext] - extra fields for the failure logs.
  * @param {string} [opts.caller] - name used to prefix the failure logs.
- * @returns {Promise<string>} the new project's id.
+ * @returns {Promise<never>} this request path always reports the durable project as pending.
  * @throws {CreateNoProjectIdError} when create returns no id.
  * @throws {import('./errors.js').MainBrandBenchmarkInvariantError} when the
  *   pre-publish benchmark invariant cannot be established, after a best-effort
@@ -263,7 +263,7 @@ export async function createProvisionAndPublishProject(
       semrushProjectId,
       log,
     );
-    log?.warn?.(`${caller}: async publish not yet confirmed; retaining staged project`, {
+    log?.info?.(`${caller}: async publish not yet confirmed; retaining staged project`, {
       ...logContext, semrushWorkspaceId, semrushProjectId, publishStart,
     });
     // The request path cannot wait for async completion. Preserve the project id so the caller
@@ -273,8 +273,6 @@ export async function createProvisionAndPublishProject(
     if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
       throw e;
     }
-    await cleanupAndRethrow(isPublishQuotaExceeded(e) ? toQuotaExceededError() : e);
+    return cleanupAndRethrow(isPublishQuotaExceeded(e) ? toQuotaExceededError() : e);
   }
-
-  return semrushProjectId;
 }

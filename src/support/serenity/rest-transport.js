@@ -380,6 +380,9 @@ function isPublishStatusPayload(value) {
  * @param {string} projectId
  */
 async function requestAioPublish(root, authToken, timedFetch, method, workspaceId, projectId) {
+  if (workspaceId === '.' || workspaceId === '..' || projectId === '.' || projectId === '..') {
+    throw new ProjectEngineApiError(400, method, null);
+  }
   let response;
   try {
     const jwt = authToken();
