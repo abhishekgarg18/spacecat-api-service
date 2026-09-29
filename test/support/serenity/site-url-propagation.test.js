@@ -214,10 +214,10 @@ describe('propagateSiteUrlToSemrush', () => {
     expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'proj-1');
   });
 
-  it('propagates a quotaExceeded 409 when republish 405s on quota (SITES-49206), not swallowed', async () => {
+  it('maps the async publish 429 limit response to quotaExceeded 409', async () => {
     const transport = makeTransport({ benchmarks: [] });
     transport.publishProject.rejects(
-      new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+      new SerenityTransportError(429, 'limit exceeded'),
     );
     const rows = [fakeRow('proj-1')];
 
@@ -234,6 +234,42 @@ describe('propagateSiteUrlToSemrush', () => {
     expect(err).to.not.equal(null);
     expect(err.status).to.equal(409);
     expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
+  });
+
+  it('retains a staged site URL and signals a pending publish conflict', async () => {
+    const transport = makeTransport();
+    transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    const result = await propagateSiteUrlToSemrush({
+      dataAccess: dataAccessWithRows([fakeRow('proj-1')]),
+      transport,
+      workspaceId: WS,
+      brandId: BRAND_ID,
+      siteId: SITE_ID,
+      brandIdentity: BRAND_IDENTITY,
+      newBaseURL: NEW_URL,
+    });
+    expect(result).to.deep.equal({ projectsUpdated: 1, publishPending: true });
+    expect(transport.updateProject).to.have.been.calledOnce;
+    expect(transport.publishProject).to.have.been.calledOnce;
+  });
+
+  it('continues re-pointing later projects when the first publish conflicts', async () => {
+    const transport = makeTransport();
+    transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    const result = await propagateSiteUrlToSemrush({
+      dataAccess: dataAccessWithRows([fakeRow('proj-1'), fakeRow('proj-2')]),
+      transport,
+      workspaceId: WS,
+      brandId: BRAND_ID,
+      siteId: SITE_ID,
+      brandIdentity: BRAND_IDENTITY,
+      newBaseURL: NEW_URL,
+    });
+    expect(result).to.deep.equal({ projectsUpdated: 2, publishPending: true });
+    expect(transport.updateProject.getCalls().map((call) => call.args[1])).to.deep.equal(['proj-1', 'proj-2']);
+    expect(transport.publishProject.getCalls().map((call) => call.args[1])).to.deep.equal(['proj-1', 'proj-2']);
   });
 
   it('propagates a non-quota transport error from updateProject', async () => {

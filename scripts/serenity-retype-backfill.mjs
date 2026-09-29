@@ -94,9 +94,11 @@ import {
   appendFileSync, readFileSync, writeFileSync, existsSync, renameSync,
 } from 'node:fs';
 import { createSerenityTransport } from '../src/support/serenity/rest-transport.js';
-import { buildPromptTypeClassifier } from '../src/support/serenity/handlers/classify-prompts-job.js';
+import {
+  buildPromptTypeClassifier,
+  confirmPublished,
+} from '../src/support/serenity/handlers/classify-prompts-job.js';
 import { indexLevelByName, resolveTypeValueInjection } from '../src/support/serenity/tag-tree.js';
-import { publishAffected } from '../src/support/serenity/handlers/prompts.js';
 import { invalidateTagCacheForProject } from '../src/support/serenity/handlers/markets.js';
 import { DIMENSION, TYPE_VALUE } from '../src/support/serenity/prompt-tags.js';
 
@@ -417,10 +419,16 @@ async function sweepProject(project, workspaceId, classifyPromptType) {
   // mutating caller does.
   invalidateTagCacheForProject(workspaceId, projectId);
 
-  // Writes land in a DRAFT layer; without this they are invisible to every read path.
-  const publishErrors = await publishAffected(transport, workspaceId, [projectId], log);
-  if (publishErrors.length > 0) {
-    throw new Error(`publish failed: ${publishErrors.map((e) => e.message).join('; ')}`);
+  // Writes land in a DRAFT layer; do not checkpoint the project until the async attempt is live.
+  const confirmation = await confirmPublished(
+    transport,
+    workspaceId,
+    projectId,
+    Date.now() + 660_000,
+    log,
+  );
+  if (!confirmation.published) {
+    throw new Error(`publish not confirmed: ${confirmation.publishStatus || 'unknown'}`);
   }
   return summary;
 }

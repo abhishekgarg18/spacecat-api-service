@@ -464,18 +464,13 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.createProjectTags.firstCall.args[2]).to.deep.equal(['Campaign Q1']);
     });
 
-    it('propagates a quotaExceeded 409 when the post-create republish 405s on quota (SITES-49206)', async () => {
-      // Pinned disguised-405 shape (LLMO-6190, live-verified): a bare string/HTML body, never
-      // JSON — isMeteredQuota keys on this SHAPE, not the bare status.
+    it('maps the post-create async publish 429 to quotaExceeded 409', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(
-          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+          new SerenityTransportError(429, 'limit exceeded'),
         ),
       });
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
-      // SITES-49206: `republish` (brand-urls.js) no longer swallows a quota 405 — Semrush no
-      // longer enforces AI limits, so a 405 here means it's enforcing again and must surface as
-      // the stable quotaExceeded 409 token, matching every other publish call site.
       const err = await handler.handleCreateTag(
         transport,
         dataAccess,
@@ -487,6 +482,25 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(err).to.not.equal(null);
       expect(err.status).to.equal(409);
       expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
+    it('retains an inserted tag and signals a pending publish conflict', async () => {
+      const transport = makeTransport({
+        publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'running')),
+        getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(transport.createProjectTags).to.have.been.calledOnce;
       expect(transport.publishProject).to.have.been.calledOnce;
     });
 
@@ -3132,10 +3146,10 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       )).to.be.rejectedWith('upstream 502');
     });
 
-    it('propagates a quotaExceeded 409 when the post-delete republish 405s on quota (SITES-49206)', async () => {
+    it('maps the post-delete async publish 429 to quotaExceeded 409', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(
-          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+          new SerenityTransportError(429, 'limit exceeded'),
         ),
       });
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });

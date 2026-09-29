@@ -14,12 +14,14 @@ import { use, expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 
+import { SerenityTransportError } from '../../../../src/support/serenity/serenity-transport-error.js';
 import {
   PUBLISH_STATUS,
   PUBLISH_OUTCOME,
   readPublishStatus,
   classifyPublishStatus,
-  pollProjectPublished,
+  startProjectPublish,
+  pollProjectPublished, isFreshPublishAttempt, publishAttemptBaseline,
 } from '../../../../src/support/serenity/handlers/publish-status.js';
 
 use(sinonChai);
@@ -33,17 +35,14 @@ function fakeLog() {
   };
 }
 
-describe('handlers/publish-status.js (LLMO-5492 / AC3)', () => {
+describe('handlers/publish-status.js (async AIO publish)', () => {
   afterEach(() => sinon.restore());
 
   describe('readPublishStatus', () => {
-    it('reads snake_case publish_status', () => {
-      expect(readPublishStatus({ publish_status: 'live' })).to.equal('live');
+    it('reads the dedicated status field', () => {
+      expect(readPublishStatus({ status: 'done' })).to.equal('done');
     });
-    it('reads camelCase publishStatus as a fallback', () => {
-      expect(readPublishStatus({ publishStatus: 'publishing' })).to.equal('publishing');
-    });
-    it('returns null when absent / payload missing', () => {
+    it('returns null when absent or payload missing', () => {
       expect(readPublishStatus({})).to.equal(null);
       expect(readPublishStatus(null)).to.equal(null);
       expect(readPublishStatus(undefined)).to.equal(null);
@@ -51,116 +50,218 @@ describe('handlers/publish-status.js (LLMO-5492 / AC3)', () => {
   });
 
   describe('classifyPublishStatus', () => {
-    it('classifies live and live_with_unpublished_updates as published', () => {
-      expect(classifyPublishStatus({ publish_status: PUBLISH_STATUS.LIVE }))
+    it('classifies done as published', () => {
+      expect(classifyPublishStatus({ status: PUBLISH_STATUS.DONE }))
         .to.equal(PUBLISH_OUTCOME.PUBLISHED);
-      const lwu = { publish_status: PUBLISH_STATUS.LIVE_WITH_UNPUBLISHED_UPDATES };
-      expect(classifyPublishStatus(lwu)).to.equal(PUBLISH_OUTCOME.PUBLISHED);
     });
-    it('classifies initial_publish_failed as failed', () => {
-      expect(classifyPublishStatus({ publish_status: PUBLISH_STATUS.INITIAL_PUBLISH_FAILED }))
+    it('classifies failed and timed_out as failed', () => {
+      expect(classifyPublishStatus({ status: PUBLISH_STATUS.FAILED }))
+        .to.equal(PUBLISH_OUTCOME.FAILED);
+      expect(classifyPublishStatus({ status: PUBLISH_STATUS.TIMED_OUT }))
         .to.equal(PUBLISH_OUTCOME.FAILED);
     });
-    it('classifies draft, publishing, and unknown/absent as pending', () => {
-      expect(classifyPublishStatus({ publish_status: PUBLISH_STATUS.DRAFT }))
+    it('classifies running and unknown or absent values as pending', () => {
+      expect(classifyPublishStatus({ status: PUBLISH_STATUS.RUNNING }))
         .to.equal(PUBLISH_OUTCOME.PENDING);
-      expect(classifyPublishStatus({ publish_status: PUBLISH_STATUS.PUBLISHING }))
-        .to.equal(PUBLISH_OUTCOME.PENDING);
-      expect(classifyPublishStatus({ publish_status: 'something_new' }))
+      expect(classifyPublishStatus({ status: 'something_new' }))
         .to.equal(PUBLISH_OUTCOME.PENDING);
       expect(classifyPublishStatus({})).to.equal(PUBLISH_OUTCOME.PENDING);
     });
   });
+  describe('startProjectPublish', () => {
+    const conflict = () => new SerenityTransportError(409, 'publish conflict');
 
-  describe('pollProjectPublished', () => {
-    it('returns published on the first read when already live', async () => {
+    it('leaves a competing running publish pending without claiming staged writes are live', async () => {
       const transport = {
-        getProjectStatus: sinon.stub().resolves({ publish_status: 'live', published_at: 'T0' }),
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().resolves({ status: 'running' }),
       };
-      const result = await pollProjectPublished(transport, WS, PID);
-      expect(result.outcome).to.equal(PUBLISH_OUTCOME.PUBLISHED);
-      expect(result.status).to.equal('live');
-      expect(result.publishedAt).to.equal('T0');
-      expect(result.attempts).to.equal(1);
-      expect(transport.getProjectStatus).to.have.been.calledOnceWithExactly(WS, PID);
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledOnce;
     });
 
-    it('returns failed with the upstream reason on initial_publish_failed', async () => {
+    it('restarts after the conflicting publish settles so staged writes are included', async () => {
+      const publishProject = sinon.stub();
+      publishProject.onFirstCall().rejects(conflict());
+      publishProject.onSecondCall().resolves();
+      const transport = { publishProject, getPublishStatus: sinon.stub().resolves({ status: 'done' }) };
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('accepted');
+      expect(publishProject).to.have.been.calledTwice;
+    });
+    it('keeps a repeated request-path conflict pending after the previous attempt settles', async () => {
       const transport = {
-        getProjectStatus: sinon.stub().resolves({
-          publish_status: 'initial_publish_failed',
-          publishing_failed_reason: 'upstream rejected location',
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().resolves({ status: 'done' }),
+      };
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledTwice;
+    });
+    it('leaves a conflict pending if the status read is unreadable', async () => {
+      const log = fakeLog();
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().rejects(new Error('unavailable')),
+      };
+      expect(await startProjectPublish(transport, WS, PID, log)).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledOnce;
+      expect(log.warn).to.have.been.called;
+    });
+
+    it('keeps a conflict with status 404 pending; it cannot distinguish missing project from pause', async () => {
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'no attempt')),
+      };
+      const result = await startProjectPublish(transport, WS, PID, fakeLog(), {
+        failOnRepeatedConflict: true,
+      });
+      expect(result).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
+    it('keeps a second conflict pending on request paths even after a settled failure', async () => {
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().resolves({ status: 'failed' }),
+      };
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledTwice;
+    });
+  });
+
+  describe('upstream attempt baseline', () => {
+    it('compares attempt identities without using the local wall clock', async () => {
+      const transport = { getPublishStatus: sinon.stub().resolves({ started_at: '2099-01-01T00:00:00.999Z' }) };
+      const baseline = await publishAttemptBaseline(transport, WS, PID);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', baseline)).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', baseline, {
+        baselineStatus: PUBLISH_STATUS.DONE,
+        baselineFinishedAt: '2099-01-01T00:00:02Z',
+        finishedAt: '2099-01-01T00:00:01Z',
+      })).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:01Z', baseline)).to.equal(true);
+      expect(isFreshPublishAttempt(baseline, baseline)).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', undefined)).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', null)).to.equal(true);
+    });
+  });
+
+  describe('pollProjectPublished', () => {
+    it('returns published with timestamps on the first done read', async () => {
+      const transport = {
+        getPublishStatus: sinon.stub().resolves({
+          status: 'done', started_at: 'T0', finished_at: 'T1',
         }),
       };
       const result = await pollProjectPublished(transport, WS, PID);
-      expect(result.outcome).to.equal(PUBLISH_OUTCOME.FAILED);
-      expect(result.failedReason).to.equal('upstream rejected location');
+      expect(result.outcome).to.equal(PUBLISH_OUTCOME.PUBLISHED);
+      expect(result.status).to.equal('done');
+      expect(result.startedAt).to.equal('T0');
+      expect(result.finishedAt).to.equal('T1');
+      expect(result.attempts).to.equal(1);
+      expect(transport.getPublishStatus).to.have.been.calledOnceWithExactly(WS, PID);
     });
 
-    it('polls until live: draft, then publishing, then live — stops on live', async () => {
-      const sleep = sinon.stub().resolves();
-      const getProjectStatus = sinon.stub();
-      getProjectStatus.onCall(0).resolves({ publish_status: 'draft' });
-      getProjectStatus.onCall(1).resolves({ publish_status: 'publishing' });
-      getProjectStatus.onCall(2).resolves({ publish_status: 'live' });
+    it('returns failed for a terminal failed status', async () => {
+      const transport = {
+        getPublishStatus: sinon.stub().resolves({ status: 'failed', started_at: 'T0' }),
+      };
+      const result = await pollProjectPublished(transport, WS, PID);
+      expect(result.outcome).to.equal(PUBLISH_OUTCOME.FAILED);
+      expect(result.status).to.equal('failed');
+    });
 
-      const result = await pollProjectPublished({ getProjectStatus }, WS, PID, {
+    it('polls running until done and stops on done', async () => {
+      const sleep = sinon.stub().resolves();
+      const getPublishStatus = sinon.stub();
+      getPublishStatus.onCall(0).resolves({ status: 'running', started_at: 'T0' });
+      getPublishStatus.onCall(1).resolves({ status: 'running', started_at: 'T0' });
+      getPublishStatus.onCall(2).resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      });
+
+      const result = await pollProjectPublished({ getPublishStatus }, WS, PID, {
         attempts: 5, intervalMs: 10, sleep,
       });
 
       expect(result.outcome).to.equal(PUBLISH_OUTCOME.PUBLISHED);
-      expect(getProjectStatus).to.have.been.calledThrice;
-      // Slept only between reads (after attempt 1 and 2), not after the final.
+      expect(getPublishStatus).to.have.been.calledThrice;
       expect(sleep).to.have.been.calledTwice;
     });
 
-    it('returns pending after exhausting attempts when never live (worker reconciles)', async () => {
+    it('returns pending after exhausting attempts while running', async () => {
       const sleep = sinon.stub().resolves();
-      const transport = { getProjectStatus: sinon.stub().resolves({ publish_status: 'publishing' }) };
+      const transport = {
+        getPublishStatus: sinon.stub().resolves({ status: 'running', started_at: 'T0' }),
+      };
 
       const result = await pollProjectPublished(transport, WS, PID, {
         attempts: 3, intervalMs: 5, sleep,
       });
 
       expect(result.outcome).to.equal(PUBLISH_OUTCOME.PENDING);
-      expect(result.status).to.equal('publishing');
-      expect(transport.getProjectStatus).to.have.been.calledThrice;
+      expect(result.status).to.equal('running');
+      expect(transport.getPublishStatus).to.have.been.calledThrice;
       expect(result.attempts).to.equal(3);
     });
 
-    it('treats a status-read error as non-fatal, logs a warning, and reports pending', async () => {
+    it('treats a status-read error as non-fatal, logs, and reports pending', async () => {
       const log = fakeLog();
-      const transport = { getProjectStatus: sinon.stub().rejects(new Error('read 500')) };
+      const transport = { getPublishStatus: sinon.stub().rejects(new Error('read 500')) };
 
       const result = await pollProjectPublished(transport, WS, PID, {
         attempts: 2, sleep: sinon.stub().resolves(), log,
       });
 
-      // poll itself never throws; the read error is surfaced, not propagated.
       expect(result.outcome).to.equal(PUBLISH_OUTCOME.PENDING);
       expect(result.error).to.equal('read 500');
-      expect(transport.getProjectStatus).to.have.been.calledTwice;
+      expect(transport.getPublishStatus).to.have.been.calledTwice;
       expect(log.warn).to.have.been.called;
+    });
+
+    it('does not let an older running status validate an unchanged baseline done', async () => {
+      const getPublishStatus = sinon.stub();
+      getPublishStatus.onFirstCall().resolves({
+        status: 'running', started_at: '2026-01-01T00:00:00Z',
+      });
+      getPublishStatus.onSecondCall().resolves({
+        status: 'done',
+        started_at: '2026-01-02T00:00:00Z',
+        finished_at: '2026-01-02T00:01:00Z',
+      });
+
+      const result = await pollProjectPublished({ getPublishStatus }, WS, PID, {
+        attempts: 2,
+        baselineStartedAt: '2026-01-02T00:00:00Z',
+        baselineFinishedAt: '2026-01-02T00:01:00Z',
+        baselineStatus: PUBLISH_STATUS.DONE,
+        requireFreshAttempt: true,
+      });
+
+      expect(result.outcome).to.equal(PUBLISH_OUTCOME.PENDING);
     });
 
     it('does not sleep when only a single attempt is requested', async () => {
       const sleep = sinon.stub().resolves();
-      const transport = { getProjectStatus: sinon.stub().resolves({ publish_status: 'draft' }) };
+      const transport = {
+        getPublishStatus: sinon.stub().resolves({ status: 'running', started_at: 'T0' }),
+      };
 
-      await pollProjectPublished(transport, WS, PID, { attempts: 1, intervalMs: 1000, sleep });
+      await pollProjectPublished(transport, WS, PID, {
+        attempts: 1, intervalMs: 1000, sleep,
+      });
 
       expect(sleep).to.have.callCount(0);
     });
 
     it('uses the real setTimeout-backed delay when no sleep is injected', async () => {
-      // No `sleep` override → exercises the default setTimeout-backed delay
-      // between reads. Tiny interval keeps the test fast; draft→live across two
-      // attempts forces exactly one real delay.
-      const getProjectStatus = sinon.stub();
-      getProjectStatus.onFirstCall().resolves({ publish_status: 'draft' });
-      getProjectStatus.onSecondCall().resolves({ publish_status: 'live' });
+      const getPublishStatus = sinon.stub();
+      getPublishStatus.onFirstCall().resolves({ status: 'running', started_at: 'T0' });
+      getPublishStatus.onSecondCall().resolves({
+        status: 'done', started_at: 'T0', finished_at: 'T1',
+      });
 
-      const result = await pollProjectPublished({ getProjectStatus }, WS, PID, {
+      const result = await pollProjectPublished({ getPublishStatus }, WS, PID, {
         attempts: 2, intervalMs: 1,
       });
 

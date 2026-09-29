@@ -93,6 +93,13 @@ function workerTransport(prompts, update = sinon.stub().resolves(), tree = {}) {
     children_count: 0,
     path: [{ id: 'tag-root', name: 'tag' }],
   }];
+  const getPublishStatus = sinon.stub();
+  getPublishStatus.onFirstCall().rejects(
+    Object.assign(new Error('never published'), { status: 404 }),
+  );
+  getPublishStatus.resolves({
+    status: 'done', started_at: '2026-09-29T00:00:00Z', finished_at: '2026-09-29T00:00:01Z',
+  });
   return {
     listProjectTags: sinon.stub().callsFake((_, __, options = {}) => Promise.resolve({
       items: options.parentId === childParentId ? children : roots,
@@ -100,6 +107,7 @@ function workerTransport(prompts, update = sinon.stub().resolves(), tree = {}) {
     listPromptsByTags: sinon.stub().resolves({ items: prompts }),
     updatePromptTagsByIds: update,
     publishProject: sinon.stub().resolves(),
+    getPublishStatus,
   };
 }
 
@@ -1252,6 +1260,25 @@ describe('bulkTagsHandler worker accounting', () => {
     expect(transport.updatePromptTagsByIds).not.to.have.been.called;
     expect(transport.publishProject).to.have.been.calledOnceWith('ws', 'project');
     expect(result.publish).to.deep.equal({ state: 'SUCCEEDED', error: null });
+  });
+
+  it('does not retry a permanent publish quota rejection', async () => {
+    const transport = workerTransport([{ id: 'one', tags: [] }]);
+    transport.publishProject.rejects(Object.assign(new Error('limit exceeded'), { status: 429 }));
+    const job = workerJob(['one']);
+
+    const result = await bulkTagsHandler({ env: {}, log: {} }, job, 'token', transport);
+
+    expect(result.outcome).to.equal('PARTIAL_FAILURE');
+    expect(result.publish).to.deep.equal({
+      state: 'FAILED',
+      error: {
+        code: 'quotaExceeded',
+        message: 'Project or prompt limit exceeded',
+        retryable: false,
+      },
+    });
+    expect(job.save).to.not.have.been.called;
   });
 
   for (const depth of [2, 4]) {

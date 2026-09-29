@@ -15,6 +15,10 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ensureOwnBrandBenchmark, assertMainBrandBenchmark } from './brand-urls.js';
+import {
+  ERROR_CODES, isPublishQuotaExceeded, toQuotaExceededError, toPublishPendingError,
+} from './errors.js';
+import { startProjectPublish } from './handlers/publish-status.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -116,13 +120,13 @@ export function primaryUrlPatchBody(primaryUrl) {
  * @param {object} [opts.log] - logger.
  * @param {object} [opts.logContext] - extra fields for the failure logs.
  * @param {string} [opts.caller] - name used to prefix the failure logs.
- * @returns {Promise<string>} the new project's id.
+ * @returns {Promise<never>} this request path always reports the durable project as pending.
  * @throws {CreateNoProjectIdError} when create returns no id.
  * @throws {import('./errors.js').MainBrandBenchmarkInvariantError} when the
  *   pre-publish benchmark invariant cannot be established, after a best-effort
  *   cleanup delete.
- * @throws when the publish fails, after a best-effort cleanup delete. A failed
- *   PATCH never throws.
+ * @throws when a non-conflict publish fails, after best-effort cleanup.
+ *   A failed PATCH never throws.
  */
 export async function createProvisionAndPublishProject(
   transport,
@@ -253,10 +257,22 @@ export async function createProvisionAndPublishProject(
   }
 
   try {
-    await transport.publishProject(semrushWorkspaceId, semrushProjectId);
+    const publishStart = await startProjectPublish(
+      transport,
+      semrushWorkspaceId,
+      semrushProjectId,
+      log,
+    );
+    log?.info?.(`${caller}: async publish not yet confirmed; retaining staged project`, {
+      ...logContext, semrushWorkspaceId, semrushProjectId, publishStart,
+    });
+    // The request path cannot wait for async completion. Preserve the project id so the caller
+    // records the slice and exposes publishPending instead of deleting durable draft state.
+    throw toPublishPendingError(semrushProjectId);
   } catch (e) {
-    await cleanupAndRethrow(e);
+    if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
+      throw e;
+    }
+    return cleanupAndRethrow(isPublishQuotaExceeded(e) ? toQuotaExceededError() : e);
   }
-
-  return semrushProjectId;
 }

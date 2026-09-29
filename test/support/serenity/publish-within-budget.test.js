@@ -29,7 +29,7 @@ describe('publishAffectedWithinBudget', () => {
     toFake: ['setTimeout', 'clearTimeout', 'Date'],
   });
 
-  it('publishes inline and reports published:true when it completes within budget', async () => {
+  it('reports a fast accepted publish as pending until completion is confirmed', async () => {
     const clock = fakeTimers();
     try {
       const publishProject = sinon.stub().resolves({});
@@ -46,8 +46,34 @@ describe('publishAffectedWithinBudget', () => {
       await clock.tickAsync(0); // drain the already-resolved publish + reconcile microtasks
       const res = await promise;
 
-      expect(res).to.deep.equal({ published: true, publishPending: false });
+      expect(res).to.deep.equal({
+        published: false, publishPending: true, publishOutcome: 'accepted',
+      });
       expect(publishProject.callCount).to.equal(2);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('does not report pending when no project was affected', async () => {
+    const clock = fakeTimers();
+    try {
+      const publishProject = sinon.stub();
+      const promise = publishAffectedWithinBudget({
+        transport: { publishProject },
+        workspaceId: 'ws-1',
+        projectIds: [],
+        created: [],
+        failed: [],
+        log,
+        alertContext,
+        startedAt: Date.now(),
+      });
+      await clock.tickAsync(0);
+      expect(await promise).to.deep.equal({
+        published: false, publishPending: false, publishOutcome: 'none',
+      });
+      expect(publishProject).to.not.have.been.called;
     } finally {
       clock.restore();
     }
@@ -70,7 +96,9 @@ describe('publishAffectedWithinBudget', () => {
       await clock.tickAsync(PUBLISH_INLINE_SOFT_CAP_MS + 1); // past the soft cap -> timer wins
       const res = await promise;
 
-      expect(res).to.deep.equal({ published: false, publishPending: true });
+      expect(res).to.deep.equal({
+        published: false, publishPending: true, publishOutcome: 'budget',
+      });
       expect(publishProject.callCount).to.equal(1); // fan-out still kicked off
     } finally {
       clock.restore();
@@ -95,7 +123,9 @@ describe('publishAffectedWithinBudget', () => {
       });
       await clock.tickAsync(0); // the 0ms budget timer fires on the next macrotask
       const res = await promise;
-      expect(res).to.deep.equal({ published: false, publishPending: true });
+      expect(res).to.deep.equal({
+        published: false, publishPending: true, publishOutcome: 'budget',
+      });
     } finally {
       clock.restore();
     }
@@ -121,7 +151,9 @@ describe('publishAffectedWithinBudget', () => {
 
       // Settled within budget, but with a publish error -> not published, not pending
       // (the LLMO-7533 invariant flows through this helper).
-      expect(res).to.deep.equal({ published: false, publishPending: false });
+      expect(res).to.deep.equal({
+        published: false, publishPending: false, publishOutcome: 'failed',
+      });
     } finally {
       clock.restore();
     }
@@ -146,7 +178,9 @@ describe('publishAffectedWithinBudget', () => {
 
       // A crashed task must NOT be reported as still-pending (would tell the client
       // to poll for a completion that never arrives).
-      expect(res).to.deep.equal({ published: false, publishPending: false });
+      expect(res).to.deep.equal({
+        published: false, publishPending: false, publishOutcome: 'error',
+      });
       expect(errorLog.calledOnce).to.equal(true);
     } finally {
       clock.restore();

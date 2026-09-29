@@ -101,6 +101,7 @@ describe('provisionBrandSubworkspace', () => {
       semrushSubWorkspaceId: NEW_WS,
       createdByThisRequest: true,
       published: false,
+      publishPending: false,
       projectId: '',
       geoTargetId: null,
       languageCode: 'en',
@@ -138,10 +139,27 @@ describe('provisionBrandSubworkspace', () => {
       semrushSubWorkspaceId: NEW_WS,
       createdByThisRequest: true,
       published: true,
+      publishPending: false,
       projectId: '',
       geoTargetId: null,
       languageCode: 'en',
     });
+  });
+
+  it('returns publishPending when the initial market is staged but not confirmed live', async () => {
+    handleCreateMarketSubworkspace = sinon.stub().callsFake(async (transport, brand, ...rest) => {
+      brand.setSemrushSubWorkspaceId(NEW_WS);
+      notifyCreated(rest, NEW_WS);
+      return {
+        status: 201,
+        body: { brandId: brand.getId(), published: false, publishPending: true },
+      };
+    });
+    const { provisionBrandSubworkspace } = await loadModule({
+      resolveWorkspaceId, handleCreateMarketSubworkspace,
+    });
+    const result = await provisionBrandSubworkspace(buildContext(), baseParams);
+    expect(result).to.include({ published: false, publishPending: true });
   });
 
   it('returns published:false when a successful result carries no body (result.body || {})', async () => {
@@ -160,6 +178,7 @@ describe('provisionBrandSubworkspace', () => {
       semrushSubWorkspaceId: NEW_WS,
       createdByThisRequest: true,
       published: false,
+      publishPending: false,
       projectId: '',
       geoTargetId: null,
       languageCode: 'en',
@@ -188,6 +207,7 @@ describe('provisionBrandSubworkspace', () => {
       semrushSubWorkspaceId: NEW_WS,
       createdByThisRequest: true,
       published: false,
+      publishPending: false,
       projectId: 'proj-initial',
       geoTargetId: 2840,
       languageCode: 'en',
@@ -231,6 +251,7 @@ describe('provisionBrandSubworkspace', () => {
       competitors: [],
       env: { SEMRUSH_PROJECTS_BASE_URL: 'https://gw.example' },
       publishMode: 'require',
+      confirmPublish: true,
       // Caller identity for the created_* stamp (LLMO-6289); the test context
       // has no auth profile → the `unknown` sentinel.
       callerId: 'unknown',

@@ -19,6 +19,7 @@ import {
   primaryUrlPatchBody,
 } from '../../../src/support/serenity/project-provisioning.js';
 import { MainBrandBenchmarkInvariantError } from '../../../src/support/serenity/errors.js';
+import { SerenityTransportError } from '../../../src/support/serenity/serenity-transport-error.js';
 
 const WS = 'workspace-1';
 const CREATE_BODY = {
@@ -47,10 +48,19 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
 
   afterEach(() => sinon.restore());
 
+  const expectPublishPending = async (promise) => {
+    const error = await promise.then(() => null, (e) => e);
+    expect(error).to.include({ projectId: 'proj-1', status: 409, code: 'publishPending' });
+    expect(transport.deleteProject).to.not.have.been.called;
+    return error.projectId;
+  };
+
   it('creates, PATCHes the tracked url, then publishes — in that order', async () => {
-    const id = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
-      primaryUrl: 'nba.com/kings', log,
-    });
+    const id = await expectPublishPending(
+      createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
+        primaryUrl: 'nba.com/kings', log,
+      }),
+    );
 
     expect(id).to.equal('proj-1');
     expect(transport.createProject).to.have.been.calledOnceWith(WS, CREATE_BODY);
@@ -63,9 +73,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
   });
 
   it('sends primary_url FLAT with the required type, not nested under settings.ai', async () => {
-    await createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
+    await expectPublishPending(createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
       primaryUrl: 'nba.com/kings', log,
-    });
+    }));
 
     // `model.ProjectUpdateRequest` declares primary_url at the top level and has no
     // `settings` member at all; the nested spelling is accepted and IGNORED, which
@@ -79,16 +89,18 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
   it('skips the PATCH when there is no tracked url to set', async () => {
     // Skipped rather than sent empty: blanking the field would replace the
     // upstream's own apex default with nothing.
-    await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log });
+    await expectPublishPending(
+      createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log }),
+    );
 
     expect(transport.updateProject).to.not.have.been.called;
     expect(transport.publishProject).to.have.been.calledOnce;
   });
 
   it('skips the PATCH for a blank tracked url', async () => {
-    await createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
+    await expectPublishPending(createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
       primaryUrl: '   ', log,
-    });
+    }));
 
     expect(transport.updateProject).to.not.have.been.called;
   });
@@ -128,9 +140,11 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
     // data-service reconcile repairs in place.
     transport.updateProject.rejects(new Error('upstream 503'));
 
-    const projectId = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
-      primaryUrl: 'nba.com/kings', log, caller: 'handleCreateMarket',
-    });
+    const projectId = await expectPublishPending(
+      createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
+        primaryUrl: 'nba.com/kings', log, caller: 'handleCreateMarket',
+      }),
+    );
 
     expect(projectId).to.equal('proj-1');
     expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'proj-1');
@@ -147,6 +161,27 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
       primaryUrl: 'nba.com/kings', log,
     })).to.be.rejectedWith('upstream 503');
 
+    expect(transport.deleteProject).to.have.been.calledOnceWith(WS, 'proj-1');
+  });
+  it('retains the created project on a conflicting in-flight publish', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(409, 'another publish running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    const error = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log })
+      .catch((e) => e);
+    expect(error).to.include({ projectId: 'proj-1', status: 409, code: 'publishPending' });
+    expect(transport.deleteProject).to.not.have.been.called;
+    expect(transport.getPublishStatus).to.have.been.calledOnceWith(WS, 'proj-1');
+  });
+
+  it('cleans up and maps the async publish 429 limit response to quotaExceeded', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(429, 'limit exceeded'));
+
+    const error = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
+      primaryUrl: 'nba.com/kings', log,
+    }).catch((e) => e);
+
+    expect(error.status).to.equal(409);
+    expect(error.code).to.equal('quotaExceeded');
     expect(transport.deleteProject).to.have.been.calledOnceWith(WS, 'proj-1');
   });
 
@@ -191,7 +226,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
   });
 
   it('defaults its options entirely', async () => {
-    const id = await createProvisionAndPublishProject(transport, WS, CREATE_BODY);
+    const id = await expectPublishPending(
+      createProvisionAndPublishProject(transport, WS, CREATE_BODY),
+    );
 
     expect(id).to.equal('proj-1');
     expect(transport.updateProject).to.not.have.been.called;
@@ -205,7 +242,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
       transport.listBenchmarks.onCall(0).resolves(EMPTY);
       transport.listBenchmarks.onCall(1).resolves(FLAGGED);
 
-      const id = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log });
+      const id = await expectPublishPending(
+        createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log }),
+      );
 
       expect(id).to.equal('proj-1');
       expect(transport.createBenchmarks).to.have.been.calledOnceWith(
@@ -233,7 +272,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
       transport.listBenchmarks.onCall(0).resolves(EMPTY);
       transport.listBenchmarks.onCall(1).resolves(FLAGGED);
 
-      await createProvisionAndPublishProject(transport, WS, createBodyNoDisplay, { log });
+      await expectPublishPending(
+        createProvisionAndPublishProject(transport, WS, createBodyNoDisplay, { log }),
+      );
 
       expect(transport.createProject).to.have.been.calledOnceWith(WS, createBodyNoDisplay);
       expect(transport.createBenchmarks).to.have.been.calledOnceWith(
@@ -256,9 +297,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
       transport.listBenchmarks.onCall(0).resolves(EMPTY);
       transport.listBenchmarks.onCall(1).resolves(FLAGGED);
 
-      await createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
+      await expectPublishPending(createProvisionAndPublishProject(transport, WS, CREATE_BODY, {
         primaryUrl: 'nba.com/kings', log,
-      });
+      }));
 
       expect(transport.createBenchmarks).to.have.been.calledOnceWith(
         WS,
@@ -276,7 +317,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
       transport.listBenchmarks.onCall(0).resolves(unflagged);
       transport.listBenchmarks.onCall(1).resolves(FLAGGED);
 
-      const id = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log });
+      const id = await expectPublishPending(
+        createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log }),
+      );
 
       expect(id).to.equal('proj-1');
       expect(transport.deleteBenchmarks).to.have.been.calledOnceWith(WS, 'proj-1', ['bm-old']);
@@ -321,7 +364,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
       // than confirm anything.
       transport.listBenchmarks.resolves(FLAGGED);
 
-      const id = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log });
+      const id = await expectPublishPending(
+        createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log }),
+      );
 
       expect(id).to.equal('proj-1');
       expect(transport.publishProject).to.have.been.calledOnce;

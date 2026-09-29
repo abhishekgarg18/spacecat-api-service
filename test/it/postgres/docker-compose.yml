@@ -92,6 +92,8 @@ services:
       MOCK_SEED: workspace-with-data
     ports:
       - "${IT_PE_MOCK_PORT:-8443}:8443"
+    volumes:
+      - ./project-engine.Caddyfile:/etc/caddy/Caddyfile:ro
     healthcheck:
       test: ["CMD", "curl", "-ksf", "https://localhost:8443/enterprise/projects/api/__dump"]
       interval: 5s

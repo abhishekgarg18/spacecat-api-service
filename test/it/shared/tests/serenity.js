@@ -378,10 +378,11 @@ export default function serenityTests(
       market: 'US', languageCode: 'en', brandDomain: 'example.com', brandNames: ['Test Brand'],
     });
 
-    it('POST /serenity/markets provisions and publishes a market (201)', async () => {
+    it('POST /serenity/markets provisions a market with async publication pending (201)', async () => {
       const res = await createUsMarket();
       expect(res.status).to.equal(201);
-      expect(res.body.published).to.equal(true);
+      expect(res.body.published).to.equal(false);
+      expect(res.body.publishPending).to.equal(true);
       expect(res.body.geoTargetId).to.equal(US_GEO);
       expect(res.body.languageCode).to.equal('en');
       expect(res.body.projectId).to.be.a('string').that.is.not.empty;

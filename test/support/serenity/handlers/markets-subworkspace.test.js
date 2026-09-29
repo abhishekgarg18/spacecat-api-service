@@ -317,7 +317,7 @@ describe('markets-subworkspace handlers', () => {
   });
 
   describe('handleCreateMarketSubworkspace', () => {
-    it('ensures the workspace, creates a draft, publishes, returns 201 (no DB write)', async () => {
+    it('reports an accepted start as pending without claiming publication', async () => {
       const transport = makeTransport();
       const brand = makeBrand();
       const res = await handleCreateMarketSubworkspace(transport, brand, PARENT, createBody, log);
@@ -328,10 +328,55 @@ describe('markets-subworkspace handlers', () => {
         languageCode: 'en',
         workspaceId: WS,
         projectId: 'new-proj',
-        published: true,
+        published: false,
+        publishPending: true,
       });
       expect(transport.createProject).to.have.been.calledOnce;
       expect(transport.publishProject).to.have.been.calledOnce;
+    });
+    it('activation reports an accepted start as pending until its status is done', async () => {
+      const getPublishStatus = sinon.stub();
+      getPublishStatus.onFirstCall().rejects(new SerenityTransportError(404, 'no attempt'));
+      getPublishStatus.resolves({ status: 'running', started_at: '2026-09-29T00:00:00Z' });
+      const transport = makeTransport({ getPublishStatus });
+      const args = [transport, makeBrand(), PARENT, createBody, log, null, null];
+      const res = await handleCreateMarketSubworkspace(...args, { confirmPublish: true });
+      expect(res.body).to.include({ published: false, publishPending: true, publishStatus: 'running' });
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
+    it('activation confirms only a new attempt that reaches done', async () => {
+      const getPublishStatus = sinon.stub();
+      getPublishStatus.onFirstCall().resolves({ status: 'done', started_at: '2026-09-29T00:00:00Z' });
+      getPublishStatus.resolves({ status: 'done', started_at: '2026-09-29T00:00:01Z' });
+      const transport = makeTransport({ getPublishStatus });
+      const args = [transport, makeBrand(), PARENT, createBody, log, null, null];
+      const res = await handleCreateMarketSubworkspace(...args, { confirmPublish: true });
+      expect(res.body).to.include({ published: true, publishStatus: 'done' });
+      expect(res.body).to.not.have.property('publishPending');
+    });
+
+    it('activation keeps a previous done attempt pending after a new accepted start', async () => {
+      const transport = makeTransport({
+        getPublishStatus: sinon.stub().resolves({ status: 'done', started_at: '2026-09-29T00:00:00Z' }),
+      });
+      const args = [transport, makeBrand(), PARENT, createBody, log, null, null];
+      const res = await handleCreateMarketSubworkspace(...args, { confirmPublish: true });
+      expect(res.body).to.include({ published: false, publishPending: true, publishStatus: 'done' });
+    });
+
+    it('recognizes a legacy live market when no async status record exists', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [proj({ id: 'legacy-live' })] }),
+        getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'never published this way')),
+      });
+      const args = [transport, makeBrand(), PARENT, createBody, log, null, null];
+      const res = await handleCreateMarketSubworkspace(...args, { confirmPublish: true });
+      expect(res.status).to.equal(409);
+      expect(res.body).to.include({
+        error: 'sliceExists', publishStatus: null, alreadyLive: true,
+      });
+      expect(transport.publishProject).to.not.have.been.called;
     });
 
     it('PATCHes settings.ai.primary_url from body.primaryUrl before publishing (#348)', async () => {
@@ -816,21 +861,11 @@ describe('markets-subworkspace handlers', () => {
       expect(transport.publishProject).to.not.have.been.called;
     });
 
-    // Pinned disguised-405 shape (LLMO-6190, live-verified): a bare string/HTML body, never JSON —
-    // isMeteredQuota keys on this SHAPE, not the bare status, so tests must reproduce it faithfully
-    // rather than passing 'quota' as the (unused) `message` arg (MysticatBot review).
-    const quota405 = () => new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>');
+    const publishLimit429 = () => new SerenityTransportError(429, 'limit exceeded');
 
-    // SITES-49206: 'best-effort' publish mode was removed — Semrush no longer enforces AI limits,
-    // so every publish (including empty-units) now goes through 'require' below, which already
-    // covers the quota-405-swallow-vs-propagate distinction that used to need a separate mode.
-
-    // serenity-docs#72 §2/§4.1 — case 1 (brand carve exhausted, allocator OFF): a quota 405 on a
-    // REQUIRED publish must surface as the stable `quotaExceeded` 409 token, not the raw upstream
-    // 405 (which mapError would otherwise flatten into the generic 502 serenityUpstreamError).
-    it('require-mode publish maps a quota 405 to the quotaExceeded 409 token', async () => {
+    it('require-mode publish maps an async publish 429 to quotaExceeded 409', async () => {
       const transport = makeTransport({
-        publishProject: sinon.stub().rejects(quota405()),
+        publishProject: sinon.stub().rejects(publishLimit429()),
       });
       const err = await handleCreateMarketSubworkspace(
         transport,
@@ -846,8 +881,27 @@ describe('markets-subworkspace handlers', () => {
       expect(err.status).to.equal(409);
       expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
     });
+    it('keeps a created market pending when another publish is running', async () => {
+      const transport = makeTransport({
+        publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'already running')),
+        getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      });
+      const result = await handleCreateMarketSubworkspace(
+        transport,
+        makeBrand(),
+        PARENT,
+        createBody,
+        log,
+        null,
+        null,
+        { publishMode: 'require' },
+      );
+      expect(result.status).to.equal(201);
+      expect(result.body).to.include({ projectId: 'new-proj', published: false, publishPending: true });
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
 
-    it('require-mode publish re-throws a non-405 upstream error unchanged', async () => {
+    it('require-mode publish re-throws a non-429 upstream error unchanged', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(new SerenityTransportError(500, 'boom')),
       });
@@ -856,7 +910,7 @@ describe('markets-subworkspace handlers', () => {
       ).to.be.rejectedWith(/boom/);
     });
 
-    it('require-mode publish re-throws a genuine JSON-bodied 405 (not misclassified as quota)', async () => {
+    it('require-mode publish re-throws a 405 unchanged', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(
           new SerenityTransportError(405, 'Method Not Allowed', { message: 'Method Not Allowed' }),
@@ -918,9 +972,11 @@ describe('markets-subworkspace handlers', () => {
       expect(transport.createPromptsWithMetadata).to.have.been.calledTwice;
       expect(transport.createPromptsWithMetadata).to.have.been.calledWithExactly(WS, 'new-proj', [genItemMatch('best running shoes')], [...GENERATED_IDS, TAG_IDS.typeNonBranded]);
       expect(transport.createPromptsWithMetadata).to.have.been.calledWithExactly(WS, 'new-proj', [genItemMatch('top trail shoes')], [...GENERATED_IDS, TAG_IDS.typeBranded]);
-      expect(res.body).to.include({ topicCount: 1, promptCount: 2, published: true });
-      // Models are STAGED (no inner publish) — only the single final publish runs,
-      // so a quota 405 can never escape mid-flow from the model-set commit.
+      expect(res.body).to.include({
+        topicCount: 1, promptCount: 2, published: false, publishPending: true,
+      });
+      // Models are staged (no inner publish), so only the single final async AIO publish runs.
+      // Its limit response is handled at that one boundary.
       expect(transport.publishProject).to.have.been.calledOnce;
     });
 

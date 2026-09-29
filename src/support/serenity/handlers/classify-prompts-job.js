@@ -28,7 +28,6 @@ import {
   makePromptTagInjector,
   makeIntentInjector,
   mapLimit,
-  publishAffected,
   buildPromptIndexByProject,
   findStoredPrompt,
   isIndexError,
@@ -43,10 +42,10 @@ import {
   resolveCsvPromptTags,
 } from '../prompt-import.js';
 import {
-  PUBLISH_STATUS,
-  readPublishStatus,
+  PUBLISH_STATUS, readPublishStatus, publishAttemptBaseline, isFreshPublishAttempt,
 } from './publish-status.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
+import { isSemrushTransportError } from '../errors.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -70,7 +69,8 @@ const PROMPT_IMPORT_MAX_WORK_MS = 840_000;
 const PROMPT_CREATE_BATCH_SIZE = 100;
 const PROMPT_CREATE_BATCH_CONCURRENCY = 4;
 const PUBLISH_POLL_INTERVAL_MS = 5_000;
-const PUBLISH_MAX_TIMEOUT_MS = 330_000;
+// Leave enough of the worker budget to start async publish and observe several status polls.
+const PUBLISH_CONFIRM_RESERVE_MS = 330_000;
 const WRITE_STAGE_RESERVE_MS = 30_000;
 const PROMPT_WRITE_RETRY_DELAY_MS = 250;
 const TRANSIENT_WRITE_CODES = new Set([
@@ -129,6 +129,24 @@ export function promptImportWorkDeadline(context, metadata) {
   return Math.min(acceptedWorkDeadline, maxWorkDeadline, runtimeDeadline);
 }
 
+/**
+ * Bounds durable publish confirmation by both the worker runtime and the upstream's ten-minute
+ * attempt timeout, retaining shutdown headroom for result persistence.
+ * @param {object} context
+ * @returns {number}
+ */
+export function publishConfirmationDeadline(context) {
+  const now = Date.now();
+  let runtimeDeadline = Number.POSITIVE_INFINITY;
+  if (typeof context.getRemainingTimeInMillis === 'function') {
+    const remainingTime = Number(context.getRemainingTimeInMillis());
+    if (Number.isFinite(remainingTime)) {
+      runtimeDeadline = now + remainingTime - PROMPT_IMPORT_SHUTDOWN_RESERVE_MS;
+    }
+  }
+  return Math.min(now + PROMPT_IMPORT_MAX_WORK_MS, runtimeDeadline);
+}
+
 function deadlineFailure(
   entry,
   message = 'Prompt import deadline exhausted before processing',
@@ -158,124 +176,189 @@ function tagSetKey(projectId, tagIds) {
 
 function isPermanentPublishError(error) {
   return Number.isInteger(error?.status)
-    && error.status >= 400 && error.status < 500 && error.status !== 429;
+    && error.status >= 400 && error.status < 500 && error.status !== 409
+    && error.status !== 429;
 }
 
 /**
- * Starts publication when needed and polls until live, failed, or out of budget.
+ * Starts an asynchronous AIO publish and polls its dedicated status endpoint until done, failed,
+ * or out of budget. A 409 may mean another publish is running: wait for that attempt to settle,
+ * then submit this import's publish once so its staged writes cannot be mistaken for the earlier
+ * attempt's result.
  *
- * @param {SerenityTransport} transport - Transport used for status reads.
- * @param {() => SerenityTransport} createPublishTransport - Builds a transport using the
- *   remaining deadline as its publish timeout.
- * @param {string} workspaceId - Upstream workspace id.
- * @param {string} projectId - Upstream project id.
- * @param {number} deadline - Absolute work deadline in epoch milliseconds.
- * @param {object} log - Structured logger.
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {number} deadline
+ * @param {object} log
  * @returns {Promise<{published: boolean, publishStatus: string|null, errorStatus?: number}>}
  */
-async function confirmPublished(
-  transport,
-  createPublishTransport,
-  workspaceId,
-  projectId,
-  deadline,
-  log,
-) {
+export async function confirmPublished(transport, workspaceId, projectId, deadline, log) {
   let status = null;
-  try {
-    const project = await transport.getProjectStatus(workspaceId, projectId);
-    status = readPublishStatus(project);
-  } catch (error) {
-    if (isPermanentPublishError(error)) {
-      log?.error?.('serenity prompt import: permanent pre-publish status error', {
-        projectId, status: error.status,
-      });
+  let baselineStartedAt;
+  let baselineFinishedAt;
+  let baselineStatus;
+  let observedRunning = false;
+  const captureBaseline = (response) => {
+    baselineFinishedAt = response.finished_at;
+    baselineStatus = response.status;
+  };
+  // Establish an upstream attempt identity before POST; an unreadable baseline cannot prove
+  // that any subsequent done belongs to this import. Keep reads bounded by the job deadline.
+  for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      baselineStartedAt = await publishAttemptBaseline(
+        transport,
+        workspaceId,
+        projectId,
+        log,
+        captureBaseline,
+      );
+    } catch (error) {
       return { published: false, publishStatus: null, errorStatus: error.status };
     }
-    log?.warn?.('serenity prompt import: pre-publish status read failed', {
-      projectId, error: error.message,
-    });
-  }
-
-  let publishSent = false;
-  const publish = async () => {
-    if (publishSent || Date.now() >= deadline) {
-      return null;
+    if (baselineStartedAt !== undefined) {
+      break;
     }
-    publishSent = true;
-    try {
-      await createPublishTransport().publishProject(workspaceId, projectId);
-    } catch (error) {
-      if (isPermanentPublishError(error)) {
-        log?.error?.('serenity prompt import: permanent publish error', {
-          projectId, status: error.status,
-        });
-        return { published: false, publishStatus: status, errorStatus: error.status };
-      }
-      log?.warn?.('serenity prompt import: publish response was ambiguous; reconciling status', {
-        projectId, error: error.message,
+    if (attempt < 2 && Date.now() + PROMPT_WRITE_RETRY_DELAY_MS < deadline) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, PROMPT_WRITE_RETRY_DELAY_MS);
       });
     }
-    return null;
+  }
+  if (baselineStartedAt === undefined || Date.now() >= deadline) {
+    log?.warn?.('serenity publish: baseline unreadable before deadline', {
+      workspaceId, projectId, reason: 'baseline_unreadable',
+    });
+    return { published: false, publishStatus: null, errorStatus: 503 };
+  }
+  let accepted = false;
+  let waitingForConflictingPublish = false;
+  let startAttempts = 0;
+
+  const start = async () => {
+    startAttempts += 1;
+    try {
+      await transport.publishProject(workspaceId, projectId);
+      accepted = true;
+      waitingForConflictingPublish = false;
+      return null;
+    } catch (error) {
+      if (error?.status === 409 && startAttempts === 1) {
+        waitingForConflictingPublish = true;
+        log?.warn?.('serenity prompt import: publish already running; waiting before retry', {
+          projectId,
+        });
+        return null;
+      }
+      if (isPermanentPublishError(error) || error?.status === 429 || error?.status === 409) {
+        log?.[error?.status === 409 ? 'warn' : 'error']?.(
+          'serenity prompt import: publish start rejected',
+          { projectId, status: error.status },
+        );
+        return { published: false, publishStatus: status, errorStatus: error.status };
+      }
+      if (isTransientWriteError(error) || (isSemrushTransportError(error)
+        && (error.status === undefined || error.status >= 500))) {
+        // A timeout or gateway failure cannot prove acceptance. Reconcile the latest upstream
+        // attempt against the pre-POST baseline; never send a third POST after an ambiguous retry.
+        waitingForConflictingPublish = false;
+        log?.warn?.('serenity prompt import: publish response ambiguous; reconciling status', {
+          projectId, error: error.message,
+        });
+        return null;
+      }
+      log?.error?.('serenity prompt import: non-transport publish start error', {
+        projectId, error: error.message,
+      });
+      return { published: false, publishStatus: status, errorStatus: 503 };
+    }
   };
 
-  // A pre-read of live does not prove this import's staged writes were published.
-  // When another publish is already in flight, reconcile its status instead:
-  // live means it included the writes, while live_with_unpublished_updates
-  // requires a publish request from this import.
-  if (status === PUBLISH_STATUS.INITIAL_PUBLISH_FAILED) {
-    return { published: false, publishStatus: status };
-  }
-  if (status !== PUBLISH_STATUS.PUBLISHING) {
-    const failure = await publish();
-    if (failure) {
-      return failure;
-    }
+  const startFailure = await start();
+  if (startFailure) {
+    return startFailure;
   }
 
   while (Date.now() < deadline) {
-    let publishedThisIteration = false;
     try {
       // eslint-disable-next-line no-await-in-loop
-      const project = await transport.getProjectStatus(workspaceId, projectId);
-      status = readPublishStatus(project);
-      if (status === PUBLISH_STATUS.LIVE) {
-        return { published: true, publishStatus: status };
-      }
-      if (status === PUBLISH_STATUS.INITIAL_PUBLISH_FAILED) {
-        return { published: false, publishStatus: status };
-      }
-      if (status === PUBLISH_STATUS.LIVE_WITH_UNPUBLISHED_UPDATES && !publishSent) {
-        // A publish that was already in flight before this import may complete
-        // while leaving this import's staged changes unpublished.
-        // eslint-disable-next-line no-await-in-loop
-        const failure = await publish();
-        if (failure) {
-          return failure;
+      const response = await transport.getPublishStatus(workspaceId, projectId);
+      status = readPublishStatus(response);
+
+      if (waitingForConflictingPublish) {
+        if (isFreshPublishAttempt(response?.started_at, null)
+          && (status === PUBLISH_STATUS.DONE || status === PUBLISH_STATUS.FAILED
+            || status === PUBLISH_STATUS.TIMED_OUT)) {
+          // The prior attempt settled; it is now the baseline for this import's retry.
+          baselineStartedAt = response?.started_at;
+          baselineFinishedAt = response?.finished_at;
+          baselineStatus = status;
+          observedRunning = false;
+          if (Date.now() >= deadline) {
+            return { published: false, publishStatus: status };
+          }
+          // eslint-disable-next-line no-await-in-loop
+          const retryFailure = await start();
+          if (retryFailure) {
+            return retryFailure;
+          }
+          // Only an acknowledged 202 justifies skipping the delay. Ambiguous responses must
+          // back off before another status read rather than hammering the status endpoint.
+          if (accepted) {
+            // eslint-disable-next-line no-continue
+            continue;
+          }
         }
-        publishedThisIteration = true;
+      } else {
+        if (accepted && baselineStatus === PUBLISH_STATUS.DONE
+          && status === PUBLISH_STATUS.RUNNING && response?.started_at === baselineStartedAt) {
+          observedRunning = true;
+        }
+        if (isFreshPublishAttempt(response?.started_at, baselineStartedAt, {
+          finishedAt: response?.finished_at, baselineFinishedAt, baselineStatus, observedRunning,
+        })) {
+          if (status === PUBLISH_STATUS.DONE) {
+            // Without a 202 a concurrent attempt cannot prove this import was accepted.
+            return { published: accepted, publishStatus: status };
+          }
+          if (status === PUBLISH_STATUS.FAILED || status === PUBLISH_STATUS.TIMED_OUT) {
+            return { published: false, publishStatus: status };
+          }
+        }
       }
     } catch (error) {
-      if (isPermanentPublishError(error)) {
+      if (error?.status !== 404 && (isPermanentPublishError(error) || error?.status === 409
+        || (!isTransientWriteError(error) && !isSemrushTransportError(error)
+          && !Number.isInteger(error?.status)))) {
         log?.error?.('serenity prompt import: permanent publish status error', {
           projectId, status: error.status,
         });
-        return { published: false, publishStatus: status, errorStatus: error.status };
+        return {
+          published: false,
+          publishStatus: status,
+          errorStatus: Number.isInteger(error?.status) ? error.status : 503,
+        };
+      }
+      if (error?.status === 404) {
+        status = null;
       }
       log?.warn?.('serenity prompt import: publish status read failed', {
-        projectId, error: error.message,
+        projectId, status: error?.status,
       });
     }
-    if (!publishedThisIteration) {
-      if (Date.now() + PUBLISH_POLL_INTERVAL_MS >= deadline) {
-        break;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => {
-        setTimeout(resolve, PUBLISH_POLL_INTERVAL_MS);
-      });
+
+    if (Date.now() + PUBLISH_POLL_INTERVAL_MS >= deadline) {
+      break;
     }
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, PUBLISH_POLL_INTERVAL_MS);
+    });
   }
+
   return { published: false, publishStatus: status };
 }
 
@@ -418,10 +501,9 @@ async function preparePromptImportInputs(context, transport, metadata, resolvePr
  * @param {object} context - Worker context with data access, environment, logging, and S3.
  * @param {SerenityTransport} transport - Authenticated upstream transport for prompt writes.
  * @param {object} metadata - Prompt-import job metadata.
- * @param {string} accessToken - Exchanged upstream access token.
  * @returns {Promise<object>} Terminal prompt-import result.
  */
-async function runPromptImport(context, transport, metadata, accessToken) {
+async function runPromptImport(context, transport, metadata) {
   const {
     dataAccess, env, log,
   } = context;
@@ -505,7 +587,7 @@ async function runPromptImport(context, transport, metadata, accessToken) {
   );
   const classificationDeadline = Math.max(
     Date.now(),
-    deadline - PUBLISH_MAX_TIMEOUT_MS - WRITE_STAGE_RESERVE_MS,
+    deadline - PUBLISH_CONFIRM_RESERVE_MS - WRITE_STAGE_RESERVE_MS,
   );
   const intentByText = await classifyPromptIntents(
     inputs.map(({ input }) => input.text),
@@ -779,21 +861,12 @@ async function runPromptImport(context, transport, metadata, accessToken) {
 
   const publishResults = [];
   if (affectedProjectIds.size > 0 && Date.now() < deadline) {
-    const createPublishTransport = () => createSerenityTransport({
-      env,
-      imsToken: accessToken,
-      publishTimeoutMs: Math.max(
-        1,
-        Math.min(PUBLISH_MAX_TIMEOUT_MS, deadline - Date.now()),
-      ),
-    });
     for (const projectId of affectedProjectIds) {
       // Publish is intentionally sequential: Semrush shares capacity at the
       // workspace level and one import normally affects exactly one project.
       // eslint-disable-next-line no-await-in-loop
       let result = await confirmPublished(
         transport,
-        createPublishTransport,
         metadata.semrushWorkspaceId,
         projectId,
         deadline,
@@ -839,7 +912,6 @@ async function runPromptImport(context, transport, metadata, accessToken) {
               // eslint-disable-next-line no-await-in-loop
               result = await confirmPublished(
                 transport,
-                createPublishTransport,
                 metadata.semrushWorkspaceId,
                 projectId,
                 deadline,
@@ -1142,14 +1214,25 @@ async function createAndClassify(context, job, transport, metadata) {
     invalidateTagCacheForProject(semrushWorkspaceId, pid);
   }
 
-  const publishErrors = await publishAffected(
-    transport,
-    semrushWorkspaceId,
-    affectedProjectIds,
-    log,
-  );
-  for (const pubErr of publishErrors) {
-    failed.push({ text: '', status: 502, message: `publish: ${pubErr.message}` });
+  let published = true;
+  const publishDeadline = publishConfirmationDeadline(context);
+  for (const projectId of new Set(affectedProjectIds)) {
+    // eslint-disable-next-line no-await-in-loop
+    const confirmation = await confirmPublished(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      publishDeadline,
+      log,
+    );
+    if (!confirmation.published) {
+      published = false;
+      failed.push({
+        text: '',
+        status: confirmation.errorStatus || 503,
+        message: `publish: ${confirmation.publishStatus || 'not confirmed'}`,
+      });
+    }
   }
 
   const requeuedJobId = await requeuePending(context, job, semrushWorkspaceId, pendingItems);
@@ -1158,7 +1241,7 @@ async function createAndClassify(context, job, transport, metadata) {
     created,
     skipped,
     failed,
-    published: true,
+    published,
     pendingClassificationCount: pendingItems.length,
     requeuedJobId,
   };
@@ -1245,16 +1328,25 @@ async function reclassifyExisting(context, job, transport, metadata) {
   for (const pid of new Set(affectedProjectIds)) {
     invalidateTagCacheForProject(semrushWorkspaceId, pid);
   }
-  const publishErrors = await publishAffected(
-    transport,
-    semrushWorkspaceId,
-    affectedProjectIds,
-    log,
-  );
-  for (const pubErr of publishErrors) {
-    failed.push({
-      projectId: pubErr.projectId, status: 502, message: `publish: ${pubErr.message}`,
-    });
+  let published = true;
+  const publishDeadline = publishConfirmationDeadline(context);
+  for (const projectId of new Set(affectedProjectIds)) {
+    // eslint-disable-next-line no-await-in-loop
+    const confirmation = await confirmPublished(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      publishDeadline,
+      log,
+    );
+    if (!confirmation.published) {
+      published = false;
+      failed.push({
+        projectId,
+        status: confirmation.errorStatus || 503,
+        message: `publish: ${confirmation.publishStatus || 'not confirmed'}`,
+      });
+    }
   }
 
   const requeuedJobId = await requeuePending(context, job, semrushWorkspaceId, stillPending);
@@ -1262,7 +1354,7 @@ async function reclassifyExisting(context, job, transport, metadata) {
   return {
     patched,
     failed,
-    published: true,
+    published,
     pendingClassificationCount: stillPending.length,
     requeuedJobId,
   };
@@ -1293,7 +1385,7 @@ export async function classifyPromptsHandler(context, job, accessToken) {
     return reclassifyExisting(context, job, transport, metadata);
   }
   if (metadata.mode === 'promptImport') {
-    return runPromptImport(context, transport, metadata, accessToken);
+    return runPromptImport(context, transport, metadata);
   }
   return createAndClassify(context, job, transport, metadata);
 }

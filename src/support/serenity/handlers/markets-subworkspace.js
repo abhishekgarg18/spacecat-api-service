@@ -16,7 +16,7 @@ import { hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import {
-  ERROR_CODES, isUpstreamGone, isMeteredQuota, toQuotaExceededError,
+  ERROR_CODES, isUpstreamGone, isPublishQuotaExceeded, toQuotaExceededError,
 } from '../errors.js';
 import { alertQuotaRejection } from '../quota-alerts.js';
 import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
@@ -61,6 +61,9 @@ import { collectAliasNames } from '../brand-aliases.js';
 import { upsertMappingRow, tombstoneMappingRow } from '../mapping-rows.js';
 import { primaryUrlPatchBody } from '../project-provisioning.js';
 
+import {
+  startProjectPublish, publishAttemptBaseline, pollProjectPublished, PUBLISH_OUTCOME,
+} from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
 
@@ -533,9 +536,7 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   existing/auto-generated list before publish. Best-effort: a failed sync is
  *   logged (non-fatal) and never aborts the create.
  * @param {'require'|'skip'} [options.publishMode='require'] - how to publish:
- *   `require` throws on failure (the default markets endpoint, and — since
- *   SITES-49206 — every create, including an empty-units project: Semrush no
- *   longer enforces AI limits, so there is no quota 405 left to tolerate);
+ *   `require` submits the dedicated async AIO publish and throws on rejection;
  *   `skip` does not publish at all (LLMO-5492 defer-publish). The main-brand
  *   benchmark invariant (LLMO-7421) still runs regardless of `publishMode` —
  *   see the `assertMainBrandBenchmark` call below — but only confirms the
@@ -544,6 +545,8 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  *   `assertMainBrandBenchmark` immediately before that publish, since project
  *   state can drift between the two calls; this function does not, and
  *   cannot, guarantee the invariant still holds at a publish it never makes.
+ * @param {boolean} [options.confirmPublish=false] - activation only: bounded confirmation
+ *   requires a fresh `done`, rather than treating an accepted 202 as live.
  * @param {any} [options.dataAccess] - when supplied, upserts the
  *   `brand_to_semrush_projects` mapping row for this project (best-effort,
  *   never fails the create). Omit for a `brand` that is not yet a persisted
@@ -583,6 +586,7 @@ export async function handleCreateMarketSubworkspace(
     brandUrlSources = null,
     competitors = [],
     publishMode = 'require',
+    confirmPublish = false,
     dataAccess = null,
     brandCollection = undefined,
     onWorkspaceCreated = undefined,
@@ -633,10 +637,32 @@ export async function handleCreateMarketSubworkspace(
   );
   let projectId;
   if (existing) {
-    if (LIVE_STATES.has(mapPublishStatus(existing.publish_status))) {
+    if (LIVE_STATES.has(mapPublishStatus(existing.publish_status))
+      && !(confirmPublish && mapPublishStatus(existing.publish_status) === 'live_with_unpublished_updates')) {
+      let publishStatus = null;
+      let alreadyLive = false;
+      if (confirmPublish) {
+        try {
+          const latest = await transport.getPublishStatus(workspaceId, String(existing.id));
+          publishStatus = latest.status;
+        } catch (e) {
+          if (e?.status === 404 && mapPublishStatus(existing.publish_status) === 'live') {
+            alreadyLive = true;
+          } else {
+            log?.warn?.('handleCreateMarketSubworkspace: existing market status unreadable', {
+              workspaceId, projectId: existing.id, status: e?.status,
+            });
+          }
+        }
+      }
       return {
         status: 409,
-        body: { error: 'sliceExists', message: 'Brand already has a live market for this slice' },
+        body: {
+          error: 'sliceExists',
+          message: 'Brand already has a live market for this slice',
+          ...(confirmPublish ? { publishStatus } : {}),
+          ...(alreadyLive ? { alreadyLive: true } : {}),
+        },
       };
     }
     // Leftover draft → adopt and resume (publish-once below).
@@ -698,10 +724,9 @@ export async function handleCreateMarketSubworkspace(
   // exactly the six dimension roots, whether or not it has prompts yet.
   const provisioned = await provisionDimensionTree(transport, workspaceId, projectId, log);
 
-  // Attach the selected AI models (LLMs) to the project before populating /
-  // publishing — a project with no models can't track anything. Stage only
-  // (publish: false): the single best-effort publish below commits models +
-  // prompts together, so a quota 405 can't escape mid-flow.
+  // Attach the selected AI models before populating/publishing. Stage only (`publish: false`):
+  // the single async AIO publish below commits models and prompts together, and its contractual
+  // 429 limit response is handled at that one publish boundary.
   if (Array.isArray(modelIds) && modelIds.length > 0) {
     await syncModelsForProject(
       transport,
@@ -850,34 +875,69 @@ export async function handleCreateMarketSubworkspace(
       reservedIdentities,
     );
   } catch (e) {
-    // Same non-self-healing best-effort seam as the URL attach above — distinct
-    // greppable token so a competitor-sync divergence on a live market is alertable.
-    log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_COMPETITOR_SYNC_DIVERGENCE — competitor benchmark sync failed (non-fatal); market live without competitor benchmarks', {
+    // Same best-effort seam as URL attach; a distinct token identifies draft divergence.
+    log?.warn?.('handleCreateMarketSubworkspace: SERENITY_MARKET_COMPETITOR_SYNC_DIVERGENCE — competitor benchmark sync failed (non-fatal); market draft lacks competitor benchmarks', {
       workspaceId, projectId, error: e?.message,
     });
   }
 
-  // Publish per mode. SITES-49206: Semrush no longer enforces AI project/prompt limits for
-  // proxy-routed LLMO workspaces (confirmed live, including a direct empty-units publish probe
-  // against a throwaway workspace, 2026-08-17), so there is no longer a 'best-effort' mode that
-  // tolerates a quota 405 by leaving an empty-units project a draft — every publish (including an
-  // empty one) now always runs this same 'require' path. A 405 here would mean Semrush is
-  // enforcing again, which is exactly what this classify-and-throw exists to catch.
+  // Publish per mode. The dedicated async AIO publish endpoint reports project or prompt limit
+  // exhaustion as 429. Every required publish surfaces that contractual limit through the stable
+  // quotaExceeded response instead of leaving a staged project silently unpublished.
   let published = false;
+  let publishPending = false;
+  let publishStatus = null;
+  let baselineStatus;
+  let baselineFinishedAt;
+  const captureBaseline = (response) => {
+    baselineStatus = response.status;
+    baselineFinishedAt = response.finished_at;
+  };
   if (publishMode === 'require') {
     try {
-      await transport.publishProject(workspaceId, projectId);
-      published = true;
+      let baselineStartedAt = confirmPublish
+        ? await publishAttemptBaseline(transport, workspaceId, projectId, log, captureBaseline)
+        : undefined;
+      const publishStart = await startProjectPublish(
+        transport,
+        workspaceId,
+        projectId,
+        log,
+        confirmPublish ? {
+          onSettledConflict: (settledStartedAt, settled) => {
+            baselineStartedAt = settledStartedAt;
+            baselineStatus = settled.status;
+            baselineFinishedAt = settled.finished_at;
+            return settledStartedAt !== undefined;
+          },
+        } : {},
+      );
+      published = false;
+      publishPending = publishStart === 'accepted' || publishStart === 'pending';
+      if (confirmPublish && publishStart === 'accepted') {
+        const confirmed = await pollProjectPublished(transport, workspaceId, projectId, {
+          attempts: 2,
+          intervalMs: 0,
+          log,
+          baselineStartedAt,
+          baselineStatus,
+          baselineFinishedAt,
+          requireFreshAttempt: true,
+        });
+        publishStatus = confirmed.status;
+        published = confirmed.outcome === PUBLISH_OUTCOME.PUBLISHED;
+        publishPending = confirmed.outcome === PUBLISH_OUTCOME.PENDING;
+      }
+      if (publishPending) {
+        log?.info?.('handleCreateMarketSubworkspace: staged market publish pending', {
+          workspaceId, projectId,
+        });
+      }
     } catch (e) {
-      // Case 1 (serenity-docs#72 §2): the upstream refused the publish with the
-      // disguised quota 405. Classify via `isMeteredQuota` (body-SHAPE check, not bare
-      // status — MysticatBot review) so a genuine app-level 405 Method-Not-Allowed (JSON body)
-      // is never mistaken for a quota rejection and hidden behind the wrong error token; this
-      // also gives the shared `MeteredQuotaClassifier` metric (LLMO-6191) a live call site.
-      // Surface a real quota match as the stable `quotaExceeded` 409 token instead of letting it
-      // fall through mapError's generic `serenityUpstreamError` 502 — a caller can then show the
-      // contractual-limit message and never retry a rejection that can't succeed.
-      if (isMeteredQuota(e)) {
+      // The async publish contract reserves 429 for project/prompt limits. Convert that
+      // endpoint-specific signal to the stable quotaExceeded 409 token; unrelated errors retain
+      // their original classification.
+      if (isPublishQuotaExceeded(e)) {
         log?.warn?.('handleCreateMarketSubworkspace: publish rejected — quota exceeded', {
           workspaceId, projectId,
         });
@@ -916,6 +976,8 @@ export async function handleCreateMarketSubworkspace(
       workspaceId,
       projectId,
       published,
+      ...(publishPending ? { publishPending: true } : {}),
+      ...(confirmPublish ? { publishStatus } : {}),
       ...(generateTopics
         ? { topicCount: generated.topicCount, promptCount: generated.promptCount }
         : {}),

@@ -108,6 +108,39 @@ describe('brand-aliases helpers', () => {
       });
     });
 
+    it('keeps alias writes staged and reports publishPending on a competing publish', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us')],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, domain: 'brand.com', brand_aliases: [],
+          }],
+        },
+      );
+      transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
+      transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
+      const error = await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Acme' }], 'Brand', WS)
+        .catch((e) => e);
+      expect(error).to.include({ status: 409, code: 'publishPending' });
+      expect(transport.updateProject).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
+    it('stages the second market even when the first publish conflicts', async () => {
+      const projects = [projectWith('p-us', 'us'), projectWith('p-de', 'de')];
+      const own = {
+        id: 'own', main_brand: true, domain: 'brand.com', brand_aliases: [],
+      };
+      const transport = makeTransport(projects, { 'p-us': [own], 'p-de': [own] });
+      transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+      transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
+      const error = await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Acme' }], 'Brand', WS)
+        .catch((e) => e);
+      expect(error).to.include({ status: 409, code: 'publishPending' });
+      expect(transport.updateProject.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
+      expect(transport.publishProject.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
+    });
+
     it('falls back to the project brand_name_display when no display name is passed, and logs a summary', async () => {
       const info = sandbox.stub();
       const transport = makeTransport(
@@ -276,8 +309,7 @@ describe('brand-aliases helpers', () => {
         'Brand',
         WS,
         undefined,
-        null,
-        [{ name: 'Old', regions: [] }],
+        { previousAliases: [{ name: 'Old', regions: [] }] },
       );
 
       expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
@@ -558,7 +590,7 @@ describe('brand-aliases helpers', () => {
         'Brand',
         WS,
         undefined,
-        prefetched,
+        { prefetchedProjects: prefetched },
       );
 
       expect(transport.listProjects).to.not.have.been.called;

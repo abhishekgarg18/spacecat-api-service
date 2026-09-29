@@ -1,0 +1,79 @@
+openapi: 3.0.3
+info:
+  title: AIO async publish
+  version: 1.0.0
+  description: |
+    How to publish an AIO project:
+
+    1. `POST .../aio/publish`. `202` means the publish was accepted.
+    2. Poll `GET .../aio/publish/status` until `status` is not `running`.
+    3. `done` means published. On `failed` or `timed_out`, start a new publish.
+
+    The status is always for the latest publish of the project.
+servers:
+  - url: /enterprise/projects/api
+security:
+  - jwt: []
+components:
+  securitySchemes:
+    jwt:
+      type: apiKey
+      in: header
+      name: Auth-Data-Jwt
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      description: Workspace ID
+      schema: { type: string, format: uuid }
+    project_id:
+      name: project_id
+      in: path
+      required: true
+      description: Project ID
+      schema: { type: string, format: uuid }
+paths:
+  /v2/workspaces/{id}/projects/{project_id}/aio/publish:
+    post:
+      summary: Start publishing the project
+      parameters:
+        - $ref: '#/components/parameters/id'
+        - $ref: '#/components/parameters/project_id'
+      responses:
+        '202': { description: 'Publishing started; poll the status endpoint' }
+        '400': { description: 'Invalid ID, or not an AIO project' }
+        '401': { description: 'Missing or invalid token' }
+        '403': { description: 'Not allowed to manage this project' }
+        '404': { description: 'Project not found in the workspace' }
+        '409': { description: 'A publish is already running (retry later), or the project is paused (resume it first)' }
+        '429': { description: 'Project or prompt limit exceeded' }
+  /v2/workspaces/{id}/projects/{project_id}/aio/publish/status:
+    get:
+      summary: Status of the latest publish
+      parameters:
+        - $ref: '#/components/parameters/id'
+        - $ref: '#/components/parameters/project_id'
+      responses:
+        '200':
+          description: Latest publish
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, started_at]
+                properties:
+                  status:
+                    type: string
+                    enum: [running, done, failed, timed_out]
+                    description: |
+                      running - in progress, keep polling
+                      done - published
+                      failed - did not complete; safe to retry
+                      timed_out - no result within 10 minutes; safe to retry
+                  started_at: { type: string, format: date-time }
+                  finished_at: { type: string, format: date-time, description: 'Missing while running' }
+        '400': { description: 'Invalid ID' }
+        '401': { description: 'Missing or invalid token' }
+        '403': { description: 'Not allowed to view this project' }
+        '404': { description: 'Project not found, or never published this way' }

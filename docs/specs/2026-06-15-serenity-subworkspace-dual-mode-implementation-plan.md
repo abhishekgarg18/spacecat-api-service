@@ -213,7 +213,7 @@ Add predicates (`isAllocationFailure`, `isWorkspaceNotReady`, `isWorkspaceDrift`
 
 **File:** `handlers/markets.js` (+ `handlers/prompts.js` write paths)
 
-- `handleCreateMarket` **child path:** `ensureChildWorkspace` → listing check (live slice → 409; leftover draft → **adopt** and resume) → create draft → models → publish‑once → bounded confirm via `getProject`/`publish_status`. **No mapping write, no best‑effort rollback** — leftovers are resumable state (design §7). Legacy path untouched.
+- `handleCreateMarket` **child path:** `ensureChildWorkspace` → listing check (live slice → 409; leftover draft → **adopt** and resume) → create draft → models → async publish POST (202 accepts work; it does not confirm publication). A 409 start conflict leaves staged changes pending for a later finalize; confirmation polls the dedicated `/aio/publish/status` endpoint and accepts `done` only for an attempt with `started_at` newer than the pre-POST upstream baseline. **No mapping write rollback on pending publish** — leftovers are resumable state (design §7).
 - `handleDeleteMarket` **child path:** listing match → project delete (404‑as‑success); **no floor check**. *(Note: `main` already has no floor check, so legacy is unchanged either way — the design's "legacy keeps its floor" assumed PR 2513 semantics that aren't on our baseline.)*
 - `handleUpdateModels`: **+ publish after mutation + bounded confirm, in BOTH modes** (the freeze exception, §1).
 - `prompts.js` write handlers: child mode resolves project by slice from the listing; per‑write republish behaviour unchanged.
@@ -225,7 +225,7 @@ Add predicates (`isAllocationFailure`, `isWorkspaceNotReady`, `isWorkspaceDrift`
 **File:** new `src/support/serenity/workspace-lifecycle.js` + controller wiring
 
 - `decommissionBrandWorkspace(ctx, brand)` (convergent, design §6): delete every project from the listing (404‑as‑success) → `transferWorkspaceResources` release‑to‑parent → `removeWorkspaceMember` best‑effort. **Workspace + `semrush_workspace_id` kept.**
-- **Activate** (design flow 5): `ensureChildWorkspace` → per caller‑supplied market: draft → models → publish‑once → confirm; `brands.status='active'` once ≥1 live.
+- **Activate** (design flow 5): `ensureChildWorkspace` → per caller-supplied market: draft → models → async publish POST; only a fresh `done` from `/aio/publish/status` can confirm the accepted attempt. `brands.status='active'` follows the activation contract; an accepted 202 alone does not prove a market live.
 - **Deactivate** (design flow 6): `decommissionBrandWorkspace` → `brands.status='pending'`.
 - **Open item to resolve at step start (design §7 plan‑specific):** trigger surface — dedicated `/serenity` activate/deactivate endpoints vs hooking the brand status PATCH. **Recommendation given our baseline:** add **explicit `POST /v2/orgs/:orgId/brands/:brandId/serenity/activate` and `.../deactivate`** endpoints (the brand‑status PATCH onboarding hook from PR 2513 is not on `main`). Confirm with elmo/backoffice owners before coding.
 

@@ -1050,7 +1050,7 @@ describe('brand-urls helpers', () => {
         { urls: ['https://acme.com'] },
         WS,
         undefined,
-        [projectWith('p-us', 'us')],
+        { prefetchedProjects: [projectWith('p-us', 'us')] },
       );
 
       expect(transport.listProjects).to.not.have.been.called;
@@ -1138,11 +1138,7 @@ describe('brand-urls helpers', () => {
       expect(result).to.deep.equal({ markets: 0, created: 0, deleted: 0 });
     });
 
-    it('propagates a quotaExceeded 409 when republish 405s on quota (SITES-49206)', async () => {
-      // Pinned disguised-405 shape (LLMO-6190, live-verified): a bare string/HTML body, never
-      // JSON — isMeteredQuota keys on this SHAPE, not the bare status. Semrush no longer enforces
-      // AI limits, so this used-to-be-tolerated case now means it's enforcing again and must
-      // surface, not get swallowed.
+    it('maps the async publish 429 limit response to quotaExceeded 409', async () => {
       const sources = { urls: ['https://acme.com'] };
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
@@ -1151,7 +1147,7 @@ describe('brand-urls helpers', () => {
         createBrandUrls: sandbox.stub().resolves({}),
         deleteBrandUrls: sandbox.stub().resolves({}),
         publishProject: sandbox.stub().rejects(
-          new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+          new SerenityTransportError(429, 'limit exceeded'),
         ),
       };
       const err = await syncBrandUrlsAcrossMarkets(transport, sources, WS, undefined)
@@ -1160,13 +1156,42 @@ describe('brand-urls helpers', () => {
       expect(err.status).to.equal(409);
       expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
     });
+    it('keeps brand URL writes staged and raises an explicit pending conflict', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
+        listBenchmarks: sandbox.stub().resolves(benchOk()),
+        listBrandUrls: sandbox.stub().resolves({ brand_urls: [] }),
+        createBrandUrls: sandbox.stub().resolves({}),
+        deleteBrandUrls: sandbox.stub().resolves({}),
+        publishProject: sandbox.stub().rejects(new SerenityTransportError(409, 'already running')),
+        getPublishStatus: sandbox.stub().resolves({ status: 'running' }),
+      };
+      const error = await syncBrandUrlsAcrossMarkets(transport, { urls: ['https://acme.com'] }, WS)
+        .then(() => null, (e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(transport.createBrandUrls).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
 
-    it('propagates a genuine JSON-bodied 405 through republish (not misclassified as quota)', async () => {
-      // isMeteredQuota keys on body SHAPE (string = disguised quota, JSON = a genuine app-level
-      // error), so a real "Method Not Allowed" (JSON body) must NOT be swallowed or misclassified
-      // as quotaExceeded — it must propagate as the ordinary 405 upstream error. This boundary was
-      // previously pinned in markets-subworkspace.test.js's now-deleted best-effort suite; this is
-      // the equivalent coverage for the shared `republish` function (SITES-49206).
+    it('stages and publishes the later market despite an earlier pending conflict', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us'), projectWith('p-de', 'de')] }),
+        listBenchmarks: sandbox.stub().resolves(benchOk()),
+        listBrandUrls: sandbox.stub().resolves({ brand_urls: [] }),
+        createBrandUrls: sandbox.stub().resolves({}),
+        deleteBrandUrls: sandbox.stub().resolves({}),
+        publishProject: sandbox.stub().resolves({}),
+        getPublishStatus: sandbox.stub().resolves({ status: 'running' }),
+      };
+      transport.publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+      const error = await syncBrandUrlsAcrossMarkets(transport, { urls: ['https://acme.com'] }, WS)
+        .catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(transport.createBrandUrls.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
+      expect(transport.publishProject.getCalls().map((call) => call.args[1])).to.deep.equal(['p-us', 'p-de']);
+    });
+
+    it('propagates a non-429 publish error without misclassifying it as quota', async () => {
       const sources = { urls: ['https://acme.com'] };
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),

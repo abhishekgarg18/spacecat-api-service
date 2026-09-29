@@ -17,6 +17,7 @@ import { siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils';
 import { hostnameFromUrlString } from '../url-utils.js';
 import { ensureOwnBrandBenchmark, republish } from './brand-urls.js';
 import { projectsForSite } from './mapping-rows.js';
+import { ERROR_CODES } from './errors.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -48,11 +49,10 @@ import { projectsForSite } from './mapping-rows.js';
  * shared by more than one of them (two locale variants of the same market both on one
  * domain) — see `projectsForSite`. This updates every live project mapped to `siteId`,
  * never the brand's other markets on a different domain.
- *
- * Errors (a transport failure, or `republish` throwing `toQuotaExceededError()` under the
- * SITES-49206 convention) propagate to the caller rather than being swallowed — the
- * caller (sites.js `updateSite`) persists the SpaceCat-side URL only after this resolves,
- * so a thrown error here must fail the whole edit, not leave a partial update silent.
+ * Transport and quota failures propagate: callers persist the SpaceCat URL only after Semrush
+ * staging succeeds. A publish conflict is different: those writes are already staged, so finish
+ * re-pointing the other projects and return publishPending to let the caller persist the site URL
+ * without claiming it is live upstream.
  *
  * @param {object} params
  * @param {any} params.dataAccess - `ctx.dataAccess`, for `projectsForSite`.
@@ -69,7 +69,7 @@ import { projectsForSite } from './mapping-rows.js';
  *   brands.js, which reads the rows against the OLD siteId, propagates here, THEN re-links
  *   them to the new site). When omitted, the rows are looked up by `siteId` via
  *   `projectsForSite` (the site-rename path in sites.js).
- * @returns {Promise<{projectsUpdated: number}>}
+ * @returns {Promise<{projectsUpdated: number, publishPending?: boolean}>}
  */
 export async function propagateSiteUrlToSemrush({
   dataAccess, transport, workspaceId, brandId, siteId, brandIdentity, newBaseURL, log,
@@ -98,6 +98,7 @@ export async function propagateSiteUrlToSemrush({
   }
 
   let projectsUpdated = 0;
+  let publishPending = false;
   for (const row of rows) {
     const projectId = row.getSemrushProjectId();
 
@@ -143,17 +144,20 @@ export async function propagateSiteUrlToSemrush({
         });
       }
 
-      // NEW convention (SITES-49206): a real quota 405 now throws toQuotaExceededError()
-      // instead of silently leaving the project draft. Let it propagate.
+      // A contractual async-publish 429 remains a quota error; only a pending conflict
+      // lets the caller persist a successfully staged URL before publication settles.
       // eslint-disable-next-line no-await-in-loop
       await republish(transport, workspaceId, projectId, log);
     } catch (e) {
-      // Name WHICH project failed and how many in THIS call already succeeded before it —
-      // mirrors brand-urls.js/brand-aliases.js's per-market fan-out logging — so an operator
-      // reading this line can tell "2 of 3 projects already re-pointed, the 3rd failed" rather
-      // than an opaque top-level error with no indication of partial progress. Log-then-rethrow:
-      // the caller (sites.js) still needs this to propagate so the SpaceCat-side URL isn't
-      // persisted on a failure (see the module JSDoc's "propagate before persist" ordering).
+      if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
+        publishPending = true;
+        projectsUpdated += 1;
+        log?.warn?.('site-url-propagation: staged project publish pending', { brandId, siteId, projectId });
+        // eslint-disable-next-line no-continue
+        continue;
+      }
+      // A non-pending failure must name the project and partial progress; the caller
+      // still needs to know that Semrush staging did not complete.
       log?.error?.('site-url-propagation: failed re-pointing a project mid fan-out', {
         brandId,
         siteId,
@@ -171,5 +175,5 @@ export async function propagateSiteUrlToSemrush({
   log?.info?.('site-url-propagation: re-pointed Semrush project(s) for a site URL change', {
     brandId, siteId, projectsUpdated,
   });
-  return { projectsUpdated };
+  return { projectsUpdated, ...(publishPending ? { publishPending: true } : {}) };
 }

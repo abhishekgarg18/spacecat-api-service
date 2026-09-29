@@ -112,7 +112,7 @@ The IMS forwarding pipeline:
 1. Caller hits `/v2/orgs/:spaceCatId/brands/:brandId/serenity/...` with `Authorization: Bearer <ims_user_token>`.
 2. The existing `authWrapper` middleware in `src/index.js` validates the IMS token (caller identity, IMS org membership).
 3. `SerenityController` calls `getImsUserToken(context)` from `src/support/utils.js` to extract the raw token, then builds a per-request `createSerenityTransport({ env, imsToken })` instance from `src/support/serenity/rest-transport.js`.
-4. Every outbound `fetch` to Semrush carries `Authorization: Bearer ${imsToken}` plus `Accept: application/json` and `Content-Type: application/json`. No cookies, no `Auth-Data-Jwt`, no `User-Agent`.
+4. Ordinary Project Engine and User Manager operations forward `Authorization: Bearer ${imsToken}`. Only `POST .../aio/publish` and `GET .../aio/publish/status` forward the resolved JWT as `Auth-Data-Jwt: ${imsToken}` with **no** outbound `Authorization`, request body or `Content-Type`. Both send `Accept: application/json`; neither sends cookies.
 
 If the caller omits the bearer, the controller returns `400 Missing Authorization header` before touching Semrush.
 
@@ -508,13 +508,53 @@ org scope today, so it must come out as a single
 
 All `/serenity/*` endpoints require `Authorization: Bearer <ims_user_token>` and `organization:read` (GET) or `organization:write` (mutating) capability. (The S2S brand-markets read documented at the end of this section is the exception: it is reachable without an IMS user token, though it still requires `organization:read`.) The `:brandId` path param is UUID-only on this surface — name-based brand lookup is rejected with 400. The slice key for everything is `(brandId, geoTargetId, languageCode)`; the upstream workspace id and per-project upstream identifier are resolved server-side and never leak into request/response shapes.
 
+All upstream project publishes use `POST /v2/workspaces/{id}/projects/{project_id}/aio/publish`.
+202 acknowledges a start, not publication. Confirming paths read `/aio/publish/status` before POST.
+They accept `done` or terminal failure only for a newer upstream `started_at`; when upstream timestamp
+resolution makes the value equal, a changed `finished_at` or an observed `running` → `done`
+transition proves freshness instead. A 404 baseline means no previous attempt. The import worker
+retries unreadable baselines within its deadline and returns a retryable 503 without posting if no
+valid identity can be read. After a conflict settles, the retried start is compared against that
+settled attempt rather than the original baseline. Immediate post-202 status 404 remains pending
+while the record appears. This compares timestamps emitted by one upstream, never upstream time
+against the Lambda clock.
+
+Synchronous `POST /serenity/prompts` cannot confirm completion inside its edge budget, so it always
+returns `published: false`. After a prompt write and accepted or conflicting start it also returns
+`publishPending: true`; call `/serenity/prompts/finalize` to confirm or recover the staged writes
+before claiming publication. `deferPublish: true` remains a draft write without a publish start or
+pending-start signal. Durable prompt-import jobs may report `published: true` only after observing
+their own attempt reach `done`.
+
+The standalone contract declares only POST 202 and GET 200 as successes; every other HTTP
+status fails with a typed, publicly redacted upstream error. GET 200 requires an RFC 3339
+`started_at`, `running|done|failed|timed_out` status and, when present, RFC 3339 `finished_at`.
+POST 429 is a permanent project/prompt limit rejection, never a transient retry. The path IDs
+are trusted upstream identifiers resolved server-side and encoded as individual URL segments.
+After a publish-start 409, request paths leave missing or unreadable conflict status pending because
+the status API cannot distinguish a paused project from a not-yet-visible attempt. A second 409
+also remains pending because another publisher may have won the retry race.
+
+A 409 can mean an in-flight publish or a paused project. Neither it nor a 202 proves completion.
+Synchronous prompt create/edit/delete, model-sync, and market-create responses expose
+`publishPending` after either an accepted or conflicting start because those clients reconcile live
+state explicitly. Tag, alias, competitor, brand-URL, and site-URL edit paths retain their existing
+contract: an accepted start completes the edit response, while a conflict is surfaced as pending.
+Multi-market edits finish staging every market before reporting one aggregate conflict. Brand edits
+with an already committed DB row surface that state through the Serenity UI or return
+`semrushSyncPending: true` for the non-UI path. Site URL updates and primary-site switches persist
+the SpaceCat URL/link after Semrush has staged the same value. Flat and subworkspace market creation
+retain their project mapping while pending. Resume a paused project as needed, then use the
+prompt-finalize endpoint for affected slices to submit and confirm a fresh publish. The publish
+endpoint's 429 project/prompt limit response maps to the stable public `quotaExceeded` contract.
+
 | Method | Path | Purpose | OperationId |
 |---|---|---|---|
 | GET | `/serenity/prompts?geoTargetId=&languageCode=&page=&limit=&search=&tagIds=` | List prompts for one slice. geoTargetId and languageCode required. `tagFilterMode=faceted-v1` enables authoritative native id-based faceting; plain rows mark otherwise-compatible tags `unverified` because they do not load the complete taxonomy. | `listSerenityPrompts` |
 | POST | `/serenity/prompts` | JSON bulk create accepts 1–50 caller-owned upstream `tagIds`; over-limit returns 409 and name-based `tags` is rejected. With org-level `LLMO/serenity_async_classification` enabled, `Idempotency-Key` on JSON (including `async: true`) or multipart `file` CSV (`geoTargetId`, `languageCode`) durably accepts a `promptImport` job and returns 202. JSON `async: true` with no key, or with the flag off, retains its legacy `classifyPrompts` job contract. | `createSerenityPrompts` |
 | PATCH | `/serenity/prompts/:semrushPromptId` | Update a prompt; body carries slice + text + a non-empty `tagIds`. A `tags` (name-based) key is rejected with 400. | `updateSerenityPrompt` |
 | POST | `/serenity/prompts/bulk-delete` | Delete prompts; body is `{ prompts: [{semrushPromptId, geoTargetId, languageCode}] }` | `bulkDeleteSerenityPrompts` |
-| POST | `/serenity/prompts/finalize` | Publish any pending draft state for up to 50 caller-supplied (geoTargetId, languageCode) slices, resolved through the same org/brand/workspace authorization as prompt creation. Idempotent per slice: `live` is a no-op, `draft`/`live_with_unpublished_updates` publish (then bounded-confirm), `publishing` is polled without a second publish, `initial_publish_failed` is terminal. Recovery surface for CSV imports whose deferred-publish batches were left stranded unpublished. | `finalizeSerenityPrompts` |
+| POST | `/serenity/prompts/finalize` | Submit async AIO publish for up to 50 caller-supplied (geoTargetId, languageCode) slices, resolved through the same org/brand/workspace authorization as prompt creation, then bounded-confirm via the dedicated publish-status endpoint. `done` is published; `running` or an in-flight conflict is pending; `failed`/`timed_out` or a repeatedly paused project fails that attempt. Recovery surface for deferred CSV-import batches left unpublished. | `finalizeSerenityPrompts` |
 | POST | `/serenity/prompts/bulk-tags` | Validate mutation ids, freeze the normalized faceted filter, and enqueue an assign/remove set operation without scanning prompts synchronously. The worker force-refreshes taxonomy and resolves the worker-time cohort under the 20,000-prompt ceiling; per-item over-limit sets fail loudly. Optional `Idempotency-Key` replays the same canonical request for 24 hours. Publish runs only after an update or an explicitly marked prior failed-publish recovery. | `bulkTagSerenityPrompts` |
 | GET | `/serenity/prompts/jobs/:jobId` | Poll `classifyPrompts`, `promptImport`, and bulk jobs. `COMPLETED` is terminal processing, not necessarily business success: inspect `result.outcome` and `publishResults`. Prompt-import row arrays are paged with `resultCursor`/`resultLimit` (up to 100 per array); `resultPage.counts` and `nextCursor` expose totals and continuation. Bulk-tag failures use separate `failureCursor`/`failureLimit`. | `getSerenityPromptsJobStatus` |
 | GET | `/serenity/markets` | List markets configured for the brand (incl. live `status`) | `listSerenityMarkets` |
@@ -606,7 +646,7 @@ This differs from `GET /serenity/markets` in three ways: it carries no live/draf
 
 ## The onboarding flow
 
-`POST /serenity/markets` writes a row to `brand_to_semrush_projects` **only after every blocking step below succeeds — create, the primary_url PATCH, the main-brand benchmark invariant, and publish**. The order is strict and the `findBySlice` 409 gate runs before any upstream call so safe retries are free:
+`POST /serenity/markets` writes a row after upstream create, the main-brand benchmark invariant, and an async publish start. A conflicting publish leaves the project staged and still writes the row instead of deleting the project. The `findBySlice` 409 gate runs before upstream creation:
 
 ```
 1. validate body                                  -> 400 on missing/invalid fields
@@ -615,17 +655,17 @@ This differs from `GET /serenity/markets` in three ways: it carries no live/draf
 4. resolveLanguageId(languageCode) via cached     -> 400 if language not in catalog
    `/v1/languages`
 5. POST /v1/workspaces/{ws}/projects              -> 502 envelope on upstream error
-6. PATCH .../projects/{pid} {type, primary_url}   -> 502 envelope, no row written
+6. PATCH .../projects/{pid} {type, primary_url}   -> best-effort; failed PATCH logs divergence
 7. ensureOwnBrandBenchmark + assertMainBrandBenchmark (DRAFT view)
                                                    -> 502 `mainBrandBenchmarkInvariant`,
                                                       no row written, orphan project
                                                       deleted best-effort
-8. POST .../publish                               -> 502 envelope, no row written
-9. BrandSemrushProject.create({...})              -> 201 with the new market
+8. POST .../aio/publish (202 accepted, 409 pending) -> non-conflict error deletes project best-effort
+9. BrandSemrushProject.create({...})              -> 201; published:false, publishPending:true
 ```
 
-Step 6 is not optional and cannot be folded into step 5. A project carries two URL-ish
-fields: `domain`, which must be a bare FQDN (a path is a hard 400, and the upstream folds
+Step 6 cannot be folded into step 5. A failed PATCH is logged but does not block the project.
+A project carries two URL-ish fields: `domain`, which must be a bare FQDN (a path is a hard 400, and the upstream folds
 whatever is sent to the registrable domain), and `settings.ai.primary_url`, which is the
 URL the project actually **tracks** and accepts a subdomain, a subpath, or both. Create
 **ignores** `primary_url` — sent in the create body it comes back as the apex, whatever
@@ -647,7 +687,7 @@ transitioning to `live` in the background, no completion webhook), so a publishe
 taken immediately after step 8 would race that transition and could fail spuriously even on
 success.
 
-If step 5, 6, 7 or 8 fails, no row is written and the caller may safely retry with the same body. The 409 gate catches the case where a previous attempt succeeded all upstream calls but failed the DB write — extremely unlikely in practice; covered by the integration tests in `test/it/`.
+If create or the benchmark invariant fails, no row is written. An accepted or conflicting publish start preserves the staged project and row, but **does not mean the edit is live**: the 201 response carries `published: false` and `publishPending: true`; the operator must finalize and observe `publishStatus: done` before claiming publication. Other publish-start failures still trigger best-effort cleanup. The initial slice 409 gate prevents duplicate projects on retries.
 
 **`siteId` is authoritative over `brandDomain` (LLMO-6405 Phase 2).** A market created from an already-onboarded URL can send `siteId` (the SpaceCat Site UUID) instead of, or alongside, a raw `brandDomain`. When `siteId` is supplied, its resolved Site identity is **always** used for the project's Semrush URL values — even if the request also carries a `brandDomain` that differs from it; a mismatch is the normal, intended shape (most brands have markets on Sites other than their apex domain) and is never compared or rejected. `brandDomain` is consulted **only** when no `siteId` was supplied. The server derives **both** Semrush URL values from the resolved Site's `base_url` in one read (`resolveSiteIdentity`): the project `domain` (bare host, the same normalization as every other brand→domain derivation) and the project's tracked `primary_url` (host + path, scheme-less to match the stored upstream form). They come from one read so the two can never describe different URLs; a supplied-but-unresolvable `siteId` is a hard 400, regardless of whether a `brandDomain` was also supplied — it never silently falls back. `primary_url` is always derived server-side and never read from the request body. At least one of `siteId`/`brandDomain` is required. In sub-workspace mode a supplied `siteId` also makes the post-201 mirror link **that** Site directly (skipping the domain→Site find-or-create — see below); the linked `siteId` then surfaces on the market DTO (`GET /serenity/markets[/:slice]`, both modes). The flat handler self-derives (it holds `dataAccess.Site`); the sub-workspace handler relies on the controller (its `dataAccess` is narrowed). Both call sites share one precedence implementation (`resolveMarketIdentity`). When `siteId` is absent, behavior is unchanged: the raw `brandDomain` is used.
 
@@ -715,8 +755,10 @@ API).** For a brand that is already `active`, the body's markets are provisioned
    fallback project): create-or-resume a draft project, attach models + generated
    topic prompts, resolve/repair the own-brand benchmark and require exactly one
    `main_brand: true` benchmark (LLMO-7421, blocking — see The onboarding flow,
-   step 7) + brand URLs + competitor benchmarks, then publish
-3. mirror every live market as a Site + brand_sites row (type='serenity')
+   step 7) + brand URLs + competitor benchmarks, then start async publish (202)
+   and bounded-confirm its *new* attempt as `done` before treating it as live.
+   Running, failed, timed-out, unreadable, or an older `done` are not live.
+3. mirror every confirmed-live market as a Site + brand_sites row (type='serenity')
 4. the brand is NEVER downgraded — a partial failure returns 207 Multi-Status
    while the brand stays active.
 ```
@@ -729,7 +771,7 @@ linked Site per distinct market domain.)
 - Body: `{ brandDomain?, brandNames?, brandDisplayName?, markets?: [{ market, languageCode, name? }] }`. **All body fields are optional.** A pending brand's approve sends an empty body (→ sub-workspace-only). For an active brand, `markets` is **capped at 50** (400 above that); an empty `markets` with a resolved `brandDomain` provisions one `US`/`en` fallback project; a body that resolves no markets and no `brandDomain` is a no-op re-ensure.
 - **No stash-driven provisioning (LLMO-6405, SITES-49448).** A pending brand activates sub-workspace-only regardless of `brands.pending_semrush_provisioning`; activation no longer reads OR clears the stash — the column is a deprecated, unwritten remnant, slated for removal once existing legacy drafts drain (serenity-docs post-GA cleanup).
 - Response: **200** — a pending brand's sub-workspace-only activation (flips to `active`), or a fully-succeeded active reactivation. **502 `serenityActivationIncomplete`** — a pending brand whose sub-workspace ensured upstream but whose `active` flip did not persist (stays `pending`, idempotent retry). **502 `subworkspaceCreationFailed`** — a readiness check observed a terminal sub-workspace status; deactivate the brand before retrying activation. **504 `subworkspaceCreationTimeout`** — the sub-workspace remained transient through the bounded readiness poll. **207 Multi-Status** — an *already-active* brand re-supplying markets where ≥1 fails; never downgraded, stays `active`.
-- Idempotent: a market already live upstream returns 409 `sliceExists` and still counts as live, so a full re-activate of an already-live active brand is a 200.
+- Idempotent: an existing market returns 409 `sliceExists` and counts as live only when its latest async status reads `done`; a project with unpublished updates is re-published. A 202 alone never qualifies a market for the site mirror or fully-succeeded response. An already-active brand is not downgraded if confirmation is pending; it receives 207 with each market's `publishStatus`.
 
 `POST /serenity/deactivate` moves a brand back to flat mode:
 
@@ -919,4 +961,4 @@ Expected: outbound host `www.semrush.com`, IMS sub of the caller in `actor`, no 
 | All endpoints 404 with `Organization has no semrush_workspace_id` | The org never had `semrushWorkspaceId` set; or the LRU cache is stale from before it was set | Wait 5 min for the cache TTL, or restart the lambda container; verify via `GET /organizations/:id` |
 | `createSerenityMarket` returns 400 `unknownLanguage` | The language tag isn't in Semrush's `/v1/languages` catalog response | The cache is module-scoped and lives for 1 h; if a new language landed in Semrush, restart the lambda or wait for the TTL |
 | `listSerenityPrompts` returns `total: 0` immediately after create | Semrush publishes asynchronously; the prompt isn't queryable yet | Retry after ~5 s; if still empty, check the upstream Splunk logs for a publish failure |
-| Splunk shows `Auth-Data-Jwt` or `Cookie` in the outbound headers | Stale Lambda container running pre-PR 2456 code | Re-deploy; the Phase 4 transport explicitly drops both branches |
+| Async publish requests carry `Authorization` or omit `Auth-Data-Jwt` | Stale transport or incorrect request routing | Both `/aio/publish` operations require the raw resolved JWT in `Auth-Data-Jwt` only; other Project Engine routes retain Bearer auth. |

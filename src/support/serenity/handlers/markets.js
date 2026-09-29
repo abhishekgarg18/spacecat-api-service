@@ -16,7 +16,8 @@ import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import {
-  ERROR_CODES, isMeteredQuota, isUpstreamGone, isSemrushTransportError, toQuotaExceededError,
+  ERROR_CODES, isPublishQuotaExceeded, isUpstreamGone, isSemrushTransportError,
+  toQuotaExceededError,
 } from '../errors.js';
 import { normalizeLanguageCode, normalizeGeoTargetId } from '../validation.js';
 import { resolveLocation } from '../locations.js';
@@ -32,6 +33,7 @@ import {
   TAG_TREE_PAGE_SIZE,
 } from '../tag-search-constants.js';
 
+import { startProjectPublish } from './publish-status.js';
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 /** @typedef {import('../rest-transport.js').ProjectCreateBody} ProjectCreateBody */
 
@@ -452,6 +454,7 @@ export async function handleCreateMarket(
   // the upstream folds it to the registrable domain, so without the PATCH the
   // project tracks the parent domain. See project-provisioning.js.
   let semrushProjectId;
+  let publishPending = false;
   try {
     semrushProjectId = await createProvisionAndPublishProject(
       transport,
@@ -465,16 +468,24 @@ export async function handleCreateMarket(
       },
     );
   } catch (e) {
-    if (e instanceof CreateNoProjectIdError) {
-      return {
-        status: 502,
-        body: {
-          error: 'createNoProjectId',
-          message: 'Upstream createProject returned no id',
-        },
-      };
+    if (e instanceof ErrorWithStatusCode && e.code === ERROR_CODES.PUBLISH_PENDING) {
+      semrushProjectId = /** @type {ErrorWithStatusCode & { projectId?: string }} */ (e).projectId;
+      publishPending = true;
+    } else {
+      if (e instanceof CreateNoProjectIdError) {
+        return {
+          status: 502,
+          body: {
+            error: 'createNoProjectId',
+            message: 'Upstream createProject returned no id',
+          },
+        };
+      }
+      throw e;
     }
-    throw e;
+  }
+  if (!semrushProjectId) {
+    throw new Error('Market project ID unavailable after provisioning');
   }
 
   try {
@@ -520,7 +531,7 @@ export async function handleCreateMarket(
     brandId,
     geoTargetId: location.geoTargetId,
     languageCode,
-    siteId: siteIdSupplied ? body.siteId : null,
+    siteId: siteIdSupplied ? body.siteId ?? null : null,
     brandDomain,
     primaryUrl,
     semrushWorkspaceId,
@@ -534,6 +545,7 @@ export async function handleCreateMarket(
       brandId,
       geoTargetId: location.geoTargetId,
       languageCode,
+      ...(publishPending ? { publishPending: true } : {}),
     },
   };
 }
@@ -1482,15 +1494,20 @@ export async function syncModelsForProject(
   // bug — and living in the shared core it fixes flat AND subworkspace in one place.
   // Only reached when something actually changed (the no-op path returned above).
   // Skipped when the caller batches its own publish (brand-create, see jsdoc).
+  let publishStart;
   if (publish) {
     try {
-      await wrapPublish(() => transport.publishProject(semrushWorkspaceId, projectId));
+      publishStart = await wrapPublish(
+        () => startProjectPublish(transport, semrushWorkspaceId, projectId, log),
+      );
+      if (publishStart === 'pending') {
+        log?.warn?.('handleUpdateModels: publish pending after conflict', { projectId });
+      }
     } catch (e) {
-      // serenity-docs#72 §4.1: a model-set-change publish is a metered write too — a residual
-      // disguised-405 quota rejection (after wrapPublish's own retry, when wired) must surface as
-      // the stable 409 quotaExceeded token, never propagate raw into mapError's generic 502. This
-      // is the shared core for BOTH the flat and sub-workspace PUT /models callers.
-      if (isMeteredQuota(e)) {
+      // The async AIO publish endpoint reports project/prompt limits as 429. Convert that
+      // publish-specific signal to the stable 409 quotaExceeded token; the shared core covers
+      // both flat and sub-workspace model updates.
+      if (isPublishQuotaExceeded(e)) {
         log?.warn?.('handleUpdateModels: publish rejected — quota exceeded', {
           ...ctx, semrushWorkspaceId, projectId,
         });
@@ -1518,7 +1535,7 @@ export async function syncModelsForProject(
     added: toAdd.length,
     removed: toRemoveAssignmentIds.length,
   });
-  return { items };
+  return { items, ...(publish ? { publishPending: true } : {}) };
 }
 
 /**

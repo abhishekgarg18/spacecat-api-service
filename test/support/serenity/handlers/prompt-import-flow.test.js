@@ -70,7 +70,8 @@ function copyLevels() {
 function makeTransport({ persistCreatedTags = true } = {}) {
   const levels = copyLevels();
   const promptWrites = [];
-  let publishStatus = 'draft';
+  let publishStatus = 'done';
+  let publishStartedAt = '2020-01-01T00:00:00Z';
 
   const listProjectTags = sinon.stub().callsFake(async (
     _workspaceId,
@@ -129,9 +130,16 @@ function makeTransport({ persistCreatedTags = true } = {}) {
         })),
       };
     }),
-    getProjectStatus: sinon.stub().callsFake(async () => ({
-      publish_status: publishStatus,
-    })),
+    getPublishStatus: sinon.stub().callsFake(async () => {
+      if (publishStatus === null) {
+        throw Object.assign(new Error('No async attempt'), { status: 404 });
+      }
+      return {
+        status: publishStatus,
+        started_at: publishStartedAt,
+        ...(publishStatus === 'done' ? { finished_at: publishStartedAt } : {}),
+      };
+    }),
     listProjectTags,
     listPromptsByTags: sinon.stub().resolves({
       page: 1,
@@ -140,7 +148,8 @@ function makeTransport({ persistCreatedTags = true } = {}) {
     }),
     promptWrites,
     publishProject: sinon.stub().callsFake(async () => {
-      publishStatus = 'live';
+      publishStartedAt = new Date().toISOString();
+      publishStatus = 'done';
     }),
   };
 }

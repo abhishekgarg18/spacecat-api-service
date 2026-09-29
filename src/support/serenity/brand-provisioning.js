@@ -65,9 +65,9 @@ async function emptyWorkspaceBestEffort(transport, workspaceId, parentWorkspaceI
  * the brand) and one DRAFT AIO project for the (market, languageCode) slice
  * BEFORE the brand row is written, so a brand only ever exists once its Semrush
  * side is valid ("only valid things on our side"). Models and generated
- * topics/prompts are attached, then the initial market is published
- * synchronously (`publishMode: 'require'`) so the brand goes live on create; a
- * quota 405 from publishing surfaces as a 409 "Quota exceeded".
+ * topics/prompts are attached, then the initial market's async AIO publish is
+ * required (`publishMode: 'require'`) so the brand can go live; the publish
+ * endpoint's 429 project/prompt limit response surfaces as 409 `quotaExceeded`.
  *
  * The brand row is written by the caller AFTER this resolves, so provisioning is
  * driven through a lightweight brand stub: it supplies the brand's display name (the
@@ -122,6 +122,7 @@ async function emptyWorkspaceBestEffort(transport, workspaceId, parentWorkspaceI
  *   semrushSubWorkspaceId: string,
  *   createdByThisRequest: boolean,
  *   published: boolean,
+ *   publishPending: boolean,
  *   projectId: string,
  *   geoTargetId: number | null,
  *   languageCode: string,
@@ -133,8 +134,8 @@ async function emptyWorkspaceBestEffort(transport, workspaceId, parentWorkspaceI
  *   exists, and the mapping row's FK requires it); the caller writes the
  *   mapping row itself once the brand row is persisted, mirroring how it
  *   already handles `ensureMarketSite` (see `controllers/brands.js`). Publish
- *   is required (`publishMode: 'require'`): a quota 405 does NOT return a
- *   draft, it throws (surfaced as 409 "Quota exceeded").
+ *   is required (`publishMode: 'require'`): an async-publish 429 does not return a
+ *   draft, it throws (surfaced as 409 `quotaExceeded`).
  * @throws {ErrorWithStatusCode} on workspace/project create or publish failure
  *   (the caller then skips the brand write). URL and competitor propagation are
  *   best-effort and never throw.
@@ -199,7 +200,7 @@ export async function provisionBrandSubworkspace(context, {
   };
 
   // If provisioning fails AFTER ensureSubworkspace already created the
-  // sub-workspace (captured via the stub) — e.g. a publish 405, a 4xx project
+  // sub-workspace (captured via the stub) — e.g. an async publish rejection, a 4xx project
   // result, or any later throw — empty it again. Otherwise a populated,
   // unreferenced sub-workspace leaks: the brand row is never written (so the
   // caller's `provisionedWorkspaceId` stays null and its compensation can't fire),
@@ -220,13 +221,10 @@ export async function provisionBrandSubworkspace(context, {
     await emptyWorkspaceBestEffort(transport, wsId, parentWorkspaceId, log, 'brand-create');
   };
 
-  // LLMO-5492 publish-after-populate: defer-publish flag ON → leave the project a
-  // DRAFT ('skip') for a later finalize step (prompts + models pushed, published
-  // once). OFF (default) publishes inline regardless of whether the project has
-  // any models/prompts attached: SITES-49206 confirmed Semrush no longer enforces
-  // AI limits, so an empty-units publish no longer 405s and there is no more
-  // 'best-effort' mode to fall back to (a quota 405 now always propagates as a
-  // real "Quota exceeded" error — see `handleCreateMarketSubworkspace`).
+  // LLMO-5492 publish-after-populate: defer-publish flag ON leaves the project a DRAFT ('skip')
+  // for a later finalize step. OFF (default) submits the dedicated async AIO publish regardless
+  // of whether the project has models/prompts attached. A contractual 429 project/prompt limit
+  // rejection propagates as quotaExceeded; there is no best-effort draft fallback.
   /** @type {'require' | 'skip'} */
   let publishMode = 'require';
   if (isSerenityDeferPublishEnabled(context.env)) {
@@ -273,6 +271,7 @@ export async function provisionBrandSubworkspace(context, {
         brandUrlSources,
         competitors,
         publishMode,
+        confirmPublish: true,
         brandCollection: context?.dataAccess?.Brand,
         onWorkspaceCreated: (id) => { createdWorkspaceId = id; },
         // Caller identity for the created_* stamp on generated prompts (LLMO-6289),
@@ -296,7 +295,8 @@ export async function provisionBrandSubworkspace(context, {
   if (result?.status >= 400) {
     await emptyCapturedOnFailure();
     throw new ErrorWithStatusCode(
-      result.body?.message || 'Failed to provision Semrush sub-workspace',
+      result.body && 'message' in result.body
+        ? result.body.message : 'Failed to provision Semrush sub-workspace',
       result.status,
     );
   }
@@ -309,12 +309,17 @@ export async function provisionBrandSubworkspace(context, {
   // rather than re-deriving it.
   /** @type {any} */
   const resultBody = result.body || {};
+  if (resultBody.publishStatus === 'failed' || resultBody.publishStatus === 'timed_out') {
+    await emptyCapturedOnFailure();
+    throw new ErrorWithStatusCode('Initial market publish did not complete', 502);
+  }
   return {
     semrushSubWorkspaceId: capturedWorkspaceId,
     // See provisionBrandSubworkspaceBare's @returns: the caller's failure compensation must
     // gate on this so it never tears down a merely-adopted sibling brand's workspace.
     createdByThisRequest: createdWorkspaceId === capturedWorkspaceId,
     published: Boolean(resultBody.published),
+    publishPending: resultBody.publishPending === true,
     projectId: String(resultBody.projectId || ''),
     // Absent stays null (not 0) so upsertMappingRow's `!geoTargetId` guard
     // rejects an unresolvable slice explicitly rather than persisting a

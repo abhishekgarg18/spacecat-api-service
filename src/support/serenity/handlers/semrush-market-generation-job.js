@@ -30,8 +30,10 @@ import {
 import { provisionDimensionTree, ensureServerOwnedValue } from '../tag-tree.js';
 import { isMarketConsumerReady } from '../market-worker-readiness.js';
 import { resolveProject } from '../subworkspace-projects.js';
-import { publishAffected, buildCreateMetadata } from './prompts.js';
+import { buildCreateMetadata } from './prompts.js';
+import { confirmPublished, publishConfirmationDeadline } from './classify-prompts-job.js';
 import { DIMENSION, GENERATED_PROMPT_SOURCE_VALUE, ORIGIN_VALUE } from '../prompt-tags.js';
+import { ERROR_CODES } from '../errors.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -428,9 +430,23 @@ export async function semrushMarketGenerationHandler(context, job, _accessToken,
 
   // ---- Phase 3: publish (idempotent, retryable) ---------------------------
   const projectId = job.getMetadata()?.projectId;
-  const publishErrors = await publishAffected(transport, workspaceId, [projectId], log);
-  if (publishErrors.length > 0) {
-    throw retryableJobError(`publish failed for project ${projectId}: ${publishErrors.map((e) => e.message).join('; ')}`);
+  const confirmation = await confirmPublished(
+    transport,
+    workspaceId,
+    projectId,
+    publishConfirmationDeadline(context),
+    log,
+  );
+  if (!confirmation.published) {
+    if (confirmation.errorStatus === 429) {
+      throw new DrsGenerationTerminalError(
+        'Project or prompt limit exceeded during publish',
+        { code: ERROR_CODES.QUOTA_EXCEEDED },
+      );
+    }
+    throw retryableJobError(
+      `publish not confirmed for project ${projectId}: ${confirmation.publishStatus || 'unknown'}`,
+    );
   }
 
   return {

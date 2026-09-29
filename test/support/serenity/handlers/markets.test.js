@@ -233,6 +233,7 @@ describe('handlers/markets.js — handleCreateMarket', () => {
       brandId: BRAND,
       geoTargetId: 2840,
       languageCode: 'en',
+      publishPending: true,
     });
     expect(result.body).not.to.have.property('name');
     expect(result.body).not.to.have.property('status');
@@ -260,6 +261,29 @@ describe('handlers/markets.js — handleCreateMarket', () => {
       domain: 'adobe.com',
     });
     expect(upstreamBody.brand_names).to.deep.equal(['Adobe']);
+  });
+
+  it('retains the mapping and reports pending when a created market hits a publish conflict', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'running')),
+      getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      deleteProject: sinon.stub().resolves(),
+    };
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', brandNames: ['Adobe'],
+    }, fakeLog());
+    expect(result.status).to.equal(201);
+    expect(result.body.publishPending).to.equal(true);
+    expect(dataAccess.BrandSemrushProject.create).to.have.been.calledOnceWithExactly({
+      brandId: BRAND, semrushProjectId: 'proj-new', geoTargetId: 2840, languageCode: 'en',
+    });
+    expect(transport.deleteProject).to.not.have.been.called;
   });
 
   it('PATCHes settings.ai.primary_url from body.primaryUrl before publishing (#348)', async () => {
@@ -548,10 +572,14 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     }, log);
 
     expect(result.status).to.equal(201);
-    expect(log.info).to.have.been.calledWithMatch(/serenity create-market: market created/);
+    const marketCreatedCall = log.info.getCalls().find(
+      (call) => /serenity create-market: market created/.test(call.args[0]),
+    );
+    expect(marketCreatedCall).to.exist;
     // The fields are the entire point of this event — a regression that logs the
-    // wrong resolved identity must fail here, not just a missing log call.
-    expect(log.info.firstCall.args[1]).to.include({
+    // wrong resolved identity must fail here, not just a missing log call. Other
+    // informational events may precede it during async publish startup.
+    expect(marketCreatedCall.args[1]).to.include({
       brandId: BRAND,
       brandDomain: 'adobe.com',
       primaryUrl: 'adobe.com',
@@ -1916,6 +1944,25 @@ describe('handlers/markets.js — handleUpdateModels', () => {
     expect(result.items).to.have.length(1);
     expect(result.items[0].id).to.equal('cat-gpt');
   });
+  it('retains staged model changes and reports a conflicting publish as pending', async () => {
+    const project = makeProject({ semrushProjectId: 'proj-1', geoTargetId: 2840, languageCode: 'en' });
+    const da = makeDataAccess([]);
+    da.BrandSemrushProject.findBySlice.resolves(project);
+    const transport = makeTransport();
+    transport.publishProject.rejects(new SerenityTransportError(409, 'already running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    transport.listAiModels.onSecondCall().resolves({
+      items: [{
+        id: 'assign-1', model: { id: 'cat-gpt', key: 'chatgpt', name: 'ChatGPT' },
+      }],
+    });
+    const result = await handleUpdateModels(transport, da, BRAND, WORKSPACE, {
+      geoTargetId: 2840, languageCode: 'en', modelIds: ['cat-gpt'],
+    }, fakeLog());
+    expect(result.publishPending).to.equal(true);
+    expect(result.items[0].id).to.equal('cat-gpt');
+    expect(transport.publishProject).to.have.been.calledOnce;
+  });
 
   // LLMO-5492 — deferred publish: with { publish: false } the model-set diff is
   // still applied upstream, but publishProject is NOT called, so finalize can
@@ -2112,10 +2159,7 @@ describe('handlers/markets.js — handleUpdateModels', () => {
     expect(transport.publishProject).to.have.been.calledOnceWith(WORKSPACE, 'proj-1');
   });
 
-  // aenascut review, PR #2889: syncModelsForProject's publish 405→409 classification (shared by
-  // handleUpdateModels and handleUpdateModelsSubworkspace) had no direct test — prompts.test.js
-  // covers the analogous create/publish paths, this is the model-update path's equivalent.
-  it('throws a 409 quotaExceeded ErrorWithStatusCode when the model-set-change publish 405s as a disguised quota rejection', async () => {
+  it('throws quotaExceeded 409 when the model-set async publish hits its 429 limit', async () => {
     const project = makeProject({ semrushProjectId: 'proj-1', geoTargetId: 2840, languageCode: 'en' });
     const da = makeDataAccess([]);
     da.BrandSemrushProject.findBySlice.resolves(project);
@@ -2129,7 +2173,7 @@ describe('handlers/markets.js — handleUpdateModels', () => {
       }],
     });
     transport.publishProject = sinon.stub().rejects(
-      new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+      new SerenityTransportError(429, 'limit exceeded'),
     );
 
     const p = handleUpdateModels(

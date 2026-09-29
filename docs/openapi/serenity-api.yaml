@@ -285,25 +285,22 @@ v2-serenity-prompts-finalize:
         format: uuid
   post:
     tags: [serenity]
-    summary: Finalize (publish) pending draft prompts for a set of slices
+    summary: Finalize (publish) deferred prompts for a set of slices
     description: |
-      serenity-docs#472 §4 / LLMO-7533 — short-term recovery surface for the
-      browser-orchestrated CSV-import path. A chunked import writes
-      deferred-publish (draft) batches (`deferPublish: true`); if a later
-      batch fails, is cancelled, or the browser never reaches the original
-      final batch, the earlier acknowledged writes stay unpublished until
-      something calls this endpoint.
+      Recovery surface for the browser-orchestrated CSV-import path. A chunked
+      import writes deferred-publish batches; if a later batch fails, is
+      cancelled, or never reaches its final chunk, earlier writes remain staged.
 
-      Idempotent per slice: the upstream `publish_status` observed at call
-      time decides the action, never the caller — `live` is a no-op,
-      `draft`/`live_with_unpublished_updates` are published (then
-      bounded-confirmed), `publishing` is polled without issuing a second
-      publish request, and `initial_publish_failed` is a terminal failure.
+      Each resolved project is submitted through the dedicated async AIO publish
+      endpoint and bounded-confirmed through its paired status endpoint. `done`
+      is published; `running` is pending; `failed` and `timed_out` fail the
+      current attempt but are safe to retry with a later finalize call. A 409
+      publish-start conflict is pending so callers can retry after an in-flight
+      operation settles.
 
-      The project for each slice is resolved through the same org/brand/
-      workspace authorization used by prompt creation — the body carries only
-      (geoTargetId, languageCode) slices, never a caller-supplied project or
-      workspace id.
+      The project for each slice is resolved through the same org/brand/workspace
+      authorization used by prompt creation. The body carries only
+      (geoTargetId, languageCode), never a caller-supplied project or workspace id.
     operationId: finalizeSerenityPrompts
     security:
       - session_token: []
@@ -364,8 +361,8 @@ v2-serenity-prompt-by-id:
       to that id survives the edit. A `text` that exactly matches a
       DIFFERENT prompt's text in the same slice is refused with 409
       `conflict`, with nothing changed upstream. The edit lands in the
-      upstream draft layer and is published as part of the request (same
-      publish contract as create).
+      upstream draft layer and starts asynchronous publication; the response
+      carries `publishPending: true` until a finalize confirms it live.
     operationId: updateSerenityPrompt
     security:
       - session_token: []
@@ -379,7 +376,7 @@ v2-serenity-prompt-by-id:
         description: Prompt updated successfully.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityPrompt' }
+            schema: { $ref: './schemas.yaml#/SerenityPromptMutationResponse' }
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, slice, or prompt not found, or serenity is not active for the organization.
@@ -434,7 +431,8 @@ v2-serenity-prompts-bulk-delete:
           schema: { $ref: './schemas.yaml#/SerenityBulkDeletePromptsRequest' }
     responses:
       '200':
-        description: Bulk-delete completed.
+        description: >-
+          Bulk-delete completed. `publishPending: true` means deletion is staged but not confirmed live.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBulkDeletePromptsResponse' }
@@ -785,8 +783,8 @@ v2-serenity-markets:
       an ISO 3166-1 alpha-2 country code resolved server-side to a Geo Target
       ID; `languageCode` is a BCP-47 primary subtag. The optional `name` is
       forwarded to the upstream project; it is not echoed back. Strict
-      ordering: upstream create → publish → DB row. A row is written only
-      on full success.
+      ordering: upstream create → async publish start → DB row. A conflicting
+      publish retains the staged project and row for a later finalize attempt.
     operationId: createSerenityMarket
     security:
       - session_token: []
@@ -797,10 +795,13 @@ v2-serenity-markets:
           schema: { $ref: './schemas.yaml#/SerenityCreateMarketRequest' }
     responses:
       '201':
-        description: Market created — upstream project published, DB row written.
+        description: Market created — async publish requested or pending after conflict; DB row written.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityMarket' }
+            schema:
+              anyOf:
+                - $ref: './schemas.yaml#/SerenityMarket'
+                - $ref: './schemas.yaml#/SerenitySubworkspaceMarketCreateResponse'
       '400':
         description: Bad request (unknown market, malformed languageCode, missing field).
       '404':

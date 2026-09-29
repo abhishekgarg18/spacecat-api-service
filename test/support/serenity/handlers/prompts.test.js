@@ -1602,12 +1602,40 @@ describe('handlers/prompts.js — handleCreatePrompts', () => {
       message: 'publish: publish boom',
     });
   });
+  it('preserves staged prompts when another publish is running', async () => {
+    const project = makeProject({
+      semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en',
+    });
+    const transport = {
+      listProjectTags: makeListProjectTagsStub(),
+      listPromptsByTags: sinon.stub().resolves({ items: [] }),
+      createPromptsWithMetadata: sinon.stub().resolves({
+        page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'ok' }],
+      }),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'already running')),
+      getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      deletePromptsByIds: sinon.stub().resolves(),
+    };
+    const result = await handleCreatePrompts(
+      transport,
+      makeDataAccess([project]),
+      BRAND,
+      WORKSPACE,
+      {
+        prompts: [{
+          text: 'ok', geoTargetId: 2840, languageCode: 'en', tagIds: ['tag-1'],
+        }],
+      },
+      fakeLog(),
+    );
+    expect(result.created).to.have.lengthOf(1);
+    expect(result.failed).to.deep.equal([]);
+    expect(result.published).to.equal(false);
+    expect(result.publishPending).to.equal(true);
+    expect(transport.deletePromptsByIds).to.not.have.been.called;
+  });
 
-  // serenity-docs#72 §4.1: a residual quota rejection on the publish leg (a disguised-405 that
-  // survived any retry) must surface as the stable 409 quotaExceeded token, never as a generic
-  // embedded `publish: <message>` 502 record. §4.1 atomicity also requires the prompt this
-  // request staged to be rolled back (deleted) — never left as an unpublished draft.
-  it('rolls back the staged prompt and appends a 409 quotaExceeded failure (not a generic 502) when publishProject 405s as a disguised quota rejection', async () => {
+  it('rolls back a staged prompt and maps async publish 429 to quotaExceeded', async () => {
     const project = makeProject({
       semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en',
     });
@@ -1619,7 +1647,7 @@ describe('handlers/prompts.js — handleCreatePrompts', () => {
         page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'ok' }],
       }),
       publishProject: sinon.stub().rejects(
-        new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        new SerenityTransportError(429, 'limit exceeded'),
       ),
       deletePromptsByIds: sinon.stub().resolves(),
     };
@@ -1653,7 +1681,7 @@ describe('handlers/prompts.js — handleCreatePrompts', () => {
         page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'ok' }],
       }),
       publishProject: sinon.stub().rejects(
-        new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        new SerenityTransportError(429, 'limit exceeded'),
       ),
       deletePromptsByIds: sinon.stub().rejects(new Error('delete boom')),
     };
@@ -1952,6 +1980,7 @@ describe('handlers/prompts.js — handleUpdatePrompt', () => {
       languageCode: 'en',
       text: 'next',
       tagIds: ['tag-cat-1', TAG_IDS.intentInformational],
+      publishPending: true,
     });
     expect(transport.patchPrompt).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-us-en', 'sem-1', patchTextMatch('next', undefined));
     // Replace-mode tag write with the injector's full output (caller tag + intent).
@@ -2173,6 +2202,7 @@ describe('handlers/prompts.js — handleUpdatePrompt', () => {
       languageCode: 'en',
       text: 'new text',
       tagIds: ['tag-fresh', TAG_IDS.intentInformational],
+      publishPending: true,
     });
     expect(transport.listPromptsByTags).to.have.callCount(0);
     expect(transport.patchPrompt).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-us-en', 'sem-1', patchTextMatch('new text', undefined));
@@ -2707,9 +2737,7 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     });
   });
 
-  // serenity-docs#72 §4.1: same 409 quotaExceeded requirement as the create path — a residual
-  // disguised-405 on the post-delete republish must not be a generic embedded 502 record.
-  it('appends a 409 quotaExceeded failed entry when publishProject 405s as a disguised quota rejection', async () => {
+  it('maps a post-delete async publish 429 to a quotaExceeded failed entry', async () => {
     const project = makeProject({
       semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en',
     });
@@ -2717,7 +2745,7 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     const transport = {
       deletePromptsByIds: sinon.stub().resolves(),
       publishProject: sinon.stub().rejects(
-        new SerenityTransportError(405, 'publish failed: 405', '<html>405 Not Allowed</html>'),
+        new SerenityTransportError(429, 'limit exceeded'),
       ),
     };
 
@@ -3451,7 +3479,7 @@ describe('handlers/prompts.js — deferPublish (serenity-docs#32 CSV-chunking)',
     expect(transport.publishProject).to.not.have.been.called;
   });
 
-  it('publishes and reports published:true when deferPublish is absent', async () => {
+  it('keeps an accepted publish start pending until publication is confirmed', async () => {
     const dataAccess = makeDataAccess([project()]);
     const transport = {
       listProjectTags: makeListProjectTagsStub(),
@@ -3468,7 +3496,8 @@ describe('handlers/prompts.js — deferPublish (serenity-docs#32 CSV-chunking)',
       }],
     }, fakeLog());
 
-    expect(result.published).to.equal(true);
+    expect(result.published).to.equal(false);
+    expect(result.publishPending).to.equal(true);
     expect(transport.publishProject).to.have.been.calledOnce;
   });
 
@@ -3605,26 +3634,7 @@ describe('handlers/prompts.js — mixed-result containment (LLMO-7533)', () => {
     // the two affected projects failed to publish.
     expect(result.created).to.have.lengthOf(2);
     expect(result.published).to.equal(false);
-  });
-
-  it('reports published:true when every affected project publishes successfully', async () => {
-    const dataAccess = makeDataAccess([projectA()]);
-    const transport = {
-      listProjectTags: makeListProjectTagsStub(),
-      listPromptsByTags: sinon.stub().resolves({ items: [] }),
-      createPromptsWithMetadata: sinon.stub().resolves({
-        page: 1, total: 1, items: [{ id: 'new-sem-id', name: 'a-prompt' }],
-      }),
-      publishProject: sinon.stub().resolves(),
-    };
-
-    const result = await handleCreatePrompts(transport, dataAccess, BRAND, WORKSPACE, {
-      prompts: [{
-        text: 'a-prompt', geoTargetId: 2840, languageCode: 'en', tagIds: ['tag-cat-1'],
-      }],
-    }, fakeLog());
-
-    expect(result.published).to.equal(true);
+    expect(result.publishPending).to.equal(true);
   });
 });
 

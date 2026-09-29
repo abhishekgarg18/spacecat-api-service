@@ -630,6 +630,11 @@ Site:
     baseURL:
       description: The base URL of the site
       $ref: '#/URL'
+    publishPending:
+      type: boolean
+      description: >-
+        Present and true on an update response when the new site URL was saved and staged in
+        Semrush, but a competing publish has not accepted it. It is not confirmed live.
     name:
       description: The name of the site
       type: string
@@ -8102,12 +8107,12 @@ V2Brand:
 
 V2BrandUpdateResponse:
   description: >-
-    A brand (as returned by GET) plus optional fields when a sub-workspace brand's
-    Semrush re-sync produced notable results. `semrushSyncPending` is set when the
-    row was committed but the re-sync could not be completed (Semrush unavailable or
-    user not provisioned) — the edit persisted and will be reconciled later.
-    `semrushRejectedAliases` is set when Semrush refused some aliases during an
-    otherwise successful re-sync.
+    A brand (as returned by GET) plus optional fields when initial Serenity publication or a
+    sub-workspace brand's Semrush re-sync produced notable results. `publishPending` is set when
+    an initial market or primary-site update was staged but its asynchronous publication is not
+    yet confirmed. `semrushSyncPending` is set when the row was committed but a re-sync could not
+    be completed (Semrush unavailable or user not provisioned). `semrushRejectedAliases` is set
+    when Semrush refused aliases during an otherwise successful re-sync.
   allOf:
     - $ref: '#/V2Brand'
     - type: object
@@ -8122,6 +8127,11 @@ V2BrandUpdateResponse:
             Returned only for organizations still inside the Semrush migration
             window. An org carrying the `LLMO/serenity_ui` feature flag gets the
             upstream failure reported instead (401/403/502), never this field.
+        publishPending:
+          type: boolean
+          description: >-
+            Present and true when an initial market or primary-site switch persisted and updated
+            the Semrush draft, but its asynchronous publication has not been confirmed live.
         semrushRejectedAliases:
           type: array
           description: >-
@@ -12332,6 +12342,17 @@ SerenityPrompt:
         Opaque id of the caller that last edited the prompt (or the literal
         `unknown`). Null for an un-backfilled prompt.
 
+
+SerenityPromptMutationResponse:
+  allOf:
+    - { $ref: '#/SerenityPrompt' }
+    - type: object
+      properties:
+        publishPending:
+          type: boolean
+          description: >-
+            Present and true when the edit is staged and its asynchronous publish is not confirmed live.
+
 SerenityPromptTag:
   type: object
   description: |
@@ -12572,24 +12593,21 @@ SerenityCreatePromptsResponse:
     published:
       type: boolean
       description: >
-        Whether every affected project was confirmed published as part of this
-        request. False when ANY affected project failed to publish
-        (serenity-docs#472 §6 / LLMO-7533), when the request set
-        `deferPublish: true` (prompts written as drafts, caller publishes
-        separately — serenity-docs#32), and when publish is still running in the
-        background at response time (see `publishPending`). Do NOT treat
-        `published: false` alone as a failure — check `publishPending` first.
+        True only when publication of every affected project was confirmed live.
+        Synchronous prompt creates wait only for the asynchronous publish start,
+        so they return false while publication is pending; `deferPublish: true`
+        also returns false. Durable prompt-import jobs may return true after
+        observing terminal publication. Do not infer success from a start `202`;
+        call the finalize endpoint to reconcile staged synchronous writes.
     publishPending:
       type: boolean
       description: >
-        Present and true ONLY when publishing a large project exceeded the inline
-        wait budget and is completing best-effort in the background: the write
-        persisted but publish is not yet confirmed (LLMO brand-presence incident,
-        2026-09-22). Omitted on the normal fast path. When true, `published` is
-        false but this is NOT a failure — poll the project's publish status for
-        completion, and treat the returned `created`/`failed` as provisional (a
-        still-running quota rollback may move a `created` row to `failed`). NOT in
-        `required`; consumers must tolerate its absence.
+        Present and true on a synchronous response when an async publish start
+        was accepted but has not been confirmed live, conflicted, or remains
+        outstanding after the inline wait budget. Call the finalize endpoint
+        to confirm or resubmit staged writes. `created`/`failed` may be
+        provisional only while an acceptance request or quota rollback is
+        outstanding. Optional if no publish is pending.
     outcome:
       type: string
       enum: [SUCCEEDED, PARTIAL_FAILURE, FAILED]
@@ -12662,19 +12680,20 @@ SerenityFinalizeSliceResult:
     languageCode: { type: string }
     outcome:
       type: string
-      enum: [alreadyPublished, published, pending, failed]
+      enum: [published, pending, failed]
       description: >
-        `alreadyPublished`: the project was already live with no pending
-        draft — no-op. `published`: a pending draft was published and
-        CONFIRMED live within the bounded confirm budget. `pending`: publish
-        was accepted (or was already in progress) but not confirmed live
-        within budget — poll again later; never treat as live. `failed`: a
-        terminal publish failure (including a permanent quota rejection), an
-        upstream read failure, or the slice could not be resolved to a
-        project (`code: marketNotFound`).
+        `published`: the dedicated async-publish status endpoint reported
+        `done` within the bounded confirmation budget. `pending`: the publish
+        is `running`, a conflicting publish is in flight, or status could not
+        be confirmed in budget; never treat it as live. `failed`: the attempt
+        reported `failed`/`timed_out`, a paused project persisted after the
+        conflict settled (`code: publishConflict`), a permanent limit rejection
+        occurred, another upstream failure occurred, or the slice could not be
+        resolved (`code: marketNotFound`).
     publishStatus:
       type: [string, 'null']
-      description: The raw upstream `publish_status` observed, when available.
+      enum: [running, done, failed, timed_out, null]
+      description: The latest dedicated async-publish status observed, when available.
     error: { type: string }
     code: { type: string }
     permanent:
@@ -12903,6 +12922,10 @@ SerenityBulkDeletePromptsResponse:
           languageCode: { type: string }
           status: { type: integer }
           message: { type: string }
+    publishPending:
+      type: boolean
+      description: >-
+        Present and true when deletions are staged and their asynchronous publish is not confirmed live.
 
 SerenityBulkTagsRequest:
   type: object
@@ -13028,6 +13051,9 @@ SerenityMarket:
     languageCode:
       type: string
       pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
+    publishPending:
+      type: boolean
+      description: Present and true when a newly staged flat-mode market awaits a later publish.
     createdAt:
       oneOf:
         - $ref: '#/DateTime'
@@ -13246,7 +13272,9 @@ SerenityActivateResponse:
             type: string
           status:
             type: integer
-            description: Per-market HTTP-style status (201 live, 409 already-live, 4xx/5xx failure).
+            description: >-
+              Per-market HTTP-style status; the body confirms live only with
+              `publishStatus: done` (or `alreadyLive: true`).
           body:
             type: object
             additionalProperties: true
@@ -13267,6 +13295,25 @@ SerenityDeactivateResponse:
     status:
       type: string
       enum: [pending]
+
+SerenitySubworkspaceMarketCreateResponse:
+  type: object
+  required: [brandId, geoTargetId, languageCode, workspaceId, projectId, published]
+  properties:
+    brandId: { type: string, format: uuid }
+    geoTargetId: { type: integer, minimum: 1 }
+    languageCode: { type: string }
+    workspaceId: { type: string }
+    projectId: { type: string }
+    published:
+      type: boolean
+      description: True only when the latest async publish attempt was confirmed `done`.
+    publishPending:
+      type: boolean
+      description: >-
+        Present and true when an accepted or conflicting async publish has not been confirmed live.
+    topicCount: { type: integer }
+    promptCount: { type: integer }
 
 SerenityCreateMarketRequest:
   type: object
@@ -13496,6 +13543,10 @@ SerenityModelListResponse:
     items:
       type: array
       items: { $ref: '#/SerenityModel' }
+    publishPending:
+      type: boolean
+      description: >-
+        Present and true when model changes are staged and their async publish is not confirmed live.
 
 SerenityLanguage:
   type: object

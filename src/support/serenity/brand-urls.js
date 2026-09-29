@@ -15,11 +15,13 @@
 import { hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils';
 
 import {
-  isSemrushTransportError, isMeteredQuota, toQuotaExceededError, MainBrandBenchmarkInvariantError,
+  ERROR_CODES, isSemrushTransportError, isPublishQuotaExceeded, toQuotaExceededError,
+  toPublishPendingError, MainBrandBenchmarkInvariantError,
 } from './errors.js';
 import { benchmarkAliases } from './aliases.js';
 import { resolveProjects } from './resolve-projects.js';
 import { primaryUrlOf } from './subworkspace-projects.js';
+import { startProjectPublish } from './handlers/publish-status.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -667,24 +669,22 @@ export async function attachBrandUrlsToProject(
   return { created: entries.length };
 }
 
-// Republish after an edit-time change so the live view reflects it. Shared by the brand-URL,
-// CI-competitor, and tag edit re-syncs.
-//
-// SITES-49206: this used to swallow a quota 405 (publishing an empty-units child 405s as a
-// disguised quota rejection) and leave the project a draft instead of failing the edit. Semrush
-// no longer enforces AI project/prompt limits for proxy-routed LLMO workspaces (confirmed live,
-// including a direct empty-units publish probe against a throwaway workspace, 2026-08-17) — a
-// quota 405 here would mean Semrush is enforcing again, which every OTHER publish call site in
-// this codebase already treats as a real, surfaced error (classify via `isMeteredQuota`, throw
-// `toQuotaExceededError()`) rather than something to tolerate silently. This function now matches
-// that convention instead of being the one place a live re-enforcement would go unnoticed.
+// Republish after an edit-time change. A conflicting publish may omit these staged writes;
+// throw a static publishPending conflict so edit callers cannot claim conflict completion.
 /** @param {SerenityTransport} transport */
 export async function republish(transport, workspaceId, projectId, log) {
   try {
-    await transport.publishProject(workspaceId, projectId);
+    const start = await startProjectPublish(transport, workspaceId, projectId, log);
+    if (start === 'pending') {
+      log?.warn?.('republish: staged changes pending after publish conflict', {
+        workspaceId, projectId,
+      });
+      throw toPublishPendingError();
+    }
+    return start;
   } catch (e) {
-    if (isMeteredQuota(e)) {
-      log?.warn?.('republish: quota exceeded — Semrush is enforcing AI limits again (see ADR-009)', {
+    if (isPublishQuotaExceeded(e)) {
+      log?.warn?.('republish: async publish rejected — project or prompt limit exceeded', {
         workspaceId, projectId,
       });
       throw toQuotaExceededError();
@@ -707,16 +707,19 @@ export function marketOf(project) {
  * (the brand-edit path). For each project: builds the region-filtered desired
  * set, diffs it against the benchmark's live brand URLs, creates the additions,
  * deletes the removals, and republishes when anything changed.
- * Create/delete/republish errors propagate so the edit hard-fails.
+ * Create/delete failures propagate. Pending publishes are collected per market, and one
+ * aggregate conflict is raised only after all markets have been staged.
  *
  * @param {SerenityTransport} transport
  * @param {object} sources - the brand's URL sources ({ urls?, socialAccounts?,
  *   earnedContent? }), region-filtered per market by {@link collectBrandUrlEntries}.
  * @param {string} workspaceId - the brand's sub-workspace id.
  * @param {object} [log]
- * @param {Array<object>|null} [prefetchedProjects=null] - a pre-fetched project listing
- *   to reuse (the brand-edit path lists once and shares it across the URL/competitor/alias
- *   syncs); null/undefined lists here. An explicit `[]` reuses the prefetch (no re-list).
+ * @param {object} [options]
+ * @param {Array<object>|null} [options.prefetchedProjects] - a pre-fetched project listing
+ *   to reuse; null/undefined lists here. An explicit `[]` reuses the empty prefetch.
+ * @param {Set<string>} [options.pendingProjects] - optional shared collector for a brand edit that
+ *   runs multiple fanouts; the caller raises the aggregate pending result afterward.
  * @returns {Promise<{markets: number, created: number, deleted: number}>}
  */
 export async function syncBrandUrlsAcrossMarkets(
@@ -724,8 +727,11 @@ export async function syncBrandUrlsAcrossMarkets(
   sources,
   workspaceId,
   log,
-  prefetchedProjects = null,
+  options = {},
 ) {
+  const { prefetchedProjects = null, pendingProjects } = options;
+  const ownPending = pendingProjects === undefined;
+  const pending = pendingProjects ?? new Set();
   // Reuse a pre-fetched project listing when the caller already has one (the
   // brand-edit path lists once and shares it across the URL/competitor/alias
   // syncs), else list here. The listing is stable across a brand-row write.
@@ -742,9 +748,9 @@ export async function syncBrandUrlsAcrossMarkets(
   // a brand url of that string double-lists it on every market.
   const primaryIdentities = primaryIdentitySet(projects.map((p) => primaryUrlOf(p)));
 
+  let markets = 0;
   let created = 0;
   let deleted = 0;
-  let markets = 0;
 
   for (const project of projects) {
     const projectId = hasText(project?.id) ? String(project.id) : null;
@@ -832,6 +838,12 @@ export async function syncBrandUrlsAcrossMarkets(
         await republish(transport, workspaceId, projectId, log);
       }
     } catch (e) {
+      if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
+        pending.add(projectId);
+        log?.warn?.('brand-urls: staged market publish pending', { workspaceId, projectId, market });
+        // eslint-disable-next-line no-continue
+        continue;
+      }
       // A mid-fan-out failure must name WHICH market split so the brand-edit
       // hard-fail (brands.js) is diagnosable per market, not just by the
       // aggregate count the caller logs. Record the failing project/market
@@ -842,6 +854,9 @@ export async function syncBrandUrlsAcrossMarkets(
       });
       throw e;
     }
+  }
+  if (ownPending && pending.size > 0) {
+    throw toPublishPendingError();
   }
 
   log?.info?.('brand-urls: re-synced across markets', {

@@ -28,10 +28,10 @@ import { endpointOf } from '../url-utils.js';
 // still importing it from here.
 export { SerenityTransportError } from './serenity-transport-error.js';
 
-// Two typed Semrush clients back this transport, each owning its own gateway
-// prefix, IMS-Bearer auth, and request shaping:
+// The generated clients use IMS Bearer for ordinary operations; the standalone async AIO
+// publish contract instead requires Auth-Data-Jwt, isolated below at its two wire calls.
 //  - Project Engine ('/enterprise/projects/api') — project / prompt / benchmark ops.
-//  - User Manager   ('/enterprise/users/api')    — sub-workspace lifecycle
+//  - User Manager ('/enterprise/users/api') — sub-workspace lifecycle
 //    (create child / status / family / resources transfer / delete). A DIFFERENT
 //    gateway than project ops (verified live 2026-06-15: the project prefix 404s
 //    these routes); the typed client appends the prefix internally.
@@ -45,31 +45,16 @@ export { SerenityTransportError } from './serenity-transport-error.js';
 // Cap upstream calls so a slow Semrush response doesn't pin the Lambda for its
 // full wall budget. Semrush returns well under 5s in practice; 15s is a safe
 // ceiling that still gives the user a clean error rather than a Lambda timeout.
-// A slow publish no longer needs a longer ceiling here: the create handlers
-// bound the inline publish wait and return before the edge proxy timeout,
-// letting a slow publish finish best-effort in the background (see
-// publishAffectedWithinBudget in prompts.js — LLMO brand-presence incident,
-// 2026-09-22).
+// The async AIO publish endpoint only acknowledges work with 202, so it uses the
+// same ceiling rather than the retired long-running v1 publish exception.
 // Exported so other direct (non-typed-client) Semrush callers — e.g. the
 // onboarding workspace-provisioning call — use the same ceiling.
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
-// Publish is the one Project Engine call that legitimately needs longer than the
-// 15s general ceiling: Semrush re-publishes the WHOLE project, which for a large
-// project (thousands of prompts) can take ~20s+ (LLMO brand-presence incident,
-// 2026-09-22). The create handlers bound how long they WAIT on publish inline
-// (publishAffectedWithinBudget, ~12s) so the request still returns before the
-// edge timeout, but the publish CALL itself — inline up to the budget, then
-// best-effort in the background, and synchronously on the delete path — must be
-// allowed to actually finish; a 15s abort would re-strand exactly the large
-// projects this fixes. So publishProject alone runs on a dedicated client with
-// this longer per-attempt timeout; every other read/write keeps DEFAULT_TIMEOUT_MS.
-export const PUBLISH_TIMEOUT_MS = 28_000;
-
 /**
- * The two generated Semrush contracts this transport speaks. Every request shape below is
- * DERIVED from them rather than restated here, so a vendor spec change surfaces as a type
- * error at the call site instead of on the wire.
+ * The generated Semrush contracts this transport speaks. Request shapes are derived from them
+ * except the two async AIO publish operations, whose standalone OpenAPI contract is newer than the
+ * published Project Engine client and is localized at their call sites below.
  *
  * @typedef {import('@adobe/spacecat-shared-project-engine-client').
  *   SerenityProjectEngineTransport} PeTransport
@@ -340,9 +325,110 @@ function unwrap(method, result) {
 }
 
 /**
- * Creates the Semrush HTTP client. Each request is authenticated with the
- * caller's IMS bearer token; the Adobe gateway exchanges it server-side for
- * Semrush's internal credential.
+ * Validates RFC 3339 timestamps, including calendar validity and mandatory timezone.
+ * The status endpoint's attempt identity must not be inferred from a malformed date.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isRfc3339DateTime(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
+  if (!match) {
+    return false;
+  }
+  const [, year, month, day, hour, minute, second, , sign, offsetHour, offsetMinute] = match;
+  if (Number(month) < 1 || Number(month) > 12 || Number(hour) > 23
+    || Number(minute) > 59 || Number(second) > 59
+    || (sign && (Number(offsetHour) > 23 || Number(offsetMinute) > 59))) {
+    return false;
+  }
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  return calendar.getUTCFullYear() === Number(year)
+    && calendar.getUTCMonth() + 1 === Number(month) && calendar.getUTCDate() === Number(day)
+    && Number.isFinite(Date.parse(value));
+}
+
+/** @typedef {{status?: unknown, started_at?: unknown, finished_at?: unknown}}
+ *   UnknownPublishStatusPayload */
+
+/**
+ * @param {unknown} value
+ * @returns {value is {status: string, started_at: string, finished_at?: string}}
+ */
+function isPublishStatusPayload(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = /** @type {UnknownPublishStatusPayload} */ (value);
+  return typeof candidate.status === 'string'
+    && ['running', 'done', 'failed', 'timed_out'].includes(candidate.status)
+    && isRfc3339DateTime(candidate.started_at)
+    && (candidate.finished_at === undefined || isRfc3339DateTime(candidate.finished_at));
+}
+
+/**
+ * Standalone operations predate the installed generated client. Do not pass them through its
+ * Bearer-auth middleware or its success-status widening. The gateway origin is already validated.
+ * @param {string} root
+ * @param {() => string} authToken
+ * @param {typeof globalThis.fetch} timedFetch
+ * @param {'POST'|'GET'} method
+ * @param {string} workspaceId
+ * @param {string} projectId
+ */
+async function requestAioPublish(root, authToken, timedFetch, method, workspaceId, projectId) {
+  if (workspaceId === '.' || workspaceId === '..' || projectId === '.' || projectId === '..') {
+    throw new ProjectEngineApiError(400, method, null);
+  }
+  let response;
+  try {
+    const jwt = authToken();
+    const url = `${root}/enterprise/projects/api/v2/workspaces/${encodeURIComponent(workspaceId)}`
+      + `/projects/${encodeURIComponent(projectId)}/aio/publish${method === 'GET' ? '/status' : ''}`;
+    response = await timedFetch(new Request(url, {
+      method,
+      redirect: 'manual',
+      headers: { 'Auth-Data-Jwt': jwt, Accept: 'application/json' },
+    }));
+  } catch (cause) {
+    throw new ProjectEngineApiError(undefined, method, null, { cause });
+  }
+  const expected = method === 'POST' ? 202 : 200;
+  if (response.status !== expected) {
+    // Error bodies are retained for internal classification only; public errors are redacted.
+    let body = null;
+    try {
+      const text = await response.text();
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = text;
+        }
+      }
+    } catch { /* Preserve the HTTP status even if its error body cannot be read. */ }
+    throw new ProjectEngineApiError(response.status, method, body);
+  }
+  if (method === 'POST') {
+    return null;
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch { /* A missing or malformed 200 body is an invalid upstream response. */ }
+  if (!isPublishStatusPayload(data)) {
+    throw new ProjectEngineApiError(502, method, null);
+  }
+  return data;
+}
+
+/**
+ * Creates the Semrush HTTP client. Ordinary operations use the caller's IMS Bearer token;
+ * the two standalone AIO publish operations send the same resolved JWT via Auth-Data-Jwt only.
+ * The Adobe gateway exchanges the credential server-side.
  *
  * Project-API operations are issued through the vendored typed Project Engine
  * client; the sub-workspace lifecycle operations remain hand-rolled against the
@@ -353,15 +439,8 @@ function unwrap(method, result) {
  *   for the User Manager gateway, SEMRUSH_USERS_BASE_URL — falling back to the
  *   projects host when the latter is unset).
  * @param {string} args.imsToken - IMS user bearer token (without 'Bearer ' prefix).
- * @param {number} [args.publishTimeoutMs] - Per-attempt publish timeout. Request-path
- *   callers retain {@link PUBLISH_TIMEOUT_MS}; the prompt-import worker supplies
- *   its remaining deadline budget so observed 15–300 second publishes can finish.
  */
-export function createSerenityTransport({
-  env,
-  imsToken,
-  publishTimeoutMs = PUBLISH_TIMEOUT_MS,
-}) {
+export function createSerenityTransport({ env, imsToken }) {
   const root = baseUrl(env);
   // User Manager has its OWN origin (SEMRUSH_USERS_BASE_URL), falling back to
   // `root` when unset — see usersBaseUrl(). Lets the sub-workspace lifecycle
@@ -411,25 +490,13 @@ export function createSerenityTransport({
   // per-attempt timeout via the injected `createTimeoutFetch`, since the retry
   // layer wraps it and calls it once per attempt).
   const projects = createSerenityProjectEngineTransport(projectEngineOptions);
-
-  // Dedicated publish client on the longer PUBLISH_TIMEOUT_MS ceiling (see the
-  // constant's rationale). Only publishProject routes through it; everything else
-  // stays on `projects` at DEFAULT_TIMEOUT_MS.
-  const publishProjects = createSerenityProjectEngineTransport({
-    ...projectEngineOptions,
-    fetch: createTimeoutFetch(publishTimeoutMs),
-  });
-
-  // Raw Project Engine client, for the ops the facade does not expose yet — both
-  // in-spec (the underlying generated `paths` type has the operation) but
-  // unshipped as a named facade method: GET /v1/workspaces/{id}/brand-topics
-  // (unshipped as of 1.14.0) and DELETE .../aio/tags (`deleteProjectTags`,
-  // expected in spacecat-shared#1903/1.21.0 but still missing). Same options as
-  // the facade above.
-  // TODO(LLMO): once @adobe/spacecat-shared-project-engine-client ships facade
-  // methods for brand-topics and tag-delete, retire `projectsRaw` and route both
-  // through `projects` like the other facade ops.
+  // Generated operations absent from the facade still use its Bearer auth; only the
+  // standalone async publish operations below bypass this raw client.
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
+
+  // Standalone async publish uses a separate wire/auth contract from generated PE clients.
+  // No generic retry: POST 429 is a project/prompt limit, not transient throttling.
+  const aioPublishFetch = createTimeoutFetch(DEFAULT_TIMEOUT_MS);
 
   // Typed User Manager client over the sub-workspace lifecycle gateway (same
   // retry/timeout contract as above); appends '/enterprise/users/api'. Uses
@@ -729,45 +796,35 @@ export function createSerenityTransport({
     },
 
     /**
-     * POST /v1/workspaces/{ws}/projects/{pid}/publish — moves draft state to
-     * live. Semrush publishes asynchronously; mutations land in draft until
-     * this is called.
+     * POST /v2/workspaces/{ws}/projects/{pid}/aio/publish — starts the asynchronous AIO publish.
+     * A 202 only acknowledges the start; callers that need confirmation poll getPublishStatus.
      *
      * @param {string} semrushWorkspaceId
      * @param {string} projectId
      */
     async publishProject(semrushWorkspaceId, projectId) {
-      return publishProjects.publishProject(
-        { params: { path: { id: semrushWorkspaceId, project_id: projectId } } },
-      );
+      return requestAioPublish(root, authToken, aioPublishFetch, 'POST', semrushWorkspaceId, projectId);
     },
 
     /**
-     * GET /v1/workspaces/{ws}/projects/{pid} — reads a single project for its
-     * `publish_status` (LLMO-5492 / AC3). Semrush publishes asynchronously with
-     * no completion webhook, so publish completion is observed by re-reading the
-     * project and inspecting `publish_status`
-     * (draft | publishing | initial_publish_failed | live |
-     * live_with_unpublished_updates — serenity-docs §6). The default view echoes
-     * `publish_status` faithfully (§10). Consumed by
-     * {@link module:handlers/publish-status.pollProjectPublished}.
+     * GET /v2/workspaces/{ws}/projects/{pid}/aio/publish/status — latest attempt only.
      * @param {string} semrushWorkspaceId
      * @param {string} projectId
-     * @returns {Promise<object>} raw project JSON carrying `publish_status`.
+     * @returns {Promise<{status: string, started_at: string, finished_at?: string}>}
      */
-    async getProjectStatus(semrushWorkspaceId, projectId) {
-      // draft:'true' reads the draft view, which echoes `publish_status` for a
-      // never-published project; the live view (draft:'false') empties a
-      // never-published draft's config (serenity-docs #12 §10) so its status
-      // can't be read back. Matches getProject's default (draft:true).
-      return projects.getProject(
-        {
-          params: {
-            path: { id: semrushWorkspaceId, project_id: projectId },
-            query: { draft: 'true', type: 'ai' },
-          },
-        },
+    async getPublishStatus(semrushWorkspaceId, projectId) {
+      const result = await requestAioPublish(
+        root,
+        authToken,
+        aioPublishFetch,
+        'GET',
+        semrushWorkspaceId,
+        projectId,
       );
+      if (result === null) {
+        throw new ProjectEngineApiError(502, 'GET', null);
+      }
+      return result;
     },
 
     /**

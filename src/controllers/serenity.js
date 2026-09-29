@@ -1383,8 +1383,8 @@ function SerenityController(context, log, env) {
         // likely other markets) already exists — mirror whichever models those
         // markets already track, falling back to the canonical net-new default
         // only if none of them has any (see resolveDefaultModelIds). Without
-        // this, "Add Market" on an active brand attached zero models and the
-        // subsequent publish 405'd as a disguised empty-units quota rejection.
+        // this, "Add Market" on an active brand attached zero models and its publish hit the
+        // upstream project/prompt limit contract.
         const newMarketModelIds = await resolveDefaultModelIds(
           transport,
           /** @type {string} */ (auth.workspaceId),
@@ -2375,6 +2375,7 @@ function SerenityController(context, log, env) {
               // publish no longer 405s — every market now publishes with 'require'
               // regardless of whether it has models/prompts attached.
               publishMode: 'require',
+              confirmPublish: true,
               brandAliases,
               brandUrlSources,
               competitors,
@@ -2408,10 +2409,9 @@ function SerenityController(context, log, env) {
             body: { error: 'serenityUpstreamError', message: 'Market activation failed' },
           };
         }
-        // 201 = created+published now; 409 = sliceExists (already live upstream).
-        // Both mean the slice IS live (a full idempotent re-activate where every
-        // market 409s is a complete success). The live/failed tally is derived
-        // from `results` after the loop (see allMarketsLive below).
+        // A 202 means accepted, never live. Existing 409 slices require a readable latest `done`,
+        // except a v1-published live project whose async status endpoint returns 404 because it has
+        // never been published through v2.
         results.push({
           market: m.market,
           languageCode: m.languageCode,
@@ -2423,7 +2423,7 @@ function SerenityController(context, log, env) {
       // ALL-OR-NOTHING activation. The brand flips to 'active' ONLY when the
       // full provisioning chain succeeded:
       //   1. sub-workspace ensured (above; throws → caught → error response),
-      //   2. EVERY market's project published (status 201/409 — all live),
+      //   2. EVERY market's latest async attempt confirmed done,
       //   3. the brand is linked to its sub-workspace (semrushWorkspaceId,
       //      persisted by ensureSubworkspace above), AND
       //   4. every provisioned market is mirrored as a Site + brand_sites row
@@ -2432,8 +2432,16 @@ function SerenityController(context, log, env) {
       // pointer is left intact so a retry converges idempotently (live markets
       // return 409; the site-link re-runs) — and the response is an error. (An
       // already-active brand re-supplying markets is never downgraded.)
-      const allMarketsLive = results.length > 0
-        && results.every((r) => r.status === 201 || r.status === 409);
+      const isMarketLive = (result) => {
+        if (result.status !== 201 && result.status !== 409) {
+          return false;
+        }
+        const { body: resultBody } = result;
+        const confirmed = 'publishStatus' in resultBody && resultBody.publishStatus === 'done';
+        const legacyLive = 'alreadyLive' in resultBody && resultBody.alreadyLive === true;
+        return confirmed || legacyLive;
+      };
+      const allMarketsLive = results.length > 0 && results.every(isMarketLive);
 
       // The brand_sites mirror is now a REQUIRED activation step (NOT
       // best-effort): run it only once every market is live. Every market in
@@ -2581,13 +2589,13 @@ function SerenityController(context, log, env) {
           log.error('serenity activate: SERENITY_ACTIVATE_SAVE_DIVERGENCE — markets live + site linked upstream but failed to persist active status', {
             brandId: auth.brandUuid,
             semrushWorkspaceId: workspaceId,
-            marketsLive: results.filter((r) => r.status === 201 || r.status === 409).length,
+            marketsLive: results.filter(isMarketLive).length,
             error: saveError?.message,
           });
         }
       }
 
-      const marketsLiveCount = results.filter((r) => r.status === 201 || r.status === 409).length;
+      const marketsLiveCount = results.filter(isMarketLive).length;
       log.info('serenity activate: completed', {
         brandId: auth.brandUuid,
         semrushWorkspaceId: workspaceId,

@@ -25,6 +25,7 @@ import esmock from 'esmock';
 
 import BrandsController from '../../src/controllers/brands.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import { toPublishPendingError } from '../../src/support/serenity/errors.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -6029,6 +6030,27 @@ describe('Brands Controller', () => {
         expect(upsertArgs.semrushSubWorkspaceId).to.equal('ws-1');
       });
 
+      it('returns publishPending when the initial market is not confirmed live', async () => {
+        const provisionStub = sinon.stub().resolves({
+          semrushSubWorkspaceId: 'ws-1', publishPending: true,
+        });
+        const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
+        const controller = await buildController({
+          provisionBrandSubworkspace: provisionStub, upsertBrand: upsertStub,
+        });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { ...semrushData },
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+
+        expect(response.status).to.equal(201);
+        expect(await response.json()).to.include({ publishPending: true });
+      });
+
       it('surfaces a duplicate-active-brand rejection as a 409 with its code (LLMO-7284 AC13)', async () => {
         // End-to-end seam the missing IT would otherwise cover: a typed 409 thrown by
         // upsertBrand must reach the client as a 409 body carrying brand_duplicate_active_name.
@@ -7370,6 +7392,28 @@ describe('Brands Controller', () => {
         expect(stubs.propagateSiteUrlToSemrush).to.have.been.calledBefore(stubs.relinkSiteForRows);
       });
 
+      it('re-links and saves the new primary site despite pending publication', async () => {
+        const current = {
+          id: BRAND_UUID,
+          name: 'Acme',
+          status: 'active',
+          baseSiteId: OLD_SITE,
+          semrushSubWorkspaceId: 'ws-9',
+          brandAliases: [],
+        };
+        const { controller, stubs } = await buildRepointController({
+          current,
+          propagateSiteUrlToSemrush: sinon.stub().resolves({
+            projectsUpdated: 1, publishPending: true,
+          }),
+        });
+        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest()));
+        expect(response.status).to.equal(200);
+        expect(stubs.relinkSiteForRows).to.have.been.calledOnce;
+        expect(stubs.updateBrand).to.have.been.calledOnce;
+        expect(await response.json()).to.include({ baseSiteId: NEW_SITE, publishPending: true });
+      });
+
       it('returns 409 siteUrlTaken when the target is another active brand\'s primary site', async () => {
         const current = {
           id: BRAND_UUID, name: 'Acme', status: 'active', baseSiteId: OLD_SITE, semrushSubWorkspaceId: 'ws-9',
@@ -8332,6 +8376,52 @@ describe('Brands Controller', () => {
         expect(response.headers.get('x-error') || '').to.not.contain('gw.internal');
       });
 
+      it('runs alias synchronization after URL publication conflicts, then reports pending', async () => {
+        const syncUrls = sinon.stub().callsFake(async (...args) => {
+          args[4].pendingProjects.add('proj-1');
+        });
+        const syncAliases = sinon.stub().resolves({ rejected: [] });
+        const controller = await buildUpdateController({
+          updateBrand: sinon.stub().resolves(SUB_WORKSPACE_BRAND),
+          syncBrandUrlsAcrossMarkets: syncUrls,
+          syncBrandAliasesAcrossMarkets: syncAliases,
+          createSerenityTransport: sinon.stub().returns({
+            listProjects: sinon.stub().resolves({ items: [] }),
+          }),
+          isSerenityUiActiveForOrg: sinon.stub().resolves(true),
+        });
+        const response = await controller.updateBrandForOrg({
+          ...urlEditRequest(),
+          data: { urls: [{ value: 'https://acme.com' }], brandAliases: [{ name: 'Acme' }] },
+        });
+        expect(syncUrls).to.have.been.calledOnce;
+        expect(syncAliases).to.have.been.calledOnce;
+        expect(response.status).to.equal(409);
+        const body = await response.json();
+        expect(body.code || body.error).to.equal('publishPending');
+      });
+
+      it('returns a static conflict for staged brand edits when publish remains pending', async () => {
+        const updateBrandStub = sinon.stub().resolves(SUB_WORKSPACE_BRAND);
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          syncBrandUrlsAcrossMarkets: sinon.stub().rejects(toPublishPendingError('proj-1')),
+          createSerenityTransport: sinon.stub().returns({
+            listProjects: sinon.stub().resolves({ items: [] }),
+          }),
+          isSerenityUiActiveForOrg: sinon.stub().resolves(true),
+        });
+        const response = await controller.updateBrandForOrg(urlEditRequest());
+        expect(response.status).to.equal(409);
+        const body = await response.json();
+        expect(body.code || body.error).to.equal('publishPending');
+        expect(JSON.stringify(body)).to.not.contain('proj-1');
+        expect(updateBrandStub).to.have.been.calledOnce;
+        expect(loggerStub.warn).to.have.been.calledWithMatch(
+          'serenity: brand-edit Semrush re-sync failed after row commit',
+        );
+      });
+
       it('reports a non-auth Semrush failure as 502', async () => {
         const controller = await buildUpdateController({
           updateBrand: sinon.stub().resolves(SUB_WORKSPACE_BRAND),
@@ -9292,7 +9382,7 @@ describe('Brands Controller', () => {
         expect(response.status).to.equal(200);
         expect(aliasSyncStub).to.have.been.calledOnce;
         // Empty fallback array passed to the alias sync (sharedProjects === []).
-        expect(aliasSyncStub.firstCall.args[5]).to.deep.equal([]);
+        expect(aliasSyncStub.firstCall.args[5].prefetchedProjects).to.deep.equal([]);
         const body = await response.json();
         // No rejected aliases accumulated (aliasResult?.rejected ?? [] → []), so
         // the response omits the semrushRejectedAliases key entirely.
