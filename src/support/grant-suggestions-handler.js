@@ -17,6 +17,13 @@ import {
 import { getTokenGrantConfigByOpportunity } from '@adobe/spacecat-shared-utils';
 
 /**
+ * Bump this string whenever this file changes. Logged on every entry so RCA log
+ * searches can immediately confirm which code revision actually executed in
+ * production, without needing separate deploy/build-artifact lookups.
+ */
+const HANDLER_INSTRUMENTATION_VERSION = 'grant-suggestions-handler-rca-v2-2026-09-28';
+
+/**
  * Extracts rank from a suggestion entity or plain object.
  */
 function getSuggestionRank(s) {
@@ -194,15 +201,33 @@ export function getTopSuggestions(suggestions, opportunityName) {
  * @param {string} tokenType - Token type.
  * @returns {Promise<void>}
  */
-async function grantGroups(SuggestionGrant, groups, siteId, tokenType) {
-  await Promise.all(
-    groups.map((group) => {
+async function grantGroups(SuggestionGrant, groups, siteId, tokenType, log) {
+  const results = await Promise.all(
+    groups.map(async (group) => {
       const ids = group.items.map((s) => s.getId()).filter(Boolean);
-      return ids.length > 0
-        ? SuggestionGrant.grantSuggestions(ids, siteId, tokenType)
-        : Promise.resolve();
+      if (ids.length === 0) {
+        return { ids, skipped: true };
+      }
+      const result = await SuggestionGrant.grantSuggestions(ids, siteId, tokenType);
+      // RCA instrumentation: grantSuggestions() resolves (does not throw) with
+      // { success: false, reason } when the RPC declines the grant for business
+      // reasons (e.g. no_tokens, no_eligible_suggestions, insufficient_tokens).
+      // Prior to this instrumentation that result was discarded unread here,
+      // so a silent no-op grant was indistinguishable from a real success.
+      log?.info?.(`[grant-suggestions][grantGroups] siteId=${siteId} tokenType=${tokenType} `
+        + `suggestionIds=${JSON.stringify(ids)} success=${result?.success} `
+        + `reason=${result?.reason ?? 'n/a'} `
+        + `grantedCount=${Array.isArray(result?.grantedSuggestions) ? result.grantedSuggestions.length : 0}`);
+      return { ids, ...result };
     }),
   );
+  const declined = results.filter((r) => !r.skipped && r.success === false);
+  if (declined.length > 0) {
+    log?.warn?.(`[grant-suggestions][grantGroups] ${declined.length}/${groups.length} group grant(s) `
+      + `were declined by the RPC (silently, no throw) for siteId=${siteId} tokenType=${tokenType}: `
+      + `${JSON.stringify(declined.map((d) => ({ ids: d.ids, reason: d.reason })))}`);
+  }
+  return results;
 }
 
 /**
@@ -214,13 +239,38 @@ async function grantGroups(SuggestionGrant, groups, siteId, tokenType) {
  * @param {string[]} grantIds - Unique grant IDs to revoke.
  * @returns {Promise<void>}
  */
-async function revokeGrants(SuggestionGrant, grantIds) {
+async function revokeGrants(SuggestionGrant, grantIds, log) {
   if (!grantIds?.length) {
     return;
   }
   const results = await Promise.allSettled(
     grantIds.map((grantId) => SuggestionGrant.revokeSuggestionGrant(grantId)),
   );
+
+  // RCA instrumentation: log every outcome, not just rejections. A grantId can
+  // resolve (not reject) with { success: false, reason } when the RPC declines
+  // to revoke (e.g. reason=grant_not_found) -- this is NOT caught by the
+  // rejected-only check below, so it previously left no trace: the caller sees
+  // no thrown error and assumes the revoke happened, even though the
+  // suggestion_grants row was never deleted and tokens.used was never
+  // decremented.
+  results.forEach((r, i) => {
+    const grantId = grantIds[i];
+    if (r.status === 'fulfilled') {
+      log?.info?.(`[grant-suggestions][revokeGrants] grantId=${grantId} status=fulfilled `
+        + `success=${r.value?.success} reason=${r.value?.reason ?? 'n/a'} `
+        + `revokedCount=${r.value?.revokedCount ?? 'n/a'}`);
+      if (r.value?.success === false) {
+        log?.warn?.(`[grant-suggestions][revokeGrants] SILENT NO-OP: grantId=${grantId} `
+          + `resolved without throwing but success=false reason=${r.value?.reason ?? 'n/a'} `
+          + '- the suggestion_grants row was NOT deleted and tokens.used was NOT decremented.');
+      }
+    } else {
+      log?.warn?.(`[grant-suggestions][revokeGrants] grantId=${grantId} status=rejected `
+        + `error=${r.reason?.message ?? r.reason}`);
+    }
+  });
+
   const failed = results.filter((r) => r.status === 'rejected');
   if (failed.length > 0) {
     throw new Error(`Failed to revoke ${failed.length}/${grantIds.length} grants`);
@@ -317,24 +367,42 @@ const isRevocable = (status) => STALE_STATUSES.has(status)
  */
 async function handleNewTokenCycle(
   { SuggestionGrant, Token },
-  { siteId, tokenType, oppType },
+  {
+    siteId, tokenType, oppType, log,
+  },
   { grantedIds, grantIds, newSuggestions },
 ) {
   let token = await Token.findBySiteIdAndTokenType(siteId, tokenType, {
     createIfNotFound: true,
   });
 
+  log?.info?.(`[grant-suggestions][handleNewTokenCycle] siteId=${siteId} tokenType=${tokenType} `
+    + `newTokenId=${token?.getId?.()} grantedIds=${JSON.stringify(grantedIds)} `
+    + `grantIds=${JSON.stringify(grantIds)}`);
+
   let didRevoke = false;
   if (grantedIds?.length > 0) {
-    await revokeGrants(SuggestionGrant, grantIds);
+    log?.info?.(`[grant-suggestions][handleNewTokenCycle] MIGRATING ${grantIds?.length ?? 0} `
+      + `grant(s) for siteId=${siteId} tokenType=${tokenType} onto newTokenId=${token?.getId?.()}`);
+    await revokeGrants(SuggestionGrant, grantIds, log);
     didRevoke = true;
 
     const grantedEntities = newSuggestions
       .filter((s) => grantedIds.includes(s.getId()));
     const grantedGroups = getTopSuggestions(grantedEntities, oppType);
-    await grantGroups(SuggestionGrant, grantedGroups, siteId, tokenType);
+    log?.info?.('[grant-suggestions][handleNewTokenCycle] migrate-regrant: '
+      + `grantedEntities=${grantedEntities.length} grantedGroups=${grantedGroups.length} `
+      + `groupSizes=${JSON.stringify(grantedGroups.map((g) => g.items.length))} `
+      + `siteId=${siteId} tokenType=${tokenType}`);
+    await grantGroups(SuggestionGrant, grantedGroups, siteId, tokenType, log);
 
     token = await Token.findBySiteIdAndTokenType(siteId, tokenType);
+    log?.info?.(`[grant-suggestions][handleNewTokenCycle] MIGRATED. siteId=${siteId} `
+      + `tokenType=${tokenType} tokenId=${token?.getId?.()} used=${token?.getUsed?.()} `
+      + `remaining=${token?.getRemaining?.()}`);
+  } else {
+    log?.info?.('[grant-suggestions][handleNewTokenCycle] no prior grants to migrate for '
+      + `siteId=${siteId} tokenType=${tokenType} tokenId=${token?.getId?.()}`);
   }
 
   return { token, didRevoke };
@@ -348,11 +416,14 @@ async function handleNewTokenCycle(
  */
 async function handleExistingTokenCycle(
   { Suggestion, SuggestionGrant, Token },
-  { siteId, tokenType },
+  { siteId, tokenType, log },
   token,
 ) {
   const tokenGrants = await SuggestionGrant
     .allByIndexKeys({ tokenId: token.getId() });
+
+  log?.info?.(`[grant-suggestions][handleExistingTokenCycle] siteId=${siteId} `
+    + `tokenType=${tokenType} tokenId=${token.getId()} tokenGrants=${tokenGrants?.length ?? 0}`);
 
   if (!tokenGrants?.length) {
     return { token, didRevoke: false };
@@ -372,6 +443,8 @@ async function handleExistingTokenCycle(
   )];
 
   if (staleGrantIds.length === 0) {
+    log?.info?.('[grant-suggestions][handleExistingTokenCycle] no stale grants for '
+      + `siteId=${siteId} tokenType=${tokenType} tokenId=${token.getId()} - no revoke`);
     return { token, didRevoke: false };
   }
 
@@ -384,7 +457,11 @@ async function handleExistingTokenCycle(
       .map((g) => g.getGrantId()),
   )];
 
-  await revokeGrants(SuggestionGrant, revocableGrantIds);
+  log?.info?.(`[grant-suggestions][handleExistingTokenCycle] revoking ${revocableGrantIds.length} `
+    + `grant(s) (staleGrantIds=${staleGrantIds.length}) for siteId=${siteId} `
+    + `tokenType=${tokenType} tokenId=${token.getId()}`);
+
+  await revokeGrants(SuggestionGrant, revocableGrantIds, log);
   const refreshedToken = await Token.findBySiteIdAndTokenType(siteId, tokenType);
 
   return { token: refreshedToken, didRevoke: true };
@@ -395,9 +472,11 @@ async function handleExistingTokenCycle(
  */
 async function fillRemainingCapacity(
   { SuggestionGrant },
-  { siteId, tokenType, oppType },
   {
-    newSuggestions, newSuggestionIds, notGrantedIds, didRevoke,
+    siteId, tokenType, oppType, log,
+  },
+  {
+    newSuggestions, newSuggestionIds, notGrantedIds, didRevoke, grantedIds,
   },
   remaining,
 ) {
@@ -405,11 +484,36 @@ async function fillRemainingCapacity(
     ? (await SuggestionGrant.splitSuggestionsByGrantStatus(newSuggestionIds)).notGrantedIds
     : notGrantedIds;
 
+  if (didRevoke) {
+    // RCA instrumentation: after a revoke, re-check grant status directly rather
+    // than trusting didRevoke=true blindly. If revokeGrants() silently no-op'd
+    // (see its instrumentation), the migrated suggestion IDs will still be
+    // absent from currentNotGrantedIds here -- this log line makes that
+    // visible without needing to cross-reference revokeGrants' own log lines.
+    const stillGrantedAfterRevoke = (grantedIds ?? [])
+      .filter((id) => !currentNotGrantedIds.includes(id));
+    log?.info?.('[grant-suggestions][fillRemainingCapacity] post-revoke recheck: '
+      + `migratedGrantedIds=${JSON.stringify(grantedIds ?? [])} `
+      + `currentNotGrantedIds=${currentNotGrantedIds.length} `
+      + `stillGrantedAfterRevokeAttempt=${JSON.stringify(stillGrantedAfterRevoke)}`);
+    if (stillGrantedAfterRevoke.length > 0) {
+      log?.warn?.('[grant-suggestions][fillRemainingCapacity] SILENT MIGRATE FAILURE CONFIRMED: '
+        + `${stillGrantedAfterRevoke.length} suggestion(s) were supposed to be revoked+regranted `
+        + `but still show as granted: ${JSON.stringify(stillGrantedAfterRevoke)} - `
+        + 'see revokeGrants/grantGroups logs above for the exact RPC reason.');
+    }
+  }
+
   const notGrantedEntities = newSuggestions
     .filter((s) => currentNotGrantedIds.includes(s.getId()));
   const topGroups = getTopSuggestions(notGrantedEntities, oppType)
     .slice(0, remaining);
-  await grantGroups(SuggestionGrant, topGroups, siteId, tokenType);
+
+  log?.info?.(`[grant-suggestions][fillRemainingCapacity] siteId=${siteId} tokenType=${tokenType} `
+    + `remaining=${remaining} notGrantedCandidates=${notGrantedEntities.length} `
+    + `granting=${topGroups.length} grantingSuggestionIds=${JSON.stringify(topGroups.flatMap((g) => g.items.map((s) => s.getId())))}`);
+
+  await grantGroups(SuggestionGrant, topGroups, siteId, tokenType, log);
 }
 
 /**
@@ -438,9 +542,10 @@ async function fillRemainingCapacity(
  * @param {Object} site - Site model (getId()).
  * @param {Object} opportunity - Opportunity model
  *   (getId(), getType(), getStatus()).
+ * @param {Object} [log] - Optional logger (e.g. ctx.log) for RCA instrumentation.
  * @returns {Promise<void>}
  */
-export async function grantSuggestionsForOpportunity(dataAccess, site, opportunity) {
+export async function grantSuggestionsForOpportunity(dataAccess, site, opportunity, log) {
   const { Suggestion, SuggestionGrant, Token } = dataAccess ?? {};
   const siteId = site?.getId();
   const opptyId = opportunity?.getId();
@@ -459,9 +564,21 @@ export async function grantSuggestionsForOpportunity(dataAccess, site, opportuni
   const { grantedIds, grantIds, notGrantedIds } = await SuggestionGrant
     .splitSuggestionsByGrantStatus(newSuggestionIds);
 
+  log?.info?.(`[grant-suggestions][entry] version=${HANDLER_INSTRUMENTATION_VERSION} `
+    + `siteId=${siteId} opptyId=${opptyId} `
+    + `tokenType=${tokenType} newSuggestionIds=${newSuggestionIds.length} `
+    + `grantedIds=${grantedIds?.length ?? 0} notGrantedIds=${notGrantedIds?.length ?? 0} `
+    + `grantedIdsFull=${JSON.stringify(grantedIds ?? [])} `
+    + `grantIdsFull=${JSON.stringify(grantIds ?? [])}`);
+
   let token = await Token.findBySiteIdAndTokenType(siteId, tokenType);
   const collections = { Suggestion, SuggestionGrant, Token };
-  const ids = { siteId, tokenType, oppType };
+  const ids = {
+    siteId, tokenType, oppType, log,
+  };
+
+  log?.info?.(`[grant-suggestions] existing current-cycle token found=${!!token} `
+    + `for siteId=${siteId} tokenType=${tokenType}`);
 
   let didRevoke = false;
   if (token) {
@@ -469,12 +586,16 @@ export async function grantSuggestionsForOpportunity(dataAccess, site, opportuni
   } else {
     try {
       const prevToken = await Token.findLastCreatedBySiteIdAndTokenType(siteId, tokenType);
+      log?.info?.(`[grant-suggestions] no current-cycle token; prevToken found=${!!prevToken} `
+        + `prevTokenId=${prevToken?.getId?.()} for siteId=${siteId} tokenType=${tokenType}`);
       if (prevToken) {
         // Side-effect only: revoke stale grants from previous cycle
         await handleExistingTokenCycle(collections, ids, prevToken);
       }
-    } catch {
+    } catch (err) {
       // previous-cycle lookup/cleanup failure must not block new token creation
+      log?.warn?.(`[grant-suggestions] previous-cycle cleanup failed for siteId=${siteId} `
+        + `tokenType=${tokenType}: ${err?.message ?? err}`);
     }
     if (!newSuggestionIds.length) {
       return;
@@ -483,7 +604,13 @@ export async function grantSuggestionsForOpportunity(dataAccess, site, opportuni
     ({ token, didRevoke } = await handleNewTokenCycle(collections, ids, grants));
   }
 
+  log?.info?.(`[grant-suggestions] post-cycle-handling tokenId=${token?.getId?.()} `
+    + `remaining=${token?.getRemaining?.()} didRevoke=${didRevoke} siteId=${siteId} `
+    + `tokenType=${tokenType}`);
+
   if (!token || token.getRemaining() <= 0) {
+    log?.info?.('[grant-suggestions][exit] skipping fillRemainingCapacity - no capacity. '
+      + `siteId=${siteId} tokenType=${tokenType}`);
     return;
   }
 
@@ -491,7 +618,7 @@ export async function grantSuggestionsForOpportunity(dataAccess, site, opportuni
     collections,
     ids,
     {
-      newSuggestions, newSuggestionIds, notGrantedIds, didRevoke,
+      newSuggestions, newSuggestionIds, notGrantedIds, didRevoke, grantedIds,
     },
     token.getRemaining(),
   );
