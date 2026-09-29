@@ -13005,6 +13005,9 @@ SerenityMarket:
     languageCode:
       type: string
       pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
+    publishPending:
+      type: boolean
+      description: Present and true when a newly staged flat-mode market awaits a later publish.
     createdAt:
       oneOf:
         - $ref: '#/DateTime'
@@ -13245,6 +13248,24 @@ SerenityDeactivateResponse:
       type: string
       enum: [pending]
 
+SerenitySubworkspaceMarketCreateResponse:
+  type: object
+  required: [brandId, geoTargetId, languageCode, workspaceId, projectId, published]
+  properties:
+    brandId: { type: string, format: uuid }
+    geoTargetId: { type: integer, minimum: 1 }
+    languageCode: { type: string }
+    workspaceId: { type: string }
+    projectId: { type: string }
+    published:
+      type: boolean
+      description: True when the async publish POST was accepted; not proof of completion.
+    publishPending:
+      type: boolean
+      description: Present and true when a conflicting publish left this market's staged edits pending.
+    topicCount: { type: integer }
+    promptCount: { type: integer }
+
 SerenityCreateMarketRequest:
   type: object
   description: |
@@ -13473,6 +13494,9 @@ SerenityModelListResponse:
     items:
       type: array
       items: { $ref: '#/SerenityModel' }
+    publishPending:
+      type: boolean
+      description: Present and true when model changes are staged but a conflicting publish has not accepted them.
 
 SerenityLanguage:
   type: object

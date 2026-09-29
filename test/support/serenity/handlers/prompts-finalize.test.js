@@ -47,14 +47,53 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
   it('starts a publish and reports published when status is done', async () => {
     const transport = {
       publishProject: sinon.stub().resolves(),
-      getPublishStatus: sinon.stub().resolves({
-        status: 'done', started_at: 'T0', finished_at: 'T1',
-      }),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+        .onSecondCall()
+        .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
     expect(transport.publishProject).to.have.been.calledOnceWith(WS, 'proj-1');
-    expect(transport.getPublishStatus).to.have.been.calledOnceWith(WS, 'proj-1');
+    expect(transport.getPublishStatus).to.have.been.calledTwice;
+    expect(transport.getPublishStatus).to.have.been.calledWithExactly(WS, 'proj-1');
     expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PUBLISHED, publishStatus: 'done' });
+  });
+
+  it('does not mistake a previous done for completion of the accepted attempt', async () => {
+    const transport = {
+      publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub().resolves({
+        status: 'done', started_at: '2020-01-01T00:00:00Z',
+      }),
+    };
+    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
+    expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'done' });
+    expect(transport.publishProject).to.have.been.calledOnce;
+  });
+
+  it('keeps an unreadable baseline pending even if the next status says done', async () => {
+    const transport = {
+      publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().rejects(new Error('status unavailable'))
+        .onSecondCall()
+        .resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' }),
+    };
+    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
+    expect(result.outcome).to.equal(FINALIZE_OUTCOME.PENDING);
+    expect(transport.publishProject).to.have.been.calledOnce;
+  });
+
+  it('confirms a publish with no previous attempt (404 baseline)', async () => {
+    const transport = {
+      publishProject: sinon.stub().resolves(),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().rejects(new SerenityTransportError(404, 'never published'))
+        .onSecondCall()
+        .resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' }),
+    };
+    const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
+    expect(result.outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
   });
 
   it('reports pending while the accepted publish is running', async () => {
@@ -71,9 +110,10 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
   it('reports failed when the accepted publish reaches failed', async () => {
     const transport = {
       publishProject: sinon.stub().resolves(),
-      getPublishStatus: sinon.stub().resolves({
-        status: 'failed', started_at: 'T0', finished_at: 'T1',
-      }),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+        .onSecondCall()
+        .resolves({ status: 'failed', started_at: '2020-01-01T00:00:01Z' }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
     expect(result).to.deep.equal({
@@ -86,9 +126,10 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
   it('reports timed_out as a failed attempt that a later finalize may retry', async () => {
     const transport = {
       publishProject: sinon.stub().resolves(),
-      getPublishStatus: sinon.stub().resolves({
-        status: 'timed_out', started_at: 'T0', finished_at: 'T1',
-      }),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+        .onSecondCall()
+        .resolves({ status: 'timed_out', started_at: '2020-01-01T00:00:01Z' }),
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
     expect(result).to.include({
@@ -118,7 +159,7 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
     expect(result).to.deep.equal({ outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'running' });
-    expect(transport.getPublishStatus).to.have.been.calledOnce;
+    expect(transport.getPublishStatus).to.have.been.calledTwice;
   });
 
   it('reports a project that stays paused after a settled publish as failed', async () => {
@@ -149,7 +190,7 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
     expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
     expect(result.code).to.equal(ERROR_CODES.PUBLISH_QUOTA_EXHAUSTED);
     expect(result.permanent).to.equal(true);
-    expect(transport.getPublishStatus).to.not.have.been.called;
+    expect(transport.getPublishStatus).to.have.been.calledOnce;
   });
 
   it('reports failed when the publish start throws a non-contractual error', async () => {
@@ -159,7 +200,7 @@ describe('finalizeProjectPublish (async AIO publish)', () => {
     };
     const result = await finalizeProjectPublish(transport, WS, 'proj-1', { log: noopLog });
     expect(result.outcome).to.equal(FINALIZE_OUTCOME.FAILED);
-    expect(transport.getPublishStatus).to.not.have.been.called;
+    expect(transport.getPublishStatus).to.have.been.calledOnce;
   });
 
   it('keeps an accepted publish pending when its status read fails', async () => {
@@ -189,9 +230,10 @@ describe('handleFinalizePrompts (flat mode)', () => {
       BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
     };
     const transport = {
-      getPublishStatus: sinon.stub().resolves({
-        status: 'done', started_at: 'T0', finished_at: 'T1',
-      }),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+        .onSecondCall()
+        .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
       publishProject: sinon.stub().resolves(),
     };
     const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
@@ -210,9 +252,10 @@ describe('handleFinalizePrompts (flat mode)', () => {
       BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('real-proj', 2840, 'en')]) },
     };
     const transport = {
-      getPublishStatus: sinon.stub().resolves({
-        status: 'done', started_at: 'T0', finished_at: 'T1',
-      }),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+        .onSecondCall()
+        .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
       publishProject: sinon.stub().resolves(),
     };
     await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
@@ -229,9 +272,10 @@ describe('handleFinalizePrompts (flat mode)', () => {
       BrandSemrushProject: { allByBrandId: sinon.stub().resolves([row('proj-1', 2840, 'en')]) },
     };
     const transport = {
-      getPublishStatus: sinon.stub().resolves({
-        status: 'done', started_at: 'T0', finished_at: 'T1',
-      }),
+      getPublishStatus: sinon.stub()
+        .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+        .onSecondCall()
+        .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
       publishProject: sinon.stub().resolves(),
     };
     const result = await handleFinalizePrompts(transport, dataAccess, BRAND, WS, {
@@ -301,9 +345,10 @@ describe('handleFinalizePrompts (flat mode)', () => {
         },
       };
       const transport = {
-        getPublishStatus: sinon.stub().resolves({
-          status: 'done', started_at: 'T0', finished_at: 'T1',
-        }),
+        getPublishStatus: sinon.stub()
+          .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+          .onSecondCall()
+          .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
         publishProject: sinon.stub().resolves(),
       };
 
@@ -315,7 +360,7 @@ describe('handleFinalizePrompts (flat mode)', () => {
       }, noopLog);
 
       expect(transport.publishProject).to.have.been.calledOnce;
-      expect(transport.getPublishStatus).to.have.been.calledOnce;
+      expect(transport.getPublishStatus).to.have.been.calledTwice;
       expect(result.slices).to.have.lengthOf(2);
       expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
       expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
@@ -392,9 +437,10 @@ describe('handleFinalizePromptsSubworkspace', () => {
           items: [proj('shared-sub-proj', 2840, 'en')],
         }),
         publishProject: sinon.stub().resolves(),
-        getPublishStatus: sinon.stub().resolves({
-          status: 'done', started_at: 'T0', finished_at: 'T1',
-        }),
+        getPublishStatus: sinon.stub()
+          .onFirstCall().resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' })
+          .onSecondCall()
+          .resolves({ status: 'done', started_at: '2020-01-01T00:00:01Z' }),
       };
 
       // Both slices resolve to the same subworkspace project because the fixture
@@ -408,7 +454,7 @@ describe('handleFinalizePromptsSubworkspace', () => {
       }, noopLog);
 
       expect(transport.publishProject).to.have.been.calledOnce;
-      expect(transport.getPublishStatus).to.have.been.calledOnce;
+      expect(transport.getPublishStatus).to.have.been.calledTwice;
       expect(result.slices).to.have.lengthOf(2);
       expect(result.slices[0].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);
       expect(result.slices[1].outcome).to.equal(FINALIZE_OUTCOME.PUBLISHED);

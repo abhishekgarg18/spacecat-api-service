@@ -21,7 +21,7 @@ import {
   readPublishStatus,
   classifyPublishStatus,
   startProjectPublish,
-  pollProjectPublished,
+  pollProjectPublished, isFreshPublishAttempt, publishAttemptBaseline,
 } from '../../../../src/support/serenity/handlers/publish-status.js';
 
 use(sinonChai);
@@ -95,6 +95,51 @@ describe('handlers/publish-status.js (async AIO publish)', () => {
       };
       expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('pending');
       expect(transport.publishProject).to.have.been.calledTwice;
+    });
+    it('leaves a conflict pending if the status read is unreadable', async () => {
+      const log = fakeLog();
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().rejects(new Error('unavailable')),
+      };
+      expect(await startProjectPublish(transport, WS, PID, log)).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledOnce;
+      expect(log.warn).to.have.been.called;
+    });
+
+    it('fails a paused project with no prior attempt when required by finalize', async () => {
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().rejects(new SerenityTransportError(404, 'never published')),
+      };
+      try {
+        await startProjectPublish(transport, WS, PID, fakeLog(), true);
+        expect.fail('expected publish conflict');
+      } catch (error) {
+        expect(error.status).to.equal(409);
+      }
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
+    it('keeps a second conflict pending on request paths even after a settled failure', async () => {
+      const transport = {
+        publishProject: sinon.stub().rejects(conflict()),
+        getPublishStatus: sinon.stub().resolves({ status: 'failed' }),
+      };
+      expect(await startProjectPublish(transport, WS, PID, fakeLog())).to.equal('pending');
+      expect(transport.publishProject).to.have.been.calledTwice;
+    });
+  });
+
+  describe('upstream attempt baseline', () => {
+    it('compares attempt identities without using the local wall clock', async () => {
+      const transport = { getPublishStatus: sinon.stub().resolves({ started_at: '2099-01-01T00:00:00.999Z' }) };
+      const baseline = await publishAttemptBaseline(transport, WS, PID);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', baseline)).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:01Z', baseline)).to.equal(true);
+      expect(isFreshPublishAttempt(baseline, baseline)).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', undefined)).to.equal(false);
+      expect(isFreshPublishAttempt('2099-01-01T00:00:00Z', null)).to.equal(true);
     });
   });
 

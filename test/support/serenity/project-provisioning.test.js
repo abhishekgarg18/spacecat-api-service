@@ -153,8 +153,9 @@ describe('serenity project-provisioning: createProvisionAndPublishProject', () =
   it('retains the created project on a conflicting in-flight publish', async () => {
     transport.publishProject.rejects(new SerenityTransportError(409, 'another publish running'));
     transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
-    const projectId = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log });
-    expect(projectId).to.equal('proj-1');
+    const error = await createProvisionAndPublishProject(transport, WS, CREATE_BODY, { log })
+      .catch((e) => e);
+    expect(error).to.include({ projectId: 'proj-1', status: 409, code: 'publishPending' });
     expect(transport.deleteProject).to.not.have.been.called;
     expect(transport.getPublishStatus).to.have.been.calledOnceWith(WS, 'proj-1');
   });

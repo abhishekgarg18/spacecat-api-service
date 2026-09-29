@@ -16,7 +16,7 @@ import { hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils
 
 import {
   isSemrushTransportError, isPublishQuotaExceeded, toQuotaExceededError,
-  MainBrandBenchmarkInvariantError,
+  toPublishPendingError, MainBrandBenchmarkInvariantError,
 } from './errors.js';
 import { benchmarkAliases } from './aliases.js';
 import { resolveProjects } from './resolve-projects.js';
@@ -669,12 +669,17 @@ export async function attachBrandUrlsToProject(
   return { created: entries.length };
 }
 
-// Republish after an edit-time change so the live view reflects it. A competing publish may not
-// include this edit's staged writes; callers must surface a pending result for that case.
+// Republish after an edit-time change. A competing publish may omit these staged writes;
+// throw a static publishPending conflict so every edit caller must surface pending explicitly.
 /** @param {SerenityTransport} transport */
 export async function republish(transport, workspaceId, projectId, log) {
   try {
-    return await startProjectPublish(transport, workspaceId, projectId, log);
+    const start = await startProjectPublish(transport, workspaceId, projectId, log);
+    if (start === 'pending') {
+      log?.warn?.('republish: staged changes pending after publish conflict', { workspaceId, projectId });
+      throw toPublishPendingError();
+    }
+    return start;
   } catch (e) {
     if (isPublishQuotaExceeded(e)) {
       log?.warn?.('republish: async publish rejected — project or prompt limit exceeded', {
@@ -700,7 +705,7 @@ export function marketOf(project) {
  * (the brand-edit path). For each project: builds the region-filtered desired
  * set, diffs it against the benchmark's live brand URLs, creates the additions,
  * deletes the removals, and republishes when anything changed.
- * Create/delete failures propagate. A conflicting publish leaves the staged edit pending.
+ * Create/delete failures propagate. A conflict throws publishPending with staged edits intact.
  *
  * @param {SerenityTransport} transport
  * @param {object} sources - the brand's URL sources ({ urls?, socialAccounts?,
@@ -710,7 +715,7 @@ export function marketOf(project) {
  * @param {Array<object>|null} [prefetchedProjects=null] - a pre-fetched project listing
  *   to reuse (the brand-edit path lists once and shares it across the URL/competitor/alias
  *   syncs); null/undefined lists here. An explicit `[]` reuses the prefetch (no re-list).
- * @returns {Promise<{markets: number, created: number, deleted: number, publishPending?: boolean}>}
+ * @returns {Promise<{markets: number, created: number, deleted: number}>}
  */
 export async function syncBrandUrlsAcrossMarkets(
   transport,
@@ -738,7 +743,6 @@ export async function syncBrandUrlsAcrossMarkets(
   let markets = 0;
   let created = 0;
   let deleted = 0;
-  let publishPending = false;
 
   for (const project of projects) {
     const projectId = hasText(project?.id) ? String(project.id) : null;
@@ -823,10 +827,7 @@ export async function syncBrandUrlsAcrossMarkets(
       }
       if (toCreate.length > 0 || toDelete.length > 0) {
         // eslint-disable-next-line no-await-in-loop
-        const start = await republish(transport, workspaceId, projectId, log);
-        if (start === 'pending') {
-          publishPending = true;
-        }
+        await republish(transport, workspaceId, projectId, log);
       }
     } catch (e) {
       // A mid-fan-out failure must name WHICH market split so the brand-edit
@@ -842,9 +843,7 @@ export async function syncBrandUrlsAcrossMarkets(
   }
 
   log?.info?.('brand-urls: re-synced across markets', {
-    workspaceId, markets, created, deleted, publishPending,
+    workspaceId, markets, created, deleted,
   });
-  return {
-    markets, created, deleted, ...(publishPending ? { publishPending: true } : {}),
-  };
+  return { markets, created, deleted };
 }

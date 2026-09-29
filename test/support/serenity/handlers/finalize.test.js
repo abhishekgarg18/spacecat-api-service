@@ -62,9 +62,11 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     handleUpdateModels = sandbox.stub().resolves({ items: [{ id: 'm1' }] });
     transport = {
       publishProject: sandbox.stub().resolves(),
-      getPublishStatus: sandbox.stub().resolves({
-        status: 'done', started_at: 'T0', finished_at: 'T1',
-      }),
+      getPublishStatus: sandbox.stub().callsFake(async () => ({
+        status: 'done',
+        started_at: transport.publishProject.called
+          ? '2021-01-01T00:00:00Z' : '2020-01-01T00:00:00Z',
+      })),
     };
     dataAccess = {
       BrandSemrushProject: {
@@ -123,6 +125,38 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     expect(out.publishPending).to.be.empty;
     expect(out.publishFailed).to.be.empty;
     expect(out.publishSkipped).to.be.empty;
+  });
+  it('does not report a prior done as published after an accepted POST', async () => {
+    transport.getPublishStatus.resolves({ status: 'done', started_at: '2020-01-01T00:00:00Z' });
+    const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
+      models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
+    }, noopLog);
+    expect(out.published).to.deep.equal([]);
+    expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'done' }]);
+  });
+
+  it('leaves a POST pending when the pre-POST status cannot be read', async () => {
+    transport.getPublishStatus.onFirstCall().rejects(new Error('status unavailable'));
+    transport.getPublishStatus.onSecondCall().resolves({
+      status: 'done', started_at: '2020-01-01T00:00:00Z',
+    });
+    const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
+      models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
+    }, noopLog);
+    expect(out.published).to.deep.equal([]);
+    expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'done' }]);
+  });
+
+  it('reports a paused project with no previous attempt as a conflict failure', async () => {
+    transport.publishProject.rejects(new SerenityTransportError(409, 'project paused'));
+    transport.getPublishStatus.rejects(new SerenityTransportError(404, 'never published'));
+    const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, {
+      models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
+    }, noopLog);
+    expect(out.publishFailed).to.deep.equal([{
+      projectId: 'proj-1', error: 'publish rejected: project paused', code: ERROR_CODES.PUBLISH_CONFLICT,
+    }]);
+    expect(transport.publishProject).to.have.been.calledOnce;
   });
 
   it('skips publish for ALL projects when prompts were requested but every push failed (noPrompts)', async () => {
@@ -212,7 +246,7 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
     };
     const out = await finalizeSerenityProjects(transport, dataAccess, BRAND, WS, body, noopLog);
     expect(out.publishFailed).to.have.lengthOf(1);
-    expect(out.publishFailed[0].error).to.equal('network flake');
+    expect(out.publishFailed[0].error).to.equal('publish start failed');
     expect(out.publishFailed[0].permanent).to.be.undefined;
   });
 
@@ -228,9 +262,11 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
   });
 
   it('reports publishFailed when the async status is failed', async () => {
-    transport.getPublishStatus.resolves({
-      status: 'failed', started_at: 'T0', finished_at: 'T1',
-    });
+    transport.getPublishStatus.callsFake(async () => ({
+      status: 'failed',
+      started_at: transport.publishProject.called
+        ? '2021-01-01T00:00:00Z' : '2020-01-01T00:00:00Z',
+    }));
     const body = {
       prompts: [{ text: 'q', geoTargetId: 2840, languageCode: 'en' }],
       models: [{ geoTargetId: 2840, languageCode: 'en', modelIds: ['m1'] }],
@@ -320,7 +356,7 @@ describe('finalizeSerenityProjects (publish-after-populate)', () => {
       undefined,
       { confirmAttempts: 10, confirmIntervalMs: 0 },
     );
-    expect(transport.getPublishStatus.callCount).to.equal(3);
+    expect(transport.getPublishStatus.callCount).to.equal(4);
     expect(out.publishPending).to.deep.equal([{ projectId: 'proj-1', status: 'running' }]);
   });
 });

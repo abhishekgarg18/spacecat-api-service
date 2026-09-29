@@ -262,6 +262,29 @@ describe('handlers/markets.js — handleCreateMarket', () => {
     expect(upstreamBody.brand_names).to.deep.equal(['Adobe']);
   });
 
+  it('retains the mapping and reports pending when a created market hits a publish conflict', async () => {
+    const dataAccess = makeDataAccess([]);
+    dataAccess.BrandSemrushProject.findBySlice.resolves(null);
+    const transport = {
+      listLanguages: sinon.stub().resolves({ items: [{ id: 'lang-en', name: 'English', code: 'en' }] }),
+      createProject: sinon.stub().resolves({ id: 'proj-new' }),
+      listBenchmarks: sinon.stub().resolves(FLAGGED_BENCHMARKS),
+      updateProject: sinon.stub().resolves(),
+      publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'running')),
+      getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+      deleteProject: sinon.stub().resolves(),
+    };
+    const result = await handleCreateMarket(transport, dataAccess, BRAND, WORKSPACE, {
+      market: 'US', languageCode: 'en', brandDomain: 'adobe.com', brandNames: ['Adobe'],
+    }, fakeLog());
+    expect(result.status).to.equal(201);
+    expect(result.body.publishPending).to.equal(true);
+    expect(dataAccess.BrandSemrushProject.create).to.have.been.calledOnceWithExactly({
+      brandId: BRAND, semrushProjectId: 'proj-new', geoTargetId: 2840, languageCode: 'en',
+    });
+    expect(transport.deleteProject).to.not.have.been.called;
+  });
+
   it('PATCHes settings.ai.primary_url from body.primaryUrl before publishing (#348)', async () => {
     const dataAccess = makeDataAccess([]);
     dataAccess.BrandSemrushProject.findBySlice.resolves(null);

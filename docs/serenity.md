@@ -451,9 +451,18 @@ org scope today, so it must come out as a single
 All `/serenity/*` endpoints require `Authorization: Bearer <ims_user_token>` and `organization:read` (GET) or `organization:write` (mutating) capability. (The S2S brand-markets read documented at the end of this section is the exception: it is reachable without an IMS user token, though it still requires `organization:read`.) The `:brandId` path param is UUID-only on this surface — name-based brand lookup is rejected with 400. The slice key for everything is `(brandId, geoTargetId, languageCode)`; the upstream workspace id and per-project upstream identifier are resolved server-side and never leak into request/response shapes.
 
 All upstream project publishes use `POST /v2/workspaces/{id}/projects/{project_id}/aio/publish`.
-Callers that need confirmation poll the paired `/aio/publish/status` endpoint and classify
-`running` as pending, `done` as published, and `failed`/`timed_out` as failed attempts. The publish
-endpoint's 429 project/prompt limit response maps to the stable public `quotaExceeded` contract.
+202 acknowledges a start, not publication. Confirming paths read `/aio/publish/status` before POST and
+only accept `done` or terminal failure when its upstream `started_at` differs from the pre-POST
+attempt (404 means no previous attempt); unreadable baselines and unchanged previous `done` stay
+pending. This compares upstream attempt identities, never upstream time against the Lambda clock.
+A 409 can mean an in-flight publish or a paused project: tag, alias, competitor, site/brand URL
+edits leave the staged data intact and return a static 409 `publishPending` signal instead of
+claiming the edit is live. Brand edits with an already committed DB row surface that conflict
+through the Serenity UI or return `semrushSyncPending: true` for the non-UI path. A flat market
+create retains its project mapping and returns `publishPending: true`; subworkspace market create
+and model sync also expose `publishPending: true`. Resume the project if paused, then use the
+prompt-finalize endpoint for the affected slices to submit a fresh publish. The publish endpoint's
+429 project/prompt limit response maps to the stable public `quotaExceeded` contract.
 
 | Method | Path | Purpose | OperationId |
 |---|---|---|---|
@@ -568,7 +577,7 @@ This differs from `GET /serenity/markets` in three ways: it carries no live/draf
                                                       no row written, orphan project
                                                       deleted best-effort
 8. POST .../aio/publish (202 accepted, 409 pending) -> non-conflict error deletes project best-effort
-9. BrandSemrushProject.create({...})              -> 201 with the new market
+9. BrandSemrushProject.create({...})              -> 201; publishPending:true when 409 prevented acceptance
 ```
 
 Step 6 cannot be folded into step 5. A failed PATCH is logged but does not block the project.
@@ -594,7 +603,7 @@ transitioning to `live` in the background, no completion webhook), so a publishe
 taken immediately after step 8 would race that transition and could fail spuriously even on
 success.
 
-If create or the benchmark invariant fails, no row is written. A publish-start conflict is not a failure: the staged project and row remain available for a later finalize call. Other publish-start failures still trigger best-effort cleanup. The initial slice 409 gate prevents duplicate projects on retries.
+If create or the benchmark invariant fails, no row is written. A publish-start conflict preserves the staged project and row, but **does not mean the edit is live**: the 201 response carries `publishPending: true` and the operator must finalize after the conflicting attempt settles. Other publish-start failures still trigger best-effort cleanup. The initial slice 409 gate prevents duplicate projects on retries.
 
 **`siteId` is authoritative over `brandDomain` (LLMO-6405 Phase 2).** A market created from an already-onboarded URL can send `siteId` (the SpaceCat Site UUID) instead of, or alongside, a raw `brandDomain`. When `siteId` is supplied, its resolved Site identity is **always** used for the project's Semrush URL values — even if the request also carries a `brandDomain` that differs from it; a mismatch is the normal, intended shape (most brands have markets on Sites other than their apex domain) and is never compared or rejected. `brandDomain` is consulted **only** when no `siteId` was supplied. The server derives **both** Semrush URL values from the resolved Site's `base_url` in one read (`resolveSiteIdentity`): the project `domain` (bare host, the same normalization as every other brand→domain derivation) and the project's tracked `primary_url` (host + path, scheme-less to match the stored upstream form). They come from one read so the two can never describe different URLs; a supplied-but-unresolvable `siteId` is a hard 400, regardless of whether a `brandDomain` was also supplied — it never silently falls back. `primary_url` is always derived server-side and never read from the request body. At least one of `siteId`/`brandDomain` is required. In sub-workspace mode a supplied `siteId` also makes the post-201 mirror link **that** Site directly (skipping the domain→Site find-or-create — see below); the linked `siteId` then surfaces on the market DTO (`GET /serenity/markets[/:slice]`, both modes). The flat handler self-derives (it holds `dataAccess.Site`); the sub-workspace handler relies on the controller (its `dataAccess` is narrowed). Both call sites share one precedence implementation (`resolveMarketIdentity`). When `siteId` is absent, behavior is unchanged: the raw `brandDomain` is used.
 

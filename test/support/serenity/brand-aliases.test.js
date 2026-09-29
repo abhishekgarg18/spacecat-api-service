@@ -108,6 +108,24 @@ describe('brand-aliases helpers', () => {
       });
     });
 
+    it('keeps alias writes staged and reports publishPending on a competing publish', async () => {
+      const transport = makeTransport(
+        [projectWith('p-us', 'us')],
+        {
+          'p-us': [{
+            id: 'own', main_brand: true, domain: 'brand.com', brand_aliases: [],
+          }],
+        },
+      );
+      transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
+      transport.getPublishStatus = sandbox.stub().resolves({ status: 'running' });
+      const error = await syncBrandAliasesAcrossMarkets(transport, [{ name: 'Acme' }], 'Brand', WS)
+        .catch((e) => e);
+      expect(error).to.include({ status: 409, code: 'publishPending' });
+      expect(transport.updateProject).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
     it('falls back to the project brand_name_display when no display name is passed, and logs a summary', async () => {
       const info = sandbox.stub();
       const transport = makeTransport(

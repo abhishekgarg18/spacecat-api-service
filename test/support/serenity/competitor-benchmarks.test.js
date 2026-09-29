@@ -1130,6 +1130,23 @@ describe('competitor-benchmarks helpers', () => {
       });
     });
 
+    it('retains staged competitor benchmarks and signals a pending publish conflict', async () => {
+      const transport = {
+        listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
+        listBenchmarks: sandbox.stub().resolves({ aio_benchmarks: [] }),
+        createBenchmarks: sandbox.stub().resolves({ ids: ['x'], existing_count: 0 }),
+        deleteBenchmarks: sandbox.stub().resolves(null),
+        publishProject: sandbox.stub().rejects(new SerenityTransportError(409, 'running')),
+        getPublishStatus: sandbox.stub().resolves({ status: 'running' }),
+      };
+      const rivals = [{ name: 'US rival', url: 'https://us-rival.com', regions: ['us'] }];
+      const error = await syncCompetitorBenchmarksAcrossMarkets(transport, rivals, [], WS)
+        .catch((e) => e);
+      expect(error).to.include({ status: 409, code: 'publishPending' });
+      expect(transport.createBenchmarks).to.have.been.calledOnce;
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
     it('reuses a pre-fetched project listing instead of calling listProjects', async () => {
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [] }), // would be empty if called

@@ -454,6 +454,7 @@ export async function handleCreateMarket(
   // the upstream folds it to the registrable domain, so without the PATCH the
   // project tracks the parent domain. See project-provisioning.js.
   let semrushProjectId;
+  let publishPending = false;
   try {
     semrushProjectId = await createProvisionAndPublishProject(
       transport,
@@ -467,16 +468,24 @@ export async function handleCreateMarket(
       },
     );
   } catch (e) {
-    if (e instanceof CreateNoProjectIdError) {
-      return {
-        status: 502,
-        body: {
-          error: 'createNoProjectId',
-          message: 'Upstream createProject returned no id',
-        },
-      };
+    if (e instanceof ErrorWithStatusCode && e.code === ERROR_CODES.PUBLISH_PENDING) {
+      semrushProjectId = /** @type {ErrorWithStatusCode & { projectId?: string }} */ (e).projectId;
+      publishPending = true;
+    } else {
+      if (e instanceof CreateNoProjectIdError) {
+        return {
+          status: 502,
+          body: {
+            error: 'createNoProjectId',
+            message: 'Upstream createProject returned no id',
+          },
+        };
+      }
+      throw e;
     }
-    throw e;
+  }
+  if (!semrushProjectId) {
+    throw new Error('Market project ID unavailable after provisioning');
   }
 
   try {
@@ -522,7 +531,7 @@ export async function handleCreateMarket(
     brandId,
     geoTargetId: location.geoTargetId,
     languageCode,
-    siteId: siteIdSupplied ? body.siteId : null,
+    siteId: siteIdSupplied ? body.siteId ?? null : null,
     brandDomain,
     primaryUrl,
     semrushWorkspaceId,
@@ -536,6 +545,7 @@ export async function handleCreateMarket(
       brandId,
       geoTargetId: location.geoTargetId,
       languageCode,
+      ...(publishPending ? { publishPending: true } : {}),
     },
   };
 }
@@ -1491,7 +1501,7 @@ export async function syncModelsForProject(
         () => startProjectPublish(transport, semrushWorkspaceId, projectId, log),
       );
       if (publishStart === 'pending') {
-        log?.info?.('handleUpdateModels: publish pending after conflict', { projectId });
+        log?.warn?.('handleUpdateModels: publish pending after conflict', { projectId });
       }
     } catch (e) {
       // The async AIO publish endpoint reports project/prompt limits as 429. Convert that

@@ -236,6 +236,24 @@ describe('propagateSiteUrlToSemrush', () => {
     expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
   });
 
+  it('retains a staged site URL and signals a pending publish conflict', async () => {
+    const transport = makeTransport();
+    transport.publishProject.rejects(new SerenityTransportError(409, 'running'));
+    transport.getPublishStatus = sinon.stub().resolves({ status: 'running' });
+    const error = await propagateSiteUrlToSemrush({
+      dataAccess: dataAccessWithRows([fakeRow('proj-1')]),
+      transport,
+      workspaceId: WS,
+      brandId: BRAND_ID,
+      siteId: SITE_ID,
+      brandIdentity: BRAND_IDENTITY,
+      newBaseURL: NEW_URL,
+    }).catch((e) => e);
+    expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+    expect(transport.updateProject).to.have.been.calledOnce;
+    expect(transport.publishProject).to.have.been.calledOnce;
+  });
+
   it('propagates a non-quota transport error from updateProject', async () => {
     const transport = makeTransport({ benchmarks: [] });
     transport.updateProject.rejects(new SerenityTransportError(500, 'boom'));

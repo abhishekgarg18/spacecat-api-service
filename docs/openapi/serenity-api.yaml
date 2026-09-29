@@ -797,7 +797,10 @@ v2-serenity-markets:
         description: Market created — async publish requested or pending after conflict; DB row written.
         content:
           application/json:
-            schema: { $ref: './schemas.yaml#/SerenityMarket' }
+            schema:
+              anyOf:
+                - $ref: './schemas.yaml#/SerenityMarket'
+                - $ref: './schemas.yaml#/SerenitySubworkspaceMarketCreateResponse'
       '400':
         description: Bad request (unknown market, malformed languageCode, missing field).
       '404':

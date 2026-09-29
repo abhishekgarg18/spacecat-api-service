@@ -18,7 +18,9 @@ import { ErrorWithStatusCode } from '../../utils.js';
 import { ERROR_CODES, isPublishConflict, isPublishQuotaExceeded } from '../errors.js';
 import { handleCreatePrompts, resolveCallerId } from './prompts.js';
 import { handleUpdateModels } from './markets.js';
-import { pollProjectPublished, PUBLISH_OUTCOME, startProjectPublish } from './publish-status.js';
+import {
+  pollProjectPublished, PUBLISH_OUTCOME, startProjectPublish, publishAttemptBaseline,
+} from './publish-status.js';
 import { ORIGIN_VALUE } from '../prompt-tags.js';
 
 // Slice identity shared between the model results (echoed from body.models) and
@@ -321,6 +323,10 @@ export async function finalizeSerenityProjects(
       );
       break;
     }
+    // Only a changed upstream attempt identity can confirm this invocation's POST.
+    const baselineStartedAt = canConfirm
+      // eslint-disable-next-line no-await-in-loop
+      ? await publishAttemptBaseline(transport, semrushWorkspaceId, projectId, log) : undefined;
     try {
       // eslint-disable-next-line no-await-in-loop
       const publishStart = await startProjectPublish(
@@ -359,7 +365,7 @@ export async function finalizeSerenityProjects(
           projectId,
           error: e.message,
         });
-        publishFailed.push({ projectId, error: e.message });
+        publishFailed.push({ projectId, error: 'publish start failed' });
       }
       // eslint-disable-next-line no-continue
       continue;
@@ -377,6 +383,8 @@ export async function finalizeSerenityProjects(
       attempts: safeAttempts,
       intervalMs: confirmIntervalMs,
       log,
+      baselineStartedAt,
+      requireFreshAttempt: true,
     });
     if (confirm.outcome === PUBLISH_OUTCOME.PUBLISHED) {
       published.push(projectId);

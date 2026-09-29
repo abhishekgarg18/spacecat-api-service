@@ -15,7 +15,9 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ensureOwnBrandBenchmark, assertMainBrandBenchmark } from './brand-urls.js';
-import { isPublishQuotaExceeded, toQuotaExceededError } from './errors.js';
+import {
+  ERROR_CODES, isPublishQuotaExceeded, toQuotaExceededError, toPublishPendingError,
+} from './errors.js';
 import { startProjectPublish } from './handlers/publish-status.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
@@ -262,11 +264,16 @@ export async function createProvisionAndPublishProject(
       log,
     );
     if (publishStart === 'pending') {
-      log?.info?.(`${caller}: publish pending after conflict; retaining staged project`, {
+      log?.warn?.(`${caller}: publish pending after conflict; retaining staged project`, {
         ...logContext, semrushWorkspaceId, semrushProjectId,
       });
+      // The project must remain linked even though this request cannot confirm acceptance.
+      throw toPublishPendingError(semrushProjectId);
     }
   } catch (e) {
+    if (e?.code === ERROR_CODES.PUBLISH_PENDING) {
+      throw e;
+    }
     await cleanupAndRethrow(isPublishQuotaExceeded(e) ? toQuotaExceededError() : e);
   }
 

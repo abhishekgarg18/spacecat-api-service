@@ -1156,7 +1156,7 @@ describe('brand-urls helpers', () => {
       expect(err.status).to.equal(409);
       expect(err.code).to.equal(ERROR_CODES.QUOTA_EXCEEDED);
     });
-    it('keeps brand URL writes pending instead of hard-failing an in-flight publish', async () => {
+    it('keeps brand URL writes staged and raises an explicit pending conflict', async () => {
       const transport = {
         listProjects: sandbox.stub().resolves({ items: [projectWith('p-us', 'us')] }),
         listBenchmarks: sandbox.stub().resolves(benchOk()),
@@ -1166,10 +1166,9 @@ describe('brand-urls helpers', () => {
         publishProject: sandbox.stub().rejects(new SerenityTransportError(409, 'already running')),
         getPublishStatus: sandbox.stub().resolves({ status: 'running' }),
       };
-      const result = await syncBrandUrlsAcrossMarkets(transport, { urls: ['https://acme.com'] }, WS);
-      expect(result).to.deep.equal({
-        markets: 1, created: 1, deleted: 0, publishPending: true,
-      });
+      const error = await syncBrandUrlsAcrossMarkets(transport, { urls: ['https://acme.com'] }, WS)
+        .then(() => null, (e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
       expect(transport.createBrandUrls).to.have.been.calledOnce;
       expect(transport.publishProject).to.have.been.calledOnce;
     });

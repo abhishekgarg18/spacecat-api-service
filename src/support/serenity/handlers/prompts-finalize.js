@@ -20,6 +20,7 @@ import {
 import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
 import {
   PUBLISH_OUTCOME, PUBLISH_STATUS, pollProjectPublished, startProjectPublish,
+  publishAttemptBaseline,
 } from './publish-status.js';
 import { buildSliceProjectMap, sliceKey } from '../subworkspace-projects.js';
 import { mapLimit, BULK_CREATE_CONCURRENCY } from './prompts.js';
@@ -142,6 +143,12 @@ export async function finalizeProjectPublish(
   options = {},
 ) {
   const { confirmAttempts = 1, confirmIntervalMs = 0, log } = options;
+  const baselineStartedAt = await publishAttemptBaseline(
+    transport,
+    semrushWorkspaceId,
+    projectId,
+    log,
+  );
 
   try {
     const publishStart = await startProjectPublish(
@@ -169,7 +176,7 @@ export async function finalizeProjectPublish(
       };
     }
     if (isPublishConflict(e)) {
-      log?.info?.('finalizeProjectPublish: project still refuses publish after previous attempt', {
+      log?.warn?.('finalizeProjectPublish: project still refuses publish after previous attempt', {
         projectId,
       });
       return {
@@ -184,7 +191,11 @@ export async function finalizeProjectPublish(
   }
 
   const confirm = await pollProjectPublished(transport, semrushWorkspaceId, projectId, {
-    attempts: confirmAttempts, intervalMs: confirmIntervalMs, log,
+    attempts: confirmAttempts,
+    intervalMs: confirmIntervalMs,
+    log,
+    baselineStartedAt,
+    requireFreshAttempt: true,
   });
   return outcomeFromConfirm(confirm);
 }

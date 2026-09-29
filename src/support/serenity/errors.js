@@ -194,6 +194,7 @@ export const ERROR_CODES = Object.freeze({
   // limits with its contractual 429. Permanent until allocation/configuration changes.
   PUBLISH_QUOTA_EXHAUSTED: 'publishQuotaExhausted',
   PUBLISH_CONFLICT: 'publishConflict',
+  PUBLISH_PENDING: 'publishPending',
   // Stable public quota token used by both legacy metered-write 405 classification and async AIO
   // publish 429 classification.
   QUOTA_EXCEEDED: 'quotaExceeded',
@@ -271,4 +272,19 @@ export function toQuotaExceededError() {
   const e = new ErrorWithStatusCode('AI resource allocation quota exceeded', 409);
   e.code = ERROR_CODES.QUOTA_EXCEEDED;
   return e;
+}
+
+/**
+ * Staged writes remain durable, but a competing publish has not accepted them.
+ * The project id is internal context only; the public message is static.
+ * @param {string} [projectId]
+ * @returns {ErrorWithStatusCode & { projectId?: string }}
+ */
+export function toPublishPendingError(projectId) {
+  const error = /** @type {ErrorWithStatusCode & { projectId?: string }} */ (
+    new ErrorWithStatusCode('Changes are staged; publish is pending. Retry finalize.', 409)
+  );
+  error.code = ERROR_CODES.PUBLISH_PENDING;
+  error.projectId = projectId;
+  return error;
 }

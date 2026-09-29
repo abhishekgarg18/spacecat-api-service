@@ -865,6 +865,11 @@ export async function handleCreateMarketSubworkspace(
       const publishStart = await startProjectPublish(transport, workspaceId, projectId, log);
       published = publishStart === 'accepted';
       publishPending = publishStart === 'pending';
+      if (publishPending) {
+        log?.warn?.('handleCreateMarketSubworkspace: staged market publish pending', {
+          workspaceId, projectId,
+        });
+      }
     } catch (e) {
       // The async publish contract reserves 429 for project/prompt limits. Convert that
       // endpoint-specific signal to the stable quotaExceeded 409 token; unrelated errors retain

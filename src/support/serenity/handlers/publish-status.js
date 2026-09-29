@@ -65,12 +65,49 @@ export function readPublishStatus(response) {
 }
 
 /**
+ * Compares two upstream attempt identities, never an upstream clock with this host's clock.
+ * A missing baseline (status 404: never published) allows the first valid dated attempt;
+ * an unreadable baseline cannot establish freshness and must stay pending.
+ * @param {string|null|undefined} startedAt
+ * @param {string|null|undefined} baselineStartedAt
+ * @returns {boolean}
+ */
+export function isFreshPublishAttempt(startedAt, baselineStartedAt) {
+  return typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt))
+    && (baselineStartedAt === null || (typeof baselineStartedAt === 'string'
+      && Number.isFinite(Date.parse(baselineStartedAt))
+      && Date.parse(startedAt) > Date.parse(baselineStartedAt)));
+}
+
+/**
+ * Reads the latest attempt before POST. A 404 means the project has never been published;
+ * other failures leave freshness unknown, never proof of a new attempt.
+ * @param {import('../rest-transport.js').SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {object} [log]
+ * @returns {Promise<string|null|undefined>}
+ */
+export async function publishAttemptBaseline(transport, workspaceId, projectId, log) {
+  try {
+    const response = await transport.getPublishStatus(workspaceId, projectId);
+    return response?.started_at;
+  } catch (error) {
+    if (error?.status === 404) {
+      return null;
+    }
+    log?.warn?.('publishAttemptBaseline: status unreadable', { projectId, status: error?.status });
+    return undefined;
+  }
+}
+
+/**
  * Starts this project's publish. A conflicting in-flight publish may not include our staged
  * writes: if it has already settled, retry the start once. Otherwise return pending and let
  * the caller expose that state (or invoke a later finalize); never claim it was published.
  * A second conflict remains pending on request paths; finalize callers may opt to treat a
  * repeated conflict after a settled attempt as a terminal paused-project error.
- * @param {object} transport
+ * @param {import('../rest-transport.js').SerenityTransport} transport
  * @param {string} workspaceId
  * @param {string} projectId
  * @param {object} [log]
@@ -94,7 +131,7 @@ export async function startProjectPublish(
     }
     conflictError = error;
   }
-  log?.info?.('startProjectPublish: another publish is running or project is paused', { projectId });
+  log?.warn?.('startProjectPublish: another publish is running or project is paused', { projectId });
   try {
     const status = readPublishStatus(await transport.getPublishStatus(workspaceId, projectId));
     if (status !== PUBLISH_STATUS.DONE && status !== PUBLISH_STATUS.FAILED
@@ -152,6 +189,8 @@ export function classifyPublishStatus(response) {
  * @param {number} [opts.attempts=1] - Max status reads (>=1).
  * @param {number} [opts.intervalMs=0] - Delay between reads.
  * @param {object} [opts.log] - Logger.
+ * @param {string|null|undefined} [opts.baselineStartedAt] - Upstream attempt before POST.
+ * @param {boolean} [opts.requireFreshAttempt=false] - Refuse stale/unknown attempt identity.
  * @param {function} [opts.sleep] - Injectable delay (tests pass a no-op).
  * @returns {Promise<{outcome:string, status:(string|null), startedAt:(string|null),
  *   finishedAt:(string|null), attempts:number, error?:string}>}
@@ -165,6 +204,8 @@ export async function pollProjectPublished(
     intervalMs = DEFAULT_INTERVAL_MS,
     log,
     sleep = defaultSleep,
+    baselineStartedAt,
+    requireFreshAttempt = false,
   } = {},
 ) {
   const total = Math.max(1, attempts);
@@ -194,7 +235,9 @@ export async function pollProjectPublished(
     if (!readError) {
       const status = readPublishStatus(response);
       last = {
-        outcome: classifyPublishStatus(response),
+        outcome: requireFreshAttempt
+          && !isFreshPublishAttempt(response?.started_at, baselineStartedAt)
+          ? PUBLISH_OUTCOME.PENDING : classifyPublishStatus(response),
         status,
         startedAt: response?.started_at ?? null,
         finishedAt: response?.finished_at ?? null,

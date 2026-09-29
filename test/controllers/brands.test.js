@@ -25,6 +25,7 @@ import esmock from 'esmock';
 
 import BrandsController from '../../src/controllers/brands.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import { toPublishPendingError } from '../../src/support/serenity/errors.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -7667,6 +7668,27 @@ describe('Brands Controller', () => {
         // The gateway URL stays out of the response on this path too.
         expect(JSON.stringify(body)).to.not.contain('gw.internal');
         expect(response.headers.get('x-error') || '').to.not.contain('gw.internal');
+      });
+
+      it('returns a static conflict for staged brand edits when publish remains pending', async () => {
+        const updateBrandStub = sinon.stub().resolves(SUB_WORKSPACE_BRAND);
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          syncBrandUrlsAcrossMarkets: sinon.stub().rejects(toPublishPendingError('proj-1')),
+          createSerenityTransport: sinon.stub().returns({
+            listProjects: sinon.stub().resolves({ items: [] }),
+          }),
+          isSerenityUiActiveForOrg: sinon.stub().resolves(true),
+        });
+        const response = await controller.updateBrandForOrg(urlEditRequest());
+        expect(response.status).to.equal(409);
+        const body = await response.json();
+        expect(body.code || body.error).to.equal('publishPending');
+        expect(JSON.stringify(body)).to.not.contain('proj-1');
+        expect(updateBrandStub).to.have.been.calledOnce;
+        expect(loggerStub.warn).to.have.been.calledWithMatch(
+          'serenity: brand-edit Semrush re-sync failed after row commit',
+        );
       });
 
       it('reports a non-auth Semrush failure as 502', async () => {

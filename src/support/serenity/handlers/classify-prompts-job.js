@@ -43,8 +43,7 @@ import {
   resolveCsvPromptTags,
 } from '../prompt-import.js';
 import {
-  PUBLISH_STATUS,
-  readPublishStatus,
+  PUBLISH_STATUS, readPublishStatus, publishAttemptBaseline, isFreshPublishAttempt,
 } from './publish-status.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from '../job-types.js';
 import { isSemrushTransportError } from '../errors.js';
@@ -179,32 +178,28 @@ function isPermanentPublishError(error) {
  */
 async function confirmPublished(transport, workspaceId, projectId, deadline, log) {
   let status = null;
-  let ambiguousStartAt = null;
-  let acceptedStartAt = null;
+  let baselineStartedAt = await publishAttemptBaseline(transport, workspaceId, projectId, log);
   let accepted = false;
   let waitingForConflictingPublish = false;
   let startAttempts = 0;
 
   const start = async () => {
-    const submittedAt = Date.now();
     startAttempts += 1;
     try {
       await transport.publishProject(workspaceId, projectId);
       accepted = true;
-      acceptedStartAt = submittedAt;
-      ambiguousStartAt = null;
       waitingForConflictingPublish = false;
       return null;
     } catch (error) {
       if (error?.status === 409 && startAttempts === 1) {
         waitingForConflictingPublish = true;
-        log?.info?.('serenity prompt import: publish already running; waiting before retry', {
+        log?.warn?.('serenity prompt import: publish already running; waiting before retry', {
           projectId,
         });
         return null;
       }
       if (isPermanentPublishError(error) || error?.status === 429 || error?.status === 409) {
-        log?.[error?.status === 409 ? 'info' : 'error']?.(
+        log?.[error?.status === 409 ? 'warn' : 'error']?.(
           'serenity prompt import: publish start rejected',
           { projectId, status: error.status },
         );
@@ -212,9 +207,9 @@ async function confirmPublished(transport, workspaceId, projectId, deadline, log
       }
       if (isTransientWriteError(error) || (isSemrushTransportError(error)
         && (error.status === undefined || error.status >= 500))) {
-        // A timeout or gateway failure does not tell us whether upstream accepted the POST.
-        // Reconcile only attempts started after this submission, not a previous publish's done.
-        ambiguousStartAt = submittedAt;
+        // A timeout or gateway failure cannot prove acceptance. Reconcile the latest upstream
+        // attempt against the pre-POST baseline; never send a third POST after an ambiguous retry.
+        waitingForConflictingPublish = false;
         log?.warn?.('serenity prompt import: publish response ambiguous; reconciling status', {
           projectId, error: error.message,
         });
@@ -239,35 +234,35 @@ async function confirmPublished(transport, workspaceId, projectId, deadline, log
       status = readPublishStatus(response);
 
       if (waitingForConflictingPublish) {
-        if (status !== PUBLISH_STATUS.RUNNING) {
-          // The earlier attempt settled. Start this import's publish now; a second 409 is terminal
-          // for this invocation so a paused project cannot spin until the worker deadline.
+        if (status === PUBLISH_STATUS.DONE || status === PUBLISH_STATUS.FAILED
+          || status === PUBLISH_STATUS.TIMED_OUT) {
+          // The prior attempt settled; it is now the baseline for this import's retry.
+          baselineStartedAt = response?.started_at;
           // eslint-disable-next-line no-await-in-loop
           const retryFailure = await start();
           if (retryFailure) {
             return retryFailure;
           }
-          // The retry was accepted; observe its own status immediately rather than sleeping on
-          // the previous attempt's terminal response.
-          // eslint-disable-next-line no-continue
-          continue;
+          // Only an acknowledged 202 justifies skipping the delay. Ambiguous responses must
+          // back off before another status read rather than hammering the status endpoint.
+          if (accepted) {
+            // eslint-disable-next-line no-continue
+            continue;
+          }
         }
-      } else if (accepted || ambiguousStartAt !== null) {
-        // The latest-attempt status may still describe an earlier publish immediately after POST.
-        // A dated attempt must have started since this submission to confirm these staged writes.
-        const startedAt = Date.parse(response?.started_at);
-        const submittedAt = ambiguousStartAt ?? acceptedStartAt;
-        const belongsToThisStart = Number.isFinite(startedAt)
-          ? submittedAt !== null && startedAt >= submittedAt : accepted;
-        if (belongsToThisStart && status === PUBLISH_STATUS.DONE) {
+      } else if (isFreshPublishAttempt(response?.started_at, baselineStartedAt)) {
+        if (status === PUBLISH_STATUS.DONE) {
           return { published: true, publishStatus: status };
         }
-        if (belongsToThisStart
-          && (status === PUBLISH_STATUS.FAILED || status === PUBLISH_STATUS.TIMED_OUT)) {
+        if (status === PUBLISH_STATUS.FAILED || status === PUBLISH_STATUS.TIMED_OUT) {
           return { published: false, publishStatus: status };
         }
       }
     } catch (error) {
+      if (waitingForConflictingPublish && error?.status === 404) {
+        log?.warn?.('serenity prompt import: conflicting publish has no status (project paused)', { projectId });
+        return { published: false, publishStatus: status, errorStatus: 409 };
+      }
       if (isPermanentPublishError(error) || error?.status === 409
         || (!isTransientWriteError(error) && !isSemrushTransportError(error)
           && !Number.isInteger(error?.status))) {
