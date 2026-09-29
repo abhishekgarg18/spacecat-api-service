@@ -70,8 +70,8 @@ function copyLevels() {
 function makeTransport({ persistCreatedTags = true } = {}) {
   const levels = copyLevels();
   const promptWrites = [];
-  let publishStatus = 'running';
-  let publishStartedAt = null;
+  let publishStatus = 'done';
+  let publishStartedAt = '2020-01-01T00:00:00Z';
 
   const listProjectTags = sinon.stub().callsFake(async (
     _workspaceId,

@@ -143,7 +143,7 @@ export async function finalizeProjectPublish(
   options = {},
 ) {
   const { confirmAttempts = 1, confirmIntervalMs = 0, log } = options;
-  const baselineStartedAt = await publishAttemptBaseline(
+  let baselineStartedAt = await publishAttemptBaseline(
     transport,
     semrushWorkspaceId,
     projectId,
@@ -156,7 +156,13 @@ export async function finalizeProjectPublish(
       semrushWorkspaceId,
       projectId,
       log,
-      { failOnRepeatedConflict: true },
+      {
+        failOnRepeatedConflict: true,
+        onSettledConflict: (settledStartedAt) => {
+          baselineStartedAt = settledStartedAt;
+          return settledStartedAt !== undefined;
+        },
+      },
     );
     if (publishStart === 'pending') {
       return { outcome: FINALIZE_OUTCOME.PENDING, publishStatus: 'running' };
