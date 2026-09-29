@@ -527,7 +527,7 @@ export async function handleCreateTag(
       log,
     );
     log?.info?.('handleCreateTag: resolved server-owned-dimension value', {
-      brandId, geoTargetId, languageCode, type, name, created,
+      brandId, geoTargetId, languageCode, type, created,
     });
     // A create leaves the project in `live_with_unpublished_updates`; publish so
     // the new value is live (only when we actually seeded one).
@@ -590,7 +590,12 @@ export async function handleCreateTag(
   const id = byName.get(name);
   const wasCreated = createdNames.includes(name);
   log?.info?.('handleCreateTag: registered tag', {
-    brandId, geoTargetId, languageCode, name, parentId: targetParentId,
+    brandId,
+    geoTargetId,
+    languageCode,
+    type,
+    parentId: targetParentId,
+    created: wasCreated,
   });
   // eslint-disable-next-line no-use-before-define
   const persisted = await verifyPersistedTag(
@@ -666,7 +671,7 @@ export async function handleCreateTagSubworkspace(
       log,
     );
     log?.info?.('handleCreateTagSubworkspace: resolved server-owned-dimension value', {
-      geoTargetId, languageCode, type, name, created,
+      geoTargetId, languageCode, type, created,
     });
     // Publish the seeded value so it is live. See handleCreateTag.
     if (created) {
@@ -720,7 +725,11 @@ export async function handleCreateTagSubworkspace(
   const id = byName.get(name);
   const wasCreated = createdNames.includes(name);
   log?.info?.('handleCreateTagSubworkspace: registered tag', {
-    geoTargetId, languageCode, name, parentId: targetParentId,
+    geoTargetId,
+    languageCode,
+    type,
+    parentId: targetParentId,
+    created: wasCreated,
   });
   // eslint-disable-next-line no-use-before-define
   const persisted = await verifyPersistedTag(
@@ -1090,7 +1099,7 @@ export async function handleUpdateTag(
     log,
   );
   log?.info?.('handleUpdateTag: updated tag', {
-    brandId, geoTargetId, languageCode, tagId: id, name, parentId: parentIdToSend,
+    brandId, geoTargetId, languageCode, tagId: id, parentId: parentIdToSend,
   });
   // Publish so the rename / re-parent is live rather than a draft.
   await republish(transport, semrushWorkspaceId, projectId, log);
@@ -1209,7 +1218,7 @@ export async function handleUpdateTagSubworkspace(
     log,
   );
   log?.info?.('handleUpdateTagSubworkspace: updated tag', {
-    geoTargetId, languageCode, tagId: id, name, parentId: parentIdToSend,
+    geoTargetId, languageCode, tagId: id, parentId: parentIdToSend,
   });
   // Publish so the rename / re-parent is live rather than a draft.
   await republish(transport, workspaceId, projectId, log);

@@ -553,8 +553,9 @@ async function authorizeOrgAccess(ctx) {
  * `:brandId`. `workspaceId` is the brand's Semrush sub-workspace ID, falling
  * back to the org's parent workspace when the brand hasn't been provisioned
  * one yet (per `resolveBrandWorkspace`'s dual-mode resolution). `brand` is
- * looked up via {@link getBrandIdentity} (a lightweight `id, name` select) —
- * a missing PostgREST client is reported as 503, not masked as a brand 404.
+ * looked up via {@link getBrandIdentity} (a lightweight
+ * `id, name, baseSiteId` select) — a missing PostgREST client is reported as
+ * 503, not masked as a brand 404.
  *
  * Returns `{ workspaceId, brand }` on success or `{ error: Response }` on failure.
  */

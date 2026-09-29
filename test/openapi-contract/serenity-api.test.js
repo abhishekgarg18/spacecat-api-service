@@ -1660,6 +1660,11 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
           // stub them so the contract test doesn't hit the fake postgrest client and
           // exercises the documented 200 (full-success) shape.
           '../../src/support/brands-storage.js': {
+            getBrandIdentity: () => Promise.resolve({
+              id: BRAND,
+              name: 'Test Brand',
+              baseSiteId: SITE,
+            }),
             getBrandAliases: () => Promise.resolve([]),
             getBrandUrlSources: () => Promise.resolve({
               urls: [], socialAccounts: [], earnedContent: [],

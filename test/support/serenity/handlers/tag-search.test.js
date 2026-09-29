@@ -162,6 +162,8 @@ describe('Serenity custom-tag search', () => {
 
   it('finds a deep descendant through nonmatching ancestors without using upstream search', async () => {
     const transport = deepTransport();
+    const telemetry = {};
+    const log = fakeLog();
     const result = await handleSearchTags(
       transport,
       dataAccess(),
@@ -170,8 +172,9 @@ describe('Serenity custom-tag search', () => {
       {
         geoTargetId: 2840, languageCode: 'en', q: ' needle ', limit: 25,
       },
-      fakeLog(),
+      log,
       undefined,
+      telemetry,
     );
 
     expect(result).to.deep.equal({
@@ -197,6 +200,33 @@ describe('Serenity custom-tag search', () => {
       complete: true,
     });
     expect(transport.listProjectTags).to.have.callCount(4);
+    expect(telemetry).to.deep.equal({
+      treeNodeCount: 5,
+      expandedParentCount: 3,
+      maximumDepth: 4,
+      resultCount: 2,
+    });
+    const operationalCall = log.info.getCalls().find(
+      (call) => call.args[0] === 'handleSearchTags: complete-tree search finished',
+    );
+    expect(operationalCall).to.exist;
+    expect(operationalCall.args[1]).to.deep.include({
+      workspaceId: WORKSPACE,
+      projectId: PROJECT,
+      nodesVisited: 5,
+      maximumDepth: 4,
+      resultCount: 2,
+      returnedCount: 2,
+      matchCounts: { exact: 1, substring: 1 },
+      offset: 0,
+      nextOffset: 2,
+      cacheBypass: true,
+    });
+    expect(operationalCall.args[1].durationMs).to.be.a('number').and.to.be.at.least(0);
+    expect(JSON.stringify(operationalCall.args[1])).to.not.include('needle');
+    expect(JSON.stringify(operationalCall.args[1])).to.not.include('Needle');
+    expect(JSON.stringify(operationalCall.args[1])).to.not.include('leaf');
+    expect(JSON.stringify(operationalCall.args[1])).to.not.include('branch');
   });
 
   it('retrieves every page of a level before searching locally', async () => {

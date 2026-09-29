@@ -749,18 +749,20 @@ export async function getBrandById(organizationId, brandId, postgrestClient) {
 }
 
 /**
- * Lightweight brand/org-membership + display-name lookup. Selects only `id, name`
+ * Lightweight brand/org-membership + primary-site lookup. Selects only
+ * `id, name, site_id`
  * — unlike {@link getBrandById}, which pays for a wide 8-table join
  * (`BRAND_SELECT`: aliases, social accounts, earned sources, competitors, sites,
  * urls) to build the full brand DTO. Callers that only need to confirm a brand
- * belongs to an org and want its display name (e.g. auth guards enriching a
- * filter-dimensions response) should use this instead.
+ * belongs to an org and need its display name and/or stable primary Site
+ * identity should use this instead.
  *
  * @param {string} organizationId - SpaceCat organization UUID.
  * @param {string} brandId - Brand UUID.
  * @param {object} postgrestClient - PostgREST client.
- * @returns {Promise<{id: string, name: string} | null>} the brand's id + name,
- *   or null if it doesn't exist / doesn't belong to the org.
+ * @returns {Promise<{id: string, name: string, baseSiteId: string | null} | null>}
+ *   the brand's id, name, and primary Site id, or null if it doesn't exist /
+ *   doesn't belong to the org.
  */
 export async function getBrandIdentity(organizationId, brandId, postgrestClient) {
   if (!postgrestClient?.from || !hasText(brandId)) {
@@ -769,7 +771,7 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
 
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('id, name')
+    .select('id, name, site_id')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -777,7 +779,11 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
   if (error) {
     throw new Error(`Failed to get brand identity: ${error.message}`);
   }
-  return data ?? null;
+  return data ? {
+    id: data.id,
+    name: data.name,
+    baseSiteId: hasText(data.site_id) ? data.site_id : null,
+  } : null;
 }
 
 /**

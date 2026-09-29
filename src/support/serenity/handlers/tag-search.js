@@ -63,6 +63,13 @@ import { normalizeGeoTargetId, normalizeLanguageCode } from '../validation.js';
  *   already-visited level is simply absent from this snapshot. Reserved as a
  *   forward-compatible discriminator should a degraded/partial mode ever ship.
  */
+/**
+ * @typedef {object} TagSearchTelemetry
+ * @property {number} [treeNodeCount]
+ * @property {number} [expandedParentCount]
+ * @property {number} [maximumDepth]
+ * @property {number} [resultCount]
+ */
 
 export {
   TAG_SEARCH_CURSOR_VERSION,
@@ -349,6 +356,8 @@ export function searchTagSnapshot(snapshot, query) {
  * @param {object} [log] - logger.
  * @param {object} [budgets] - per-environment traversal budget overrides; see
  *   {@link import('../tag-search-constants.js').resolveTagTreeBudgets}.
+ * @param {TagSearchTelemetry} [telemetry] - privacy-safe traversal counters for
+ *   the controller-level completion event.
  * @returns {Promise<TagSearchResult>}
  */
 async function searchProjectTags(
@@ -358,6 +367,7 @@ async function searchProjectTags(
   query,
   log,
   budgets,
+  telemetry,
 ) {
   const parsed = query;
   const cursor = parsed.cursor ? decodeCursor(parsed.cursor) : null;
@@ -393,6 +403,17 @@ async function searchProjectTags(
     });
     throw error;
   }
+  const treeStats = snapshot.items.reduce((stats, item) => ({
+    maximumDepth: Math.max(stats.maximumDepth, item.depth),
+    expandedParentCount: stats.expandedParentCount + (item.childrenCount > 0 ? 1 : 0),
+  }), { maximumDepth: 0, expandedParentCount: 0 });
+  if (telemetry) {
+    Object.assign(telemetry, {
+      treeNodeCount: snapshot.items.length,
+      expandedParentCount: treeStats.expandedParentCount,
+      maximumDepth: treeStats.maximumDepth,
+    });
+  }
   const revision = revisionOf(snapshot.items);
   if (cursor && cursor.revision !== revision) {
     throw codedError(
@@ -412,6 +433,9 @@ async function searchProjectTags(
   }
   const items = matches.slice(offset, offset + parsed.limit);
   const nextOffset = offset + items.length;
+  if (telemetry) {
+    Object.assign(telemetry, { resultCount: matches.length });
+  }
   const matchCounts = /** @type {Record<string, number>} */ ({});
   for (const item of matches) {
     matchCounts[item.match] = (matchCounts[item.match] ?? 0) + 1;
@@ -420,7 +444,7 @@ async function searchProjectTags(
     workspaceId,
     projectId,
     nodesVisited: snapshot.items.length,
-    maximumDepth: snapshot.items.reduce((maximum, item) => Math.max(maximum, item.depth), 0),
+    maximumDepth: treeStats.maximumDepth,
     resultCount: matches.length,
     returnedCount: items.length,
     matchCounts,
@@ -467,6 +491,7 @@ function marketNotFound() {
  *   and normalized internally via {@link parseSearchQuery}.
  * @param {object} [log] - logger.
  * @param {object} [budgets] - see {@link searchProjectTags}.
+ * @param {TagSearchTelemetry} [telemetry] - see {@link searchProjectTags}.
  * @returns {Promise<TagSearchResult>}
  */
 export async function handleSearchTags(
@@ -477,6 +502,7 @@ export async function handleSearchTags(
   query,
   log,
   budgets,
+  telemetry,
 ) {
   const parsed = parseSearchQuery(query);
   const row = await dataAccess.BrandSemrushProject.findBySlice(
@@ -494,6 +520,7 @@ export async function handleSearchTags(
     parsed,
     log,
     budgets,
+    telemetry,
   );
 }
 
@@ -508,6 +535,7 @@ export async function handleSearchTags(
  *   and normalized internally via {@link parseSearchQuery}.
  * @param {object} [log] - logger.
  * @param {object} [budgets] - see {@link searchProjectTags}.
+ * @param {TagSearchTelemetry} [telemetry] - see {@link searchProjectTags}.
  * @returns {Promise<TagSearchResult>}
  */
 export async function handleSearchTagsSubworkspace(
@@ -516,6 +544,7 @@ export async function handleSearchTagsSubworkspace(
   query,
   log,
   budgets,
+  telemetry,
 ) {
   const parsed = parseSearchQuery(query);
   const project = await resolveProject(
@@ -535,5 +564,6 @@ export async function handleSearchTagsSubworkspace(
     parsed,
     log,
     budgets,
+    telemetry,
   );
 }

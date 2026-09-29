@@ -229,13 +229,14 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     it('hangs a bare-named category under the category root and returns 201', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const log = fakeLog();
       const res = await handler.handleCreateTag(
         transport,
         dataAccess,
         BRAND,
         WORKSPACE,
         validBody,
-        fakeLog(),
+        log,
       );
       expect(res.status).to.equal(201);
       expect(res.body).to.include({
@@ -253,6 +254,17 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       // A create leaves the project in `live_with_unpublished_updates`; the
       // handler republishes so the new tag is live, not a stranded draft.
       expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1');
+      const registration = log.info.getCalls()
+        .find((call) => call.args[0] === 'handleCreateTag: registered tag');
+      expect(registration.args[1]).to.deep.equal({
+        brandId: BRAND,
+        geoTargetId: 2840,
+        languageCode: 'en',
+        type: 'category',
+        parentId: TAG_IDS.categoryRoot,
+        created: true,
+      });
+      expect(registration.args[1]).to.not.have.property('name');
     });
 
     it('normalizes to an existing sibling without creating or publishing', async () => {
@@ -1055,11 +1067,12 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         },
       });
       const transport = makeTransport();
+      const log = fakeLog();
       const res = await handler.handleCreateTagSubworkspace(
         transport,
         WORKSPACE,
         validBody,
-        fakeLog(),
+        log,
       );
       expect(res.status).to.equal(201);
       expect(res.body).to.include({
@@ -1075,6 +1088,16 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       );
       expect(transport.createProjectTags)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-sub-1', ['Footwear'], { parentId: TAG_IDS.categoryRoot });
+      const registration = log.info.getCalls()
+        .find((call) => call.args[0] === 'handleCreateTagSubworkspace: registered tag');
+      expect(registration.args[1]).to.deep.equal({
+        geoTargetId: 2840,
+        languageCode: 'en',
+        type: 'category',
+        parentId: TAG_IDS.categoryRoot,
+        created: true,
+      });
+      expect(registration.args[1]).to.not.have.property('name');
     });
 
     it('404s (marketNotFound) when the slice has no live project', async () => {
@@ -1559,6 +1582,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     it('re-parents/renames via the transport and returns 200', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const log = fakeLog();
       const res = await handler.handleUpdateTag(
         transport,
         dataAccess,
@@ -1566,7 +1590,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         WORKSPACE,
         TARGET,
         updateBody,
-        fakeLog(),
+        log,
       );
       expect(res.status).to.equal(200);
       expect(res.body).to.include({
@@ -1574,6 +1598,9 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       });
       expect(transport.updateProjectTag)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1', TARGET, { name: 'Footwear', parentId: TAG_IDS.categoryRoot });
+      const update = log.info.getCalls()
+        .find((call) => call.args[0] === 'handleUpdateTag: updated tag');
+      expect(update.args[1]).to.not.have.property('name');
     });
 
     // The load-bearing guard: an upstream PATCH that omits `parent_id` PROMOTES
@@ -2498,12 +2525,13 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     it('resolves the project live and updates the tag (200)', async () => {
       const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
       const transport = makeTransport();
+      const log = fakeLog();
       const res = await handler.handleUpdateTagSubworkspace(
         transport,
         WORKSPACE,
         TARGET,
         updateBody,
-        fakeLog(),
+        log,
       );
       expect(res.status).to.equal(200);
       expect(res.body).to.include({
@@ -2513,6 +2541,9 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(res.body).to.not.have.property('brandId');
       expect(transport.updateProjectTag)
         .to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-sub-1', TARGET, { name: 'Footwear', parentId: TAG_IDS.categoryRoot });
+      const update = log.info.getCalls()
+        .find((call) => call.args[0] === 'handleUpdateTagSubworkspace: updated tag');
+      expect(update.args[1]).to.not.have.property('name');
     });
 
     it('502s when the upstream persists a different canonical name', async () => {

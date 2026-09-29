@@ -720,6 +720,25 @@ What that means operationally: a market carrying this token is **live and usable
 
 Greppable failure tokens worth alerting on: `SERENITY_MARKET_LINK_REJECTED` (the `brand_sites.type='serenity'` migration is not deployed in the env — every market create/activate then produces a Semrush project + Site with no link), `SERENITY_ACTIVATE_LINK_INCOMPLETE` (markets live upstream but the brand stayed pending because the site mirror failed), and `SERENITY_ACTIVATE_SAVE_DIVERGENCE` / `SERENITY_DEACTIVATE_SAVE_DIVERGENCE` (upstream succeeded but the status/pointer persist failed).
 
+### Custom-tag telemetry
+
+Two structured events support aggregate custom-tag adoption and performance dashboards:
+
+| Event | Emitted when | Fields |
+|---|---|---|
+| `serenity.custom_tag.created` | A customer-authored `category` or `tag` value is newly persisted and published | `organizationId`, `brandId`, `siteId`, `workspaceMode`, `geoTargetId`, `languageCode`, `dimension` |
+| `serenity.tag_search.completed` | Every tag-search request reaches a terminal response, including authorization, feature-gate, traversal, and upstream failures | `organizationId`, `brandId`, `siteId`, `workspaceMode`, `outcome`, `page`, `httpStatus`, `durationMs`, plus optional `treeNodeBucket`, `expandedParentBucket`, `maximumDepthBucket`, and `resultCountBucket` |
+
+`siteId` is the stable base Site identity used to join events to a normalized
+domain. It can be `null` when a brand has no base Site or authorization fails
+before the brand resolves. `workspaceMode` is `flat`, `subworkspace`, or
+`unknown`; `outcome` is `success`, `client_error`, or `server_error`.
+
+Count fields are deliberately bucketed (`0`, `1`, `2-10`, `11-100`,
+`101-1000`, `1001-10000`, `10001+`) to keep dashboard dimensions bounded.
+`durationMs` remains numeric for latency percentiles. Neither event includes
+search text, tag names, tag paths, tag IDs, prompt text, or user IDs.
+
 Expected fields in the structured log payload:
 - outbound host: `www.semrush.com`
 - outbound auth: `Authorization: Bearer ...` (the token itself is redacted by the platform)
