@@ -29,7 +29,7 @@ describe('publishAffectedWithinBudget', () => {
     toFake: ['setTimeout', 'clearTimeout', 'Date'],
   });
 
-  it('publishes inline and reports published:true when it completes within budget', async () => {
+  it('reports a fast accepted publish as pending until completion is confirmed', async () => {
     const clock = fakeTimers();
     try {
       const publishProject = sinon.stub().resolves({});
@@ -46,7 +46,7 @@ describe('publishAffectedWithinBudget', () => {
       await clock.tickAsync(0); // drain the already-resolved publish + reconcile microtasks
       const res = await promise;
 
-      expect(res).to.deep.equal({ published: true, publishPending: false });
+      expect(res).to.deep.equal({ published: false, publishPending: true });
       expect(publishProject.callCount).to.equal(2);
     } finally {
       clock.restore();
