@@ -1,3 +1,10 @@
+# [1.830.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.829.0...v1.830.0) (2026-09-30)
+
+
+### Features
+
+* persist Overview recommendation dismissal state | LLMO-7968 ([#69](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/69)) ([7e83862](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7e83862e42067864e7c48dd3e981c058d734ed12))
+
 # [1.829.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.4...v1.829.0) (2026-09-30)
 
 
