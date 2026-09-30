@@ -869,7 +869,8 @@ function assertNoSiblingNameCollision(snapshot, tagId, parentId, name) {
   }
 }
 
-const TAG_PERSISTENCE_VERIFICATION_ATTEMPTS = 3;
+const TAG_PERSISTENCE_VERIFICATION_ATTEMPTS = 5;
+const TAG_PERSISTENCE_VERIFICATION_INTERVAL_MS = 500;
 
 async function verifyPersistedTag(
   transport,
@@ -882,8 +883,8 @@ async function verifyPersistedTag(
   allowCanonicalEquivalentName = false,
 ) {
   // The write response can echo the request before the draft tree's read model catches up.
-  // Force-refresh a bounded number of times: never trust the echo as persistence proof, but do
-  // tolerate the observed read-after-write lag instead of inviting duplicate client retries.
+  // Force-refresh over a bounded two-second window: never trust the echo as persistence proof,
+  // but give the eventually-consistent read model time to advance between attempts.
   for (let attempt = 1; attempt <= TAG_PERSISTENCE_VERIFICATION_ATTEMPTS; attempt += 1) {
     // eslint-disable-next-line no-await-in-loop
     const snapshot = await readTagTreeSnapshot(
@@ -907,6 +908,12 @@ async function verifyPersistedTag(
       nameMatches,
       parentMatches: item?.parentId === expectedParentId,
     });
+    if (attempt < TAG_PERSISTENCE_VERIFICATION_ATTEMPTS) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, TAG_PERSISTENCE_VERIFICATION_INTERVAL_MS);
+      });
+    }
   }
   throw new ErrorWithStatusCode(
     `upstream did not persist the requested tag name/parent for "${expectedName}"`,

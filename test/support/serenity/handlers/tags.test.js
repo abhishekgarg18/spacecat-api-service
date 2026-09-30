@@ -1476,8 +1476,10 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         compatibility: { state: 'canonical', reason: null },
       };
       const readTagTreeSnapshot = sinon.stub();
-      readTagTreeSnapshot.onFirstCall().resolves({ items: [], byId: new Map() });
-      readTagTreeSnapshot.onSecondCall().resolves({
+      readTagTreeSnapshot.onCall(0).resolves({ items: [], byId: new Map() });
+      readTagTreeSnapshot.onCall(1).resolves({ items: [], byId: new Map() });
+      readTagTreeSnapshot.onCall(2).resolves({ items: [], byId: new Map() });
+      readTagTreeSnapshot.onCall(3).resolves({
         items: [persisted],
         byId: new Map([[persisted.id, persisted]]),
       });
@@ -1488,20 +1490,26 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         ]),
       });
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const clock = sinon.useFakeTimers();
+      try {
+        const pending = delayedHandler.handleCreateTag(
+          transport,
+          dataAccess,
+          BRAND,
+          WORKSPACE,
+          { ...validBody, name },
+          fakeLog(),
+        );
+        await clock.tickAsync(1_500);
+        const result = await pending;
 
-      const result = await delayedHandler.handleCreateTag(
-        transport,
-        dataAccess,
-        BRAND,
-        WORKSPACE,
-        { ...validBody, name },
-        fakeLog(),
-      );
-
-      expect(result.status).to.equal(201);
-      expect(result.body).to.include({ id: persisted.id, name, parentId });
-      expect(readTagTreeSnapshot).to.have.been.calledTwice;
-      expect(transport.publishProject).to.have.been.calledOnce;
+        expect(result.status).to.equal(201);
+        expect(result.body).to.include({ id: persisted.id, name, parentId });
+        expect(readTagTreeSnapshot).to.have.callCount(4);
+        expect(transport.publishProject).to.have.been.calledOnce;
+      } finally {
+        clock.restore();
+      }
     });
 
     it('force-refreshes the flat taxonomy snapshot for a re-parent', async () => {
