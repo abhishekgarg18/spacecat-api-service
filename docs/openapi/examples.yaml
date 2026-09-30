@@ -1315,6 +1315,14 @@ OverviewRecommendationFeedbackResponse:
   value:
     id: 55555555-5555-4555-8555-555555555555
 
+OverviewRecommendationDismissalsResponse:
+  summary: Dismissed recommendations shared by viewers of one site and brand
+  value:
+    dismissals:
+      prompt_strategy: [recommendation-1]
+      brand_claim: [perception_4801]
+      opportunity: []
+
 market-discovery-mentions:
   summary: A page of brand mentions
   value:

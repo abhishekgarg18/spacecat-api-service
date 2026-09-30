@@ -16,6 +16,8 @@ import esmock from 'esmock';
 
 describe('facs-secondary-resolvers', () => {
   let sandbox;
+  let brandBelongsToSiteStub;
+  let getBrandByIdStub;
   let listBrandIdsForSiteStub;
   let listResourceIdsWithCapabilityStub;
   let mod;
@@ -29,10 +31,18 @@ describe('facs-secondary-resolvers', () => {
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
+    brandBelongsToSiteStub = sandbox.stub().returns(true);
+    getBrandByIdStub = sandbox.stub().callsFake(async (orgId, brandId) => ({
+      id: brandId,
+      baseSiteId: 's1',
+      siteIds: [],
+    }));
     listBrandIdsForSiteStub = sandbox.stub();
     listResourceIdsWithCapabilityStub = sandbox.stub();
     mod = await esmock('../../src/support/facs-secondary-resolvers.js', {
       '../../src/support/brands-storage.js': {
+        brandBelongsToSite: brandBelongsToSiteStub,
+        getBrandById: getBrandByIdStub,
         listBrandIdsForSite: listBrandIdsForSiteStub,
       },
       '../../src/support/state-access-mapping-utils.js': {
@@ -77,6 +87,26 @@ describe('facs-secondary-resolvers', () => {
       listBrandIdsForSiteStub.resolves(new Set(['b1']));
       listResourceIdsWithCapabilityStub.resolves(new Set(['b9']));
       expect(await mod.hasCapabilityOnSiteBrands(context, args)).to.equal(false);
+    });
+
+    it('requires the capability on the requested brand rather than another linked brand', async () => {
+      listResourceIdsWithCapabilityStub.resolves(new Set(['b1']));
+
+      expect(await mod.hasCapabilityOnSiteBrands(context, { ...args, brandId: 'b2' }))
+        .to.equal(false);
+      expect(await mod.hasCapabilityOnSiteBrands(context, { ...args, brandId: 'b1' }))
+        .to.equal(true);
+    });
+
+    it('rejects a requested brand not linked to the site before querying its grants', async () => {
+      brandBelongsToSiteStub.returns(false);
+      listResourceIdsWithCapabilityStub.resolves(new Set(['b2']));
+
+      expect(await mod.hasCapabilityOnSiteBrands(context, { ...args, brandId: 'b2' }))
+        .to.equal(false);
+      expect(listResourceIdsWithCapabilityStub.called).to.be.false;
+      expect(context.log.info.calledWithMatch({ reason: 'requested-brand-not-linked' }))
+        .to.equal(true);
     });
 
     it('fails closed when postgrestClient is absent', async () => {

@@ -138,6 +138,7 @@ describe('routeRequiredCapabilities', () => {
         const feedbackRoutes = [
           'POST /sites/:siteId/llmo/brand-claims/feedback',
           'POST /sites/:siteId/llmo/overview/recommendations/feedback',
+          'GET /sites/:siteId/llmo/overview/recommendations/dismissals',
         ];
         feedbackRoutes.forEach((route) => {
           expect(routeRequiredCapabilities[route], `${route} must map to site:read`)

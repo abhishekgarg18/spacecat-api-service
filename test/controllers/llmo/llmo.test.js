@@ -4783,6 +4783,26 @@ describe('LlmoController', () => {
     });
   });
 
+  describe('getOverviewRecommendationDismissals', () => {
+    let reqCtx;
+
+    beforeEach(() => {
+      reqCtx = {
+        ...mockContext,
+        params: { siteId: TEST_SITE_ID },
+        request: { url: 'https://example.com/dismissals?brandId=invalid' },
+      };
+    });
+
+    it('logs lookup failures and returns a generic storage error', async () => {
+      mockDataAccess.Site.findById.rejects(new Error('private database detail'));
+      const result = await controller.getOverviewRecommendationDismissals(reqCtx);
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message).to.equal('Overview dismissals are temporarily unavailable');
+      expect(reqCtx.log.error).to.have.been.calledWithMatch('Error reading Overview dismissals');
+    });
+  });
+
   describe('getDemoBrandPresence', () => {
     let demoContext;
     let mockGetSignedUrl;

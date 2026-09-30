@@ -792,6 +792,7 @@ const routeRequiredCapabilities = {
   'POST /sites/:siteId/llmo/brand-claims/request': 'site:write',
   'POST /sites/:siteId/llmo/brand-claims/feedback': 'site:read',
   'POST /sites/:siteId/llmo/overview/recommendations/feedback': 'site:read',
+  'GET /sites/:siteId/llmo/overview/recommendations/dismissals': 'site:read',
   'GET /sites/:siteId/llmo/strategy/demo/brand-presence': 'site:read',
   'GET /sites/:siteId/llmo/strategy/demo/recommendations': 'site:read',
   'GET /llmo/agentic-traffic/global': 'report:read',

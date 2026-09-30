@@ -13712,7 +13712,10 @@ OverviewRecommendationSnapshot:
       minLength: 1
       maxLength: 256
       pattern: '\S'
-      description: Stable source recommendation, claim-cluster, or opportunity identifier.
+      description: |
+        Durable identity of the conceptual source recommendation, claim cluster,
+        or opportunity. It must not depend on display rank, presentation copy, or
+        changing impact metrics.
     title:
       type: string
       minLength: 1
@@ -13769,6 +13772,31 @@ OverviewRecommendationFeedbackResponse:
       type: string
       format: uuid
       description: Accepted feedback event id.
+
+OverviewRecommendationDismissalIds:
+  type: array
+  uniqueItems: true
+  items:
+    type: string
+    minLength: 1
+    maxLength: 256
+
+OverviewRecommendationDismissalsResponse:
+  type: object
+  additionalProperties: false
+  required: [dismissals]
+  properties:
+    dismissals:
+      type: object
+      additionalProperties: false
+      required: [prompt_strategy, brand_claim, opportunity]
+      properties:
+        prompt_strategy:
+          $ref: '#/OverviewRecommendationDismissalIds'
+        brand_claim:
+          $ref: '#/OverviewRecommendationDismissalIds'
+        opportunity:
+          $ref: '#/OverviewRecommendationDismissalIds'
 
 SerenityUpdateModelsRequest:
   type: object

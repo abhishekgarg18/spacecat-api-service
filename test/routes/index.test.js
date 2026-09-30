@@ -340,6 +340,7 @@ describe('getRouteHandlers', () => {
     requestBrandClaims: () => null,
     submitBrandClaimsFeedback: () => null,
     submitOverviewRecommendationFeedback: () => null,
+    getOverviewRecommendationDismissals: () => null,
     createOrUpdateEdgeConfig: () => null,
     getEdgeConfig: () => null,
     createOrUpdateStageEdgeConfig: () => null,
@@ -1368,6 +1369,7 @@ describe('getRouteHandlers', () => {
       'POST /sites/:siteId/llmo/brand-claims/request',
       'POST /sites/:siteId/llmo/brand-claims/feedback',
       'POST /sites/:siteId/llmo/overview/recommendations/feedback',
+      'GET /sites/:siteId/llmo/overview/recommendations/dismissals',
       'GET /sites/:siteId/llmo/strategy/demo/brand-presence',
       'GET /sites/:siteId/llmo/strategy/demo/recommendations',
       'POST /sites/:siteId/llmo/offboard',
@@ -1804,6 +1806,8 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/overview/recommendations/feedback'].handler).to.equal(mockLlmoController.submitOverviewRecommendationFeedback);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/overview/recommendations/feedback'].paramNames).to.deep.equal(['siteId']);
+    expect(dynamicRoutes['GET /sites/:siteId/llmo/overview/recommendations/dismissals'].handler).to.equal(mockLlmoController.getOverviewRecommendationDismissals);
+    expect(dynamicRoutes['GET /sites/:siteId/llmo/overview/recommendations/dismissals'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/sheet-data/:dataSource'].handler).to.equal(mockLlmoController.queryLlmoSheetData);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/sheet-data/:dataSource'].paramNames).to.deep.equal(['siteId', 'dataSource']);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/sheet-data/:sheetType/:dataSource'].handler).to.equal(mockLlmoController.queryLlmoSheetData);

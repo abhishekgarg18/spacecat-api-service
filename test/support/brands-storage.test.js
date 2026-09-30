@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 import chaiAsPromised from 'chai-as-promised';
 import {
   listBrands,
+  brandBelongsToSite,
   getBrandById,
   getBrandIdentity,
   getBrandBaseSiteId,
@@ -57,6 +58,29 @@ function createChainableQuery(resolveWith = { data: [], error: null }) {
 describe('brands-storage', () => {
   const ORG_ID = '11111111-1111-4111-8111-111111111111';
   const BRAND_ID = '22222222-2222-4222-8222-222222222222';
+  const PRODUCT_SITE_ID = '33333333-3333-4333-8333-333333333333';
+
+  describe('brandBelongsToSite', () => {
+    it('accepts primary and product-visible linked sites only', () => {
+      expect(brandBelongsToSite(
+        { baseSiteId: PRODUCT_SITE_ID, siteIds: [] },
+        PRODUCT_SITE_ID,
+      )).to.equal(true);
+      expect(brandBelongsToSite(
+        { baseSiteId: 'other', siteIds: [PRODUCT_SITE_ID] },
+        PRODUCT_SITE_ID,
+      )).to.equal(true);
+      expect(brandBelongsToSite(
+        { baseSiteId: 'other', siteIds: [] },
+        PRODUCT_SITE_ID,
+      )).to.equal(false);
+      expect(brandBelongsToSite(null, PRODUCT_SITE_ID)).to.equal(false);
+      expect(brandBelongsToSite(
+        { baseSiteId: PRODUCT_SITE_ID, siteIds: [] },
+        '',
+      )).to.equal(false);
+    });
+  });
 
   /**
    * Builds a minimal brand DB row using the new normalized schema.

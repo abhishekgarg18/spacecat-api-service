@@ -60,6 +60,7 @@ export async function storeProductFeedback(context, site, options) {
     redactRecordFields = false,
     markerMatches,
     buildRecordKey,
+    afterPersist,
     logName,
     metricName,
     unavailableMessage,
@@ -186,11 +187,19 @@ export async function storeProductFeedback(context, site, options) {
       IfNoneMatch: '*',
     }));
   } catch (error) {
-    if (isPreconditionFailed(error)) {
-      return accepted({ id: eventId });
+    if (!isPreconditionFailed(error)) {
+      log.error(`Failed to store ${logName} product feedback event=${eventId}: ${error.message}`);
+      return internalServerError(failureMessage);
     }
-    log.error(`Failed to store ${logName} product feedback event=${eventId}: ${error.message}`);
-    return internalServerError(failureMessage);
+  }
+
+  if (afterPersist) {
+    try {
+      await afterPersist(recordToStore);
+    } catch (error) {
+      log.error(`Failed to materialize ${logName} product feedback event=${eventId}: ${error.message}`);
+      return internalServerError(failureMessage);
+    }
   }
 
   log.info(`Stored ${logName} product feedback event=${eventId} org=${organizationId} site=${site.getId()} brand=${brand.id}`);

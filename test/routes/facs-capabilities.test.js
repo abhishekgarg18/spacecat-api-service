@@ -189,6 +189,8 @@ describe('routeFacsCapabilities', () => {
         .to.equal('llmo/can_view');
       expect(llmoRoutes['POST /sites/:siteId/llmo/overview/recommendations/feedback'])
         .to.equal('llmo/can_view');
+      expect(llmoRoutes['GET /sites/:siteId/llmo/overview/recommendations/dismissals'])
+        .to.equal('llmo/can_view');
     });
 
     it('every onboarded product has a PRODUCTS_ROUTES entry', () => {

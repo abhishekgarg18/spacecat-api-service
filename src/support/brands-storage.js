@@ -353,6 +353,25 @@ function mapDbBrandToV2(row) {
 }
 
 /**
+ * Tests whether a mapped V2 brand belongs to a product-visible site.
+ *
+ * Backend-only Serenity market mirrors are excluded from `siteIds` by
+ * {@link mapDbBrandToV2}, so callers must use this predicate rather than raw
+ * `brand_sites` membership when validating a customer-facing site/brand pair.
+ *
+ * @param {object} brand - Brand in V2 config shape.
+ * @param {string} siteId - Site UUID.
+ * @returns {boolean}
+ */
+export function brandBelongsToSite(brand, siteId) {
+  if (!brand || !hasText(siteId)) {
+    return false;
+  }
+  return brand.baseSiteId === siteId
+    || (Array.isArray(brand.siteIds) && brand.siteIds.includes(siteId));
+}
+
+/**
  * Fully replaces a child table for a brand by deleting all existing rows then
  * inserting the new ones. Used for social accounts, earned sources, aliases, competitors.
  */

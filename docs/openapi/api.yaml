@@ -808,6 +808,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-brand-claims-feedback'
   /sites/{siteId}/llmo/overview/recommendations/feedback:
     $ref: './llmo-api.yaml#/llmo-overview-recommendation-feedback'
+  /sites/{siteId}/llmo/overview/recommendations/dismissals:
+    $ref: './llmo-api.yaml#/llmo-overview-recommendation-dismissals'
   /sites/{siteId}/llmo/strategy/demo/brand-presence:
     $ref: './llmo-api.yaml#/llmo-opportunity-workspace-demo-brand-presence'
   /sites/{siteId}/llmo/strategy/demo/recommendations:
