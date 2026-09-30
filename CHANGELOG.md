@@ -1,3 +1,10 @@
+## [1.828.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.1...v1.828.2) (2026-09-30)
+
+
+### Bug Fixes
+
+* **serenity:** authenticate async publish with bearer ([de7a29f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/de7a29f5777640f5d33257f6ad8e56da2dbf48ef))
+
 ## [1.828.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.0...v1.828.1) (2026-09-30)
 
 
