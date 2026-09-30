@@ -13,7 +13,10 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import { filterOpportunitiesByFacsComposite } from '../../src/support/facs-composite-resolvers.js';
+import {
+  filterOpportunitiesByFacsComposite,
+  permittedOpportunityTypesByFacsComposite,
+} from '../../src/support/facs-composite-resolvers.js';
 
 describe('facs-composite-resolvers (asoOpportunityComposite)', () => {
   let sandbox;
@@ -189,6 +192,15 @@ describe('facs-composite-resolvers (asoOpportunityComposite)', () => {
     expect(context.attributes.facsComposite.values).to.deep.equal(['security']);
   });
 
+  it('opportunities by-topics LIST route defers and stashes permitted types (D4)', async () => {
+    listStub.resolves([{ composite_key_value_1: 'security', granted_capabilities: [CAP] }]);
+    const res = await mod.asoOpportunityComposite(context, {
+      ...baseArgs, routePattern: 'POST /sites/:siteId/opportunities/by-topics', routeParams: { siteId: 'site-1' },
+    });
+    expect(res).to.equal('defer');
+    expect(context.attributes.facsComposite.values).to.deep.equal(['security']);
+  });
+
   it('suggestions by-url LIST route defers and stashes permitted types (D4)', async () => {
     listStub.resolves([{ composite_key_value_1: 'security', granted_capabilities: [CAP] }]);
     const res = await mod.asoOpportunityComposite(context, {
@@ -337,6 +349,40 @@ describe('facs-composite-resolvers (asoOpportunityComposite)', () => {
 
   it('exposes asoOpportunityComposite in the compositeResolvers registry', () => {
     expect(mod.compositeResolvers.asoOpportunityComposite).to.equal(mod.asoOpportunityComposite);
+  });
+});
+
+describe('permittedOpportunityTypesByFacsComposite (search pre-filter)', () => {
+  it('returns null (unrestricted) when no facsComposite marker is set', () => {
+    expect(permittedOpportunityTypesByFacsComposite({ attributes: {} })).to.equal(null);
+    expect(permittedOpportunityTypesByFacsComposite(undefined)).to.equal(null);
+  });
+
+  it('fails closed ([]) when FACS governs the request but no marker was produced', () => {
+    expect(permittedOpportunityTypesByFacsComposite({ attributes: { facs: { enabled: true } } }))
+      .to.deep.equal([]);
+  });
+
+  it('returns null for a WILDCARD (all) grant', () => {
+    expect(permittedOpportunityTypesByFacsComposite({ attributes: { facsComposite: { values: 'all' } } }))
+      .to.equal(null);
+  });
+
+  it('returns a copy of the permitted types', () => {
+    const values = ['security', 'meta-tags'];
+    const ctx = { attributes: { facsComposite: { values } } };
+    const out = permittedOpportunityTypesByFacsComposite(ctx);
+    expect(out).to.deep.equal(values);
+    expect(out).to.not.equal(values);
+  });
+
+  it('fails closed ([]) on a malformed marker, and the list filter agrees', () => {
+    const opps = [{ getType: () => 'security' }];
+    for (const values of [undefined, null, 'security', { security: true }]) {
+      const ctx = { attributes: { facsComposite: { values } } };
+      expect(permittedOpportunityTypesByFacsComposite(ctx)).to.deep.equal([]);
+      expect(filterOpportunitiesByFacsComposite(ctx, opps)).to.deep.equal([]);
+    }
   });
 });
 

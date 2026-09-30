@@ -101,7 +101,8 @@ function permittedValues(bindings, capability) {
  * opportunity-derived data across ALL types: `…/fixes` (getAllForSite),
  * `…/edge-deployed-urls`, and `…/deployed-opportunities`
  * (getDeployedOpportunitiesForSite) — plus the POST-for-read URL lookups
- * (`POST …/opportunities/by-urls` and `POST …/suggestions/by-urls`), which return
+ * (`POST …/opportunities/by-urls`, `POST …/opportunities/by-topics`, and
+ * `POST …/suggestions/by-urls`), which return
  * opportunity-derived data across ALL types in one call. None has a single
  * opportunity to type-scope against;
  * each is result-filtered by its controller (D4) via
@@ -120,7 +121,7 @@ function permittedValues(bindings, capability) {
 export function isOpportunityDerivedCollectionRoute(routePattern) {
   return typeof routePattern === 'string'
     && (/^GET\s.*\/(opportunities(\/by-status\/[^/]+|\/top-paid)?|fixes|edge-deployed-urls|deployed-opportunities)$/.test(routePattern)
-      || /^POST\s.*\/(opportunities|suggestions)\/by-urls$/.test(routePattern));
+      || /^POST\s.*\/(opportunities\/(by-urls|by-topics)|suggestions\/by-urls)$/.test(routePattern));
 }
 
 /**
@@ -243,6 +244,25 @@ export async function asoOpportunityComposite(context, {
 }
 
 /**
+ * The opportunity types the caller may see, shared by `filterOpportunitiesByFacsComposite` and
+ * the by-topics search pre-filter, with the fail-closed rules described there.
+ *
+ * @param {object} context - request context.
+ * @returns {string[]|null} the permitted types, `[]` for none, or null when unrestricted.
+ */
+export function permittedOpportunityTypesByFacsComposite(context) {
+  const composite = context?.attributes?.facsComposite;
+  if (!composite) {
+    return context?.attributes?.facs?.enabled === true ? [] : null;
+  }
+  if (composite.values === WILDCARD) {
+    return null;
+  }
+  // A malformed marker fails closed rather than throwing.
+  return Array.isArray(composite.values) ? [...composite.values] : [];
+}
+
+/**
  * Apply the D4 opportunity-list ReBAC filter. The ASO resolver stashes the
  * caller's permitted opportunity types on `context.attributes.facsComposite` when
  * it defers a collection route; this narrows the fetched opportunities to those
@@ -263,15 +283,12 @@ export async function asoOpportunityComposite(context, {
  * @returns {object[]} the permitted subset.
  */
 export function filterOpportunitiesByFacsComposite(context, opportunities) {
-  const composite = context?.attributes?.facsComposite;
-  if (!composite) {
-    return context?.attributes?.facs?.enabled === true ? [] : opportunities;
-  }
-  if (composite.values === WILDCARD) {
+  const permitted = permittedOpportunityTypesByFacsComposite(context);
+  if (permitted === null) {
     return opportunities;
   }
-  const permitted = new Set(composite.values);
-  return opportunities.filter((o) => permitted.has(o.getType()));
+  const types = new Set(permitted);
+  return opportunities.filter((o) => types.has(o.getType()));
 }
 
 /**

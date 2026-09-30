@@ -9,12 +9,17 @@ name: spacecat-api-service-it
 
 services:
   db:
-    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-postgres:16-alpine
+    # Needs the `vector` extension (semantic index), which mysticat-postgres:16-alpine lacks; this is
+    # the image the data-service's own compose uses.
+    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-pgvector:pg16
     container_name: spacecat-it-db
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: mysticat
+      # C collation keeps text sort order deterministic (glibc collation would reorder mixed-case
+      # values and break order-sensitive tests), matching mysticat-data-service's own compose.
+      POSTGRES_INITDB_ARGS: "--lc-collate=C"
     ports:
       - "${IT_POSTGRES_PORT:-55432}:5432"
     tmpfs:
@@ -44,7 +49,7 @@ services:
       retries: 10
 
   data-service:
-    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.128.0
+    image: 682033462621.dkr.ecr.us-east-1.amazonaws.com/mysticat-data-service:v5.147.0
     container_name: spacecat-it-data-service
     depends_on:
       db:

@@ -137,7 +137,7 @@ export function parseLookupPagination(params = {}) {
  * suggestions force-include `opportunityId` on top of the base `id`).
  * @returns {{ list: object[] } | { error: string }}
  */
-function projectLookup(fullDtos, fieldsParam, lightweightFields, forceFields) {
+export function projectLookup(fullDtos, fieldsParam, lightweightFields, forceFields = []) {
   if (fieldsParam !== undefined && fieldsParam !== null && typeof fieldsParam !== 'string') {
     return { error: 'fields must be a string' };
   }

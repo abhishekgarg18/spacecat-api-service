@@ -15720,6 +15720,73 @@ LookupByUrlRequest:
       type: string
       description: Optional locale for the returned DTOs, same as the sibling read endpoints.
 
+LookupByTopicRequest:
+  type: object
+  additionalProperties: false
+  required:
+    - topics
+  properties:
+    topics:
+      type: array
+      description: >
+        Topic strings to match semantically, up to 100 entries (each at most 2048 characters).
+        Each topic is embedded and compared by cosine similarity against the site's stored
+        opportunity-topic vectors. Non-string, empty, or oversized entries are dropped; an empty
+        array, or a list where every entry is dropped, returns an empty result set, not a 400.
+        The number of valid topics times `k` must be at most 1000, otherwise the request is a 400.
+      items:
+        type: string
+      maxItems: 100
+    k:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 10
+      description: >
+        Max opportunities returned per topic (best-first by similarity). The number of valid
+        topics times `k` must be at most 1000.
+    minScore:
+      type: number
+      minimum: 0
+      maximum: 1
+      description: >
+        Cosine-similarity floor; matches scoring below it are dropped. When omitted, the
+        deployment-configured floor applies (0.5 by default).
+    fields:
+      type: string
+      description: >
+        Optional comma-separated sparse-fieldset projection (e.g. `id,type,status,data`).
+        Omitted → a lightweight default projection that omits the heavy `data` blob. `id` is
+        always included. A non-string value is a 400.
+    status:
+      type: string
+      description: >
+        Optional status filter - a single value, or multiple as a comma-separated string.
+        Omitted → `IGNORED` opportunities are hidden by default. A non-string value is a 400.
+    sourceTypes:
+      type: array
+      minItems: 1
+      default: ['topic']
+      description: >
+        Kinds of indexed source text to search (the shared `OPPORTUNITY_SEMANTIC_SOURCE_TYPES`
+        registry). Omitted → `['topic']`. Duplicates are ignored. `null`, an empty array, or
+        any value outside the registry is a 400; there is no wildcard.
+      items:
+        type: string
+        enum: [topic]
+    entityTypes:
+      type: [array, 'null']
+      description: >
+        Optional opportunity types to narrow the search to (the shared
+        `OPPORTUNITY_SEMANTIC_ENTITY_TYPES` registry). Omitted, `null`, or an empty array
+        searches all entity types. Duplicates are ignored; any value outside the registry is a 400.
+      items:
+        type: string
+        enum: [cited-analysis, reddit-analysis, youtube-analysis]
+    locale:
+      type: string
+      description: Optional locale for the returned DTOs, same as the sibling read endpoints.
+
 LookupPagination:
   type: object
   properties:
@@ -15765,6 +15832,46 @@ OpportunitiesByUrlResponse:
         type: string
     pagination:
       $ref: '#/LookupPagination'
+
+OpportunitiesByTopicResponse:
+  type: object
+  properties:
+    results:
+      type: array
+      description: >
+        One entry per requested topic with at least one match (input order; includes
+        duplicates). `matches` is the topic's opportunities ranked best-first by cosine
+        similarity, each with its `score`, restricted to opportunities the caller may see and
+        that pass the status filter.
+      items:
+        type: object
+        properties:
+          topic:
+            type: string
+          matches:
+            type: array
+            items:
+              type: object
+              properties:
+                opportunityId:
+                  type: string
+                score:
+                  type: number
+                  description: Cosine similarity in [0, 1]; higher is closer.
+    opportunities:
+      type: object
+      description: >
+        Map keyed by opportunity id; each distinct matched opportunity appears once, projected
+        to `fields` or the lightweight default.
+      additionalProperties:
+        $ref: '#/Opportunity'
+    unmatchedTopics:
+      type: array
+      description: >
+        Requested topics matching zero opportunities the caller may see (input order,
+        de-duplicated). Invalid topics appear in neither list.
+      items:
+        type: string
 
 SuggestionsByUrlResponse:
   type: object

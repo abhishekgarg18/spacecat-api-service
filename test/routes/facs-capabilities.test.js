@@ -152,19 +152,19 @@ describe('routeFacsCapabilities', () => {
       ).to.deep.equal([]);
     });
 
-    it('classifies every ASO POST /by-urls URL-lookup route as a deferred collection', () => {
-      // The GET heuristic above skips POST routes; the by-urls lookups return
-      // opportunity-derived data across ALL types too, so they MUST be classified
-      // (else they hit the resolver's grant-on-any branch and leak cross-type data).
-      const byUrls = Object.keys(routeFacsCapabilities.PRODUCTS_ROUTES.ASO ?? {})
-        .filter((r) => /^POST .*\/by-urls$/.test(r));
-      expect(byUrls.length, 'no ASO POST /by-urls routes matched - heuristic stale?')
+    it('classifies every ASO POST opportunity/suggestion collection-lookup route as a deferred collection', () => {
+      // POST /by-* lookups return opportunity-derived data across all types, so every one must be
+      // classified (else it leaks cross-type data); match the whole family, not just by-urls.
+      const collections = Object.keys(routeFacsCapabilities.PRODUCTS_ROUTES.ASO ?? {})
+        .filter((r) => /^POST .*\/by-[a-z-]+$/.test(r));
+      expect(collections.length, 'no ASO POST /by-* collection routes matched - heuristic stale?')
         .to.be.greaterThan(0);
-      const uncovered = byUrls.filter((r) => !isOpportunityDerivedCollectionRoute(r));
+      const uncovered = collections.filter((r) => !isOpportunityDerivedCollectionRoute(r));
       expect(
         uncovered,
-        'ASO POST /by-urls routes not classified as deferred collections (they would grant-on-any '
-          + `and leak cross-type data - add them to isOpportunityDerivedCollectionRoute): ${uncovered.join(', ')}`,
+        'ASO POST /by-* collection routes not classified as deferred collections (they would '
+          + 'grant-on-any and leak cross-type data - add them to isOpportunityDerivedCollectionRoute): '
+          + `${uncovered.join(', ')}`,
       ).to.deep.equal([]);
     });
   });
