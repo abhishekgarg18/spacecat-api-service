@@ -1457,6 +1457,53 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       });
     }
 
+    it('retries verification when an accepted tag create is not immediately readable', async () => {
+      const name = 'Outdoor & Landscape Lighting';
+      const parentId = TAG_IDS.categoryRoot;
+      const persisted = {
+        id: 'eventual-tag',
+        name,
+        parentId,
+        childrenCount: 0,
+        promptsCount: 0,
+        rootName: 'category',
+        rootId: parentId,
+        depth: 2,
+        fullPath: [
+          { id: parentId, name: 'category' },
+          { id: 'eventual-tag', name },
+        ],
+        compatibility: { state: 'canonical', reason: null },
+      };
+      const readTagTreeSnapshot = sinon.stub();
+      readTagTreeSnapshot.onFirstCall().resolves({ items: [], byId: new Map() });
+      readTagTreeSnapshot.onSecondCall().resolves({
+        items: [persisted],
+        byId: new Map([[persisted.id, persisted]]),
+      });
+      const delayedHandler = await loadHandler(readTagTreeSnapshot);
+      const transport = makeTransport({
+        createProjectTags: sinon.stub().resolves([
+          { id: persisted.id, name, parent_id: parentId },
+        ]),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+
+      const result = await delayedHandler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        { ...validBody, name },
+        fakeLog(),
+      );
+
+      expect(result.status).to.equal(201);
+      expect(result.body).to.include({ id: persisted.id, name, parentId });
+      expect(readTagTreeSnapshot).to.have.been.calledTwice;
+      expect(transport.publishProject).to.have.been.calledOnce;
+    });
+
     it('force-refreshes the flat taxonomy snapshot for a re-parent', async () => {
       const readTagTreeSnapshot = sinon.stub().resolves(updateTagSnapshot());
       const handler = await loadHandler(readTagTreeSnapshot);

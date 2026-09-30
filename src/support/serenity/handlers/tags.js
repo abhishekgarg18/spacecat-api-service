@@ -869,6 +869,8 @@ function assertNoSiblingNameCollision(snapshot, tagId, parentId, name) {
   }
 }
 
+const TAG_PERSISTENCE_VERIFICATION_ATTEMPTS = 3;
+
 async function verifyPersistedTag(
   transport,
   semrushWorkspaceId,
@@ -879,25 +881,37 @@ async function verifyPersistedTag(
   log,
   allowCanonicalEquivalentName = false,
 ) {
-  // The PATCH response can echo the request even when the draft tree stores a
-  // rewritten value. Only a forced post-write tree read proves persistence.
-  const snapshot = await readTagTreeSnapshot(
-    transport,
-    semrushWorkspaceId,
-    projectId,
-    log,
-    { forceRefresh: true },
-  );
-  const item = snapshot.byId.get(tagId);
-  const nameMatches = item?.name === expectedName
-    || (allowCanonicalEquivalentName && normalizeTagName(item?.name ?? '') === expectedName);
-  if (!item || !nameMatches || item.parentId !== expectedParentId) {
-    throw new ErrorWithStatusCode(
-      `upstream did not persist the requested tag name/parent for "${expectedName}"`,
-      502,
+  // The write response can echo the request before the draft tree's read model catches up.
+  // Force-refresh a bounded number of times: never trust the echo as persistence proof, but do
+  // tolerate the observed read-after-write lag instead of inviting duplicate client retries.
+  for (let attempt = 1; attempt <= TAG_PERSISTENCE_VERIFICATION_ATTEMPTS; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const snapshot = await readTagTreeSnapshot(
+      transport,
+      semrushWorkspaceId,
+      projectId,
+      log,
+      { forceRefresh: true },
     );
+    const item = snapshot.byId.get(tagId);
+    const nameMatches = item?.name === expectedName
+      || (allowCanonicalEquivalentName && normalizeTagName(item?.name ?? '') === expectedName);
+    if (item && nameMatches && item.parentId === expectedParentId) {
+      return item;
+    }
+    log?.warn?.('verifyPersistedTag: post-write snapshot did not match', {
+      projectId,
+      tagId,
+      attempt,
+      found: Boolean(item),
+      nameMatches,
+      parentMatches: item?.parentId === expectedParentId,
+    });
   }
-  return item;
+  throw new ErrorWithStatusCode(
+    `upstream did not persist the requested tag name/parent for "${expectedName}"`,
+    502,
+  );
 }
 
 /**
