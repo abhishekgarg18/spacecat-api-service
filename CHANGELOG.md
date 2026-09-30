@@ -1,3 +1,10 @@
+## [1.828.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.3...v1.828.4) (2026-09-30)
+
+
+### Bug Fixes
+
+* **serenity:** tolerate delayed tag read models ([beaad0f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/beaad0f84d11beda746841cd54dd35fb74d9986e))
+
 ## [1.828.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.2...v1.828.3) (2026-09-30)
 
 
