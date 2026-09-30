@@ -1,3 +1,11 @@
+## [1.828.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.0...v1.828.1) (2026-09-30)
+
+
+### Bug Fixes
+
+* **akamai:** guard freshWrite when baseVersion equals checked version; sync openapi spec ([39d5522](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/39d55227addfbe6ff2b0c25051c31afc4b66757c))
+* **akamai:** recover fetcher key on reconciled deploy status ([2734e1b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2734e1b95f8c97cbef746d9b41ce26beabcfc409))
+
 # [1.828.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.827.0...v1.828.0) (2026-09-29)
 
 
