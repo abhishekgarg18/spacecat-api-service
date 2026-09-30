@@ -426,13 +426,12 @@ async function requestAioPublish(root, authToken, timedFetch, method, workspaceI
 }
 
 /**
- * Creates the Semrush HTTP client. Every Project Engine operation sends the caller's resolved IMS
- * access token to the external gateway as `Authorization: Bearer`; this includes the two standalone
- * async publish operations below. Supplying that token as `Auth-Data-Jwt` is rejected with 401.
+ * Creates the Project Engine and User Manager clients. Generated Project Engine operations use
+ * the shared Bearer-auth options below; the two ungenerated async publish operations use
+ * {@link requestAioPublish}.
  *
- * Project-API operations are issued through the vendored typed Project Engine
- * client; the sub-workspace lifecycle operations remain hand-rolled against the
- * separate user-manager gateway.
+ * Project-API operations are issued through the vendored typed Project Engine client; the
+ * sub-workspace lifecycle operations remain hand-rolled against the separate user-manager gateway.
  *
  * @param {object} args
  * @param {TransportEnv} args.env - Environment (reads SEMRUSH_PROJECTS_BASE_URL and,
@@ -490,12 +489,9 @@ export function createSerenityTransport({ env, imsToken }) {
   // per-attempt timeout via the injected `createTimeoutFetch`, since the retry
   // layer wraps it and calls it once per attempt).
   const projects = createSerenityProjectEngineTransport(projectEngineOptions);
-  // Generated operations absent from the facade use the same Bearer auth; the standalone async
-  // publish operations below reproduce that contract without the generated client.
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
 
-  // Standalone async publish uses the same Bearer auth with endpoint-specific response handling.
-  // No generic retry: POST 429 is a project/prompt limit, not transient throttling.
+  // Endpoint-specific handling; no generic retry because POST 429 is a project/prompt limit.
   const aioPublishFetch = createTimeoutFetch(DEFAULT_TIMEOUT_MS);
 
   // Typed User Manager client over the sub-workspace lifecycle gateway (same
