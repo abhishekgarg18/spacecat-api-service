@@ -97,19 +97,30 @@ const PERFORMANCE_ELEMENT_KEY = Object.freeze({
 });
 
 /**
- * Server-owned sort-column allowlist per Performance dimension, used BOTH as the default
- * `sort_columns` and as the only columns a caller-supplied `sortBy` may select from — a
- * caller can never inject an arbitrary Semrush column into `pagination.sort_columns`.
+ * Server-owned sort columns per Performance dimension. This is a fixed server-owned sort, not
+ * caller-selectable — the Source Analysis routes accept no `sortBy`/`sortDirection`, so a caller
+ * can never inject an arbitrary Semrush column into `pagination.sort_columns`.
+ *
+ * The Prompt and Topic primary key is intentionally `domain_count` (LLMO-7981), matching the live
+ * Semrush dashboard's "Domains Cited" ordering — do not "fix" it back to `citations_total`.
  */
 const PERFORMANCE_SORT_COLUMNS = Object.freeze({
   domain: Object.freeze(['responses_with_citations_end desc', 'domain asc']),
   url: Object.freeze(['total_citations desc', 'source asc']),
-  prompt: Object.freeze(['citations_total desc', 'prompt asc']),
-  topic: Object.freeze(['citations_total desc', 'topic_name asc']),
+  prompt: Object.freeze(['domain_count desc', 'prompt asc']),
+  topic: Object.freeze(['domain_count desc', 'topic_name asc']),
 });
 
-/** Deterministic default sort for the standalone/dashboard Citations page. */
-export const CITATIONS_SORT_COLUMNS = Object.freeze(['prompt asc', 'position asc']);
+/**
+ * Deterministic default sort for the standalone/dashboard Citations page.
+ *
+ * Mirrors the live Semrush Source Analysis "All Citations" table (LLMO-7981): grouped by
+ * prompt, newest citations first within a prompt, then best (lowest) position first within
+ * a date. `date` and `position` are real raw columns on the All Citations element (both are
+ * read by {@link normalizeCitations}), so the three-key sort is forwarded verbatim in
+ * `pagination.sort_columns` like every other Source Analysis sort.
+ */
+export const CITATIONS_SORT_COLUMNS = Object.freeze(['prompt asc', 'date desc', 'position asc']);
 
 export function performanceElementKey(dimension) {
   return PERFORMANCE_ELEMENT_KEY[dimension];

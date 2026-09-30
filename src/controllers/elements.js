@@ -3345,7 +3345,7 @@ export default function ElementsController(context, log, env) {
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations
    * Paginated, normalized All Citations rows. Deterministic default sort (prompt asc,
-   * position asc); `hasMore`/`nextOffset`, never a fabricated `total`.
+   * date desc, position asc); `hasMore`/`nextOffset`, never a fabricated `total`.
    */
   /* c8 ignore start -- LLMO-7736 Source Analysis POC handler; coverage intentionally
      excluded per product decision - behavior is covered by

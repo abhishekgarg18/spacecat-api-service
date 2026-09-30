@@ -40,11 +40,11 @@ const page = (sortColumns, overrides = {}) => ({
 });
 
 const dashboardPages = () => ({
-  citations: page(['prompt asc', 'position asc']),
+  citations: page(['prompt asc', 'date desc', 'position asc']),
   domain: page(['responses_with_citations_end desc', 'domain asc']),
   url: page(['total_citations desc', 'source asc']),
-  prompt: page(['citations_total desc', 'prompt asc']),
-  topic: page(['citations_total desc', 'topic_name asc']),
+  prompt: page(['domain_count desc', 'prompt asc']),
+  topic: page(['domain_count desc', 'topic_name asc']),
 });
 
 describe('createElementsService — Source Analysis (LLMO-7736)', () => {
@@ -323,7 +323,7 @@ describe('createElementsService — Source Analysis (LLMO-7736)', () => {
           }],
         },
       });
-      const p = page(['prompt asc', 'position asc']);
+      const p = page(['prompt asc', 'date desc', 'position asc']);
       const result = await service.getSourceAnalysisCitations(WORKSPACE_ID, BASE_FILTERS, p);
       expect(transport.fetchElement).to.have.been.calledWith(
         WORKSPACE_ID,
@@ -331,6 +331,10 @@ describe('createElementsService — Source Analysis (LLMO-7736)', () => {
         sinon.match.any,
         { timeoutMs: 12000, maxRetries: 0 },
       );
+      // The payload is matched with sinon.match.any above; assert the forwarded sort explicitly so
+      // the sortColumns fixture proves the citations sort actually reaches the transport payload.
+      expect(transport.fetchElement.firstCall.args[2].pagination.sort_columns)
+        .to.deep.equal(['prompt asc', 'date desc', 'position asc']);
       expect(result.rows).to.have.lengthOf(1);
       expect(result.rows[0].prompt).to.equal('p1');
     });

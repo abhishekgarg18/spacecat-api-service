@@ -4874,7 +4874,7 @@ v2-serenity-source-analysis-citations:
     summary: Paginated All Citations rows for a brand
     description: |
       Returns a bounded page of normalized All Citations rows. Deterministic
-      default sort (`prompt asc, position asc` — not caller-selectable).
+      default sort (`prompt asc, date desc, position asc` — not caller-selectable).
       Reports `hasMore`/`nextOffset`, never a fabricated `total`.
     operationId: listSerenitySourceAnalysisCitations
     security:

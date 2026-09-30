@@ -383,11 +383,11 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       await ctrl.getSourceAnalysisDashboard(ctx);
       const [, , pages] = serviceStub.getSourceAnalysisDashboard.firstCall.args;
-      expect(pages.citations.sortColumns).to.deep.equal(['prompt asc', 'position asc']);
+      expect(pages.citations.sortColumns).to.deep.equal(['prompt asc', 'date desc', 'position asc']);
       expect(pages.domain.sortColumns).to.deep.equal(['responses_with_citations_end desc', 'domain asc']);
       expect(pages.url.sortColumns).to.deep.equal(['total_citations desc', 'source asc']);
-      expect(pages.prompt.sortColumns).to.deep.equal(['citations_total desc', 'prompt asc']);
-      expect(pages.topic.sortColumns).to.deep.equal(['citations_total desc', 'topic_name asc']);
+      expect(pages.prompt.sortColumns).to.deep.equal(['domain_count desc', 'prompt asc']);
+      expect(pages.topic.sortColumns).to.deep.equal(['domain_count desc', 'topic_name asc']);
     });
 
     it('reports partial results with per-block errors and never fabricates data', async () => {
@@ -597,7 +597,7 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
       const res = await ctrl.listSourceAnalysisCitations(ctx);
       expect(res.status).to.equal(200);
       const [, , page] = serviceStub.getSourceAnalysisCitations.firstCall.args;
-      expect(page.sortColumns).to.deep.equal(['prompt asc', 'position asc']);
+      expect(page.sortColumns).to.deep.equal(['prompt asc', 'date desc', 'position asc']);
       expect(page.limit).to.equal(25);
       expect(page.offset).to.equal(0);
     });
@@ -680,8 +680,8 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
     it('resolves the url/prompt/topic dimensions with their own allowlists', async () => {
       const cases = [
         ['url', ['total_citations desc', 'source asc']],
-        ['prompt', ['citations_total desc', 'prompt asc']],
-        ['topic', ['citations_total desc', 'topic_name asc']],
+        ['prompt', ['domain_count desc', 'prompt asc']],
+        ['topic', ['domain_count desc', 'topic_name asc']],
       ];
       for (const [dimension, sortColumns] of cases) {
         serviceStub.getSourceAnalysisPerformance.resetHistory();

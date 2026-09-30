@@ -84,8 +84,8 @@ describe('source-analysis definitions', () => {
         'responses_with_citations_end desc', 'domain asc',
       ]);
       expect(performanceSortColumns('url')).to.deep.equal(['total_citations desc', 'source asc']);
-      expect(performanceSortColumns('prompt')).to.deep.equal(['citations_total desc', 'prompt asc']);
-      expect(performanceSortColumns('topic')).to.deep.equal(['citations_total desc', 'topic_name asc']);
+      expect(performanceSortColumns('prompt')).to.deep.equal(['domain_count desc', 'prompt asc']);
+      expect(performanceSortColumns('topic')).to.deep.equal(['domain_count desc', 'topic_name asc']);
     });
 
     it('returns a fresh array each call (caller cannot mutate the allowlist)', () => {
@@ -96,8 +96,8 @@ describe('source-analysis definitions', () => {
   });
 
   describe('CITATIONS_SORT_COLUMNS', () => {
-    it('is prompt asc, position asc', () => {
-      expect(CITATIONS_SORT_COLUMNS).to.deep.equal(['prompt asc', 'position asc']);
+    it('is prompt asc, date desc, position asc', () => {
+      expect(CITATIONS_SORT_COLUMNS).to.deep.equal(['prompt asc', 'date desc', 'position asc']);
     });
   });
 
