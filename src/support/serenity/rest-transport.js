@@ -28,8 +28,8 @@ import { endpointOf } from '../url-utils.js';
 // still importing it from here.
 export { SerenityTransportError } from './serenity-transport-error.js';
 
-// The generated clients use IMS Bearer for ordinary operations; the standalone async AIO
-// publish contract instead requires Auth-Data-Jwt, isolated below at its two wire calls.
+// All Project Engine operations authenticate to the external gateway with the resolved IMS bearer.
+// The standalone async AIO publish routes are hand-rolled only because the client lacks them.
 //  - Project Engine ('/enterprise/projects/api') — project / prompt / benchmark ops.
 //  - User Manager ('/enterprise/users/api') — sub-workspace lifecycle
 //    (create child / status / family / resources transfer / delete). A DIFFERENT
@@ -370,8 +370,8 @@ function isPublishStatusPayload(value) {
 }
 
 /**
- * Standalone operations predate the installed generated client. Do not pass them through its
- * Bearer-auth middleware or its success-status widening. The gateway origin is already validated.
+ * Standalone operations predate the installed generated client. Reproduce its Bearer-auth
+ * contract here while retaining strict async success statuses. The gateway origin is validated.
  * @param {string} root
  * @param {() => string} authToken
  * @param {typeof globalThis.fetch} timedFetch
@@ -385,13 +385,13 @@ async function requestAioPublish(root, authToken, timedFetch, method, workspaceI
   }
   let response;
   try {
-    const jwt = authToken();
+    const token = authToken();
     const url = `${root}/enterprise/projects/api/v2/workspaces/${encodeURIComponent(workspaceId)}`
       + `/projects/${encodeURIComponent(projectId)}/aio/publish${method === 'GET' ? '/status' : ''}`;
     response = await timedFetch(new Request(url, {
       method,
       redirect: 'manual',
-      headers: { 'Auth-Data-Jwt': jwt, Accept: 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
     }));
   } catch (cause) {
     throw new ProjectEngineApiError(undefined, method, null, { cause });
@@ -426,9 +426,9 @@ async function requestAioPublish(root, authToken, timedFetch, method, workspaceI
 }
 
 /**
- * Creates the Semrush HTTP client. Ordinary operations use the caller's IMS Bearer token;
- * the two standalone AIO publish operations send the same resolved JWT via Auth-Data-Jwt only.
- * The Adobe gateway exchanges the credential server-side.
+ * Creates the Semrush HTTP client. Every Project Engine operation sends the caller's resolved IMS
+ * access token to the external gateway as `Authorization: Bearer`; this includes the two standalone
+ * async publish operations below. Supplying that token as `Auth-Data-Jwt` is rejected with 401.
  *
  * Project-API operations are issued through the vendored typed Project Engine
  * client; the sub-workspace lifecycle operations remain hand-rolled against the
@@ -490,11 +490,11 @@ export function createSerenityTransport({ env, imsToken }) {
   // per-attempt timeout via the injected `createTimeoutFetch`, since the retry
   // layer wraps it and calls it once per attempt).
   const projects = createSerenityProjectEngineTransport(projectEngineOptions);
-  // Generated operations absent from the facade still use its Bearer auth; only the
-  // standalone async publish operations below bypass this raw client.
+  // Generated operations absent from the facade use the same Bearer auth; the standalone async
+  // publish operations below reproduce that contract without the generated client.
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
 
-  // Standalone async publish uses a separate wire/auth contract from generated PE clients.
+  // Standalone async publish uses the same Bearer auth with endpoint-specific response handling.
   // No generic retry: POST 429 is a project/prompt limit, not transient throttling.
   const aioPublishFetch = createTimeoutFetch(DEFAULT_TIMEOUT_MS);
 
