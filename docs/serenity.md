@@ -548,6 +548,10 @@ retain their project mapping while pending. Resume a paused project as needed, t
 prompt-finalize endpoint for affected slices to submit and confirm a fresh publish. The publish
 endpoint's 429 project/prompt limit response maps to the stable public `quotaExceeded` contract.
 
+Tag create/update responses are not treated as persistence proof: Semrush may echo the requested
+node before the draft-tree read model exposes it. The proxy force-refreshes that tree up to three
+times before failing, while still requiring the exact requested tag id, canonical name, and parent.
+
 | Method | Path | Purpose | OperationId |
 |---|---|---|---|
 | GET | `/serenity/prompts?geoTargetId=&languageCode=&page=&limit=&search=&tagIds=` | List prompts for one slice. geoTargetId and languageCode required. `tagFilterMode=faceted-v1` enables authoritative native id-based faceting; plain rows mark otherwise-compatible tags `unverified` because they do not load the complete taxonomy. | `listSerenityPrompts` |
