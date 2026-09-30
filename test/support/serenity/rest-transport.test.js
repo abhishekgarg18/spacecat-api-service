@@ -111,20 +111,24 @@ describe('Semrush REST transport', () => {
       expect(err.cause.message).to.match(/Missing IMS bearer token/);
     });
 
-    it('sends Auth-Data-Jwt only for async publish while ordinary Project Engine calls keep Bearer', async () => {
+    it('uses IMS Bearer auth for async publish', async () => {
       fetchStub.resolves(new Response(null, { status: 202 }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
       await transport.publishProject(WORKSPACE_ID, PROJECT_ID);
       const publish = await callOf(fetchStub);
-      expect(publish.header('Auth-Data-Jwt')).to.equal(IMS);
-      expect(publish.header('Authorization')).to.equal(null);
+      expect(publish.header('Authorization')).to.equal(`Bearer ${IMS}`);
+      expect(publish.header('Auth-Data-Jwt')).to.equal(null);
       expect(publish.header('Cookie')).to.equal(null);
       expect(publish.header('Content-Type')).to.equal(null);
       expect(publish.redirect).to.equal('manual');
       expect(publish.header('Accept')).to.equal('application/json');
+    });
+
+    it('keeps ordinary Project Engine calls on IMS Bearer auth', async () => {
       fetchStub.resolves(fetchOk({ items: [] }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
       await transport.listProjects(WORKSPACE_ID);
-      const ordinary = await callOf(fetchStub, 1);
+      const ordinary = await callOf(fetchStub);
       expect(ordinary.header('Authorization')).to.equal(`Bearer ${IMS}`);
       expect(ordinary.header('Auth-Data-Jwt')).to.equal(null);
     });
@@ -1062,16 +1066,29 @@ describe('Semrush REST transport', () => {
       expect(fetchStub).to.have.been.calledOnce;
     });
 
+    it('preserves an upstream publish authorization rejection', async () => {
+      fetchStub.resolves(fetchFail(401, { message: 'invalid credential' }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      const error = await transport.publishProject(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
+
+      expect(error).to.be.instanceOf(ProjectEngineApiError);
+      expect(error.status).to.equal(401);
+      expect(error.method).to.equal('POST');
+      expect(error.body).to.deep.equal({ message: 'invalid credential' });
+      expect(fetchStub).to.have.been.calledOnce;
+    });
+
     it('preserves each documented POST rejection and refuses any other 2xx', async () => {
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
-      for (const status of [400, 401, 403, 404, 409, 429, 200, 201, 204]) {
+      for (const status of [400, 403, 404, 409, 429, 200, 201, 204]) {
         fetchStub.resolves(status === 204 ? new Response(null, { status }) : fetchFail(status));
         // eslint-disable-next-line no-await-in-loop
         const error = await transport.publishProject(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
         expect(error).to.be.instanceOf(ProjectEngineApiError);
         expect(error.status).to.equal(status);
       }
-      expect(fetchStub.callCount).to.equal(9);
+      expect(fetchStub.callCount).to.equal(8);
     });
 
     it('encodes both path IDs as individual segments', async () => {
@@ -1081,7 +1098,7 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.url).to.include('/workspaces/workspace%2Fescape/projects/project%3Fescape/aio/publish');
     });
-    it('rejects dot path segments before sending the Auth-Data-Jwt request', async () => {
+    it('rejects dot path segments before sending the authenticated request', async () => {
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
 
       const error = await transport.publishProject(WORKSPACE_ID, '..').catch((e) => e);
@@ -1105,8 +1122,8 @@ describe('Semrush REST transport', () => {
         new RegExp(`/v2/workspaces/${WORKSPACE_ID}/projects/${PROJECT_ID}/aio/publish/status$`),
       );
       expect(call.body).to.equal(undefined);
-      expect(call.header('Auth-Data-Jwt')).to.equal(IMS);
-      expect(call.header('Authorization')).to.equal(null);
+      expect(call.header('Authorization')).to.equal(`Bearer ${IMS}`);
+      expect(call.header('Auth-Data-Jwt')).to.equal(null);
       expect(call.header('Content-Type')).to.equal(null);
       expect(call.redirect).to.equal('manual');
       expect(out).to.deep.equal({ status: 'done', started_at: '2026-09-29T00:00:00Z', finished_at: '2026-09-29T00:01:00Z' });

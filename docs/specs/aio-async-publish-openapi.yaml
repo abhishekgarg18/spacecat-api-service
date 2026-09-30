@@ -10,6 +10,13 @@ info:
     3. `done` means published. On `failed` or `timed_out`, start a new publish.
 
     The status is always for the latest publish of the project.
+
+    Authentication boundary:
+    `Auth-Data-Jwt` below describes the service-side contract behind the Adobe gateway; this file
+    is retained as the supplied upstream backend specification. External Project Engine callers,
+    including spacecat-api-service, must instead send the resolved IMS access token as
+    `Authorization: Bearer <token>` and must not send `Auth-Data-Jwt`. Do not wire this internal
+    security scheme directly into an external-gateway client.
 servers:
   - url: /enterprise/projects/api
 security:

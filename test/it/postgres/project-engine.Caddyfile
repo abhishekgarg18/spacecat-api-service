@@ -12,7 +12,11 @@
 https://:8443 {
 	tls /etc/tls/cert.pem /etc/tls/key.pem
 
-	@aio_publish_status path_regexp aio_publish_status ^/enterprise/projects/api/v2/workspaces/([^/]+)/projects/([^/]+)/aio/publish/status$
+	@aio_publish_status {
+		path_regexp aio_publish_status ^/enterprise/projects/api/v2/workspaces/([^/]+)/projects/([^/]+)/aio/publish/status$
+		header Authorization "Bearer *"
+		header !Auth-Data-Jwt
+	}
 	handle @aio_publish_status {
 		header Content-Type application/json
 		templates {
@@ -21,18 +25,26 @@ https://:8443 {
 		respond `{"status":"done","started_at":"{{now | date "2006-01-02T15:04:05.000000000Z07:00"}}","finished_at":"{{now | date "2006-01-02T15:04:05.000000000Z07:00"}}"}` 200
 	}
 
-	@aio_publish path_regexp aio_publish ^/enterprise/projects/api/v2/workspaces/([^/]+)/projects/([^/]+)/aio/publish$
+	@aio_publish {
+		path_regexp aio_publish ^/enterprise/projects/api/v2/workspaces/([^/]+)/projects/([^/]+)/aio/publish$
+		header Authorization "Bearer *"
+		header !Auth-Data-Jwt
+	}
 	handle @aio_publish {
 		rewrite * /enterprise/projects/api/v1/workspaces/{re.aio_publish.1}/projects/{re.aio_publish.2}/publish
 		reverse_proxy 127.0.0.1:4010 {
-			# The pinned legacy mock validates Bearer auth. Production receives Auth-Data-Jwt on
-			# the v2 route; translate only inside this test adapter before proxying to its v1 handler.
-			header_up Authorization "Bearer {http.request.header.Auth-Data-Jwt}"
 			@published status 200
 			handle_response @published {
 				respond "" 202
 			}
 		}
+	}
+
+	# Fail the same wrong-header regression as the external gateway. The authorized handlers above
+	# consume valid requests first; either missing Bearer or any Auth-Data-Jwt falls through here.
+	@aio_publish_unauthorized path_regexp aio_publish_unauthorized ^/enterprise/projects/api/v2/workspaces/[^/]+/projects/[^/]+/aio/publish(/status)?$
+	handle @aio_publish_unauthorized {
+		respond `{"message":"unauthorized"}` 401
 	}
 
 	handle {

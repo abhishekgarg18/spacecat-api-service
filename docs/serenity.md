@@ -112,7 +112,7 @@ The IMS forwarding pipeline:
 1. Caller hits `/v2/orgs/:spaceCatId/brands/:brandId/serenity/...` with `Authorization: Bearer <ims_user_token>`.
 2. The existing `authWrapper` middleware in `src/index.js` validates the IMS token (caller identity, IMS org membership).
 3. `SerenityController` calls `getImsUserToken(context)` from `src/support/utils.js` to extract the raw token, then builds a per-request `createSerenityTransport({ env, imsToken })` instance from `src/support/serenity/rest-transport.js`.
-4. Ordinary Project Engine and User Manager operations forward `Authorization: Bearer ${imsToken}`. Only `POST .../aio/publish` and `GET .../aio/publish/status` forward the resolved JWT as `Auth-Data-Jwt: ${imsToken}` with **no** outbound `Authorization`, request body or `Content-Type`. Both send `Accept: application/json`; neither sends cookies.
+4. Every Project Engine operation, including `POST .../aio/publish` and `GET .../aio/publish/status`, forwards the resolved IMS access token to the external gateway as `Authorization: Bearer ${imsToken}`. The standalone publish calls send no body, `Content-Type`, cookie, or `Auth-Data-Jwt`; both send `Accept: application/json`.
 
 If the caller omits the bearer, the controller returns `400 Missing Authorization header` before touching Semrush.
 
@@ -961,4 +961,4 @@ Expected: outbound host `www.semrush.com`, IMS sub of the caller in `actor`, no 
 | All endpoints 404 with `Organization has no semrush_workspace_id` | The org never had `semrushWorkspaceId` set; or the LRU cache is stale from before it was set | Wait 5 min for the cache TTL, or restart the lambda container; verify via `GET /organizations/:id` |
 | `createSerenityMarket` returns 400 `unknownLanguage` | The language tag isn't in Semrush's `/v1/languages` catalog response | The cache is module-scoped and lives for 1 h; if a new language landed in Semrush, restart the lambda or wait for the TTL |
 | `listSerenityPrompts` returns `total: 0` immediately after create | Semrush publishes asynchronously; the prompt isn't queryable yet | Retry after ~5 s; if still empty, check the upstream Splunk logs for a publish failure |
-| Async publish requests carry `Authorization` or omit `Auth-Data-Jwt` | Stale transport or incorrect request routing | Both `/aio/publish` operations require the raw resolved JWT in `Auth-Data-Jwt` only; other Project Engine routes retain Bearer auth. |
+| Async publish returns 401 while ordinary Project Engine calls succeed | The resolved IMS access token was sent directly as `Auth-Data-Jwt`; the external gateway requires the same Bearer authentication as other Project Engine routes | Both `/aio/publish` operations must send `Authorization: Bearer ${imsToken}` and omit `Auth-Data-Jwt`. |
