@@ -1,3 +1,17 @@
+# [1.829.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.4...v1.829.0) (2026-09-30)
+
+
+### Bug Fixes
+
+* **elements:** align Source Analysis sort grammar with the live Semrush dashboard (LLMO-7981) ([#62](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/62)) ([c3f8666](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c3f8666127bf8a942056c8d22da9b7b2b68620f0))
+* **serenity:** space tag persistence retries ([2368c8f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2368c8f3e5956df01c6b755a336b3b930bb0c88b))
+
+
+### Features
+
+* **abv:** run onboarding via an async self-invoke instead of a separate executor Lambda ([#60](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/60)) ([fe58384](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fe583842b6c3bf250701601c9a8616747021efd5))
+* add Overview recommendation feedback | LLMO-7968 ([#64](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/64)) ([3fb8575](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3fb8575434e2e7699dd49816653004dd43de15b3))
+
 ## [1.828.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.3...v1.828.4) (2026-09-30)
 
 
