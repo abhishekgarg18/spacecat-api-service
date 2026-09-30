@@ -549,8 +549,9 @@ prompt-finalize endpoint for affected slices to submit and confirm a fresh publi
 endpoint's 429 project/prompt limit response maps to the stable public `quotaExceeded` contract.
 
 Tag create/update responses are not treated as persistence proof: Semrush may echo the requested
-node before the draft-tree read model exposes it. The proxy force-refreshes that tree up to three
-times before failing, while still requiring the exact requested tag id, canonical name, and parent.
+node before the draft-tree read model exposes it. The proxy force-refreshes that tree up to five
+times over two seconds before failing, while still requiring the exact requested tag id, canonical
+name, and parent.
 
 | Method | Path | Purpose | OperationId |
 |---|---|---|---|
