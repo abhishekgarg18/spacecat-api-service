@@ -6878,7 +6878,8 @@ site-llmo-akamai-deploy:
                     `x-edgeoptimize-fetcher-key` incoming request header. Show it to the customer so
                     they can allowlist Optimize-at-Edge (with the `AdobeEdgeOptimize/1.0` user agent)
                     in their Bot Manager / WAF. A fresh key is minted on every deploy, so
-                    re-deploying rotates it. Returned only here — never persisted server-side.
+                    re-deploying rotates it. Never persisted server-side; deploy-status can also
+                    recover this same value (see its `fetcherKey` field) if this response is lost.
                   example: '3b1e...'
       '400':
         $ref: './responses.yaml#/400'
@@ -7137,8 +7138,8 @@ site-llmo-akamai-deploy-status:
         The version the deploy was cloned from (the reviewed version). When supplied, the response
         adds `freshWrite`: on a re-onboard a freshly-created version is a clone of its base, so
         `deployed` alone can't tell a landed write from an inherited clone. Comparing the per-deploy
-        fetcher key against the base disambiguates it. The key value is compared server-side only,
-        never returned.
+        fetcher key against the base disambiguates it; when the checked version IS the base (e.g.
+        the deploy polled before its new version was created), `freshWrite` is `false` outright.
       schema:
         type: integer
         minimum: 1
@@ -7199,8 +7200,19 @@ site-llmo-akamai-deploy-status:
                   description: >-
                     Present only when `baseVersion` was supplied. True ⇒ this deploy's write is
                     confirmed (the per-deploy fetcher key differs from the base clone). False ⇒ the
-                    version is an unwritten clone still carrying a previous onboard's rule. Absent ⇒
-                    not checked (first-onboard case, where `deployed` is already unambiguous).
+                    version is an unwritten clone still carrying a previous onboard's rule, or IS the
+                    base version itself. Absent ⇒ not checked (first-onboard case, where `deployed`
+                    is already unambiguous).
+                fetcherKey:
+                  type: string
+                  description: >-
+                    The fetcher key recovered from the checked version's deployed rule, so a Deploy
+                    whose own HTTP response was lost to the CDN timeout can still show it for Bot
+                    Manager allowlisting. Present only when the rule is deployed with a usable
+                    fetcher-key header AND `freshWrite` is not `false` (a `false` freshWrite means
+                    this version's key is an inherited clone from a prior onboarding, not this
+                    deploy's). Omitted — never `null` — in all other cases. Treat as a secret.
+                  example: '3b1e...'
                 activatable:
                   type: boolean
                   description: >-

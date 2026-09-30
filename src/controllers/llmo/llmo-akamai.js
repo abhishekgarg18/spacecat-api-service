@@ -829,7 +829,8 @@ function LlmoAkamaiController(ctx) {
         managedRuleTree: managedRuleTree(cfg),
         warnings,
         // The minted fetcher key: the UI shows it so the customer can allowlist Optimize-at-Edge in
-        // Bot Manager. Already baked into the deployed rule; this is the only time we return it.
+        // Bot Manager. Already baked into the deployed rule. deploy-status can also recover this
+        // key (see the recoveredKey/freshWrite guard there) if this response never reached the UI.
         fetcherKey,
       });
     } catch (e) {
@@ -859,8 +860,14 @@ function LlmoAkamaiController(ctx) {
    * even if THIS deploy's write never landed. When `baseVersion` is given, we also compare the
    * per-deploy fetcher key between the two versions: a fresh deploy mints a new key, so a key that
    * DIFFERS from the base's proves this deploy's write actually persisted (`freshWrite: true`); an
-   * identical key means the version is an unwritten clone (`freshWrite: false`). The key value is
-   * only compared server-side, never returned.
+   * identical key means the version is an unwritten clone (`freshWrite: false`).
+   *
+   * `fetcherKey` is returned in the response ONLY when `freshWrite !== false` (true, or undefined
+   * on an unambiguous first onboard) AND a fetcher-key header was actually found — i.e. only when
+   * the key is confirmed to belong to THIS deploy, never an inherited key from a prior onboarding,
+   * and never a bare `null`. This lets the Deploy step recover the key for Bot Manager allowlisting
+   * after its own deploy response was lost to the CDN timeout, without ever surfacing a
+   * stale/inherited/missing key.
    *
    * `validate` (optional, 'true'): also run PAPI validation on the checked version and return
    * `activatable` (no blocking errors), `errorCount`, a bounded `errors` array, and `warningCount`.
@@ -929,17 +936,26 @@ function LlmoAkamaiController(ctx) {
       const errorCount = validate ? (errors?.length ?? 0) : undefined;
       const activatable = validate ? errorCount === 0 : undefined;
 
+      // The fetcher key found in the checked version, if any — null when the rule is absent, or
+      // present-but-missing/malformed the fetcher-key header (e.g. an old flat-layout rule).
+      // Computed once and reused below for both the freshWrite compare and the response.
+      const recoveredKey = deployed ? getManagedFetcherKey(ruleTree) : null;
+
       // Re-onboard disambiguation: compare the per-deploy fetcher key against the base version the
       // deploy cloned from. A fresh key proves THIS deploy's write persisted (not just an inherited
       // clone). Only meaningful when a distinct baseVersion is supplied and the rule is present.
       let freshWrite;
-      if (deployed && baseVersion !== undefined && baseVersion !== version) {
-        const targetKey = getManagedFetcherKey(ruleTree);
+      if (deployed && baseVersion !== undefined && baseVersion === version) {
+        // The checked version IS the base — e.g. the deploy is cut before createVersion persists,
+        // so the poll still resolves to the reviewed base. A version can't hold a fresh write
+        // relative to itself, so treat it the same as an unwritten clone (never surface the key).
+        freshWrite = false;
+      } else if (deployed && baseVersion !== undefined) {
         const { ruleTree: baseTree } = await client
           .getRuleTree(propertyId, baseVersion, contractId, groupId);
         const baseKey = getManagedFetcherKey(baseTree);
         // Distinct (or the base had no managed key at all) ⇒ this deploy wrote fresh content.
-        freshWrite = targetKey !== null && targetKey !== baseKey;
+        freshWrite = recoveredKey !== null && recoveredKey !== baseKey;
       }
 
       log.info(auditLine(context, 'deploy-status', 'ok', {
@@ -957,6 +973,11 @@ function LlmoAkamaiController(ctx) {
         // (fetcher key differs from the base clone); false ⇒ the version is an unwritten clone.
         // undefined ⇒ not checked (first-onboard case, where `deployed` is already unambiguous).
         ...(freshWrite !== undefined ? { freshWrite } : {}),
+        // Recovered fetcher key, so a Deploy whose own response was lost to the CDN timeout can
+        // still show it for Bot Manager allowlisting. NEVER when freshWrite === false — that
+        // version's key is an inherited clone from a prior onboarding, not this deploy's. Also
+        // omitted (not null) when the rule is present but has no usable fetcher-key header.
+        ...(recoveredKey && freshWrite !== false ? { fetcherKey: recoveredKey } : {}),
         // Present only when validate=true: whether the version can be activated + its error detail.
         // `errors` is bounded (PAPI can return hundreds) and redacted: PAPI can echo a behavior's
         // option values (e.g. headerValue) in structured detail on certain validation errors, so a
