@@ -115,17 +115,15 @@ export function buildEnv(publicKeyB64) {
     S2S_ALLOWED_IMS_ORG_IDS: 'AAAAAAAABBBBBBBBCCCCCCCC@AdobeOrg',
 
     // ── ABV FREE_TRIAL onboarding (POST /event/abv-onboarding) ──
-    // The intake controller async-invokes a dedicated executor Lambda via
-    // `dispatchOnboarding`, which throws (→ intake 503) if the function name or the
-    // pinned qualifier is missing. The ABV intake IT (shared/tests/abv-onboarding.js)
-    // mocks the LambdaClient in-process and asserts the InvokeCommand carries this
-    // qualifier, so both must be present here. The remaining vars back the executor
-    // path (exercised by the pending executor IT — see abv-onboarding.test.js).
-    ABV_EXECUTOR_FUNCTION: 'spacecat-services--abv-onboarding-executor',
-    ABV_INVOKE_QUALIFIER: 'ci',
+    // The intake controller async self-invokes the running api-service function via
+    // `dispatchOnboarding`, which throws (→ intake 503) if the Lambda runtime's
+    // AWS_LAMBDA_FUNCTION_NAME is missing. The ABV intake IT (shared/tests/abv-onboarding.js)
+    // mocks the LambdaClient in-process and asserts the InvokeCommand targets this name.
+    // The remaining vars back the background onboarding run (pending executor IT).
+    AWS_LAMBDA_FUNCTION_NAME: 'spacecat-services--api-service',
     BEP_ONBOARDING_COMPLETE_URL: 'https://bep-mock.example.com',
-    ABV_CLAIM_LEASE_MS: '900000',
-    ABV_EXECUTOR_TIMEOUT_MS: '840000',
+    ABV_CLAIM_LEASE_MS: '960000',
+    ABV_EXECUTOR_TIMEOUT_MS: '900000',
     // Tiny backoff so the completion-push retry loop never slows the IT (default 250ms).
     ABV_COMPLETION_BACKOFF_MS: '1',
 

@@ -82,7 +82,9 @@ describe('ABV Onboarding Controller - intake', () => {
     expect(body).to.deep.equal({ status: 'accepted', imsOrgId: validBody.imsOrgId, factId: 'f-1' });
     expect(acl.hasS2SCapability).to.have.been.calledOnceWith('organization:create');
     expect(verifyA5).to.have.been.calledOnceWith('x@AdobeID', validBody.imsOrgId);
+    // The raw body is dispatched; the background run re-validates it.
     expect(dispatchStub).to.have.been.calledOnce;
+    expect(dispatchStub.firstCall.args[0]).to.equal(validBody);
   });
 
   it('returns 403 when the S2S consumer lacks the capability', async () => {

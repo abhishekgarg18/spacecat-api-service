@@ -2,9 +2,9 @@
 
 Server-to-server intake that lets the **Brand Experience Provisioner (BEP)** start ABV
 FREE_TRIAL onboarding by POSTing an `org-provisioned` fact. The route validates the fact,
-re-verifies the admin claim, acks `202`, and async-invokes a dedicated executor Lambda that
-runs today's Brandalf/LLMO onboarding off the request path and pushes one completion back to
-BEP.
+re-verifies the admin claim, acks `202`, and async-invokes the api-service function **itself**;
+that background invocation runs today's Brandalf/LLMO onboarding off the request path and
+pushes one completion back to BEP. There is no separate executor Lambda.
 
 - **Jira:** [SITES-52547](https://jira.corp.adobe.com/browse/SITES-52547)
   (BEP endpoint: [SITES-51996](https://jira.corp.adobe.com/browse/SITES-51996))
@@ -38,9 +38,29 @@ BEP.
 4. **A5** — re-verify `subject` is an admin of the fact's `imsOrgId`
    (`imsClient.getImsAdminOrganizations`). Role evidence of non-admin → **`400`**; org not yet
    visible / lookup failure → **`503`** (transient; BEP re-sends and absorbs IMS creation lag).
-5. **Ack + dispatch** — `202 { status: 'accepted', imsOrgId, factId }`, then a direct async
-   (`InvocationType: 'Event'`) invoke of the executor at a **pinned alias**. A dispatch failure
-   maps to **`503`** (never `429`/`500`) so BEP re-sends.
+5. **Ack + dispatch** — an async (`InvocationType: 'Event'`) self-invoke of the running
+   api-service function (`AWS_LAMBDA_FUNCTION_NAME`, **unqualified**, i.e. `$LATEST`) with
+   `{ type: 'abv-onboarding-run', body }`, then `202 { status: 'accepted', imsOrgId, factId }`.
+   A dispatch failure maps to **`503`** (never `429`/`500`) so BEP re-sends.
+
+## Background run (self-invoke)
+
+`abvSelfInvokeRouter` ([`src/support/abv-onboarding/self-invoke.js`](../src/support/abv-onboarding/self-invoke.js))
+sits in `src/index.js` **before the auth wrappers** (after dataAccess/sqs/s3/ims/vault). It
+handles only non-HTTP events with `type: 'abv-onboarding-run'`; API Gateway always sets
+`requestContext`, so no internet request can reach it. It re-runs `validateFact` on the body
+(an invalid payload is logged and acknowledged, not retried) and calls `runOnboarding`. A throw
+propagates, so AWS records a function error and retries the async invoke (2 retries by
+default); there is no OnFailure destination yet, so exhausted runs are visible only in logs
+and the EMF metrics below.
+
+**Invoke permission / `$LATEST`:** the function's role (`spacecat-role-lambda-generic`,
+`spacecat-policy-lambda-invoke`) may invoke only the unqualified function ARN, not an alias
+or version, so the self-invoke runs `$LATEST`. In stage/prod that is the latest `main`
+deploy. **In dev, branch deploys also update `$LATEST`**, so a dev background run executes
+whichever branch was deployed last; run dev E2E right after a `main` deploy. Pinning the
+alias needs `function:spacecat-services--api-service:*` added to that policy
+(spacecat-infrastructure).
 
 Status contract: `202` accept · `400` permanent bad request · `401`/`403` auth/capability ·
 `503` transient (retry-safe).
@@ -51,29 +71,31 @@ Status contract: `202` accept · `400` permanent bad request · `401`/`403` auth
 
 | Var | Purpose |
 |---|---|
-| `ABV_EXECUTOR_FUNCTION` | Executor Lambda function name to async-invoke. |
-| `ABV_INVOKE_QUALIFIER` | Pinned executor alias — **never `$LATEST`**. Missing name/qualifier → intake `503`. |
+| `AWS_LAMBDA_FUNCTION_NAME` | Set by the Lambda runtime; the self-invoke target. Missing (e.g. local dev) → intake `503`. |
 | `IMS_HOST` / `IMS_CLIENT_ID` / `IMS_CLIENT_SECRET` / `IMS_CLIENT_CODE` | api-service IMS service credential backing the A5 `getImsAdminOrganizations` lookup. |
 
-**Executor (dedicated `abv-onboarding-executor` Lambda)**
+**Background run (same api-service function, same Vault secrets)**
 
 | Var | Purpose |
 |---|---|
 | `BEP_ONBOARDING_COMPLETE_URL` | Base URL of BEP's completion endpoint (path `/provisioning/onboarding-complete` is appended). Must be `https:`; each request times out after 10s and redirects are not followed. |
-| `ABV_CLAIM_LEASE_MS` | Durable-claim lease. **Must strictly exceed** `ABV_EXECUTOR_TIMEOUT_MS` (fail-closed guard). |
-| `ABV_EXECUTOR_TIMEOUT_MS` | Executor Lambda timeout (a correctness lever vs. the lease). |
+| `ABV_CLAIM_LEASE_MS` | Durable-claim lease. **Must strictly exceed** `ABV_EXECUTOR_TIMEOUT_MS` (fail-closed guard), e.g. `960000`. |
+| `ABV_EXECUTOR_TIMEOUT_MS` | The api-service Lambda timeout, `900000` (`hlx.timeout`); a correctness lever vs. the lease. |
 | `ABV_COMPLETION_BACKOFF_MS` | Completion-push retry backoff base (optional; default `250`). |
-| `AWS_ENV` | Resolves the executor's Vault secrets path (`${AWS_ENV}/api-service`). |
 | `IMS_HOST` / `IMS_CLIENT_ID` / `IMS_CLIENT_SECRET` / `IMS_CLIENT_CODE` | Existing api-service IMS service-token client mints the consumer→BEP bearer for the A4 push. In Dev, `IMS_CLIENT_ID` is `aem-project-collab-service`; confirm the deployed token has `@AdobeService` user ID and `system` scope and that BEP Dev allowlists the ID. A dedicated service-token client is post-demo hardening. |
 
-After the intake returns `202`, BEP does not re-send the fact. Unexpected executor or
+After the intake returns `202`, BEP does not re-send the fact. Unexpected run or
 guard dependency failures mark only the **local** claim `FAILED` (reacquirable) and
 throw for AWS retry; they never push BEP `FAILED` (BEP's first completion wins).
-An unexpired `IN_PROGRESS` claim also throws without running onboarding. Exhausted
-AWS retries go to the configured OnFailure destination. Check whether the original
-holder completed, then wait for the lease to expire before re-invoking the executor
-with the retained fact; a concurrent duplicate may produce an OnFailure false alarm.
-Lease expiry alone does not schedule a re-drive.
+An unexpired `IN_PROGRESS` claim also throws without running onboarding. There is no
+OnFailure destination yet (a **launch gate** before real prod traffic). After AWS's retries
+are exhausted, the fact is lost on our side: our logs carry only `factId`, `imsOrgId` and
+`baseURL`, and BEP does not re-send after `202` (a re-send by `factId` is not part of its
+Phase-1 happy path). Recovery is manual: reconstruct the fact out of band (with the BEP team),
+check whether the original holder completed, wait for the lease to expire, then re-invoke the
+function with
+`{ "type": "abv-onboarding-run", "body": <fact> }` (e.g.
+`aws lambda invoke --invocation-type Event`). Lease expiry alone does not schedule a re-drive.
 
 Guard outcomes (`validateSiteNotOnboarded` returns a `reason`):
 
@@ -114,7 +136,7 @@ invocation for retry rather than sending a completion prematurely.
 ## Tests
 
 - **Unit:** `test/controllers/event/abv-onboarding.test.js`, `test/support/abv-onboarding/*.test.js`,
-  `test/abv-onboarding-executor/index.test.js`.
+  `test/abv-self-invoke-wiring.test.js`.
 - **Integration (intake):** `test/it/shared/tests/abv-onboarding.js` (wired by
   `test/it/postgres/abv-onboarding.test.js`) drives `POST /event/abv-onboarding` end to end
   against the dockerized Postgres, mocking only the Lambda invoke and the A5 IMS lookup in the

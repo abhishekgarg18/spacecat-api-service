@@ -23,7 +23,6 @@ import {
   ABV_FACT_IMS_ORG_ID,
   ABV_FACT_SUBJECT,
   ABV_FACT_DOMAIN,
-  ABV_FACT_BASE_URL,
 } from '../seed-ids.js';
 
 /**
@@ -130,21 +129,22 @@ export default function abvOnboardingTests(getHttpClient, resetData, deps = {}) 
         // A5 re-verified against the fact's SUBJECT (never the caller's session tenant).
         expect(adminOrgsStub.calledOnceWith(ABV_FACT_SUBJECT)).to.equal(true);
 
-        // Exactly one async invoke: InvocationType Event, pinned alias, the validated fact.
+        // Exactly one async self-invoke of the api-service function (unqualified), carrying
+        // the raw fact the background run re-validates.
         expect(sendStub.calledOnce).to.equal(true);
         const cmd = sendStub.firstCall.args[0];
         expect(cmd.constructor.name).to.equal('InvokeCommand');
         expect(cmd.input.InvocationType).to.equal('Event');
-        expect(cmd.input.Qualifier).to.equal('ci');
-        expect(cmd.input.FunctionName).to.equal('spacecat-services--abv-onboarding-executor');
+        expect(cmd.input).to.not.have.property('Qualifier');
+        expect(cmd.input.FunctionName).to.equal('spacecat-services--api-service');
         const payload = JSON.parse(Buffer.from(cmd.input.Payload).toString('utf8'));
-        expect(payload).to.include({
+        expect(payload.type).to.equal('abv-onboarding-run');
+        expect(payload.body).to.include({
           factId: ABV_FACT_ID,
           imsOrgId: ABV_FACT_IMS_ORG_ID,
           subject: ABV_FACT_SUBJECT,
           domain: ABV_FACT_DOMAIN,
-          baseURL: ABV_FACT_BASE_URL,
-          brandName: 'ABV NewCo',
+          companyName: 'ABV NewCo',
         });
       });
 

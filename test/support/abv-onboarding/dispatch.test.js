@@ -32,20 +32,20 @@ function lambdaMock(sendStub) {
   return { LambdaClient, InvokeCommand };
 }
 
-const fact = {
+const body = {
+  specVersion: '1.0',
+  type: 'com.adobe.bep.org-provisioned',
   factId: 'f-1',
   imsOrgId: 'A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg',
-  baseURL: 'https://example.com',
-  domain: 'example.com',
-  brandName: 'Example',
   subject: 'x@AdobeID',
+  domain: 'example.com',
+  companyName: 'Example',
 };
 
 function ctxWith(env = {}) {
   return {
     env: {
-      ABV_EXECUTOR_FUNCTION: 'spacecat-services/abv-onboarding-executor',
-      ABV_INVOKE_QUALIFIER: 'live',
+      AWS_LAMBDA_FUNCTION_NAME: 'spacecat-services--api-service',
       ...env,
     },
     runtime: { region: 'us-east-1' },
@@ -60,39 +60,28 @@ async function load(sendStub) {
 }
 
 describe('ABV onboarding - dispatchOnboarding', () => {
-  it('async-invokes the executor at the pinned alias with InvocationType Event', async () => {
+  it('async-invokes the running api-service function itself (unqualified) with the raw fact', async () => {
     const sendStub = sinon.stub().resolves({ StatusCode: 202 });
     const { dispatchOnboarding } = await load(sendStub);
 
-    await dispatchOnboarding(fact, ctxWith());
+    await dispatchOnboarding(body, ctxWith());
 
     expect(sendStub).to.have.been.calledOnce;
     const { input } = sendStub.firstCall.args[0];
     expect(input.InvocationType).to.equal('Event');
-    expect(input.FunctionName).to.equal('spacecat-services/abv-onboarding-executor');
-    expect(input.Qualifier).to.equal('live');
-    // never $LATEST
-    expect(input.Qualifier).to.not.equal('$LATEST');
+    expect(input.FunctionName).to.equal('spacecat-services--api-service');
+    // Unqualified ($LATEST): the role may only invoke the unqualified ARN.
+    expect(input).to.not.have.property('Qualifier');
     const payload = JSON.parse(Buffer.from(input.Payload).toString('utf8'));
-    expect(payload.factId).to.equal('f-1');
-    expect(payload.imsOrgId).to.equal(fact.imsOrgId);
+    expect(payload).to.deep.equal({ type: 'abv-onboarding-run', body });
   });
 
-  it('throws when the executor function name is not configured', async () => {
+  it('throws when the function name is unknown (not running in Lambda)', async () => {
     const sendStub = sinon.stub().resolves({ StatusCode: 202 });
     const { dispatchOnboarding } = await load(sendStub);
 
-    await expect(dispatchOnboarding(fact, ctxWith({ ABV_EXECUTOR_FUNCTION: '' })))
-      .to.be.rejectedWith(/ABV executor invoke config/);
-    expect(sendStub).to.not.have.been.called;
-  });
-
-  it('throws when the invoke qualifier is not configured (never falls back to $LATEST)', async () => {
-    const sendStub = sinon.stub().resolves({ StatusCode: 202 });
-    const { dispatchOnboarding } = await load(sendStub);
-
-    await expect(dispatchOnboarding(fact, ctxWith({ ABV_INVOKE_QUALIFIER: '' })))
-      .to.be.rejectedWith(/ABV executor invoke config/);
+    await expect(dispatchOnboarding(body, ctxWith({ AWS_LAMBDA_FUNCTION_NAME: '' })))
+      .to.be.rejectedWith(/AWS_LAMBDA_FUNCTION_NAME/);
     expect(sendStub).to.not.have.been.called;
   });
 
@@ -100,20 +89,20 @@ describe('ABV onboarding - dispatchOnboarding', () => {
     const sendStub = sinon.stub().resolves({ StatusCode: 500 });
     const { dispatchOnboarding } = await load(sendStub);
 
-    await expect(dispatchOnboarding(fact, ctxWith())).to.be.rejectedWith(/async invoke failed/);
+    await expect(dispatchOnboarding(body, ctxWith())).to.be.rejectedWith(/async invoke failed/);
   });
 
   it('throws when AWS reports a FunctionError', async () => {
     const sendStub = sinon.stub().resolves({ StatusCode: 202, FunctionError: 'Unhandled' });
     const { dispatchOnboarding } = await load(sendStub);
 
-    await expect(dispatchOnboarding(fact, ctxWith())).to.be.rejectedWith(/async invoke failed/);
+    await expect(dispatchOnboarding(body, ctxWith())).to.be.rejectedWith(/async invoke failed/);
   });
 
   it('propagates a transport error from the AWS SDK', async () => {
     const sendStub = sinon.stub().rejects(new Error('network down'));
     const { dispatchOnboarding } = await load(sendStub);
 
-    await expect(dispatchOnboarding(fact, ctxWith())).to.be.rejectedWith('network down');
+    await expect(dispatchOnboarding(body, ctxWith())).to.be.rejectedWith('network down');
   });
 });

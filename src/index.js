@@ -63,6 +63,7 @@ import { FixesController } from './controllers/fixes.js';
 import ImportController from './controllers/import.js';
 import { s3ClientWrapper } from './support/s3.js';
 import { multipartFormData } from './support/multipart-form-data.js';
+import { abvSelfInvokeRouter } from './support/abv-onboarding/self-invoke.js';
 import ApiKeyController from './controllers/api-key.js';
 import OpportunitiesController from './controllers/opportunities.js';
 import PaidController from './controllers/paid.js';
@@ -525,6 +526,11 @@ const wrappedMain = wrap(run)
   .with(s2sAuthWrapper, { routeCapabilities: routeRequiredCapabilities });
 
 export const main = wrappedMain
+  // ABV onboarding background run: an async self-invoke from the intake
+  // (dispatchOnboarding) carries no Authorization, so it is routed here, outside
+  // the auth wrappers but with dataAccess/sqs/s3/ims/vault already applied. Only
+  // non-HTTP events can match (see abvSelfInvokeRouter); HTTP passes through.
+  .with(abvSelfInvokeRouter)
   .with(localCORSWrapper)
   .with(traceIdResponseWrapper)
   .with(logWrapper)

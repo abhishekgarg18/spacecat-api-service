@@ -35,7 +35,7 @@ const serviceUnavailable = (message) => createResponse({ message }, 503, { 'x-er
  * Layer-2 `hasS2SCapability(CAP_ORGANIZATION_CREATE)` check with **no admin
  * bypass** (spec G-AUTH: reject user AND admin tokens, unlike `createSite`). It
  * validates the fact, re-verifies the A5 admin claim synchronously, acks `202`,
- * and direct async-invokes the executor Lambda off the request path.
+ * and async self-invokes this api-service function to run it off the request path.
  *
  * @returns {{ intake: (context: object) => Promise<Response> }}
  * @constructor
@@ -72,8 +72,8 @@ export default function AbvOnboardingController() {
     }
 
     try {
-      // Async invoke of the dedicated executor Lambda; return without awaiting the run.
-      await dispatchOnboarding(v.fact, context);
+      // Async self-invoke (see self-invoke.js); return without awaiting the run.
+      await dispatchOnboarding(context.data, context);
     } catch (e) {
       log.error(`ABV intake: failed to dispatch onboarding for factId=${v.fact.factId}: ${e.message}`);
       // 503, never 429/500 - BEP re-sends the fact on a 5xx.

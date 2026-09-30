@@ -13,55 +13,54 @@
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 
 /**
- * Direct async-invoke of the dedicated ABV onboarding executor Lambda
- * (`InvocationType: 'Event'`), moving the onboarding run off the intake request
- * path with no queue. Shared with the executor task (Task 3); the executor entry
- * point itself is built there - this only fires the invoke.
+ * Marks the async self-invoke payload; `abvSelfInvokeRouter` (self-invoke.js) runs the
+ * onboarding for events carrying it.
+ */
+export const ABV_SELF_INVOKE_TYPE = 'abv-onboarding-run';
+
+/**
+ * Hands the onboarding run to a new invocation of the RUNNING api-service function
+ * itself (`InvocationType: 'Event'`), so the intake can return `202` at once. The new
+ * invocation is routed by `abvSelfInvokeRouter` before the auth wrappers, and gets the
+ * function's full 15-minute timeout; on a throw AWS retries the async invoke twice.
  *
- * The executor is invoked at a **pinned alias** (`env.ABV_INVOKE_QUALIFIER`),
- * never `$LATEST`: a bare/unpinned invoke could hit an un-promoted revision. Both
- * the function name and the qualifier are required; a missing one throws so the
- * intake maps it to a transient 503 (BEP re-sends the fact) rather than silently
- * invoking the wrong target.
+ * The invoke is **unqualified** (runs `$LATEST`): the function's role may invoke only
+ * the unqualified ARN (`spacecat-policy-lambda-invoke`). In stage/prod `$LATEST` is
+ * the latest `main` deploy; in dev, branch deploys also update `$LATEST`.
  *
- * Region follows the `s3ClientWrapper` / `createLambdaInvoker` convention
- * (`context.runtime.region`, populated by helix-universal).
+ * The raw request body is sent (not the normalized fact), so the background run
+ * validates exactly what the intake validated.
  *
- * @param {object} fact - The validated fact (from `validateFact`).
+ * @param {object} body - The fact request body (already validated by the intake).
  * @param {object} context - Request context (needs `env`, optionally `runtime`, `log`).
  * @returns {Promise<void>} Resolves once AWS accepts the async invoke (StatusCode 202).
- * @throws {Error} When invoke config is missing, AWS rejects the invoke, or the
+ * @throws {Error} When the function name is unknown, AWS rejects the invoke, or the
  *   transport fails - all treated as a transient dispatch failure by the caller.
  */
-export async function dispatchOnboarding(fact, context) {
+export async function dispatchOnboarding(body, context) {
   const { env = {}, log } = context;
-  const functionName = env.ABV_EXECUTOR_FUNCTION;
-  const qualifier = env.ABV_INVOKE_QUALIFIER;
-  if (!functionName || !qualifier) {
-    throw new Error(
-      'ABV executor invoke config missing (ABV_EXECUTOR_FUNCTION / ABV_INVOKE_QUALIFIER)',
-    );
+  // Set by the Lambda runtime; absent outside Lambda (e.g. local dev) -> intake 503.
+  const functionName = env.AWS_LAMBDA_FUNCTION_NAME;
+  if (!functionName) {
+    throw new Error('ABV self-invoke unavailable: AWS_LAMBDA_FUNCTION_NAME is not set');
   }
 
   const region = context?.runtime?.region;
   const client = new LambdaClient({ region });
   const response = await client.send(new InvokeCommand({
     FunctionName: functionName,
-    Qualifier: qualifier, // pinned alias - never $LATEST
-    InvocationType: 'Event', // async: run off the request path, no queue
-    Payload: Buffer.from(JSON.stringify(fact)),
+    InvocationType: 'Event',
+    Payload: Buffer.from(JSON.stringify({ type: ABV_SELF_INVOKE_TYPE, body })),
   }));
 
   // AWS returns 202 when it accepts an async (Event) invoke; anything else - or a
   // synchronous FunctionError - means the invoke was not accepted (dispatch failure).
   if (response.StatusCode !== 202 || response.FunctionError) {
     throw new Error(
-      `ABV executor async invoke failed (status=${response.StatusCode}, `
+      `ABV self-invoke async invoke failed (status=${response.StatusCode}, `
       + `FunctionError=${response.FunctionError ?? 'none'})`,
     );
   }
 
-  log?.info?.(
-    `ABV dispatch: async-invoked executor ${functionName}:${qualifier} for factId=${fact.factId}`,
-  );
+  log?.info?.(`ABV dispatch: async self-invoked ${functionName} for factId=${body.factId}`);
 }
