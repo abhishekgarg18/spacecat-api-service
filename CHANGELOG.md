@@ -1,3 +1,10 @@
+## [1.828.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.2...v1.828.3) (2026-09-30)
+
+
+### Bug Fixes
+
+* **deps:** bump @adobe/spacecat-shared-tokowaka-client to 1.25.2 ([#58](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/58)) ([7a26eec](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7a26eec0077b5c90278170f5cf86d64019b6ec76))
+
 ## [1.828.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.828.1...v1.828.2) (2026-09-30)
 
 
