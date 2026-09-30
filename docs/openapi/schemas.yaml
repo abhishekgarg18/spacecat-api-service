@@ -13669,6 +13669,107 @@ BrandClaimsFeedbackResponse:
       format: uuid
       description: Accepted feedback event id.
 
+OverviewRecommendationFeedbackRequest:
+  type: object
+  additionalProperties: false
+  required: [eventId, brandId, action, source, recommendation]
+  properties:
+    eventId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+      description: Client-generated UUIDv4 idempotency key for this dismissal.
+    brandId:
+      type: string
+      format: uuid
+      description: Brand shown on Overview. The service verifies it belongs to the site.
+    action:
+      type: string
+      enum: [dismiss]
+      description: Action taken on the recommendation.
+    source:
+      type: string
+      enum: [prompt_strategy, brand_claim, opportunity]
+      description: Source family that supplied the recommendation.
+    reason:
+      type: string
+      enum: [not_relevant, already_addressed, impact_unclear, inaccurate, other]
+      description: Optional structured explanation for the dismissal.
+    note:
+      type: string
+      maxLength: 500
+      description: Optional additional feedback.
+    recommendation:
+      $ref: '#/OverviewRecommendationSnapshot'
+
+OverviewRecommendationSnapshot:
+  type: object
+  additionalProperties: false
+  required: [id, title, impactMetrics, recommendedAction, destination]
+  properties:
+    id:
+      type: string
+      minLength: 1
+      maxLength: 256
+      pattern: '\S'
+      description: Stable source recommendation, claim-cluster, or opportunity identifier.
+    title:
+      type: string
+      minLength: 1
+      maxLength: 4000
+      pattern: '\S'
+      description: Title displayed on the Overview card.
+    description:
+      type: string
+      maxLength: 8000
+      description: Optional description displayed on the Overview card.
+    impactMetrics:
+      type: array
+      maxItems: 8
+      description: Localized impact values and labels displayed on the card.
+      items:
+        $ref: '#/OverviewRecommendationImpactMetric'
+    recommendedAction:
+      type: string
+      minLength: 1
+      maxLength: 4000
+      pattern: '\S'
+      description: Localized recommended-action text displayed on the card.
+    destination:
+      type: string
+      minLength: 1
+      maxLength: 2048
+      pattern: '^/(?!/)[^\\\u0000-\u001F\u007F]*$'
+      description: Relative in-product destination linked from the card.
+
+OverviewRecommendationImpactMetric:
+  type: object
+  additionalProperties: false
+  required: [value, label]
+  properties:
+    value:
+      type: string
+      minLength: 1
+      maxLength: 256
+      pattern: '\S'
+      description: Localized value displayed on the card.
+    label:
+      type: string
+      minLength: 1
+      maxLength: 1000
+      pattern: '\S'
+      description: Localized metric label displayed on the card.
+
+OverviewRecommendationFeedbackResponse:
+  type: object
+  additionalProperties: false
+  required: [id]
+  properties:
+    id:
+      type: string
+      format: uuid
+      description: Accepted feedback event id.
+
 SerenityUpdateModelsRequest:
   type: object
   description: |

@@ -133,6 +133,17 @@ describe('routeRequiredCapabilities', () => {
           expect(routeRequiredCapabilities[route], `${route} must map to site:read`).to.equal('site:read');
         });
       });
+
+      it('keeps product-feedback writes available to site readers', () => {
+        const feedbackRoutes = [
+          'POST /sites/:siteId/llmo/brand-claims/feedback',
+          'POST /sites/:siteId/llmo/overview/recommendations/feedback',
+        ];
+        feedbackRoutes.forEach((route) => {
+          expect(routeRequiredCapabilities[route], `${route} must map to site:read`)
+            .to.equal('site:read');
+        });
+      });
     });
   });
 

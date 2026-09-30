@@ -178,8 +178,17 @@ describe('routeFacsCapabilities', () => {
         expect(product, `onboarded product '${product}' must be uppercase`)
           .to.equal(product.toUpperCase());
       });
+
       expect(new Set(onboarded).size, 'FACS_ONBOARDED_PRODUCTS has duplicate entries')
         .to.equal(onboarded.length);
+    });
+
+    it('gates product-feedback writes with llmo/can_view', () => {
+      const llmoRoutes = routeFacsCapabilities.PRODUCTS_ROUTES.LLMO;
+      expect(llmoRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'])
+        .to.equal('llmo/can_view');
+      expect(llmoRoutes['POST /sites/:siteId/llmo/overview/recommendations/feedback'])
+        .to.equal('llmo/can_view');
     });
 
     it('every onboarded product has a PRODUCTS_ROUTES entry', () => {

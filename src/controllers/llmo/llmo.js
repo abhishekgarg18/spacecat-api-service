@@ -98,6 +98,7 @@ import {
   handleBrandClaimsWeeks,
   handleRequestBrandClaims,
 } from './brand-claims.js';
+import { handleOverviewRecommendationFeedback } from './overview-feedback.js';
 import { handleDemoBrandPresence, handleDemoRecommendations } from './opportunity-workspace-demo.js';
 import { notifyStrategyChanges } from '../../support/opportunity-workspace-notifications.js';
 
@@ -1501,6 +1502,24 @@ function LlmoController(ctx) {
     }
   };
 
+  const submitOverviewRecommendationFeedback = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    try {
+      const site = await context.dataAccess.Site.findById(siteId);
+      if (!site) {
+        return notFound(`Site not found: ${siteId}`);
+      }
+      if (!await accessControlUtil.hasAccess(site)) {
+        return forbidden('Only users belonging to the organization can view its sites');
+      }
+      return await handleOverviewRecommendationFeedback(context, site);
+    } catch (error) {
+      log.error(`Error submitting Overview feedback for site ${siteId}: ${error.message}`);
+      return internalServerError('Unable to submit Overview feedback');
+    }
+  };
+
   // Factory for demo fixture endpoints — validates site/LLMO access then delegates to handler
   const createDemoFixtureHandler = (handler, label) => async (context) => {
     const { log } = context;
@@ -2370,6 +2389,7 @@ function LlmoController(ctx) {
     getBrandClaimsWeeks,
     requestBrandClaims,
     submitBrandClaimsFeedback,
+    submitOverviewRecommendationFeedback,
     getDemoBrandPresence,
     getDemoRecommendations,
     createOrUpdateEdgeConfig,

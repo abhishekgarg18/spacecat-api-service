@@ -1,0 +1,252 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import {
+  badRequest,
+  createResponse,
+  internalServerError,
+  notFound,
+} from '@adobe/spacecat-shared-http-utils';
+import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { getBrandById } from '../../support/brands-storage.js';
+import {
+  PRODUCT_FEEDBACK_UUID_V4_RE,
+  storeProductFeedback,
+  validateProductFeedbackStorage,
+} from '../../support/product-feedback.js';
+
+const PRODUCT_FEEDBACK_PREFIX = 'product_feedback/overview';
+const NOTE_MAX_LENGTH = 500;
+const RECOMMENDATION_ID_MAX_LENGTH = 256;
+const TITLE_MAX_LENGTH = 4000;
+const DESCRIPTION_MAX_LENGTH = 8000;
+const RECOMMENDED_ACTION_MAX_LENGTH = 4000;
+const DESTINATION_MAX_LENGTH = 2048;
+const IMPACT_METRICS_MAX_COUNT = 8;
+const IMPACT_METRIC_VALUE_MAX_LENGTH = 256;
+const IMPACT_METRIC_LABEL_MAX_LENGTH = 1000;
+const SOURCES = ['prompt_strategy', 'brand_claim', 'opportunity'];
+const REASONS = ['not_relevant', 'already_addressed', 'impact_unclear', 'inaccurate', 'other'];
+const REQUEST_FIELDS = new Set([
+  'eventId',
+  'brandId',
+  'action',
+  'source',
+  'reason',
+  'note',
+  'recommendation',
+]);
+const RECOMMENDATION_FIELDS = new Set([
+  'id',
+  'title',
+  'description',
+  'impactMetrics',
+  'recommendedAction',
+  'destination',
+]);
+const IMPACT_METRIC_FIELDS = new Set(['value', 'label']);
+
+const isPlainObject = (value) => value !== null
+  && typeof value === 'object'
+  && !Array.isArray(value);
+
+const hasOnlyFields = (value, fields) => Object.keys(value)
+  .every((field) => fields.has(field));
+
+const normalizeRequiredString = (value, maxLength) => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const normalized = value.trim();
+  return normalized && normalized.length <= maxLength ? normalized : null;
+};
+
+const normalizeOptionalString = (value, maxLength) => {
+  if (value === undefined) {
+    return { value: undefined };
+  }
+  if (typeof value !== 'string') {
+    return { error: true };
+  }
+  const normalized = value.trim();
+  if (normalized.length > maxLength) {
+    return { tooLong: true };
+  }
+  return { value: normalized || undefined };
+};
+
+const isRelativeDestination = (value) => {
+  const hasControlCharacter = Array.from(value)
+    .some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\')
+    || hasControlCharacter) {
+    return false;
+  }
+  try {
+    return new URL(value, 'https://overview.invalid').origin === 'https://overview.invalid';
+  } catch {
+    return false;
+  }
+};
+
+function normalizeRecommendation(value) {
+  if (!isPlainObject(value) || !hasOnlyFields(value, RECOMMENDATION_FIELDS)) {
+    return null;
+  }
+
+  const id = normalizeRequiredString(value.id, RECOMMENDATION_ID_MAX_LENGTH);
+  const title = normalizeRequiredString(value.title, TITLE_MAX_LENGTH);
+  const recommendedAction = normalizeRequiredString(
+    value.recommendedAction,
+    RECOMMENDED_ACTION_MAX_LENGTH,
+  );
+  const destination = normalizeRequiredString(value.destination, DESTINATION_MAX_LENGTH);
+  const description = normalizeOptionalString(value.description, DESCRIPTION_MAX_LENGTH);
+  if (!id || !title || !recommendedAction || !destination || description.error
+    || description.tooLong || !isRelativeDestination(destination)
+    || !Array.isArray(value.impactMetrics)
+    || value.impactMetrics.length > IMPACT_METRICS_MAX_COUNT) {
+    return null;
+  }
+
+  const impactMetrics = [];
+  for (const metric of value.impactMetrics) {
+    if (!isPlainObject(metric) || !hasOnlyFields(metric, IMPACT_METRIC_FIELDS)) {
+      return null;
+    }
+    const metricValue = normalizeRequiredString(metric.value, IMPACT_METRIC_VALUE_MAX_LENGTH);
+    const label = normalizeRequiredString(metric.label, IMPACT_METRIC_LABEL_MAX_LENGTH);
+    if (!metricValue || !label) {
+      return null;
+    }
+    impactMetrics.push({ value: metricValue, label });
+  }
+
+  return {
+    id,
+    title,
+    ...(description.value ? { description: description.value } : {}),
+    impactMetrics,
+    recommendedAction,
+    destination,
+  };
+}
+
+/**
+ * Persists an immutable dismissal event for one Overview focus recommendation.
+ *
+ * @param {object} context Request context.
+ * @param {object} site Access-checked Site model.
+ * @returns {Promise<Response>} 202 when stored (or already stored).
+ */
+export async function handleOverviewRecommendationFeedback(context, site) {
+  const { data = {}, dataAccess, log } = context;
+  if (!isPlainObject(data) || !hasOnlyFields(data, REQUEST_FIELDS)) {
+    return badRequest('Request contains unsupported fields');
+  }
+
+  const {
+    eventId,
+    brandId,
+    action,
+    source,
+    reason,
+    note,
+  } = data;
+  if (typeof eventId !== 'string' || !PRODUCT_FEEDBACK_UUID_V4_RE.test(eventId)) {
+    return badRequest('eventId must be a valid UUID');
+  }
+  if (!isValidUUID(brandId)) {
+    return badRequest('brandId must be a valid UUID');
+  }
+  if (action !== 'dismiss') {
+    return badRequest('action must be "dismiss"');
+  }
+  if (!SOURCES.includes(source)) {
+    return badRequest('source must be "prompt_strategy", "brand_claim", or "opportunity"');
+  }
+  if (reason !== undefined && !REASONS.includes(reason)) {
+    return badRequest('reason is not supported');
+  }
+
+  const normalizedNote = normalizeOptionalString(note, NOTE_MAX_LENGTH);
+  if (normalizedNote.error) {
+    return badRequest('note must be a string');
+  }
+  if (normalizedNote.tooLong) {
+    return createResponse({
+      message: `note exceeds the ${NOTE_MAX_LENGTH} character limit`,
+    }, 413);
+  }
+
+  const recommendation = normalizeRecommendation(data.recommendation);
+  if (!recommendation) {
+    return badRequest('recommendation must be a valid normalized Overview card snapshot');
+  }
+
+  const storageError = validateProductFeedbackStorage(
+    context,
+    'Overview',
+    'Overview feedback is temporarily unavailable',
+  );
+  if (storageError) {
+    return storageError;
+  }
+
+  const organizationId = site.getOrganizationId();
+  const postgrestClient = dataAccess?.services?.postgrestClient;
+  if (!postgrestClient?.from) {
+    log.error('Overview feedback requires PostgREST brand lookup');
+    return internalServerError('Overview feedback is temporarily unavailable');
+  }
+
+  const brand = await getBrandById(organizationId, brandId, postgrestClient);
+  if (!brand) {
+    return notFound(`Brand not found: ${brandId}`);
+  }
+  const siteId = site.getId();
+  const brandSiteIds = new Set([
+    brand.baseSiteId,
+    ...(Array.isArray(brand.siteIds) ? brand.siteIds : []),
+  ].filter(Boolean));
+  if (!brandSiteIds.has(siteId)) {
+    return badRequest('Brand does not belong to this site');
+  }
+
+  return storeProductFeedback(context, site, {
+    eventId,
+    brand,
+    prefix: PRODUCT_FEEDBACK_PREFIX,
+    recordFields: {
+      surface: 'overview',
+      feedbackScope: 'recommendation',
+      action,
+      source,
+      ...(reason ? { reason } : {}),
+      recommendation,
+    },
+    note: normalizedNote.value,
+    redactRecordFields: true,
+    markerMatches: (stored, expected) => stored.feedbackScope === 'recommendation'
+      && stored.action === action
+      && stored.source === source
+      && stored.recommendation?.id === expected.recommendation.id,
+    buildRecordKey: (record) => {
+      const timestampKey = record.timestamp.replace(/[-:.TZ]/g, '');
+      return `${PRODUCT_FEEDBACK_PREFIX}/recommendation/${record.action}/${record.source}/${record.tier}/${record.timestamp.slice(0, 10)}/${timestampKey}_${eventId}.json`;
+    },
+    logName: 'Overview',
+    metricName: 'overview_feedback',
+    unavailableMessage: 'Overview feedback is temporarily unavailable',
+    failureMessage: 'Unable to submit Overview feedback',
+  });
+}

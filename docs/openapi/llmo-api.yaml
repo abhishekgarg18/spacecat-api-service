@@ -2258,6 +2258,56 @@ llmo-brand-claims-feedback:
     security:
       - session_token: [ ]
 
+llmo-overview-recommendation-feedback:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  post:
+    tags:
+      - llmo
+    summary: Dismiss an Overview focus recommendation
+    description: |
+      Stores an authenticated user's dismissal of one card in the
+      "Where should I focus next?" section, with optional structured feedback.
+
+      The full normalized recommendation card is stored as an immutable snapshot.
+      Organization, site, brand, entitlement tier, and pseudonymous user context
+      are derived by the service. The client-supplied `eventId` is an idempotency
+      key, so retrying the same dismissal does not create a duplicate.
+    operationId: submitOverviewRecommendationFeedback
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/OverviewRecommendationFeedbackRequest'
+          examples:
+            dismiss:
+              $ref: './examples.yaml#/OverviewRecommendationFeedbackRequest'
+    responses:
+      '202':
+        description: Dismissal accepted and stored
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/OverviewRecommendationFeedbackResponse'
+            examples:
+              accepted:
+                $ref: './examples.yaml#/OverviewRecommendationFeedbackResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '413':
+        description: Feedback note exceeds the supported length
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - session_token: [ ]
+
 llmo-opportunity-workspace-demo-brand-presence:
   parameters:
     - $ref: './parameters.yaml#/siteId'
