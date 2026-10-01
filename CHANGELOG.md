@@ -1,3 +1,10 @@
+# [1.831.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.830.2...v1.831.0) (2026-10-01)
+
+
+### Features
+
+* use new helix index definition ([#75](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/75)) ([f306341](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f306341392b0c80ab4d75433357e9ce87d7d864e))
+
 ## [1.830.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.830.1...v1.830.2) (2026-10-01)
 
 
