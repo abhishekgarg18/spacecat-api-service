@@ -6248,20 +6248,39 @@ llmo-referral-traffic-weeks:
 site-llmo-cloudflare-config:
   parameters:
     - $ref: './parameters.yaml#/siteId'
+    - name: includeTargetHost
+      in: query
+      required: false
+      description: >-
+        Set to `true` to include the `targetHost` suggestion. Omit it on the OAuth connect path:
+        the suggestion probes the site's origin, which can delay the response by up to 10 seconds.
+      schema:
+        type: string
+        enum: ['true', 'false']
   get:
     operationId: getLlmoCloudflareConfig
-    summary: Get the Cloudflare OAuth client ID for the browser PKCE flow
+    summary: Get the Cloudflare OAuth client ID, and optionally a preview of the deploy target host
     description: |
       Returns the Cloudflare OAuth client ID used by the onboarding UI to start a browser
       PKCE flow. The resulting Cloudflare token is then passed back to the other Cloudflare
       onboarding endpoints via the `x-cloudflare-token` header.
+
+      With `includeTargetHost=true`, also returns a read-only preview of the host
+      `POST .../cloudflare/deploy` would derive server-side when the caller omits `targetHost` (a
+      bare apex such as `example.com` is normalized to its `www` host, confirmed by following
+      same-domain redirects). Lets the onboarding UI suggest a value before the user reaches the
+      deploy step, without a Cloudflare token and without any deploy side effect. Without the
+      flag, no origin probe runs, so the OAuth bootstrap stays fast. The probe is capped by a
+      10-second deadline. If the deadline elapses, `targetHost` is omitted. A probe that fails
+      before the deadline can still return an unconfirmed `www` candidate, so this is a
+      suggestion rather than a verified serving host.
 
       **Note:** This endpoint requires LLMO administrator access for the site.
     tags:
       - llmo
     responses:
       '200':
-        description: The Cloudflare OAuth client ID
+        description: The Cloudflare OAuth client ID and target host suggestion
         content:
           application/json:
             schema:
@@ -6273,12 +6292,24 @@ site-llmo-cloudflare-config:
                   type: string
                   description: Cloudflare OAuth client ID
                   example: 'example-cloudflare-client-id'
+                targetHost:
+                  type: string
+                  description: >-
+                    The origin host `deployWorker` would use if `targetHost` is omitted from the
+                    request — a suggestion, not a guarantee of the live canonical host. Returned
+                    only when `includeTargetHost=true`. Omitted (rather than failing the request)
+                    when it could not be derived from the site's
+                    base URL, including when the confirmation probe exceeded its deadline. A fast
+                    probe failure can return an unconfirmed `www` candidate.
+                  example: 'www.example.com'
       '403':
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
+      '501':
+        description: CDN auto-routing is not supported for subpath sites
     security:
       - session_token: [ ]
 
@@ -6414,18 +6445,24 @@ site-llmo-cloudflare-deploy:
       account. The worker name is derived server-side from the site's base URL
       (`edge-optimize-router-<canonical-host>`, e.g. `edge-optimize-router-example-com`) and is
       not client-supplied. The worker is tagged with `adobe-llmo` plus the caller's identity, and
-      the `EDGE_OPTIMIZE_TARGET_HOST` plain-text binding is set to the host derived server-side
-      from the site's base URL (a bare apex such as `example.com` is normalized to its `www` host),
-      and the site's LLMO API key is set as the `EDGE_OPTIMIZE_API_KEY` secret.
+      the `EDGE_OPTIMIZE_TARGET_HOST` plain-text binding is set to `targetHost` if supplied (it
+      must equal the site's canonical host or be a subdomain of it, otherwise the request is
+      rejected with `400`), or otherwise derived server-side from the site's base URL (a bare apex
+      such as `example.com` is normalized to its `www` host). The site's LLMO API key is set as
+      the `EDGE_OPTIMIZE_API_KEY` secret.
 
-      The deploy is idempotent: if a worker we previously deployed (carrying the `adobe-llmo` tag)
-      already exists, the response is `200` with `alreadyDeployed: true` and the secret is not
-      re-set. A worker with the same derived name that is **not** tagged by us is a foreign
-      collision and returns `409`.
+      The target host can only be selected during initial deployment. If a worker we previously
+      deployed (carrying the `adobe-llmo` tag) already exists, an omitted `targetHost` returns
+      `200` with `alreadyDeployed: true` without modifying the worker or claiming to know its
+      live binding. Supplying `targetHost` instead returns `409` with
+      `code: target_host_locked`, even if the supplied host is the same as the suggested one;
+      the service cannot read the live binding to confirm a match. A same-named worker not
+      tagged by us also returns `409` (foreign collision).
 
       If the worker is deployed but the secret cannot be set, the worker is live but
-      non-functional; the response is a `502` whose body carries `partial: true` so the
-      caller can re-deploy to complete setup.
+      non-functional; the response is a `502` whose body carries `partial: true` and the
+      `targetHost` that was applied. Contact support to restore its API key: an ordinary retry
+      cannot repair the already-created worker through this endpoint.
 
       **Note:** This endpoint requires LLMO administrator access for the site.
     tags:
@@ -6444,6 +6481,14 @@ site-llmo-cloudflare-deploy:
                 description: Cloudflare account ID (32-character lowercase hex)
                 pattern: '^[0-9a-f]{32}$'
                 example: '0123456789abcdef0123456789abcdef'
+              targetHost:
+                type: string
+                description: >-
+                  Optional override for the worker's forwarding host. Must equal the site's
+                  canonical base-URL host or be a subdomain of it, otherwise the request is
+                  rejected with `400`. When omitted, the host is derived server-side from the
+                  site's base URL.
+                example: 'www.example.com'
     responses:
       '200':
         description: >-
@@ -6461,13 +6506,16 @@ site-llmo-cloudflare-deploy:
                 targetHost:
                   type: string
                   description: >-
-                    The origin host the worker forwards to, derived server-side from the site's
-                    base URL and set as the `EDGE_OPTIMIZE_TARGET_HOST` binding.
+                    Present only when a worker was newly deployed. The origin host set as its
+                    `EDGE_OPTIMIZE_TARGET_HOST` binding, from the validated request if supplied
+                    or derived server-side from the site's base URL.
                 alreadyDeployed:
                   type: boolean
                   description: >-
                     Present and `true` when an existing worker tagged by us was found and the
-                    deploy was skipped (idempotent); the API key secret was not re-set.
+                    deploy was skipped (idempotent); the API key secret was not re-set and the
+                    actual target host is unknown. Requests with an explicit `targetHost` return
+                    `409` instead of updating a deployed worker.
       '400':
         $ref: './responses.yaml#/400'
       '401':
@@ -6478,8 +6526,9 @@ site-llmo-cloudflare-deploy:
         $ref: './responses.yaml#/404'
       '409':
         description: >-
-          A worker with the derived name already exists in the account but is not tagged by us
-          (a foreign collision).
+          A worker with the derived name already exists but is not tagged by us (foreign
+          collision), or a tagged worker already exists and the request specified a target host.
+          The latter returns `code: target_host_locked`; the live binding cannot be changed here.
         content:
           application/json:
             schema:
@@ -6487,6 +6536,10 @@ site-llmo-cloudflare-deploy:
               properties:
                 message:
                   type: string
+                code:
+                  type: string
+                  enum: [target_host_locked]
+                  description: Present only for a tagged worker whose target host is locked.
                 scriptName:
                   type: string
                 accountId:

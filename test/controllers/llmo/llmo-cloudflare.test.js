@@ -152,11 +152,31 @@ describe('LlmoCloudflareController', () => {
   // ── getCloudflareConfig ──────────────────────────────────────────────────
 
   describe('getCloudflareConfig', () => {
-    it('returns the Cloudflare client ID', async () => {
+    it('returns only the client ID and skips the origin probe when includeTargetHost is not set', async () => {
+      // connect() awaits this call before window.open(), so it must never wait on a probe.
+      const resolveSpy = sandbox.stub().resolves(TARGET_HOST);
+      mockResolveCanonicalHost = resolveSpy;
+      const res = await controller.getCloudflareConfig(mockContext);
+      expect(res.status).to.equal(200);
+      expect(await res.json()).to.deep.equal({ clientId: CF_CLIENT_ID });
+      expect(resolveSpy.called).to.equal(false);
+    });
+
+    it('skips the origin probe for any includeTargetHost value other than "true"', async () => {
+      const resolveSpy = sandbox.stub().resolves(TARGET_HOST);
+      mockResolveCanonicalHost = resolveSpy;
+      mockContext.data = { includeTargetHost: '1' };
+      const res = await controller.getCloudflareConfig(mockContext);
+      expect(await res.json()).to.deep.equal({ clientId: CF_CLIENT_ID });
+      expect(resolveSpy.called).to.equal(false);
+    });
+
+    it('returns the Cloudflare client ID and the server-derived target host when includeTargetHost=true', async () => {
+      mockContext.data = { includeTargetHost: 'true' };
       const res = await controller.getCloudflareConfig(mockContext);
       expect(res.status).to.equal(200);
       const body = await res.json();
-      expect(body.clientId).to.equal(CF_CLIENT_ID);
+      expect(body).to.deep.equal({ clientId: CF_CLIENT_ID, targetHost: TARGET_HOST });
     });
 
     it('returns 404 when site is not found', async () => {
@@ -189,6 +209,35 @@ describe('LlmoCloudflareController', () => {
       mockContext.env.CLOUDFLARE_CLIENT_ID = '';
       const res = await controller.getCloudflareConfig(mockContext);
       expect(res.status).to.equal(500);
+    });
+
+    it('returns the clientId without targetHost when the target host cannot be derived', async () => {
+      mockResolveCanonicalHost = () => {
+        throw new Error('cannot derive host');
+      };
+      mockContext.data = { includeTargetHost: 'true' };
+      const res = await controller.getCloudflareConfig(mockContext);
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body).to.deep.equal({ clientId: CF_CLIENT_ID });
+    });
+
+    it('omits targetHost when the probe deadline elapses', async () => {
+      // resolveCanonicalHost returns undefined once deadlineMs elapses, rather than handing back
+      // the unprobed www candidate.
+      const resolveSpy = sandbox.stub().resolves(undefined);
+      mockResolveCanonicalHost = resolveSpy;
+
+      mockContext.data = { includeTargetHost: 'true' };
+      const res = await controller.getCloudflareConfig(mockContext);
+      expect(res.status).to.equal(200);
+
+      // A timed-out preview must not be indistinguishable from a confirmed host: prefilling an
+      // unprobed www host would let an apex-only site submit it back as an explicit value and
+      // bind the worker to a host that never serves it.
+      const body = await res.json();
+      expect(body).to.deep.equal({ clientId: CF_CLIENT_ID });
+      expect(resolveSpy.firstCall.args[2]).to.deep.equal({ deadlineMs: 10000 });
     });
   });
 
@@ -346,7 +395,7 @@ describe('LlmoCloudflareController', () => {
   describe('deployWorker', () => {
     beforeEach(() => {
       mockContext.params = { siteId: SITE_ID };
-      // targetHost is no longer client-supplied; it is derived from the site base URL
+      // Default: no client-supplied targetHost, so it is derived from the site base URL
       // (https://www.example.com → www.example.com === TARGET_HOST).
       mockContext.data = { accountId: ACCOUNT_ID };
     });
@@ -452,9 +501,19 @@ describe('LlmoCloudflareController', () => {
       expect(body).to.deep.equal({
         scriptName: DERIVED_SCRIPT_NAME,
         accountId: ACCOUNT_ID,
-        targetHost: TARGET_HOST,
         alreadyDeployed: true,
       });
+      expect(mockCfClient.setWorkerSecret).to.not.have.been.called;
+    });
+
+    it('does not re-deploy an already-tagged worker when no client targetHost was supplied', async () => {
+      mockCfClient.deployWorkerScript.resolves(null);
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(200);
+      // No override requested, so the existing binding is still the intended value — the
+      // overwrite path must not fire.
+      expect(mockCfClient.deployWorkerScript).to.have.been.calledOnce;
       expect(mockCfClient.setWorkerSecret).to.not.have.been.called;
     });
 
@@ -505,11 +564,9 @@ describe('LlmoCloudflareController', () => {
       expect(res.status).to.equal(400);
     });
 
-    it('derives targetHost from the site base URL (apex → www) and ignores any client value', async () => {
+    it('derives targetHost from the site base URL (apex → www) when no client value is supplied', async () => {
       mockSite.getBaseURL = () => 'https://example.com';
-      // A client-supplied targetHost must be ignored — the worker only ever forwards to the
-      // canonical host derived from the site's own base URL.
-      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'evil.com' };
+      mockContext.data = { accountId: ACCOUNT_ID };
       mockCfClient.deployWorkerScript.resolves();
       mockCfClient.setWorkerSecret.resolves();
 
@@ -519,6 +576,192 @@ describe('LlmoCloudflareController', () => {
       const binding = mockCfClient.deployWorkerScript.getCall(0).args[3];
       expect(binding).to.deep.equal([
         { name: 'EDGE_OPTIMIZE_TARGET_HOST', type: 'plain_text', text: 'www.example.com' },
+      ]);
+    });
+
+    it('rejects a client-supplied targetHost outside the site\'s domain', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'evil.com' };
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(400);
+      expect(mockCfClient.deployWorkerScript).to.not.have.been.called;
+    });
+
+    it('rejects a client-supplied targetHost containing control characters, even if it still ends with the site\'s domain', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = {
+        accountId: ACCOUNT_ID,
+        targetHost: 'fake audit line\nz.example.com',
+      };
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(400);
+      expect(mockCfClient.deployWorkerScript).to.not.have.been.called;
+    });
+
+    it('rejects a client-supplied targetHost that is not a syntactically valid hostname', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'https://cdn.example.com/path' };
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(400);
+      expect(mockCfClient.deployWorkerScript).to.not.have.been.called;
+    });
+
+    it('rejects a client-supplied targetHost longer than 253 characters', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: `${'a'.repeat(250)}.example.com` };
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(400);
+      expect(mockCfClient.deployWorkerScript).to.not.have.been.called;
+    });
+
+    // A non-string is a client bug (e.g. an array-wrapped value), not an omission — it must not
+    // silently fall through to the server-side derivation and deploy to an unrequested host.
+    [
+      ['a number', 123],
+      ['an array', ['cdn.example.com']],
+      ['an object', { host: 'cdn.example.com' }],
+      ['a boolean', true],
+    ].forEach(([label, value]) => {
+      it(`rejects a client-supplied targetHost that is ${label}`, async () => {
+        mockSite.getBaseURL = () => 'https://example.com';
+        mockContext.data = { accountId: ACCOUNT_ID, targetHost: value };
+
+        const res = await controller.deployWorker(mockContext);
+        expect(res.status).to.equal(400);
+        const body = await res.json();
+        expect(body.message).to.equal('targetHost must be a valid hostname');
+        expect(mockCfClient.deployWorkerScript).to.not.have.been.called;
+      });
+    });
+
+    [
+      ['an empty string', ''],
+    ].forEach(([label, value]) => {
+      it(`treats ${label} targetHost as absent and derives the host`, async () => {
+        mockSite.getBaseURL = () => 'https://example.com';
+        mockContext.data = { accountId: ACCOUNT_ID, targetHost: value };
+        mockCfClient.deployWorkerScript.resolves();
+        mockCfClient.setWorkerSecret.resolves();
+
+        const res = await controller.deployWorker(mockContext);
+        expect(res.status).to.equal(200);
+
+        const binding = mockCfClient.deployWorkerScript.getCall(0).args[3];
+        expect(binding).to.deep.equal([
+          { name: 'EDGE_OPTIMIZE_TARGET_HOST', type: 'plain_text', text: 'www.example.com' },
+        ]);
+      });
+    });
+
+    it('rejects a whitespace-only targetHost rather than silently deriving', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: '   ' };
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(400);
+      const body = await res.json();
+      expect(body.message).to.equal('targetHost must be a valid hostname');
+      expect(mockCfClient.deployWorkerScript).to.not.have.been.called;
+    });
+
+    it('trims and lowercases a padded client-supplied targetHost before binding it', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: '  CDN.Example.COM  ' };
+      mockCfClient.deployWorkerScript.resolves();
+      mockCfClient.setWorkerSecret.resolves();
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(200);
+
+      const binding = mockCfClient.deployWorkerScript.getCall(0).args[3];
+      expect(binding).to.deep.equal([
+        { name: 'EDGE_OPTIMIZE_TARGET_HOST', type: 'plain_text', text: 'cdn.example.com' },
+      ]);
+
+      const body = await res.json();
+      expect(body.targetHost).to.equal('cdn.example.com');
+    });
+
+    it('rejects a client targetHost on an already-deployed worker without changing it', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'cdn.example.com' };
+      mockCfClient.deployWorkerScript.resolves(null);
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(409);
+      expect(mockCfClient.deployWorkerScript).to.have.been.calledOnce;
+      expect(mockCfClient.deployWorkerScript.firstCall.args[4]).to.deep.equal({ tags: ['adobe-llmo'] });
+      expect(mockCfClient.setWorkerSecret).to.not.have.been.called;
+      const body = await res.json();
+      expect(body).to.deep.equal({
+        message: 'Target hostname cannot be changed after the worker is deployed',
+        code: 'target_host_locked',
+        scriptName: DERIVED_SCRIPT_NAME,
+        accountId: ACCOUNT_ID,
+      });
+    });
+
+    it('rejects even a prefilled targetHost for an existing worker because its binding is unknown', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'www.example.com' };
+      mockCfClient.deployWorkerScript.resolves(null);
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(409);
+      expect(mockCfClient.deployWorkerScript).to.have.been.calledOnce;
+      expect(mockCfClient.setWorkerSecret).to.not.have.been.called;
+      expect((await res.json()).code).to.equal('target_host_locked');
+    });
+
+    it('does not probe a supplied host even when derivation would fail', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'example.com' };
+      mockResolveCanonicalHost = () => {
+        throw new Error('probe should not run');
+      };
+      mockCfClient.deployWorkerScript.resolves({});
+      mockCfClient.setWorkerSecret.resolves();
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(200);
+      expect(mockCfClient.deployWorkerScript.firstCall.args[3][0].text).to.equal('example.com');
+    });
+
+    it('honors a valid client-supplied targetHost equal to the site\'s canonical host', async () => {
+      const resolveSpy = sandbox.stub().rejects(new Error('probe should not run'));
+      mockResolveCanonicalHost = resolveSpy;
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'WWW.EXAMPLE.COM' };
+      mockCfClient.deployWorkerScript.resolves();
+      mockCfClient.setWorkerSecret.resolves();
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(200);
+      expect(resolveSpy).to.not.have.been.called;
+
+      const binding = mockCfClient.deployWorkerScript.getCall(0).args[3];
+      expect(binding).to.deep.equal([
+        { name: 'EDGE_OPTIMIZE_TARGET_HOST', type: 'plain_text', text: 'www.example.com' },
+      ]);
+
+      const body = await res.json();
+      expect(body.targetHost).to.equal('www.example.com');
+    });
+
+    it('honors a valid client-supplied targetHost that is a subdomain of the site\'s base URL', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockContext.data = { accountId: ACCOUNT_ID, targetHost: 'cdn.example.com' };
+      mockCfClient.deployWorkerScript.resolves();
+      mockCfClient.setWorkerSecret.resolves();
+
+      const res = await controller.deployWorker(mockContext);
+      expect(res.status).to.equal(200);
+
+      const binding = mockCfClient.deployWorkerScript.getCall(0).args[3];
+      expect(binding).to.deep.equal([
+        { name: 'EDGE_OPTIMIZE_TARGET_HOST', type: 'plain_text', text: 'cdn.example.com' },
       ]);
     });
 
@@ -654,6 +897,8 @@ describe('LlmoCloudflareController', () => {
       const body = await res.json();
       expect(body.partial).to.be.true;
       expect(body.scriptName).to.equal(DERIVED_SCRIPT_NAME);
+      expect(body.message).to.contain('Contact support');
+      expect(body.targetHost).to.equal(TARGET_HOST);
       expect(mockContext.log.error).to.have.been.called;
     });
   });

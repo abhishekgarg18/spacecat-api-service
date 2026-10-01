@@ -530,6 +530,60 @@ describe('edge-routing-utils', () => {
       expect(host).to.equal('www.example.com');
     });
 
+    it('gives up rather than returning the unprobed candidate when the probe exceeds deadlineMs', async () => {
+      calculateForwardedHostStub.returns('www.example.com');
+      // A probe that never settles — only the deadline can resolve this call.
+      fetchStub.returns(new Promise(() => {}));
+
+      const host = await edgeUtilsResolve.resolveCanonicalHost('https://example.com', log, {
+        deadlineMs: 20,
+      });
+
+      // The candidate is a synthesized www host that may not serve the site at all, so an
+      // unprobed guess must not be handed back as if it were confirmed.
+      expect(host).to.equal(undefined);
+      expect(log.info).to.have.been.calledWithMatch('exceeded 20ms');
+    });
+
+    it('still falls back to the candidate when the probe fails before deadlineMs', async () => {
+      calculateForwardedHostStub.returns('www.example.com');
+      fetchStub.rejects(new Error('ENOTFOUND'));
+      const host = await edgeUtilsResolve.resolveCanonicalHost('https://example.com', log, {
+        deadlineMs: 2000,
+      });
+      expect(host).to.equal('www.example.com');
+      expect(log.info).to.not.have.been.calledWithMatch('exceeded');
+    });
+
+    it('uses the probed host when the probe settles within deadlineMs', async () => {
+      calculateForwardedHostStub.returns('www.example.com');
+      fetchStub.callsFake(fetchByHost({
+        'www.example.com': response({ status: 301, location: 'https://example.com/' }),
+        'example.com': response({ status: 200 }),
+      }));
+
+      const host = await edgeUtilsResolve.resolveCanonicalHost('https://example.com', log, {
+        deadlineMs: 5000,
+      });
+
+      // The deadline must not truncate a probe that answers in time.
+      expect(host).to.equal('example.com');
+      expect(log.info).to.not.have.been.calledWithMatch('exceeded');
+    });
+
+    it('leaves the probe unbounded when no deadlineMs is supplied', async () => {
+      calculateForwardedHostStub.returns('www.example.com');
+      fetchStub.callsFake(fetchByHost({
+        'www.example.com': response({ status: 301, location: 'https://example.com/' }),
+        'example.com': response({ status: 200 }),
+      }));
+
+      const host = await edgeUtilsResolve.resolveCanonicalHost('https://example.com', log);
+
+      expect(host).to.equal('example.com');
+      expect(log.info).to.not.have.been.calledWithMatch('exceeded');
+    });
+
     it('keeps the candidate when a redirect Location is unparseable', async () => {
       calculateForwardedHostStub.returns('www.example.com');
       fetchStub.resolves(response({ status: 301, location: 'http://' }));

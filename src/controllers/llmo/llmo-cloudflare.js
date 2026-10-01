@@ -55,6 +55,20 @@ const WORKER_SCRIPT_FETCH_TIMEOUT_MS = 10_000;
 // Boundary input validation (defense-in-depth, independent of CloudflareClient behaviour).
 const CF_ID_RE = /^[0-9a-f]{32}$/; // Cloudflare account/zone IDs are 32-char lowercase hex
 
+// A client-supplied targetHost passes hostInSiteDomain on a plain suffix match, which alone
+// doesn't rule out control characters (log-injection into auditLine) or pathological length —
+// enforce actual hostname shape first.
+const HOSTNAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const MAX_HOSTNAME_LEN = 253;
+
+// GET .../config is also the OAuth bootstrap: the UI awaits it between the user's click and
+// window.open(), and browsers block popups opened more than a few seconds after the gesture. So
+// the targetHost preview (which probes the customer's own origin) runs only when the caller opts
+// in with ?includeTargetHost=true, and is capped by this deadline. On timeout the preview is
+// omitted; a fast probe failure can still return the unprobed candidate. The deploy path stays
+// unbounded when deriving a host for a new worker.
+const CONFIG_TARGET_HOST_DEADLINE_MS = 10000;
+
 /**
  * Identifies the API caller for audit logging and worker tagging. profile.email is an IMS user
  * GUID (GUID@hexOrgId.e), not an RFC-5322 address — see access-control-util.js. Returns 'unknown'
@@ -92,9 +106,10 @@ const auditLine = (context, action, outcome, fields = {}) => {
   };
   // Quote any value containing whitespace so key=value parsers (Splunk, grep) don't misread an
   // embedded space (e.g. in an error message) as a field boundary. Inner double quotes are
-  // downgraded to single quotes to keep the token well-formed.
+  // downgraded to single quotes to keep the token well-formed. CR/LF are collapsed to a space
+  // first so a field value can never forge what looks like a second, separate log line.
   const fmt = (v) => {
-    const s = String(v);
+    const s = String(v).replace(/[\r\n]+/g, ' ');
     return /\s/.test(s) ? `"${s.replace(/"/g, "'")}"` : s;
   };
   const kv = Object.entries(entries)
@@ -255,20 +270,44 @@ function LlmoCloudflareController(ctx) {
 
   /**
    * GET /sites/:siteId/llmo/cdn-onboard/cloudflare/config
-   * Returns the Cloudflare OAuth client ID for browser PKCE flow.
+   * Returns the Cloudflare OAuth client ID for browser PKCE flow, plus a best-effort preview of
+   * the target host deployWorker would derive server-side when the caller omits targetHost —
+   * lets the frontend prefill/suggest a value before the user reaches the deploy step, without
+   * needing a Cloudflare token or performing any deploy side effect. clientId is the value this
+   * endpoint exists to serve (OAuth bootstrap); targetHost is a nice-to-have derived from the
+   * customer's own site, so a failed derivation omits targetHost rather than failing the request.
+   * The preview is computed only for ?includeTargetHost=true, so the OAuth connect call never
+   * waits on an origin probe. The probe is capped at CONFIG_TARGET_HOST_DEADLINE_MS; on timeout
+   * the preview is omitted.
    */
   const getCloudflareConfig = async (context) => {
     const result = await getSiteAndCheckAccess(context);
     if (result.status) {
       return result;
     }
+    const { site } = result;
 
     const clientId = env.CLOUDFLARE_CLIENT_ID;
     if (!hasText(clientId)) {
       log.error('CLOUDFLARE_CLIENT_ID is not configured');
       return internalServerError('Cloudflare client ID is not configured');
     }
-    return ok({ clientId });
+
+    if (context.data?.includeTargetHost !== 'true') {
+      return ok({ clientId });
+    }
+
+    let targetHost;
+    try {
+      targetHost = await resolveCanonicalHost(site.getBaseURL(), log, {
+        deadlineMs: CONFIG_TARGET_HOST_DEADLINE_MS,
+      });
+    } catch (e) {
+      log.warn(auditLine(context, 'target-host', 'resolve-failed', {
+        severity: 'warn', siteId: site.getId(), error: e.message,
+      }));
+    }
+    return ok(targetHost ? { clientId, targetHost } : { clientId });
   };
 
   // GET /sites/:siteId/llmo/cdn-onboard/cloudflare/accounts
@@ -329,18 +368,21 @@ function LlmoCloudflareController(ctx) {
 
   /**
    * POST /sites/:siteId/llmo/cdn-onboard/cloudflare/deploy
-   * Body: { accountId }
-   * The target host is NOT client-supplied — it is derived server-side from the site's own base
-   * URL (see resolveCanonicalHost) so the worker always forwards to the canonical host for the
-   * site, consistent with how the other CDN integrations resolve the origin.
+   * Body: { accountId, targetHost? }
+   * targetHost is optional. When supplied it must equal the site's canonical host or be a
+   * subdomain of it (hostInSiteDomain), otherwise the request is rejected with 400. When omitted,
+   * it is derived server-side from the site's own base URL (see resolveCanonicalHost), consistent
+   * with how the other CDN integrations resolve the origin.
    * Fetches the Edge Optimize worker script from GitHub and deploys it under a name derived
    * from the site (see deriveWorkerName), tagging it with CF_WORKER_OWNER_TAG (+ the caller's
    * IMS identity), then sets the LLMO API key as the EDGE_OPTIMIZE_API_KEY secret on the worker.
    *
    * Idempotency via tags: if a worker we previously deployed (matching CF_WORKER_OWNER_TAG)
    * already exists, the client skips the upload and we return 200 with `alreadyDeployed: true`
-   * without re-setting the secret. A same-named worker that does NOT carry the tag is treated as
-   * a foreign collision and returns 409.
+   * without re-setting the secret when no targetHost was requested. If the request supplies a
+   * targetHost, an existing worker returns 409: its live binding cannot be read, and this
+   * endpoint must not change it after initial deployment. A same-named worker that does NOT
+   * carry the tag is treated as a foreign collision and also returns 409.
    */
   const deployWorker = async (context) => {
     const result = await getSiteAndCheckAccess(context);
@@ -371,20 +413,44 @@ function LlmoCloudflareController(ctx) {
 
     const siteId = site.getId();
 
-    // targetHost is derived server-side from the site's own base URL — never taken from the client
-    // — so the worker always forwards to the canonical host for the site. resolveCanonicalHost
-    // normalizes a bare apex (example.com) to its www host, matching how audits/crawls resolve the
-    // origin and keeping host derivation consistent across CDNs (CloudFront uses the same helper),
-    // but then confirms that synthesized www host actually resolves in DNS — sites served only from
-    // the apex (no www record) fall back to the apex instead of pointing the worker at a dead host.
+    // targetHost defaults to a server-side derivation from the site's own base URL, but the
+    // caller may override it (e.g. the frontend's editable "Target hostname" field) as long as
+    // it stays within the site's own domain — hostInSiteDomain enforces the same rule addRoute
+    // already uses, so the worker can never be pointed at a host unrelated to the site.
+    const { targetHost: clientTargetHost } = context.data || {};
     let targetHost;
-    try {
-      targetHost = await resolveCanonicalHost(site.getBaseURL(), log);
-    } catch (e) {
-      log.error(auditLine(context, 'deploy-worker', 'target-host-failed', {
-        severity: 'error', siteId, accountId, error: e.message,
-      }));
-      return internalServerError('Could not derive target host from site base URL');
+    // Distinguishes "absent" from "present but malformed": a non-string (number, array, object)
+    // is a client bug, not an omission, so it must not silently fall through to the derivation
+    // and deploy a live worker to a host the caller never asked for. Only a literal '' means
+    // "derive" — anything else present, including a whitespace-only value, must clear the
+    // hostname check. Compared explicitly rather than via hasText() so the whitespace case
+    // cannot hinge on whether that helper trims.
+    let targetHostFromClient = false;
+    if (clientTargetHost !== undefined && clientTargetHost !== null) {
+      if (typeof clientTargetHost !== 'string') {
+        return badRequest('targetHost must be a valid hostname');
+      }
+      if (clientTargetHost !== '') {
+        const trimmedTargetHost = clientTargetHost.trim();
+        if (trimmedTargetHost.length > MAX_HOSTNAME_LEN || !HOSTNAME_RE.test(trimmedTargetHost)) {
+          return badRequest('targetHost must be a valid hostname');
+        }
+        if (!hostInSiteDomain(trimmedTargetHost, site.getBaseURL())) {
+          return badRequest('targetHost must target the site\'s domain');
+        }
+        targetHost = trimmedTargetHost.toLowerCase();
+        targetHostFromClient = true;
+      }
+    }
+    if (!targetHostFromClient) {
+      try {
+        targetHost = await resolveCanonicalHost(site.getBaseURL(), log);
+      } catch (e) {
+        log.error(auditLine(context, 'deploy-worker', 'target-host-failed', {
+          severity: 'error', siteId, accountId, error: e.message,
+        }));
+        return internalServerError('Could not derive target host from site base URL');
+      }
     }
 
     // Tags attached to the worker. CF_WORKER_OWNER_TAG is always present and always first so the
@@ -453,15 +519,21 @@ function LlmoCloudflareController(ctx) {
     }
 
     if (deployResult === null) {
-      // The client skipped the upload because a worker we own (matching CF_WORKER_OWNER_TAG)
-      // already exists. It already carries its API key secret from the original deploy, so this
-      // is a no-op success: we return without re-setting the secret.
+      if (targetHostFromClient) {
+        log.info(auditLine(context, 'deploy-worker', 'conflict-target-host', {
+          siteId, accountId, scriptName, targetHost,
+        }));
+        return createResponse({
+          message: 'Target hostname cannot be changed after the worker is deployed',
+          code: 'target_host_locked',
+          scriptName,
+          accountId,
+        }, 409);
+      }
       log.info(auditLine(context, 'deploy-worker', 'already-deployed', {
-        siteId, accountId, scriptName, targetHost,
+        siteId, accountId, scriptName,
       }));
-      return ok({
-        scriptName, accountId, targetHost, alreadyDeployed: true,
-      });
+      return ok({ scriptName, accountId, alreadyDeployed: true });
     }
 
     try {
@@ -483,13 +555,14 @@ function LlmoCloudflareController(ctx) {
         scriptName,
         secret: EDGE_OPTIMIZE_API_KEY_SECRET,
         error: e.message,
-        note: 'worker is live but non-functional; re-deploy to complete setup',
+        note: 'worker is live but non-functional; manual secret recovery required',
       }));
       return createResponse({
         message: 'Worker deployed but failed to set its API key secret; '
-          + 'the worker is live but not yet functional. Re-deploy to complete setup.',
+          + 'the worker is live but not yet functional. Contact support to restore its API key.',
         scriptName,
         accountId,
+        targetHost,
         partial: true,
       }, 502);
     }

@@ -57,6 +57,10 @@ const CANONICAL_HOST_PROBE_USER_AGENT = 'Spacecat/1.0 AdobeEdgeOptimize/1.0';
 // HTTP status codes that carry a Location header we follow when probing for the serving host.
 const REDIRECT_STATUSES = new Set([301, 302, 307, 308]);
 
+// Sentinel returned by the deadline timer so a timeout is distinguishable from a probe that
+// legitimately resolved to a falsy "could not confirm" value.
+const DEADLINE_EXPIRED = Symbol('deadline-expired');
+
 /**
  * Whether `host` is the site's apex (`rootHost`) or its www variant.
  */
@@ -162,10 +166,18 @@ async function followToServingHost(probeURL, rootHost, log) {
  *
  * @param {string} baseURL - Site base URL (must include scheme).
  * @param {object} log - Logger.
- * @returns {Promise<string>} The canonical origin host.
+ * @param {object} [options]
+ * @param {number} [options.deadlineMs] - Overall cap on the redirect-following probe. Omitted by
+ *   default, so the probe runs to its own per-hop timeouts; supply it on latency-sensitive paths
+ *   to give up instead of waiting out a slow or unreachable origin. On timeout the function
+ *   returns undefined rather than the unprobed candidate: the candidate is a synthesized `www`
+ *   host that may not serve the site at all, and an unprobed guess must not be presented to the
+ *   caller as if it were confirmed.
+ * @returns {Promise<string|undefined>} The canonical origin host, or undefined if `deadlineMs`
+ *   elapsed before the probe completed.
  * @throws {Error} If the base URL is unparseable.
  */
-export async function resolveCanonicalHost(baseURL, log) {
+export async function resolveCanonicalHost(baseURL, log, { deadlineMs } = {}) {
   const originalHost = new URL(baseURL).hostname.toLowerCase();
 
   let candidate = calculateForwardedHost(baseURL, log).toLowerCase();
@@ -183,7 +195,33 @@ export async function resolveCanonicalHost(baseURL, log) {
 
   const candidateURL = new URL(baseURL);
   candidateURL.hostname = candidate;
-  const served = await followToServingHost(candidateURL.toString(), originalHost, log);
+  const probe = followToServingHost(candidateURL.toString(), originalHost, log);
+
+  let served;
+  if (deadlineMs > 0) {
+    let timer;
+    try {
+      // DEADLINE_EXPIRED is a distinct sentinel, not null/undefined, so a timeout cannot be
+      // confused with the probe's own "could not confirm" result — the latter must still fall
+      // back to the candidate, the former must not.
+      served = await Promise.race([
+        probe,
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            log?.info(`[edge-routing-utils] ${candidate} probe exceeded ${deadlineMs}ms; giving up`);
+            resolve(DEADLINE_EXPIRED);
+          }, deadlineMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (served === DEADLINE_EXPIRED) {
+      return undefined;
+    }
+  } else {
+    served = await probe;
+  }
   return served || candidate;
 }
 

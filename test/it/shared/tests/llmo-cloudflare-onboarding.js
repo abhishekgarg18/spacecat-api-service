@@ -94,13 +94,22 @@ export default function llmoCloudflareOnboardingTests(getHttpClient, resetData) 
     // ── GET config ───────────────────────────────────────────────────────────────
 
     describe('GET .../cloudflare/config', () => {
-      it('llmoAdmin: returns the configured Cloudflare client ID', async () => {
+      it('llmoAdmin: returns only the configured Cloudflare client ID by default', async () => {
         const http = getHttpClient();
         const res = await http.llmoAdmin.get(
           `/sites/${SITE_1_ID}/llmo/cdn-onboard/cloudflare/config`,
         );
         expect(res.status).to.equal(200);
         expect(res.body).to.deep.equal({ clientId: 'it-cloudflare-client-id' });
+      });
+
+      it('llmoAdmin: includes the target host suggestion when includeTargetHost=true', async () => {
+        const http = getHttpClient();
+        const res = await http.llmoAdmin.get(
+          `/sites/${SITE_1_ID}/llmo/cdn-onboard/cloudflare/config?includeTargetHost=true`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({ clientId: 'it-cloudflare-client-id', targetHost: 'site1.example.com' });
       });
     });
 
@@ -163,6 +172,38 @@ export default function llmoCloudflareOnboardingTests(getHttpClient, resetData) 
         const res = await http.llmoAdmin.post(
           deployPath,
           { accountId: 'acc-123' },
+          CF_TOKEN_HEADERS,
+        );
+        expect(res.status).to.equal(400);
+      });
+
+      // targetHost validation runs before any Cloudflare call, so these stay network-free —
+      // and going through the real bodyData middleware proves the field survives parsing.
+      it('returns 400 when targetHost is outside the site domain', async () => {
+        const http = getHttpClient();
+        const res = await http.llmoAdmin.post(
+          deployPath,
+          { accountId: VALID_ACCOUNT_ID, targetHost: 'evil.com' },
+          CF_TOKEN_HEADERS,
+        );
+        expect(res.status).to.equal(400);
+      });
+
+      it('returns 400 when targetHost is not a syntactically valid hostname', async () => {
+        const http = getHttpClient();
+        const res = await http.llmoAdmin.post(
+          deployPath,
+          { accountId: VALID_ACCOUNT_ID, targetHost: 'https://site1.example.com/path' },
+          CF_TOKEN_HEADERS,
+        );
+        expect(res.status).to.equal(400);
+      });
+
+      it('returns 400 when targetHost is not a string', async () => {
+        const http = getHttpClient();
+        const res = await http.llmoAdmin.post(
+          deployPath,
+          { accountId: VALID_ACCOUNT_ID, targetHost: ['site1.example.com'] },
           CF_TOKEN_HEADERS,
         );
         expect(res.status).to.equal(400);
