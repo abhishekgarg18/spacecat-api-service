@@ -6056,6 +6056,36 @@ describe('LLMO Onboarding Functions', () => {
   });
 
   describe('updateIndexConfig', () => {
+    [true, false].forEach((hasTrailingNewline) => {
+      it(`appends an explicit lastModified property ${hasTrailingNewline ? 'with' : 'without'} an existing trailing newline`, async () => {
+        const existingContent = `indices:\n  existing:\n    target: /existing/query-index.xlsx${hasTrailingNewline ? '\n' : ''}`;
+        const mockOctokit = createMockOctokit(sinon, { content: existingContent, sha: 'sha-1' });
+        const { updateIndexConfig } = await esmock(
+          '../../../src/controllers/llmo/llmo-onboarding.js',
+          { '@octokit/rest': { Octokit: mockOctokit } },
+        );
+
+        await updateIndexConfig('example-com', { log: mockLog, env: mockEnv });
+
+        const octokitInstance = mockOctokit.firstCall.returnValue;
+        expect(octokitInstance.repos.createOrUpdateFileContents).to.have.been.calledOnce;
+        const { content } = octokitInstance.repos.createOrUpdateFileContents.firstCall.args[0];
+        const written = Buffer.from(content, 'base64').toString('utf-8');
+        expect(written).to.equal(`${existingContent}${hasTrailingNewline ? '' : '\n'}
+  example-com:
+    properties:
+      lastModified:
+        select: none
+        value: |
+          parseTimestamp(headers['last-modified'], 'ddd, DD MMM YYYY hh:mm:ss GMT')
+    include:
+      - '/example-com/**'
+    target: /example-com/query-index.xlsx
+`);
+        expect(written).to.not.include('<<: *default');
+      });
+    });
+
     it('registers a new folder when it has no existing entry', async () => {
       const existingContent = 'default: &default\n  target: /default/query-index.xlsx\n\nlego-com-uk:\n  <<: *default\n  include:\n    - \'/lego-com-uk/**\'\n  target: /lego-com-uk/query-index.xlsx\n';
       const mockOctokit = createMockOctokit(sinon, { content: existingContent, sha: 'sha-1' });

@@ -668,7 +668,12 @@ describe('onboard-llmo-modal', () => {
       // Verify the specific content structure
       expect(decodedContent).to.include('test content');
       expect(decodedContent).to.include('example-com:');
-      expect(decodedContent).to.include('<<: *default');
+      expect(decodedContent).to.not.include('<<: *default');
+      expect(decodedContent).to.include(`    properties:
+      lastModified:
+        select: none
+        value: |
+          parseTimestamp(headers['last-modified'], 'ddd, DD MMM YYYY hh:mm:ss GMT')`);
       expect(decodedContent).to.include('include:');
       expect(decodedContent).to.include('- \'/example-com/**\'');
       expect(decodedContent).to.include('target: /example-com/query-index.xlsx');

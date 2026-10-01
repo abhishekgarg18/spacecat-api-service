@@ -931,7 +931,11 @@ export async function updateIndexConfig(dataFolder, context, say = () => {}) {
   // add new config to end of file
   const modifiedContent = `${content}${content.endsWith('\n') ? '' : '\n'}
   ${dataFolder}:
-    <<: *default
+    properties:
+      lastModified:
+        select: none
+        value: |
+          parseTimestamp(headers['last-modified'], 'ddd, DD MMM YYYY hh:mm:ss GMT')
     include:
       - '/${dataFolder}/**'
     target: /${dataFolder}/query-index.xlsx
