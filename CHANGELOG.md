@@ -1,3 +1,10 @@
+## [1.830.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.830.0...v1.830.1) (2026-10-01)
+
+
+### Bug Fixes
+
+* **cloudflare:** honor client targetHost and preview it on config (LLMO-7275) ([#32](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/32)) ([fe5b4bc](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fe5b4bc7e9aed3e1666f1720e79fa0ca79341102)), closes [adobe/spacecat-api-service#3177](https://github.com/adobe/spacecat-api-service/issues/3177)
+
 # [1.830.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.829.0...v1.830.0) (2026-09-30)
 
 
