@@ -1222,6 +1222,48 @@ describe('PlgOnboardingController (onboarding-flow-core)', function describePlgO
     });
   });
 
+  describe('onboard - new site delivery type', () => {
+    let controller;
+    beforeEach(() => {
+      controller = PlgOnboardingControllerFactory({ log: mockLog });
+    });
+
+    it('creates the site with the detected delivery type', async () => {
+      findDeliveryTypeStub.resolves('aem_cs');
+
+      const res = await controller.onboard(buildContext({ domain: TEST_DOMAIN }));
+
+      expect(res.status).to.equal(200);
+      expect(mockDataAccess.Site.create).to.have.been.calledWithMatch({
+        baseURL: TEST_BASE_URL, deliveryType: 'aem_cs',
+      });
+    });
+
+    it('creates the site as "other" instead of the aem_edge model default when detection yields nothing', async () => {
+      findDeliveryTypeStub.resolves(null);
+
+      const res = await controller.onboard(buildContext({ domain: TEST_DOMAIN }));
+
+      expect(res.status).to.equal(200);
+      expect(mockDataAccess.Site.create).to.have.been.calledWithMatch({
+        baseURL: TEST_BASE_URL, deliveryType: 'other',
+      });
+    });
+
+    it('reuses the delivery type detected during the RUM check without re-detecting', async () => {
+      rumRetrieveDomainkeyStub.rejects(new Error('No domainkey found'));
+      findDeliveryTypeStub.resolves('aem_ams');
+
+      const res = await controller.onboard(buildContext({ domain: TEST_DOMAIN }));
+
+      expect(res.status).to.equal(200);
+      expect(findDeliveryTypeStub).to.have.been.calledOnce;
+      expect(mockDataAccess.Site.create).to.have.been.calledWithMatch({
+        baseURL: TEST_BASE_URL, deliveryType: 'aem_ams',
+      });
+    });
+  });
+
   describe('onboard - existing site in customer org', () => {
     let controller;
     beforeEach(() => {

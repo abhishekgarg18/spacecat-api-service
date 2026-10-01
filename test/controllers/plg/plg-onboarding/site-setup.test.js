@@ -199,6 +199,65 @@ describe('PlgOnboardingController', function describePlgOnboarding() {
     });
   });
 
+  describe('onboard - new site delivery type detection on the RUM-verified host', () => {
+    const RUM_URL = `https://www.${TEST_DOMAIN}`;
+    let controller;
+    beforeEach(() => {
+      controller = PlgOnboardingController({ log: mockLog });
+      resolveWwwUrlStub.resolves(`www.${TEST_DOMAIN}`);
+      mockDataAccess.Site.findByBaseURL.resolves(null);
+    });
+
+    it('detects on the RUM host when baseURL detection yields nothing', async () => {
+      findDeliveryTypeStub.withArgs(TEST_BASE_URL).resolves(null);
+      findDeliveryTypeStub.withArgs(RUM_URL).resolves('aem_ams');
+
+      const res = await controller.onboard(buildContext({ domain: TEST_DOMAIN }));
+
+      expect(res.status).to.equal(200);
+      expect(findDeliveryTypeStub).to.have.been.calledWith(RUM_URL);
+      expect(mockDataAccess.Site.create).to.have.been.calledWithMatch({
+        baseURL: TEST_BASE_URL, deliveryType: 'aem_ams',
+      });
+    });
+
+    it('detects on the RUM host when baseURL detects as "other"', async () => {
+      findDeliveryTypeStub.withArgs(TEST_BASE_URL).resolves('other');
+      findDeliveryTypeStub.withArgs(RUM_URL).resolves('aem_cs');
+
+      const res = await controller.onboard(buildContext({ domain: TEST_DOMAIN }));
+
+      expect(res.status).to.equal(200);
+      expect(mockDataAccess.Site.create).to.have.been.calledWithMatch({
+        baseURL: TEST_BASE_URL, deliveryType: 'aem_cs',
+      });
+    });
+
+    it('keeps "other" when the RUM host also yields nothing', async () => {
+      findDeliveryTypeStub.withArgs(TEST_BASE_URL).resolves('other');
+      findDeliveryTypeStub.withArgs(RUM_URL).resolves(null);
+
+      const res = await controller.onboard(buildContext({ domain: TEST_DOMAIN }));
+
+      expect(res.status).to.equal(200);
+      expect(mockDataAccess.Site.create).to.have.been.calledWithMatch({
+        baseURL: TEST_BASE_URL, deliveryType: 'other',
+      });
+    });
+
+    it('does not probe the RUM host when baseURL detection is conclusive', async () => {
+      findDeliveryTypeStub.withArgs(TEST_BASE_URL).resolves('aem_cs');
+
+      const res = await controller.onboard(buildContext({ domain: TEST_DOMAIN }));
+
+      expect(res.status).to.equal(200);
+      expect(findDeliveryTypeStub).to.have.been.calledOnceWith(TEST_BASE_URL);
+      expect(mockDataAccess.Site.create).to.have.been.calledWithMatch({
+        baseURL: TEST_BASE_URL, deliveryType: 'aem_cs',
+      });
+    });
+  });
+
   describe('onboard - AEM site verification', () => {
     let controller;
     beforeEach(() => {

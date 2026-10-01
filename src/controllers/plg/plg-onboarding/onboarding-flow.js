@@ -598,10 +598,12 @@ export async function performAsoPlgOnboarding({
     let site = await Site.findByBaseURL(baseURL);
     const rumApiClient = RUMAPIClient.createFrom(context);
     let cachedDeliveryType = null;
+    let verifiedRumDomain = null;
     try {
       const siteProxy = site ?? { getBaseURL: () => baseURL, getConfig: () => null };
       const rumDomain = await resolveWwwUrl(siteProxy, context);
       await rumApiClient.retrieveDomainkey(rumDomain);
+      verifiedRumDomain = rumDomain;
       steps.rumVerified = true;
     } catch {
       steps.rumVerified = false;
@@ -712,11 +714,21 @@ export async function performAsoPlgOnboarding({
 
     // Step 5: Create site if new
     if (!site) {
-      const deliveryType = cachedDeliveryType ?? await findDeliveryType(baseURL);
+      let deliveryType = cachedDeliveryType ?? await findDeliveryType(baseURL);
+      // The bare baseURL may not serve the site (e.g. apex 404 with an empty body while
+      // www serves it); retry detection on the host where RUM was verified.
+      const rumURL = verifiedRumDomain && `https://${verifiedRumDomain}`;
+      if ((!deliveryType || deliveryType === SiteModel.DELIVERY_TYPES.OTHER)
+        && rumURL && rumURL !== baseURL) {
+        deliveryType = (await findDeliveryType(rumURL)) || deliveryType;
+      }
+      // Fall back to OTHER rather than inheriting the Site model default (aem_edge).
+      // Steps 5c/5e correct it from RUM data if possible.
+      deliveryType ||= SiteModel.DELIVERY_TYPES.OTHER;
       site = await Site.create({
         baseURL,
         organizationId,
-        ...(deliveryType && { deliveryType }),
+        deliveryType,
       });
       log.info(`Created site ${site.getId()} for ${baseURL}`);
       steps.siteCreated = true;
