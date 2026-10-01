@@ -32,6 +32,7 @@ function makeJob(
   let status = initialStatus;
   let error;
   let result;
+  let endedAt;
   let metadata = {
     jobType,
     promiseToken: { promise_token: 'ptok' },
@@ -47,6 +48,8 @@ function makeJob(
     getError: () => error,
     setResult: (r) => { result = r; },
     getResult: () => result,
+    setEndedAt: (time) => { endedAt = time; },
+    getEndedAt: () => endedAt,
     save: sinon.stub().resolves(),
   };
 }
@@ -56,8 +59,11 @@ describe('serenity-prompt-classification worker entry', () => {
   let exchangeAndPersistStub;
   let invalidateStub;
   let isRetryableJobError;
+  let isPromptImportJob;
   let NeedsReauthError;
   let retryableJobError;
+  let persistPromptImportTerminal;
+  let safeErrorLogFields;
   let run;
 
   let classifyPromptsHandlerStub;
@@ -81,16 +87,22 @@ describe('serenity-prompt-classification worker entry', () => {
 
     ({
       NeedsReauthError,
+      isPromptImportJob,
       isRetryableJobError,
       retryableJobError,
+      persistPromptImportTerminal,
+      safeErrorLogFields,
     } = await import('../../src/support/serenity/async-job-runner.js'));
 
     ({ run } = await esmock('../../src/serenity-prompt-classification/index.js', {
       '../../src/support/serenity/async-job-runner.js': {
         exchangeAndPersistPromiseToken: exchangeAndPersistStub,
+        isPromptImportJob,
         invalidateJobPromiseToken: invalidateStub,
         isRetryableJobError,
         NeedsReauthError,
+        persistPromptImportTerminal,
+        safeErrorLogFields,
       },
       '../../src/support/serenity/job-lease.js': {
         claimJobLease: claimJobLeaseStub,
@@ -525,11 +537,13 @@ describe('serenity-prompt-classification worker entry', () => {
       job.save.onFirstCall().callsFake(async () => {
         expect(job.getMetadata()).not.to.have.property('promiseToken');
         expect(job.getMetadata()).not.to.have.property('promisePair');
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
         throw new Error('PostgREST response lost');
       });
       job.save.onSecondCall().callsFake(async () => {
         expect(job.getMetadata()).not.to.have.property('promiseToken');
         expect(job.getMetadata()).not.to.have.property('promisePair');
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
       });
 
       await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
@@ -556,6 +570,7 @@ describe('serenity-prompt-classification worker entry', () => {
         deadlineAt: new Date(Date.now() + 120_000).toISOString(),
         promisePair: 'SEMRUSH',
       });
+      job.setEndedAt('2026-09-29T00:00:00.000Z');
       const context = makeContext(job);
       const result = {
         outcome: 'PARTIAL_FAILURE',
@@ -575,6 +590,7 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(invalidateStub).to.not.have.been.called;
       expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
       expect(job.getMetadata().promisePair).to.equal('SEMRUSH');
+      expect(job.getEndedAt()).to.equal('2026-09-29T00:00:00.000Z');
       expect(exchangeAndPersistStub).to.have.been.calledOnce;
       expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
       expect(context.log.error).to.have.been.calledWith(
@@ -638,6 +654,59 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(invalidateStub).to.have.been.calledOnce;
     });
 
+    it('saves an early handler failure without either credential field before invalidation', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({ ...job.getMetadata(), promisePair: 'SEMRUSH' });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(new Error('Project Engine GET 404'));
+      job.save.callsFake(async () => {
+        expect(job.getStatus()).to.equal('FAILED');
+        expect(job.getMetadata()).not.to.have.property('promiseToken');
+        expect(job.getMetadata()).not.to.have.property('promisePair');
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
+        expect(invalidateStub).to.not.have.been.called;
+      });
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(job.save).to.have.been.calledOnce;
+      expect(invalidateStub).to.have.been.calledOnce;
+      expect(invalidateStub.firstCall.args[2]).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' }, promisePair: 'SEMRUSH',
+      });
+      expect(job.getMetadata()).not.to.have.property('promiseToken');
+      expect(job.getMetadata()).not.to.have.property('promisePair');
+    });
+
+    it('retains the token and pair when a failed import cannot save terminal evidence', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        promisePair: 'SEMRUSH',
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      job.setEndedAt('2026-09-29T00:00:00.000Z');
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(new Error('Project Engine GET 404'));
+      job.save.rejects(new Error('terminal database failure'));
+
+      await expect(run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context))
+        .to.be.rejectedWith('terminal database failure');
+
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
+      expect(job.getMetadata().promisePair).to.equal('SEMRUSH');
+      expect(job.getEndedAt()).to.equal('2026-09-29T00:00:00.000Z');
+      expect(context.log.error).to.have.been.calledWith(
+        '[serenity-job-runner] Prompt import failure save failed; token retained',
+        { jobId: 'job-123', errorName: 'Error' },
+      );
+      expect(invalidateStub).to.not.have.been.called;
+      expect(deleteStoredCsvStub).to.not.have.been.called;
+    });
+
     it('persists retryable FAILED before touching a late prompt import whose real handler returns FAILED', async () => {
       const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
       job.setMetadata({
@@ -651,6 +720,7 @@ describe('serenity-prompt-classification worker entry', () => {
       job.save.callsFake(async () => {
         expect(job.getMetadata()).not.to.have.property('promiseToken');
         expect(job.getMetadata()).not.to.have.property('promisePair');
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
       });
 
       // This is the old cross-layer trap: the real handler reports a terminal
@@ -692,6 +762,30 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(classifyPromptsHandlerStub).to.not.have.been.called;
       expect(job.getStatus()).to.equal('FAILED');
       expect(job.save).to.have.been.calledOnce;
+    });
+
+    it('retains credentials when an expired import failure cannot be saved', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        promisePair: 'SEMRUSH',
+        deadlineAt: new Date(Date.now() - 1000).toISOString(),
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      job.setEndedAt('2026-09-29T00:00:00.000Z');
+      job.save.rejects(new Error('terminal save failed'));
+      const context = makeContext(job);
+
+      await expect(run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context))
+        .to.be.rejectedWith('terminal save failed');
+
+      expect(exchangeAndPersistStub).to.not.have.been.called;
+      expect(classifyPromptsHandlerStub).to.not.have.been.called;
+      expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
+      expect(job.getMetadata().promisePair).to.equal('SEMRUSH');
+      expect(job.getEndedAt()).to.equal('2026-09-29T00:00:00.000Z');
+      expect(invalidateStub).to.not.have.been.called;
+      expect(deleteStoredCsvStub).to.not.have.been.called;
     });
 
     it('does not fail a late duplicate when another delivery owns the lease', async () => {
@@ -740,6 +834,12 @@ describe('serenity-prompt-classification worker entry', () => {
         input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
       });
       const context = makeContext(job);
+      job.setMetadata({ ...job.getMetadata(), promisePair: 'SEMRUSH' });
+      job.save.callsFake(async () => {
+        expect(job.getMetadata()).not.to.have.property('promiseToken');
+        expect(job.getMetadata()).not.to.have.property('promisePair');
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
+      });
       exchangeAndPersistStub.rejects(new NeedsReauthError('promise token dead'));
 
       await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
@@ -754,9 +854,42 @@ describe('serenity-prompt-classification worker entry', () => {
       });
       expect(clearJobLeaseStub).to.have.been.calledOnceWith(job);
       expect(job.save).to.have.been.calledOnce;
+      expect(invalidateStub).to.have.been.calledOnce;
+      expect(invalidateStub.firstCall.args[2]).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' }, promisePair: 'SEMRUSH',
+      });
+      expect(job.getMetadata()).not.to.have.property('promiseToken');
+      expect(job.getMetadata()).not.to.have.property('promisePair');
       expect(deleteStoredCsvStub).to.have.been.calledOnceWith(
         context,
         'serenity/prompt-imports/org/job.csv',
+      );
+    });
+
+    it('retains credentials when a needs-reauth terminal save fails', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        promisePair: 'SEMRUSH',
+        deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      job.setEndedAt('2026-09-29T00:00:00.000Z');
+      job.save.rejects(new Error('terminal save failed'));
+      const context = makeContext(job);
+      exchangeAndPersistStub.rejects(new NeedsReauthError('promise token dead'));
+
+      await expect(run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context))
+        .to.be.rejectedWith('terminal save failed');
+
+      expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
+      expect(job.getMetadata().promisePair).to.equal('SEMRUSH');
+      expect(job.getEndedAt()).to.equal('2026-09-29T00:00:00.000Z');
+      expect(invalidateStub).to.not.have.been.called;
+      expect(deleteStoredCsvStub).to.not.have.been.called;
+      expect(context.log.error).to.have.been.calledWith(
+        '[serenity-job-runner] Prompt import failure save failed; token retained',
+        { jobId: 'job-123', errorName: 'Error' },
       );
     });
 
@@ -766,6 +899,13 @@ describe('serenity-prompt-classification worker entry', () => {
         ...job.getMetadata(), input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
       });
       const context = makeContext(job);
+      job.setMetadata({ ...job.getMetadata(), promisePair: 'SEMRUSH' });
+      job.save.callsFake(async () => {
+        expect(job.getMetadata()).not.to.have.property('promiseToken');
+        expect(job.getMetadata()).not.to.have.property('promisePair');
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
+        expect(invalidateStub).to.not.have.been.called;
+      });
       exchangeAndPersistStub.rejects(Object.assign(new Error('IMS unavailable'), {
         $metadata: { httpStatusCode: 503 },
       }));
@@ -778,6 +918,36 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(job.getError().retryable).to.equal(true);
       expect(deleteStoredCsvStub).to.have.been.calledOnce;
       expect(invalidateStub).to.have.been.calledOnce;
+      expect(job.save.firstCall).to.have.been.calledBefore(invalidateStub.firstCall);
+      expect(invalidateStub.firstCall.args[2]).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' }, promisePair: 'SEMRUSH',
+      });
+    });
+
+    it('retains credentials when an exhausted exchange failure cannot be saved', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({
+        ...job.getMetadata(),
+        promisePair: 'SEMRUSH',
+        deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      job.setEndedAt('2026-09-29T00:00:00.000Z');
+      job.save.rejects(new Error('terminal save failed'));
+      const context = makeContext(job);
+      exchangeAndPersistStub.rejects(Object.assign(new Error('IMS unavailable'), {
+        $metadata: { httpStatusCode: 503 },
+      }));
+
+      await expect(run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context))
+        .to.be.rejectedWith('terminal save failed');
+
+      expect(exchangeAndPersistStub).to.have.been.calledTwice;
+      expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
+      expect(job.getMetadata().promisePair).to.equal('SEMRUSH');
+      expect(job.getEndedAt()).to.equal('2026-09-29T00:00:00.000Z');
+      expect(invalidateStub).to.not.have.been.called;
+      expect(deleteStoredCsvStub).to.not.have.been.called;
     });
 
     it('terminally fails and removes a CSV for a non-retryable handler error', async () => {

@@ -23,6 +23,7 @@ function makeJob(initialMetadata = {}) {
   let metadata = { ...initialMetadata };
   let status;
   let error;
+  let endedAt;
   return {
     getId: () => 'job-123',
     getMetadata: () => metadata,
@@ -31,6 +32,8 @@ function makeJob(initialMetadata = {}) {
     getStatus: () => status,
     setError: (e) => { error = e; },
     getError: () => error,
+    getEndedAt: () => endedAt,
+    setEndedAt: (value) => { endedAt = value; },
     save: sinon.stub().resolves(),
     remove: sinon.stub().resolves(),
   };
@@ -46,7 +49,9 @@ describe('async-job-runner', () => {
   let createAndEnqueueJob;
   let exchangeAndPersistPromiseToken;
   let invalidateJobPromiseToken;
+  let persistPromptImportTerminal;
   let assertTypedPromiseToken;
+  let safeErrorLogFields;
   let PROMISE_PAIR_SEMRUSH;
   let NeedsReauthError;
 
@@ -65,6 +70,8 @@ describe('async-job-runner', () => {
       createAndEnqueueJob,
       exchangeAndPersistPromiseToken,
       invalidateJobPromiseToken,
+      persistPromptImportTerminal,
+      safeErrorLogFields,
       assertTypedPromiseToken,
       PROMISE_PAIR_SEMRUSH,
       NeedsReauthError,
@@ -84,6 +91,97 @@ describe('async-job-runner', () => {
 
   afterEach(() => sandbox.restore());
 
+  describe('safeErrorLogFields', () => {
+    const cases = [
+      { label: 'non-object input', error: null, expected: { errorName: 'UnknownError' } },
+      {
+        label: 'numeric code',
+        error: Object.assign(new Error('not logged'), { code: 503 }),
+        expected: { errorName: 'Error', errorCode: '503' },
+      },
+      {
+        label: 'unsafe name',
+        error: { name: 'unsafe name!' },
+        expected: { errorName: 'UnknownError' },
+      },
+      {
+        label: 'overlong name',
+        error: { name: 'a'.repeat(65) },
+        expected: { errorName: 'UnknownError' },
+      },
+      {
+        label: 'unsafe code',
+        error: { name: 'TypeError', code: 'unsafe code!' },
+        expected: { errorName: 'TypeError' },
+      },
+    ];
+
+    cases.forEach(({ label, error, expected }) => {
+      it(`bounds ${label}`, () => {
+        expect(safeErrorLogFields(error)).to.deep.equal(expected);
+      });
+    });
+  });
+
+  describe('persistPromptImportTerminal', () => {
+    it('saves credential-free terminal metadata and ended_at before returning the token source', async () => {
+      const job = makeJob({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+        other: 'kept',
+      });
+      const save = sandbox.stub().callsFake(async () => {
+        expect(job.getMetadata()).to.deep.equal({ other: 'kept' });
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
+      });
+
+      const tokenSource = await persistPromptImportTerminal(job, save);
+
+      expect(tokenSource).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      expect(save).to.have.been.calledOnce;
+    });
+
+    it('restores metadata and ended_at when terminal persistence fails', async () => {
+      const job = makeJob({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      job.setEndedAt('2026-09-29T00:00:00.000Z');
+
+      await expect(persistPromptImportTerminal(
+        job,
+        sandbox.stub().rejects(new Error('database unavailable')),
+      )).to.be.rejectedWith('database unavailable');
+
+      expect(job.getMetadata()).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      expect(job.getEndedAt()).to.equal('2026-09-29T00:00:00.000Z');
+    });
+
+    it('restores credentials when the ended_at setter rejects a terminal value', async () => {
+      const job = makeJob({ promiseToken: { promise_token: 'ptok' }, promisePair: 'SEMRUSH' });
+      const originalSetEndedAt = job.setEndedAt;
+      job.setEndedAt = sandbox.stub();
+      job.setEndedAt.onFirstCall().throws(new Error('invalid timestamp'));
+      job.setEndedAt.onSecondCall().callsFake(originalSetEndedAt);
+      const save = sandbox.stub().resolves();
+
+      await expect(persistPromptImportTerminal(job, save))
+        .to.be.rejectedWith('invalid timestamp');
+
+      expect(job.getMetadata()).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' }, promisePair: 'SEMRUSH',
+      });
+      expect(job.getEndedAt()).to.equal(undefined);
+      expect(job.setEndedAt.secondCall.args[0]).to.equal(undefined);
+      expect(save).to.not.have.been.called;
+    });
+  });
   describe('createAndEnqueueJob', () => {
     it('creates the job with the promise token on metadata and sends only { jobId, type }', async () => {
       getPromiseTokenStub.resolves({ promise_token: 'ptok', expires_in: 14399 });
@@ -188,9 +286,12 @@ describe('async-job-runner', () => {
       expect(createStub.firstCall.args[0].metadata.promisePair).to.equal('SEMRUSH');
     });
 
-    it('rolls back the created job when the SQS send fails', async () => {
+    it('deletes a failed enqueue without revoking its reusable token or saving a deleted row', async () => {
       getPromiseTokenStub.resolves({ promise_token: 'ptok' });
-      const job = makeJob();
+      const job = makeJob({ promiseToken: { promise_token: 'ptok' } });
+      // A client-construction failure must not turn successful deletion into a
+      // false remove failure with a fallback save on the deleted row.
+      createFromStub.throws(new Error('client construction failed'));
       const context = {
         dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
         sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
@@ -198,17 +299,208 @@ describe('async-job-runner', () => {
         log: { error: sandbox.stub(), warn: sandbox.stub() },
       };
 
-      await expect(createAndEnqueueJob(context, { jobType: 'x' }))
-        .to.be.rejectedWith('sqs down');
+      await expect(createAndEnqueueJob(context, {
+        jobType: 'serenity-classify-prompts', metadata: { mode: 'promptImport' },
+      })).to.be.rejectedWith('sqs down');
 
-      expect(job.remove).to.have.been.called;
+      expect(job.remove).to.have.been.calledOnce;
+      expect(job.save).to.not.have.been.called;
+      expect(createFromStub).to.not.have.been.called;
+      expect(invalidatePromiseTokenStub).to.not.have.been.called;
+      expect(context.log.warn).to.not.have.been.called;
     });
 
-    it('still propagates the original enqueue error when both remove() and the fallback save() fail', async () => {
+    it('does not revoke a forwarded parent token after deleting a failed enqueue', async () => {
+      const job = makeJob({ promiseToken: { promise_token: 'forwarded-ptok' } });
+      const context = {
+        dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
+        sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sandbox.stub(), warn: sandbox.stub() },
+      };
+
+      await expect(createAndEnqueueJob(context, {
+        jobType: 'serenity-classify-prompts',
+        metadata: { mode: 'reclassify' },
+        promiseToken: { promise_token: 'forwarded-ptok' },
+      })).to.be.rejectedWith('sqs down');
+
+      expect(job.remove).to.have.been.calledOnce;
+      expect(job.save).to.not.have.been.called;
+      expect(createFromStub).to.not.have.been.called;
+      expect(invalidatePromiseTokenStub).to.not.have.been.called;
+    });
+
+    it('uses ordinary rollback persistence for non-import classification', async () => {
       getPromiseTokenStub.resolves({ promise_token: 'ptok' });
-      const job = makeJob();
+      const job = makeJob({ promiseToken: { promise_token: 'ptok' } });
+      job.remove.rejects(new Error('remove failed'));
+      const context = {
+        dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
+        sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sandbox.stub(), warn: sandbox.stub() },
+      };
+
+      await expect(createAndEnqueueJob(context, {
+        jobType: 'serenity-classify-prompts', metadata: { mode: 'reclassify' },
+      })).to.be.rejectedWith('sqs down');
+
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.save).to.have.been.calledOnce;
+      expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
+      expect(job.getEndedAt()).to.equal(undefined);
+      expect(invalidatePromiseTokenStub).to.not.have.been.called;
+    });
+
+    it('persists a credential-free terminal prompt import before invalidating after enqueue rollback', async () => {
+      getPromiseTokenStub.resolves({ promise_token: 'ptok' });
+      const job = makeJob({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
       job.remove = sandbox.stub().rejects(new Error('remove failed'));
-      job.save = sandbox.stub().rejects(new Error('save failed'));
+      job.save.callsFake(async () => {
+        expect(job.getStatus()).to.equal('FAILED');
+        expect(job.getError()).to.deep.equal({
+          code: 'ENQUEUE_FAILED',
+          message: 'Async job enqueue failed',
+        });
+        expect(job.getMetadata()).not.to.have.property('promiseToken');
+        expect(job.getMetadata()).not.to.have.property('promisePair');
+        expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
+        expect(invalidatePromiseTokenStub).to.not.have.been.called;
+      });
+      const context = {
+        dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
+        sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sandbox.stub(), warn: sandbox.stub() },
+      };
+
+      await expect(createAndEnqueueJob(context, {
+        jobType: 'serenity-classify-prompts',
+        metadata: { mode: 'promptImport' },
+        promisePair: 'SEMRUSH',
+      })).to.be.rejectedWith('sqs down');
+
+      expect(job.save).to.have.been.calledOnce;
+      expect(invalidatePromiseTokenStub).to.have.been.calledOnceWith('ptok', false);
+      expect(job.save.firstCall).to.have.been.calledBefore(invalidatePromiseTokenStub.firstCall);
+    });
+
+    it('keeps persisted terminal evidence when invalidation client construction fails', async () => {
+      getPromiseTokenStub.resolves({ promise_token: 'ptok' });
+      const job = makeJob({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      job.remove = sandbox.stub().rejects(Object.assign(new Error('sensitive remove detail'), {
+        code: 'REMOVE_FAILED',
+      }));
+      createFromStub.throws(Object.assign(new Error('sensitive client detail'), {
+        code: 'IMS_CLIENT_CONFIG',
+      }));
+      const context = {
+        dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
+        sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sandbox.stub(), warn: sandbox.stub() },
+      };
+
+      await expect(createAndEnqueueJob(context, {
+        jobType: 'serenity-classify-prompts',
+        metadata: { mode: 'promptImport' },
+        promisePair: 'SEMRUSH',
+      })).to.be.rejectedWith('sqs down');
+
+      expect(job.save).to.have.been.calledOnce;
+      expect(job.getMetadata()).not.to.have.property('promiseToken');
+      expect(job.getMetadata()).not.to.have.property('promisePair');
+      expect(context.log.warn).to.have.been.calledWith(
+        '[serenity-job-runner] Failed to invalidate promise token',
+        { jobId: 'job-123', errorName: 'Error', errorCode: 'IMS_CLIENT_CONFIG' },
+      );
+      expect(context.log.warn.args.flat().join(' ')).not.to.include('sensitive client detail');
+      expect(context.log.warn.args.flat().join(' ')).not.to.include('token retained for recovery');
+    });
+
+    it('preserves the enqueue error when the invalidation warning logger throws', async () => {
+      getPromiseTokenStub.resolves({ promise_token: 'ptok' });
+      const job = makeJob({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      job.remove = sandbox.stub().rejects(new Error('remove failed'));
+      createFromStub.throws(new Error('client construction failed'));
+      const warn = sandbox.stub();
+      warn.onSecondCall().throws(new Error('logger down'));
+      const context = {
+        dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
+        sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sandbox.stub(), warn },
+      };
+
+      await expect(createAndEnqueueJob(context, {
+        jobType: 'serenity-classify-prompts',
+        metadata: { mode: 'promptImport' },
+        promisePair: 'SEMRUSH',
+      })).to.be.rejectedWith('sqs down');
+
+      expect(job.save).to.have.been.calledOnce;
+      expect(job.getMetadata()).not.to.have.property('promiseToken');
+      expect(job.getMetadata()).not.to.have.property('promisePair');
+    });
+
+    it('retains prompt-import credentials when enqueue rollback persistence fails', async () => {
+      getPromiseTokenStub.resolves({ promise_token: 'ptok' });
+      const job = makeJob({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      job.setEndedAt('2026-09-29T00:00:00.000Z');
+      job.remove = sandbox.stub().rejects(new Error('remove failed'));
+      job.save = sandbox.stub().rejects(Object.assign(
+        new Error('save failed with sensitive database detail'),
+        { code: 'PGRST500' },
+      ));
+      const warn = sandbox.stub();
+      const context = {
+        dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
+        sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sandbox.stub(), warn },
+      };
+
+      await expect(createAndEnqueueJob(context, {
+        jobType: 'serenity-classify-prompts',
+        metadata: { mode: 'promptImport' },
+        promisePair: 'SEMRUSH',
+      })).to.be.rejectedWith('sqs down');
+
+      expect(job.getMetadata()).to.deep.equal({
+        promiseToken: { promise_token: 'ptok' },
+        promisePair: 'SEMRUSH',
+      });
+      expect(job.getEndedAt()).to.equal('2026-09-29T00:00:00.000Z');
+      expect(invalidatePromiseTokenStub).to.not.have.been.called;
+      expect(warn).to.have.been.calledWith(
+        '[serenity-job-runner] Failed to persist enqueue rollback; token retained for recovery',
+        { jobId: 'job-123', errorName: 'Error', errorCode: 'PGRST500' },
+      );
+      expect(warn.args.flat().join(' ')).not.to.include('sensitive database detail');
+    });
+
+    it('keeps a non-import token when both enqueue rollback operations fail', async () => {
+      getPromiseTokenStub.resolves({ promise_token: 'ptok' });
+      const job = makeJob({ promiseToken: { promise_token: 'ptok' } });
+      job.remove = sandbox.stub().rejects(Object.assign(new Error('remove failed'), {
+        code: 'REMOVE_FAILED',
+      }));
+      job.save = sandbox.stub().rejects(Object.assign(new Error('save failed'), {
+        code: 'PGRST500',
+      }));
       const context = {
         dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
         sqs: { sendMessage: sandbox.stub().rejects(new Error('sqs down')) },
@@ -219,7 +511,13 @@ describe('async-job-runner', () => {
       await expect(createAndEnqueueJob(context, { jobType: 'x' }))
         .to.be.rejectedWith('sqs down');
 
-      expect(job.save).to.have.been.called;
+      expect(job.save).to.have.been.calledOnce;
+      expect(job.getMetadata().promiseToken.promise_token).to.equal('ptok');
+      expect(invalidatePromiseTokenStub).to.not.have.been.called;
+      expect(context.log.warn).to.have.been.calledWith(
+        '[serenity-job-runner] Failed to persist enqueue rollback; token retained for recovery',
+        { jobId: 'job-123', errorName: 'Error', errorCode: 'PGRST500' },
+      );
     });
   });
 
@@ -340,14 +638,20 @@ describe('async-job-runner', () => {
       expect(invalidatePromiseTokenStub).to.not.have.been.called;
     });
 
-    it('logs and swallows invalidation failures', async () => {
+    it('logs safe identity fields and swallows invalidation failures', async () => {
       const job = makeJob({ promiseToken: { promise_token: 'ptok' } });
-      invalidatePromiseTokenStub.rejects(new Error('ims down'));
+      invalidatePromiseTokenStub.rejects(Object.assign(new Error('sensitive IMS response'), {
+        code: 'IMS_DOWN',
+      }));
       const warnStub = sandbox.stub();
       const context = { env: {}, log: { warn: warnStub } };
 
       await expect(invalidateJobPromiseToken(context, job)).to.be.fulfilled;
-      expect(warnStub).to.have.been.called;
+      expect(warnStub).to.have.been.calledWith(
+        '[serenity-job-runner] Failed to invalidate promise token',
+        { jobId: 'job-123', errorName: 'Error', errorCode: 'IMS_DOWN' },
+      );
+      expect(warnStub.args.flat().join(' ')).not.to.include('sensitive IMS response');
     });
 
     it('invalidates on the pair stored in job metadata', async () => {

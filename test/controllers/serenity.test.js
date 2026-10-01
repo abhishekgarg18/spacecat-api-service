@@ -4689,9 +4689,15 @@ describe('SerenityController', () => {
           job.setError = (value) => {
             storedError = value;
           };
+          let storedEndedAt = null;
+          job.getEndedAt = () => storedEndedAt;
+          job.setEndedAt = (value) => {
+            storedEndedAt = value;
+          };
           job.save = sinon.stub().callsFake(async () => {
             expect(job.getMetadata()).not.to.have.property('promiseToken');
             expect(job.getMetadata()).not.to.have.property('promisePair');
+            expect(storedEndedAt).to.equal('2026-09-24T12:20:00.000Z');
           });
           const context = ctxWithJob(job);
           const log = fakeLog();
@@ -4703,10 +4709,12 @@ describe('SerenityController', () => {
           const handler = sinon.spy(classifyPromptsHandler);
           const invalidate = sinon.stub().resolves();
           const claim = sinon.stub().resolves(true);
+          const { persistPromptImportTerminal } = await import('../../src/support/serenity/async-job-runner.js');
           const { run } = await esmock('../../src/serenity-prompt-classification/index.js', {
             '../../src/support/serenity/async-job-runner.js': {
               exchangeAndPersistPromiseToken: sinon.stub(),
               invalidateJobPromiseToken: invalidate,
+              persistPromptImportTerminal,
             },
             '../../src/support/serenity/job-lease.js': {
               claimJobLease: claim, clearJobLease: sinon.stub(), newLeaseToken: () => 'lease-token',

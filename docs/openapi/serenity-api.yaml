@@ -577,6 +577,21 @@ v2-serenity-prompts-job-by-id:
       exchanging the token or executing expired work. Other job types and
       persisted terminal statuses are unaffected.
 
+      Durable `promptImport` terminal rows written from this rollout onward,
+      including enqueue rollback after job deletion fails, have a non-null
+      internal `ended_at` and no stored `promiseToken` or `promisePair`. The
+      enqueue/worker path saves this credential-free state before invalidating
+      a copied token. When enqueue rollback successfully deletes the job, no
+      terminal row is saved and the caller's token remains usable for retry.
+      If a terminal save reports failure, the helper restores the credential and
+      previous `ended_at` in memory and does not invalidate the token. The row
+      normally remains unchanged so redelivery or operator recovery can retry;
+      an ambiguous save may instead have committed the credential-free terminal
+      row. In that case the copied token remains valid only for its bounded IMS
+      lifetime. This window is accepted to avoid revocation without durable-save
+      proof. These internal fields are not returned by the polling API; the
+      read-time deadline fallback above is not a persisted terminal row.
+
       Completed `promptImport` result arrays are returned in bounded pages
       (at most 100 entries per array). `result.resultPage.counts` contains the
       totals; pass `result.resultPage.nextCursor` as `resultCursor` to read more.

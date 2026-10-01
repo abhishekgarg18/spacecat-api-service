@@ -14,6 +14,7 @@
 
 import * as imsClientPkg from '@adobe/spacecat-shared-ims-client';
 import { getIMSPromiseToken, resolvePromisePair } from '../utils.js';
+import { CLASSIFY_PROMPTS_JOB_TYPE } from './job-types.js';
 
 /**
  * Deferred user-context Semrush job runner (serenity-docs#186).
@@ -119,6 +120,109 @@ export function isRetryableJobError(error) {
 
 const REAUTH_STATUS_PATTERN = /status: (401|403)\b/;
 
+const SAFE_ERROR_FIELD = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * Return bounded, non-message error identity fields suitable for logs.
+ *
+ * @param {unknown} error
+ * @returns {{ errorName: string, errorCode?: string }}
+ */
+export function safeErrorLogFields(error) {
+  const value = error && typeof error === 'object'
+    ? /** @type {{ name?: unknown, code?: unknown }} */ (error)
+    : {};
+  const rawName = typeof value.name === 'string' ? value.name : '';
+  const rawCode = typeof value.code === 'string' || typeof value.code === 'number'
+    ? String(value.code)
+    : '';
+  return {
+    errorName: SAFE_ERROR_FIELD.test(rawName) ? rawName : 'UnknownError',
+    ...(SAFE_ERROR_FIELD.test(rawCode) ? { errorCode: rawCode } : {}),
+  };
+}
+
+/**
+ * Durably persists terminal prompt-import evidence without delegated credentials.
+ * A failed save restores metadata and ended_at in memory, while the caller's
+ * FAILED status and error remain set; the database row is unchanged for recovery.
+ *
+ * @param {object} job AsyncJob instance
+ * @param {() => Promise<void>} save terminal persistence operation
+ * @returns {Promise<{ promiseToken: object | undefined, promisePair: string | undefined }>}
+ */
+export async function persistPromptImportTerminal(job, save) {
+  const originalMetadata = job.getMetadata?.() ?? {};
+  const originalEndedAt = job.getEndedAt?.();
+  const { promiseToken, promisePair } = originalMetadata;
+  const scrubbed = { ...originalMetadata };
+  delete scrubbed.promiseToken;
+  delete scrubbed.promisePair;
+  try {
+    job.setMetadata(scrubbed);
+    job.setEndedAt(new Date().toISOString());
+    await save();
+  } catch (error) {
+    job.setMetadata(originalMetadata);
+    job.setEndedAt(originalEndedAt);
+    throw error;
+  }
+  return { promiseToken, promisePair };
+}
+
+/**
+ * Detect the durable CSV prompt-import mode without duplicating its job-type literal.
+ *
+ * @param {string | undefined} jobType
+ * @param {object | undefined} metadata
+ * @returns {boolean}
+ */
+export function isPromptImportJob(jobType, metadata) {
+  return jobType === CLASSIFY_PROMPTS_JOB_TYPE && metadata?.mode === 'promptImport';
+}
+
+/**
+ * Invalidates a job's current promise token by identity — this kills every token in the
+ * exchange chain (rotation is not revocation; the spec requires an explicit invalidate
+ * call on terminal state), so it is safe and required on both success and failure.
+ * Best-effort: an invalidation failure is logged, not thrown, since it must never block
+ * the job from reaching a terminal status.
+ * @param {object} context
+ * @param {object} job - An AsyncJob instance.
+ * @param {object} [source] - Original token metadata when the terminal job
+ *   was durably saved without credentials before invalidation.
+ */
+export async function invalidateJobPromiseToken(context, job, source = job.getMetadata() ?? {}) {
+  const { promiseToken, promisePair } = source;
+  if (!promiseToken?.promise_token) {
+    return;
+  }
+
+  const enableEncryption = !!context.env?.AUTOFIX_CRYPT_SECRET
+    && !!context.env?.AUTOFIX_CRYPT_SALT;
+
+  try {
+    const consumerClient = ImsPromiseClient.createFrom(
+      context,
+      ImsPromiseClient.CLIENT_TYPE.CONSUMER,
+      { pair: promisePair },
+    );
+    await consumerClient.invalidatePromiseToken(promiseToken.promise_token, enableEncryption);
+  } catch (error) {
+    context.log?.warn('[serenity-job-runner] Failed to invalidate promise token', {
+      jobId: job.getId(),
+      ...safeErrorLogFields(error),
+    });
+  }
+
+  // Ordinary callers persist this in-memory scrub with their next job.save().
+  // Prompt-import terminal callers already saved credential-free metadata and
+  // supplied the original token separately for this best-effort invalidation.
+  const metadata = { ...(job.getMetadata() ?? {}) };
+  delete metadata.promiseToken;
+  job.setMetadata(metadata);
+}
+
 /**
  * Creates an AsyncJob carrying the caller's promise token and enqueues its id to the
  * runner's SQS queue. The message body is intentionally minimal — `{ jobId, type }` —
@@ -169,6 +273,7 @@ export async function createAndEnqueueJob(
     dataAccess, sqs, env, log,
   } = context;
   const targetQueueUrl = queueUrl ?? env.SERENITY_JOB_RUNNER_QUEUE_URL;
+  const isPromptImport = isPromptImportJob(jobType, metadata);
 
   // When a pre-minted token is supplied (worker self-requeue), the pair must come
   // from the explicit promisePair only — never re-derived from the request context,
@@ -209,18 +314,42 @@ export async function createAndEnqueueJob(
       type: jobType,
     });
   } catch (error) {
-    log.error(`[serenity-job-runner] Failed to enqueue job ${job.getId()}: ${error.message}, rolling back`);
-    await job.remove().catch(async (removeError) => {
-      log.warn(`[serenity-job-runner] Failed to roll back job ${job.getId()}: ${removeError.message}`);
-      job.setStatus('FAILED');
-      job.setError({ code: 'ENQUEUE_FAILED', message: error.message });
-      // Best-effort: a failure here must never mask the original enqueue
-      // error below — it only means the job record is left IN_PROGRESS
-      // rather than marked FAILED.
-      await job.save().catch((saveError) => {
-        log.warn(`[serenity-job-runner] Failed to mark job ${job.getId()} as FAILED: ${saveError.message}`);
-      });
+    log.error('[serenity-job-runner] Failed to enqueue job; rolling back', {
+      jobId: job.getId(),
+      ...safeErrorLogFields(error),
     });
+    try {
+      // A removed job has no durable token to scrub. The caller may retry with
+      // its token (or the parent may still own a forwarded token); do not revoke it.
+      await job.remove();
+    } catch (removeError) {
+      log.warn('[serenity-job-runner] Failed to roll back job', {
+        jobId: job.getId(),
+        ...safeErrorLogFields(removeError),
+      });
+      job.setStatus('FAILED');
+      job.setError({ code: 'ENQUEUE_FAILED', message: 'Async job enqueue failed' });
+      let tokenSource;
+      try {
+        if (isPromptImport) {
+          tokenSource = await persistPromptImportTerminal(job, () => job.save());
+        } else {
+          await job.save();
+        }
+      } catch (saveError) {
+        // Preserve the original enqueue error and a recoverable in-memory token;
+        // never log the database body or delegated credential.
+        log.warn('[serenity-job-runner] Failed to persist enqueue rollback; token retained for recovery', {
+          jobId: job.getId(),
+          ...safeErrorLogFields(saveError),
+        });
+      }
+      if (tokenSource) {
+        // Keep invalidation outside the save catch: client construction, logging,
+        // metadata, or IMS failure must not replace the original enqueue error.
+        await invalidateJobPromiseToken(context, job, tokenSource).catch(() => {});
+      }
+    }
     throw error;
   }
 
@@ -280,43 +409,4 @@ export async function exchangeAndPersistPromiseToken(context, job) {
   await job.save();
 
   return exchangeResult.access_token;
-}
-
-/**
- * Invalidates a job's current promise token by identity — this kills every token in the
- * exchange chain (rotation is not revocation; the spec requires an explicit invalidate
- * call on terminal state), so it is safe and required on both success and failure.
- * Best-effort: an invalidation failure is logged, not thrown, since it must never block
- * the job from reaching a terminal status.
- * @param {object} context
- * @param {object} job - An AsyncJob instance.
- * @param {object} [source] - Original token metadata when the terminal job
- *   was durably saved without credentials before invalidation.
- */
-export async function invalidateJobPromiseToken(context, job, source = job.getMetadata() ?? {}) {
-  const { promiseToken, promisePair } = source;
-  if (!promiseToken?.promise_token) {
-    return;
-  }
-
-  const enableEncryption = !!context.env?.AUTOFIX_CRYPT_SECRET
-    && !!context.env?.AUTOFIX_CRYPT_SALT;
-  const consumerClient = ImsPromiseClient.createFrom(
-    context,
-    ImsPromiseClient.CLIENT_TYPE.CONSUMER,
-    { pair: promisePair },
-  );
-
-  try {
-    await consumerClient.invalidatePromiseToken(promiseToken.promise_token, enableEncryption);
-  } catch (error) {
-    context.log?.warn(`[serenity-job-runner] Failed to invalidate promise token for job ${job.getId()}: ${error.message}`);
-  }
-
-  // Ordinary callers persist this in-memory scrub with their next job.save().
-  // Prompt-import terminal callers already saved credential-free metadata and
-  // supplied the original token separately for this best-effort invalidation.
-  const metadata = { ...(job.getMetadata() ?? {}) };
-  delete metadata.promiseToken;
-  job.setMetadata(metadata);
 }

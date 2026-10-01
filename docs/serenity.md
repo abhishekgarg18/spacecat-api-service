@@ -588,13 +588,40 @@ accepted deadline permits; redelivery after the required >930-second SQS
 visibility is too late for the 15-minute customer window.
 The prompt-import lease claim also retries once with the same token, so a
 committed claim whose response was lost remains owned by that delivery; no
-work proceeds without confirmed lease ownership. After the handler returns,
-the terminal result and metadata without `promiseToken`/`promisePair` are saved
-before IMS invalidates the copied token. That save retries once within the
-remaining accepted/Lambda budget without rerunning Semrush writes. If both
-attempts report errors, the worker restores the credential in memory, retains
-the CSV, and logs only aggregate result counts for recovery; an ambiguous save
-may nevertheless have committed.
+work proceeds without confirmed lease ownership. Every durable prompt-import
+terminal row written from this rollout onward—including enqueue rollback after
+job deletion fails, an early handler failure, an expired deadline, or a
+token-exchange failure—sets `ended_at` and removes both
+`metadata.promiseToken` and `metadata.promisePair` before persistence. Only
+after a terminal save succeeds does the enqueue or worker path invalidate
+its copied IMS token; an already-rejected token does not require invalidation.
+If enqueue fails but the newly created job is successfully deleted, no
+terminal row is saved and no token is invalidated: the caller can retry with
+the same token, which may also be owned by a parent job.
+If both deletion and fallback persistence fail after an enqueue rejection, no
+SQS message exists to redrive. The paired rollback warnings are a manual
+recovery signal keyed by job id; this service defines no automated alert, so
+rollout monitoring must query both fixed warning messages. Inspect that
+`AsyncJob` through environment-admin tooling; when the row still exists, use
+the IMS consumer on its stored `promisePair` to invalidate the stored token,
+then delete the orphan after recording the incident. Handle the token only in
+the secure operator process: never paste it into tickets, Slack, or incident
+notes, and record only the job id. When the row is absent, the caller still
+owns the token and may retry. Do not run the DLQ `recover` command for this
+case; there is no queued message, and no unattended sweeper handles these
+orphans.
+
+A completed handler's terminal save retries once within the accepted/Lambda
+budget without rerunning Semrush writes. If terminal persistence reports failure,
+the helper restores the credential and previous `ended_at` in memory and retains
+the CSV; it does not revoke the token. The database row normally remains unchanged
+for redelivery or operator recovery, but an ambiguous save may have committed the
+credential-free terminal row. The copied token then remains valid only for its
+bounded IMS lifetime; this window is accepted to avoid revocation without durable-
+save proof. Failure logs contain only the job id, aggregate result counts, and
+bounded error name/code fields, never the delegated credential or database body.
+The read-time fallback that reports a stranded `IN_PROGRESS` row as FAILED is not
+a durable terminal row and does not itself set `ended_at`.
 Replace-mode prompt updates also retry once after a transient 429/5xx/network
 response. An ambiguous create response is published and checked against the
 live prompt index before retrying only rows proven absent; the retry is

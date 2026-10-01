@@ -15,6 +15,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { createDataAccess } from '@adobe/spacecat-shared-data-access';
 import { acceptPromptImport } from '../../../src/support/serenity/prompt-import.js';
+import { persistPromptImportTerminal } from '../../../src/support/serenity/async-job-runner.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import { BRAND_1_ID, ORG_1_ID } from '../shared/seed-ids.js';
 import { resetPostgres } from './seed.js';
@@ -152,6 +153,44 @@ function manualInput(text) {
 describe('Serenity prompt-import PostgreSQL idempotency', () => {
   beforeEach(async () => {
     await resetPostgres();
+  });
+
+  it('persists FAILED prompt-import evidence without credentials or a null ended_at', async () => {
+    const dataAccess = createIntegrationDataAccess();
+    const job = await dataAccess.AsyncJob.create({
+      status: 'IN_PROGRESS',
+      metadata: {
+        jobType: JOB_TYPE,
+        mode: 'promptImport',
+        promiseToken: PROMISE_TOKEN,
+        promisePair: PROMISE_PAIR,
+      },
+    });
+    job.setStatus('FAILED');
+    job.setError({ code: 'JOB_FAILED', message: 'Upstream failed' });
+
+    const originalEndedAt = job.getEndedAt();
+    await expect(persistPromptImportTerminal(job, async () => {
+      throw new Error('terminal save failed');
+    })).to.be.rejectedWith('terminal save failed');
+    expect(job.getEndedAt()).to.equal(originalEndedAt);
+    expect(job.getMetadata().promiseToken).to.deep.equal(PROMISE_TOKEN);
+    expect(job.getMetadata().promisePair).to.equal(PROMISE_PAIR);
+
+    const tokenSource = await persistPromptImportTerminal(job, () => job.save());
+
+    const rows = await selectRows(
+      dataAccess.services.postgrestClient,
+      'async_jobs',
+      (query) => query.eq('id', job.getId()),
+    );
+    expect(rows).to.have.lengthOf(1);
+    expect(rows[0].status).to.equal('FAILED');
+    expect(rows[0].ended_at).to.be.a('string');
+    expect(Date.parse(rows[0].ended_at)).not.to.be.NaN;
+    expect(rows[0].metadata).not.to.have.property('promiseToken');
+    expect(rows[0].metadata).not.to.have.property('promisePair');
+    expect(tokenSource).to.deep.equal({ promiseToken: PROMISE_TOKEN, promisePair: PROMISE_PAIR });
   });
 
   it('persists a CSV job and claim, replays it, and conflicts on different bytes', async () => {

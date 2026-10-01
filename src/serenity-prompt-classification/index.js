@@ -25,8 +25,11 @@ import { s3ClientWrapper } from '../support/s3.js';
 import {
   exchangeAndPersistPromiseToken,
   invalidateJobPromiseToken,
+  isPromptImportJob,
   isRetryableJobError,
   NeedsReauthError,
+  persistPromptImportTerminal,
+  safeErrorLogFields,
 } from '../support/serenity/async-job-runner.js';
 import {
   claimJobLease,
@@ -139,8 +142,7 @@ const LEASE_REQUIRED_JOB_TYPES = new Set([
 ]);
 
 function requiresJobLease(jobType, metadata) {
-  return LEASE_REQUIRED_JOB_TYPES.has(jobType)
-    || (jobType === CLASSIFY_PROMPTS_JOB_TYPE && metadata?.mode === 'promptImport');
+  return LEASE_REQUIRED_JOB_TYPES.has(jobType) || isPromptImportJob(jobType, metadata);
 }
 
 async function cleanupStoredPromptImportCsv(context, metadata, jobId) {
@@ -343,6 +345,21 @@ function logPromptImportTerminalSaveFailure(context, jobId, result) {
   });
 }
 
+/** Persist a failed prompt import, logging only recovery-safe identifiers on save failure. */
+async function persistFailedPromptImport(context, job, jobId) {
+  try {
+    return await persistPromptImportTerminal(job, () => job.save());
+  } catch (error) {
+    context.log.error('[serenity-job-runner] Prompt import failure save failed; token retained', {
+      jobId,
+      ...safeErrorLogFields(error),
+    });
+    // Intentional catch-log-throw: this record supplies the recovery job id;
+    // the outer worker failure records delivery failure and drives SQS redelivery.
+    throw error;
+  }
+}
+
 /**
  * Retries the successful handler's terminal save once while there is enough
  * accepted/Lambda budget. This retry does not re-run the handler or exchange a
@@ -374,23 +391,6 @@ async function saveCompletedPromptImportWithinDeadline(context, job, metadata, j
       throw retryError;
     }
   }
-}
-
-/** Persist a terminal import without credentials, restoring its in-memory token on save failure. */
-async function savePromptImportWithoutCredential(job, save) {
-  const originalMetadata = job.getMetadata?.() ?? {};
-  const { promiseToken, promisePair } = originalMetadata;
-  const scrubbed = { ...originalMetadata };
-  delete scrubbed.promiseToken;
-  delete scrubbed.promisePair;
-  job.setMetadata(scrubbed);
-  try {
-    await save();
-  } catch (error) {
-    job.setMetadata(originalMetadata);
-    throw error;
-  }
-  return { promiseToken, promisePair };
 }
 
 /**
@@ -426,8 +426,7 @@ export async function run(message, context) {
   // untouched and a correctly-typed redelivery still runs.
   const metadata = job.getMetadata?.() ?? {};
   const storedJobType = metadata.jobType;
-  const isPromptImport = storedJobType === CLASSIFY_PROMPTS_JOB_TYPE
-    && metadata.mode === 'promptImport';
+  const isPromptImport = isPromptImportJob(storedJobType, metadata);
   if (hasText(type) && hasText(storedJobType) && type !== storedJobType) {
     log.error(`[serenity-job-runner] Message type '${type}' does not match stored jobType '${storedJobType}' for job ${jobId}; dropping mismatched message`);
     return ok();
@@ -488,7 +487,7 @@ export async function run(message, context) {
       retryable: true,
     });
     clearJobLease(job);
-    const tokenSource = await savePromptImportWithoutCredential(job, () => job.save());
+    const tokenSource = await persistFailedPromptImport(context, job, jobId);
     await invalidateJobPromiseToken(context, job, tokenSource);
     await cleanupStoredPromptImportCsv(context, metadata, jobId);
     return ok();
@@ -514,7 +513,12 @@ export async function run(message, context) {
         if (leaseToken) {
           clearJobLease(job);
         }
-        await job.save();
+        if (isPromptImport) {
+          const tokenSource = await persistFailedPromptImport(context, job, jobId);
+          await invalidateJobPromiseToken(context, job, tokenSource);
+        } else {
+          await job.save();
+        }
         await cleanupStoredPromptImportCsv(context, metadata, jobId);
         return ok();
       }
@@ -526,9 +530,9 @@ export async function run(message, context) {
           message: error.message,
           retryable: isRetryableFailure(error) || isRetryableJobError(error),
         });
-        await invalidateJobPromiseToken(context, job);
         clearJobLease(job);
-        await job.save();
+        const tokenSource = await persistFailedPromptImport(context, job, jobId);
+        await invalidateJobPromiseToken(context, job, tokenSource);
         await cleanupStoredPromptImportCsv(context, metadata, jobId);
         return ok();
       }
@@ -592,11 +596,13 @@ export async function run(message, context) {
   // Scrub the lease before any terminal save, without changing non-import
   // token ownership transfer on a self-requeued job.
   clearJobLease(job);
-  if (isPromptImport && handlerCompleted) {
-    const tokenSource = await savePromptImportWithoutCredential(
-      job,
-      () => saveCompletedPromptImportWithinDeadline(context, job, metadata, jobId, result ?? {}),
-    );
+  if (isPromptImport) {
+    const tokenSource = handlerCompleted
+      ? await persistPromptImportTerminal(
+        job,
+        () => saveCompletedPromptImportWithinDeadline(context, job, metadata, jobId, result ?? {}),
+      )
+      : await persistFailedPromptImport(context, job, jobId);
     // A failed save keeps the token and CSV available; never revoke first.
     await invalidateJobPromiseToken(context, job, tokenSource);
   } else {
