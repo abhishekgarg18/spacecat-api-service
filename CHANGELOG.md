@@ -1,3 +1,11 @@
+## [1.830.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.830.1...v1.830.2) (2026-10-01)
+
+
+### Bug Fixes
+
+* **plg:** default deliveryType to other when detection fails (SITES-52805) ([#71](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/71)) ([b3178e8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b3178e8839ff98e555a68a48fe90ea45bcc56427))
+* **serenity:** persist credential-free prompt-import failures ([#51](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/51)) ([ed895a0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ed895a0b1c56009f41a0e2875345cf2c8f85f7b1)), closes [47/#61](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/61)
+
 ## [1.830.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.830.0...v1.830.1) (2026-10-01)
 
 
