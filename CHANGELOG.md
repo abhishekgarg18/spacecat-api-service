@@ -1,3 +1,10 @@
+# [1.832.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.831.0...v1.832.0) (2026-10-01)
+
+
+### Features
+
+* **serenity:** bulk tag selected prompts ([#70](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/70)) ([883e0b9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/883e0b977b3a5adf9b9376b2016a94520a934ae9)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.831.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.830.2...v1.831.0) (2026-10-01)
 
 
