@@ -458,15 +458,19 @@ v2-serenity-prompts-bulk-tags:
       schema: { type: string, format: uuid }
   post:
     tags: [serenity]
-    summary: Assign or remove tags from all prompts matching a project-local filter
+    summary: Assign or remove tags from filtered or explicitly selected prompts
     description: |
-      Validates the mutation ids and freezes the normalized faceted filter before
-      returning 202; it does not synchronously scan the prompt corpus. The worker
-      force-refreshes the taxonomy, performs the bounded 20,000-prompt scan, and
-      applies the frozen OR-within-family / AND-across-family filter semantics to
-      the worker-time cohort. If a resulting prompt would exceed the 50-id limit,
-      that item fails with `tagLimitExceeded` without being written; other
-      matching prompts continue.
+      The request must include exactly one cohort selector: `filter`, or
+      `promptIds` with 1–200 unique ids. Filter mode freezes the normalized
+      faceted filter before returning 202. Id mode stores the explicit ids and
+      skips filter resolution. Neither mode scans prompts synchronously.
+
+      The worker force-refreshes the taxonomy and performs the bounded
+      20,000-prompt scan. Filter mode applies the frozen OR-within-family /
+      AND-across-family semantics to the worker-time cohort. Id mode updates only
+      the requested ids; an id that no longer exists fails with `promptNotFound`.
+      If a resulting prompt would exceed the 50-id limit, that item fails with
+      `tagLimitExceeded` without being written; other prompts continue.
 
       `Idempotency-Key` replay is request deduplication, not a retry command: the
       same unexpired key and canonical request returns the original job/result.
@@ -495,6 +499,11 @@ v2-serenity-prompts-bulk-tags:
       content:
         application/json:
           schema: { $ref: './schemas.yaml#/SerenityBulkTagsRequest' }
+          examples:
+            filtered:
+              $ref: './examples.yaml#/SerenityBulkTagsFilteredRequest'
+            selected:
+              $ref: './examples.yaml#/SerenityBulkTagsSelectedRequest'
     responses:
       '200':
         description: Idempotent replay of an unexpired request.

@@ -46,6 +46,8 @@ export const BULK_TAGS_JOB_TYPE = 'serenity-bulk-tags';
 export const BULK_TAGS_PUBLIC_JOB_TYPE = 'bulkTags';
 export const BULK_FAILURE_PAGE_LIMIT = 100;
 export const MAX_BULK_TAG_SEARCH_LENGTH = 500;
+export const MAX_BULK_TAG_PROMPT_IDS = 200;
+export const MAX_BULK_TAG_PROMPT_ID_LENGTH = 128;
 const MAX_PUBLISH_RECOVERY_DEPTH = 5;
 const BULK_TAGS_IDEMPOTENCY_ENDPOINT = 'POST /serenity/prompts/bulk-tags';
 const IDEMPOTENCY_REPLAY_ATTEMPTS = 100;
@@ -145,11 +147,15 @@ function canonicalHash(body, scope) {
     languageCode: body.languageCode,
     operation: body.operation,
     tagIds: [...new Set(body.tagIds)].sort(),
-    filter: {
-      search: body.filter.search ?? null,
-      tagIds: [...new Set(body.filter.tagIds)].sort(),
-      tagFilterMode: body.filter.tagFilterMode,
-    },
+    ...(body.promptIds
+      ? { promptIds: [...body.promptIds].sort() }
+      : {
+        filter: {
+          search: body.filter.search ?? null,
+          tagIds: [...new Set(body.filter.tagIds)].sort(),
+          tagFilterMode: body.filter.tagFilterMode,
+        },
+      }),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('base64url');
 }
@@ -480,15 +486,21 @@ async function recoverFailedPublish(context, job, metadata, transport) {
   };
 }
 
-/**
- * @param {any} body
- * @returns {{
+/** @typedef {{
  *   geoTargetId: number,
  *   languageCode: string,
  *   operation: 'assign' | 'remove',
  *   tagIds: string[],
- *   filter: { tagIds: string[], tagFilterMode: 'faceted-v1', search?: string },
- * }}
+ * }} BulkTagsBase */
+/** @typedef {BulkTagsBase & (
+ *   { filter: { tagIds: string[], tagFilterMode: 'faceted-v1', search?: string },
+ *     promptIds?: never }
+ *   | { promptIds: string[], filter?: never }
+ * )} ParsedBulkTagsBody */
+
+/**
+ * @param {any} body
+ * @returns {ParsedBulkTagsBody}
  */
 export function parseBulkTagsBody(body) {
   const geoTargetId = normalizeGeoTargetId(Number(body?.geoTargetId));
@@ -508,7 +520,51 @@ export function parseBulkTagsBody(body) {
     );
   }
   const tagIds = validateTagIds(body?.tagIds, { required: true });
-  const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+  const hasFilter = body?.filter !== undefined;
+  const hasPromptIds = body?.promptIds !== undefined;
+  if (hasFilter === hasPromptIds) {
+    throw codedError(
+      'Exactly one of filter or promptIds must be provided',
+      400,
+      ERROR_CODES.INVALID_REQUEST,
+    );
+  }
+  if (hasPromptIds) {
+    if (!Array.isArray(body.promptIds) || body.promptIds.length === 0) {
+      throw codedError(
+        'promptIds must be a non-empty array',
+        400,
+        ERROR_CODES.INVALID_REQUEST,
+      );
+    }
+    if (body.promptIds.length > MAX_BULK_TAG_PROMPT_IDS) {
+      throw codedError(
+        `promptIds must not exceed ${MAX_BULK_TAG_PROMPT_IDS} items`,
+        400,
+        ERROR_CODES.INVALID_REQUEST,
+      );
+    }
+    const promptIds = body.promptIds.map((id) => (
+      typeof id === 'string' ? id.trim() : ''
+    ));
+    if (promptIds.some((id) => !id || id.length > MAX_BULK_TAG_PROMPT_ID_LENGTH)
+      || new Set(promptIds).size !== promptIds.length) {
+      throw codedError(
+        `promptIds must contain unique non-empty strings no longer than ${MAX_BULK_TAG_PROMPT_ID_LENGTH} characters`,
+        400,
+        ERROR_CODES.INVALID_REQUEST,
+      );
+    }
+    return {
+      geoTargetId,
+      languageCode,
+      operation: body.operation,
+      tagIds,
+      promptIds,
+    };
+  }
+
+  const filter = body.filter && typeof body.filter === 'object' ? body.filter : {};
   if (filter.tagFilterMode !== 'faceted-v1') {
     throw codedError(
       'filter.tagFilterMode must be faceted-v1',
@@ -631,22 +687,25 @@ async function acceptParsedBulkTags({
     throw incompatibleTaxonomyError(incompatible);
   }
 
-  const resolvedFilter = await resolveFacetedTagFilter(
-    transport,
-    workspaceId,
-    projectId,
-    parsed.filter.tagIds,
-    log,
-    snapshot,
-  );
-  // Persist the acceptance-time facet expansion rather than prompt ids. The
-  // worker owns the bounded corpus scan, while OR-within-family/AND-across-
-  // family membership remains deterministic even if the taxonomy later grows.
-  const normalizedFilter = {
-    groups: resolvedFilter.groups.map((group) => [...group].sort()),
-    candidateIds: [...resolvedFilter.candidateIds].sort(),
-    ...(parsed.filter.search ? { search: parsed.filter.search } : {}),
-  };
+  let normalizedFilter;
+  if (parsed.filter) {
+    const resolvedFilter = await resolveFacetedTagFilter(
+      transport,
+      workspaceId,
+      projectId,
+      parsed.filter.tagIds,
+      log,
+      snapshot,
+    );
+    // Persist the acceptance-time facet expansion rather than prompt ids. The
+    // worker owns the bounded corpus scan, while OR-within-family/AND-across-
+    // family membership remains deterministic even if the taxonomy later grows.
+    normalizedFilter = {
+      groups: resolvedFilter.groups.map((group) => [...group].sort()),
+      candidateIds: [...resolvedFilter.candidateIds].sort(),
+      ...(parsed.filter.search ? { search: parsed.filter.search } : {}),
+    };
+  }
 
   if (!promiseToken?.promise_token || !promisePair) {
     throw codedError(
@@ -680,7 +739,7 @@ async function acceptParsedBulkTags({
         languageCode: parsed.languageCode,
         operation: parsed.operation,
         tagIds: parsed.tagIds,
-        normalizedFilter,
+        ...(parsed.promptIds ? { promptIds: parsed.promptIds } : { normalizedFilter }),
         ...(key ? { requestHash: hash } : {}),
       },
     });

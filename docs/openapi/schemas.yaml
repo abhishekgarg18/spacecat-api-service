@@ -12930,7 +12930,10 @@ SerenityBulkDeletePromptsResponse:
 SerenityBulkTagsRequest:
   type: object
   additionalProperties: false
-  required: [geoTargetId, languageCode, operation, tagIds, filter]
+  required: [geoTargetId, languageCode, operation, tagIds]
+  oneOf:
+    - required: [filter]
+    - required: [promptIds]
   properties:
     geoTargetId: { type: integer, minimum: 1 }
     languageCode: { type: string, pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$' }
@@ -12953,6 +12956,20 @@ SerenityBulkTagsRequest:
           uniqueItems: true
           items: { type: string, maxLength: 128 }
         tagFilterMode: { type: string, enum: [faceted-v1] }
+    promptIds:
+      type: array
+      minItems: 1
+      maxItems: 200
+      uniqueItems: true
+      description: |
+        Explicit upstream prompt ids. When supplied, the worker updates only
+        these prompts and reports a missing id as `promptNotFound`. Values are
+        trimmed before the server checks uniqueness.
+      items:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '\S'
 
 SerenityBulkTagsAccepted:
   type: object
@@ -12984,7 +13001,10 @@ SerenityBulkTagsResult:
     matchedCount:
       type: integer
       minimum: 0
-      description: Prompts matched by the frozen normalized filter during the worker-time corpus scan.
+      description: |
+        Prompts in the worker-time cohort. In filter mode this is the normalized
+        filter match count. In id mode this is the number of requested ids,
+        including ids reported as `promptNotFound`.
     updatedCount: { type: integer, minimum: 0 }
     unchangedCount: { type: integer, minimum: 0 }
     failureCount: { type: integer, minimum: 0 }

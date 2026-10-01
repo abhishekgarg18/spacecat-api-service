@@ -31,6 +31,13 @@ const requestBody = {
   tagIds: ['family'],
   filter: { search: 'launch', tagIds: [], tagFilterMode: 'faceted-v1' },
 };
+const idRequestBody = {
+  geoTargetId: 1,
+  languageCode: 'en',
+  operation: 'remove',
+  tagIds: ['family'],
+  promptIds: ['prompt-two', 'prompt-one'],
+};
 
 function createIntegrationDataAccess() {
   return createDataAccess({
@@ -260,6 +267,57 @@ describe('Serenity bulk-tag PostgreSQL idempotency', () => {
     expect(replacementKeys).to.have.length(1);
     expect(replacementKeys.some(({ response }) => response.jobId === replacement.body.jobId))
       .to.equal(true);
+  });
+
+  it('persists and canonically replays an id-mode request', async () => {
+    const dataAccess = createIntegrationDataAccess();
+    const sendMessage = sinon.stub().resolves();
+    const context = createContext(dataAccess, sendMessage);
+
+    const accepted = await accept({
+      context,
+      idempotencyKey: 'selected-prompts-key',
+      body: idRequestBody,
+    });
+    expect(accepted.status).to.equal(202);
+
+    const job = await dataAccess.AsyncJob.findById(accepted.body.jobId);
+    expect(job.getMetadata()).to.deep.include({
+      promptIds: ['prompt-two', 'prompt-one'],
+    });
+    expect(job.getMetadata()).not.to.have.property('normalizedFilter');
+    expect(job.getMetadata().requestHash).to.match(/^[A-Za-z0-9_-]{43}$/);
+
+    const replay = await accept({
+      context,
+      idempotencyKey: 'selected-prompts-key',
+      body: {
+        ...idRequestBody,
+        promptIds: ['prompt-one', 'prompt-two'],
+      },
+    });
+    expect(replay).to.deep.include({
+      status: 200,
+      body: {
+        jobId: accepted.body.jobId,
+        jobType: 'bulkTags',
+        status: 'IN_PROGRESS',
+        replayed: true,
+      },
+    });
+    expect(sendMessage).to.have.been.calledOnce;
+
+    await expect(accept({
+      context,
+      idempotencyKey: 'selected-prompts-key',
+      body: {
+        ...idRequestBody,
+        promptIds: ['prompt-three'],
+      },
+    })).to.be.rejected.then((error) => {
+      expect(error).to.include({ status: 409, code: 'idempotencyConflict' });
+    });
+    expect(sendMessage).to.have.been.calledOnce;
   });
 
   it('removes the job and claim when enqueueing fails', async () => {

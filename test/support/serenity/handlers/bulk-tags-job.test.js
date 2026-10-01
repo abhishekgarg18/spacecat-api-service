@@ -18,6 +18,8 @@ import {
   acceptBulkTags,
   applyBulkTagOperation,
   bulkTagsHandler,
+  MAX_BULK_TAG_PROMPT_ID_LENGTH,
+  MAX_BULK_TAG_PROMPT_IDS,
   MAX_BULK_TAG_SEARCH_LENGTH,
   matchesBulkTagFacets,
   pageBulkFailures,
@@ -50,11 +52,15 @@ function requestHash(body, scope = {}) {
     languageCode: body.languageCode,
     operation: body.operation,
     tagIds: [...new Set(body.tagIds)].sort(),
-    filter: {
-      search: body.filter.search ?? null,
-      tagIds: [...new Set(body.filter.tagIds)].sort(),
-      tagFilterMode: body.filter.tagFilterMode,
-    },
+    ...(body.promptIds
+      ? { promptIds: [...body.promptIds].sort() }
+      : {
+        filter: {
+          search: body.filter.search ?? null,
+          tagIds: [...new Set(body.filter.tagIds)].sort(),
+          tagFilterMode: body.filter.tagFilterMode,
+        },
+      }),
   })).digest('base64url');
 }
 
@@ -237,6 +243,43 @@ describe('bulk tags job request and tree semantics', () => {
     })).to.throw(`filter.search must not exceed ${MAX_BULK_TAG_SEARCH_LENGTH} characters`);
   });
 
+  it('requires exactly one cohort selector and validates promptIds', () => {
+    const base = {
+      geoTargetId: 1,
+      languageCode: 'en',
+      operation: 'assign',
+      tagIds: ['child'],
+    };
+
+    expect(() => parseBulkTagsBody(base))
+      .to.throw('Exactly one of filter or promptIds must be provided');
+    expect(() => parseBulkTagsBody({
+      ...base,
+      filter: { tagFilterMode: 'faceted-v1' },
+      promptIds: ['one'],
+    })).to.throw('Exactly one of filter or promptIds must be provided');
+    expect(() => parseBulkTagsBody({ ...base, promptIds: [] }))
+      .to.throw('promptIds must be a non-empty array');
+    expect(() => parseBulkTagsBody({
+      ...base,
+      promptIds: Array.from({ length: MAX_BULK_TAG_PROMPT_IDS + 1 }, (_, index) => `${index}`),
+    })).to.throw(`promptIds must not exceed ${MAX_BULK_TAG_PROMPT_IDS} items`);
+    expect(() => parseBulkTagsBody({ ...base, promptIds: ['one', 'one'] }))
+      .to.throw('promptIds must contain unique non-empty strings');
+    expect(() => parseBulkTagsBody({ ...base, promptIds: ['one', '  '] }))
+      .to.throw('promptIds must contain unique non-empty strings');
+    expect(() => parseBulkTagsBody({ ...base, promptIds: ['one', 2] }))
+      .to.throw('promptIds must contain unique non-empty strings');
+    expect(() => parseBulkTagsBody({
+      ...base,
+      promptIds: ['x'.repeat(MAX_BULK_TAG_PROMPT_ID_LENGTH + 1)],
+    })).to.throw(`no longer than ${MAX_BULK_TAG_PROMPT_ID_LENGTH} characters`);
+    expect(() => parseBulkTagsBody({ ...base, filter: null }))
+      .to.throw('filter.tagFilterMode must be faceted-v1');
+    expect(parseBulkTagsBody({ ...base, promptIds: [' one ', 'two'] }).promptIds)
+      .to.deep.equal(['one', 'two']);
+  });
+
   it('assigns a child with its parent and removes a parent subtree', () => {
     expect(applyBulkTagOperation([], 'assign', [snapshot.byId.get('child')], snapshot))
       .to.have.members(['child', 'family']);
@@ -306,6 +349,13 @@ describe('acceptBulkTags idempotency', () => {
     operation: 'assign',
     tagIds: ['family'],
     filter: { tagFilterMode: 'faceted-v1' },
+  };
+  const idBody = {
+    geoTargetId: 1,
+    languageCode: 'en',
+    operation: 'assign',
+    tagIds: ['family'],
+    promptIds: ['prompt-b', 'prompt-a'],
   };
 
   it('replays a matching unexpired key without traversing or dispatching', async () => {
@@ -533,6 +583,111 @@ describe('acceptBulkTags idempotency', () => {
     expect(lock.save).to.have.been.calledOnce;
     expect(createJob).to.have.been.calledOnce;
     expect(sendMessage).to.have.been.calledOnce;
+  });
+
+  it('persists promptIds without resolving a filter and hashes them canonically', async () => {
+    const hash = requestHash(idBody);
+    const lock = idempotencyEntry({ response: { requestHash: hash } });
+    const job = {
+      getId: () => '11111111-1111-4111-8111-111111111111',
+      getStatus: () => 'IN_PROGRESS',
+      remove: sinon.stub().resolves(),
+    };
+    const createJob = sinon.stub().resolves(job);
+    const sendMessage = sinon.stub().resolves();
+    const transport = workerTransport([]);
+
+    const response = await acceptBulkTags({
+      context: {
+        dataAccess: {
+          AsyncJob: { create: createJob },
+          IdempotencyKey: {
+            findActiveKey: sinon.stub().resolves(null),
+            create: sinon.stub().resolves(lock),
+          },
+        },
+        sqs: { sendMessage },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sinon.stub(), warn: sinon.stub() },
+      },
+      transport,
+      brandId: 'brand',
+      orgId: '11111111-1111-4111-8111-111111111111',
+      workspaceId: 'ws',
+      projectId: 'project',
+      body: idBody,
+      callerId: 'caller',
+      idempotencyKey: 'id-key',
+      log: {},
+      promiseToken: FORWARDED_PROMISE_TOKEN,
+      promisePair: SEMRUSH_PROMISE_PAIR,
+    });
+
+    expect(response.status).to.equal(202);
+    expect(createJob.firstCall.args[0].metadata).to.deep.include({
+      promptIds: ['prompt-b', 'prompt-a'],
+      requestHash: hash,
+    });
+    expect(createJob.firstCall.args[0].metadata).not.to.have.property('normalizedFilter');
+    expect(transport.listPromptsByTags).not.to.have.been.called;
+
+    const replayJob = {
+      getId: () => job.getId(),
+      getStatus: () => 'IN_PROGRESS',
+    };
+    const replay = await acceptBulkTags({
+      context: {
+        dataAccess: {
+          AsyncJob: { findById: sinon.stub().resolves(replayJob) },
+          IdempotencyKey: {
+            findActiveKey: sinon.stub().resolves(idempotencyEntry({
+              status: 'completed',
+              response: { requestHash: hash, jobId: replayJob.getId() },
+            })),
+          },
+        },
+      },
+      transport: {},
+      brandId: 'brand',
+      orgId: '11111111-1111-4111-8111-111111111111',
+      workspaceId: 'ws',
+      projectId: 'project',
+      body: { ...idBody, promptIds: ['prompt-a', 'prompt-b'] },
+      callerId: 'caller',
+      idempotencyKey: 'id-key',
+      log: {},
+      promiseToken: FORWARDED_PROMISE_TOKEN,
+      promisePair: SEMRUSH_PROMISE_PAIR,
+    });
+
+    expect(replay.body).to.include({ jobId: job.getId(), replayed: true });
+  });
+
+  it('rejects idempotency-key reuse with different promptIds', async () => {
+    const existing = idempotencyEntry({
+      status: 'processing',
+      response: { requestHash: requestHash(idBody) },
+    });
+
+    await expect(acceptBulkTags({
+      context: {
+        dataAccess: {
+          AsyncJob: { findById: sinon.stub() },
+          IdempotencyKey: { findActiveKey: sinon.stub().resolves(existing) },
+        },
+      },
+      transport: {},
+      brandId: 'brand',
+      orgId: '11111111-1111-4111-8111-111111111111',
+      workspaceId: 'ws',
+      projectId: 'project',
+      body: { ...idBody, promptIds: ['prompt-c'] },
+      callerId: 'caller',
+      idempotencyKey: 'id-key',
+      log: {},
+      promiseToken: FORWARDED_PROMISE_TOKEN,
+      promisePair: SEMRUSH_PROMISE_PAIR,
+    })).to.be.rejected.then((error) => expect(error.code).to.equal('idempotencyConflict'));
   });
 
   it('returns a conflict when a concurrent claim remains processing', async () => {
@@ -1149,6 +1304,44 @@ describe('acceptBulkTags ownership guards', () => {
 });
 
 describe('bulkTagsHandler worker accounting', () => {
+  it('updates only requested existing prompts and reports missing requested ids', async () => {
+    const transport = workerTransport([
+      { id: 'one', tags: [] },
+      { id: 'two', tags: [] },
+    ]);
+
+    const result = await bulkTagsHandler(
+      { env: {}, log: {} },
+      workerJob([], {
+        normalizedFilter: undefined,
+        promptIds: ['one', 'gone'],
+      }),
+      'token',
+      transport,
+    );
+
+    expect(result).to.deep.include({
+      outcome: 'PARTIAL_FAILURE',
+      matchedCount: 2,
+      updatedCount: 1,
+      unchangedCount: 0,
+      failureCount: 1,
+    });
+    expect(result.failures).to.deep.equal([{
+      semrushPromptId: 'gone',
+      code: 'promptNotFound',
+      message: 'The prompt no longer exists',
+      retryable: false,
+    }]);
+    expect(transport.updatePromptTagsByIds).to.have.been.calledOnceWith(
+      'ws',
+      'project',
+      [sinon.match({ id: 'one' })],
+    );
+    expect(transport.updatePromptTagsByIds.firstCall.args[2].map(({ id }) => id))
+      .to.deep.equal(['one']);
+  });
+
   it('publishes once and reports successful updates', async () => {
     const transport = workerTransport([{ id: 'one', tags: [] }]);
     const result = await bulkTagsHandler({ env: {}, log: {} }, workerJob(['one']), 'token', transport);

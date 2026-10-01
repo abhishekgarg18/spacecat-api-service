@@ -10,6 +10,25 @@ BotBlockerResultAllowed:
     crawlable: true
     type: 'none'
     confidence: 1.0
+SerenityBulkTagsFilteredRequest:
+  summary: Update every prompt matching a faceted filter
+  value:
+    geoTargetId: 2840
+    languageCode: en
+    operation: assign
+    tagIds: [custom-tag-id]
+    filter:
+      tagFilterMode: faceted-v1
+      tagIds: [category-tag-id]
+      search: camera
+SerenityBulkTagsSelectedRequest:
+  summary: Update only explicitly selected prompts
+  value:
+    geoTargetId: 2840
+    languageCode: en
+    operation: remove
+    tagIds: [custom-tag-id]
+    promptIds: [prompt-id-1, prompt-id-2]
 broken-backlinks-opportunity:
   description: Example for a broken backlinks opportunity
   value:
