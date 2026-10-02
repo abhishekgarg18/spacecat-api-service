@@ -1,3 +1,15 @@
+# [1.834.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.833.0...v1.834.0) (2026-10-02)
+
+
+### Bug Fixes
+
+* scope Overview dismissals by brand | LLMO-7968 ([#80](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/80)) ([43206cd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/43206cd2e43bed32e01f0e070257d6ec65ca7334)), closes [Adobe-AEM-Sites/project-elmo-ui#92](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/92)
+
+
+### Features
+
+* **elements:** diagnostic logs for domain-urls and upstream failures ([#78](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/78)) ([8c5ea5d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8c5ea5d51c42d793238e4313c833b5ba3b4a8e13))
+
 # [1.833.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.832.0...v1.833.0) (2026-10-02)
 
 
