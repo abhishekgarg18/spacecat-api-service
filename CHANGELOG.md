@@ -1,3 +1,10 @@
+# [1.835.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.834.0...v1.835.0) (2026-10-02)
+
+
+### Features
+
+* include edge deployments in overview timeline ([#82](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/82)) ([2f6d7f9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2f6d7f9689b27d5bacafb0bff1f7996263501f51)), closes [Adobe-AEM-Sites/project-elmo-ui#94](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/94)
+
 # [1.834.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.833.0...v1.834.0) (2026-10-02)
 
 
