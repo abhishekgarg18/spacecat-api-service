@@ -63,4 +63,24 @@ export const suggestions = [
     status: 'NEW',
     data: { title: 'Denied-tenant suggestion', from: '/old', to: '/new' },
   },
+  ...[
+    ['bb555555-5555-4555-9555-555555555555', 'a'],
+    ['bb666666-6666-4666-a666-666666666666', 'b'],
+    ['bb777777-7777-4777-b777-777777777777', 'c'],
+    ['bb888888-8888-4888-8888-888888888888', 'd'],
+  ].map(([id, path], index) => ({
+    id,
+    opportunity_id: 'aa555555-5555-4555-9555-555555555555',
+    type: 'CONTENT_UPDATE',
+    rank: index + 1,
+    status: 'NEW',
+    data: {
+      url: `https://site1.example.com/${path}`,
+      edgeDeployed: 1789740000000,
+      item: {
+        question: `Question ${path.toUpperCase()}?`,
+        answer: `Answer ${path.toUpperCase()}.`,
+      },
+    },
+  })),
 ];

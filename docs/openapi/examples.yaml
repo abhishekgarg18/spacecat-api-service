@@ -1232,40 +1232,70 @@ geo-experiment-cancel-response:
     failedRollbackSuggestionIds: []
 deployed-opportunities-timeline:
   description: |
-    A site's deployed opportunities grouped by UTC deploy date (ascending). Two deploys on
-    2026-08-15, one on 2026-08-20.
+    A site's enhanced deployed-opportunities timeline, including a published fix and a batched
+    edge deployment with three representative URL examples.
   value:
-    - date: '2026-08-15'
+    - date: '2026-09-10'
       deployments:
-        - opportunityId: 'aa111111-1111-4111-b111-111111111111'
-          opportunityTitle: 'Fix CWV issues'
-          type: 'CONTENT_UPDATE'
-          status: 'DEPLOYED'
-          fixId: 'cc222222-2222-4222-a222-222222222222'
-          deployedAt: '2026-08-15T10:00:00.000Z'
-          changeDetails:
-            file: '/blocks/footer/footer.js'
-            diff: '-old +new'
-        - opportunityId: 'aa111111-1111-4111-b111-111111111111'
-          opportunityTitle: 'Fix CWV issues'
+        - eventId: 'fix:cc333333-3333-4333-b333-333333333333'
+          source: 'fix'
+          opportunityId: 'aa111111-1111-4111-b111-111111111111'
+          opportunityTitle: 'Improve page readability'
+          opportunityType: 'readability'
           type: 'CONTENT_UPDATE'
           status: 'PUBLISHED'
           fixId: 'cc333333-3333-4333-b333-333333333333'
+          eventAt: '2026-09-10T12:00:00.000Z'
           deployedAt: '2026-08-15T14:00:00.000Z'
+          publishedAt: '2026-09-10T12:00:00.000Z'
+          affectedCount: 1
           changeDetails:
-            file: '/blocks/header/header.js'
-            diff: '-a +b'
-    - date: '2026-08-20'
+            documentPath: 'https://example.com/page'
+    - date: '2026-09-18'
       deployments:
-        - opportunityId: 'aa444444-4444-4444-a444-444444444444'
-          opportunityTitle: 'Fix structured data issues'
-          type: 'REDIRECT_UPDATE'
-          status: 'DEPLOYED'
-          fixId: 'cc999999-9999-4999-a999-999999999999'
-          deployedAt: '2026-08-20T09:00:00.000Z'
+        - eventId: 'edge:aa555555-5555-4555-9555-555555555555:1789740000000'
+          source: 'edge'
+          opportunityId: 'aa555555-5555-4555-9555-555555555555'
+          opportunityTitle: 'Add relevant FAQs'
+          opportunityType: 'faq'
+          type: 'CONTENT_UPDATE'
+          status: 'EDGE_DEPLOYED'
+          fixId: null
+          eventAt: '2026-09-18T14:00:00.000Z'
+          deployedAt: '2026-09-18T14:00:00.000Z'
+          publishedAt: null
+          affectedCount: 4
+          affectedUrlCount: 4
+          examples:
+            - suggestionId: 'bb555555-5555-4555-9555-555555555555'
+              url: 'https://example.com/a'
+              changeType: 'CONTENT_UPDATE'
+              summary: 'Question A?'
+              after: 'Answer A.'
+            - suggestionId: 'bb666666-6666-4666-a666-666666666666'
+              url: 'https://example.com/b'
+              changeType: 'CONTENT_UPDATE'
+              summary: 'Question B?'
+              after: 'Answer B.'
+            - suggestionId: 'bb777777-7777-4777-b777-777777777777'
+              url: 'https://example.com/c'
+              changeType: 'CONTENT_UPDATE'
+              summary: 'Question C?'
+              after: 'Answer C.'
           changeDetails:
-            file: '/blocks/schema/schema.js'
-            diff: '+schema'
+            source: 'edge'
+            target:
+              changeType: 'faq'
+              changes:
+                - targetPath: 'https://example.com/a'
+                  property: 'CONTENT_UPDATE'
+                  intendedValue: 'Answer A.'
+                - targetPath: 'https://example.com/b'
+                  property: 'CONTENT_UPDATE'
+                  intendedValue: 'Answer B.'
+                - targetPath: 'https://example.com/c'
+                  property: 'CONTENT_UPDATE'
+                  intendedValue: 'Answer C.'
 BrandClaimsReportFeedbackRequest:
   summary: Overall Brand Claims report feedback
   value:

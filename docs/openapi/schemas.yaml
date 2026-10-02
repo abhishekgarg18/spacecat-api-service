@@ -4344,42 +4344,142 @@ FixList:
 
 DeployedOpportunity:
   type: object
-  description: A single opportunity deployment (a DEPLOYED/PUBLISHED fix joined to its opportunity title).
+  description: |
+    A single opportunity deployment. Legacy responses contain fix-backed fields only. Enhanced
+    responses requested with `includeEdge=true` add source-aware event fields and may represent
+    either a fix entity or a batched edge deployment.
   properties:
+    eventId:
+      type: string
+      description: Stable source-qualified event identity (`fix:<uuid>` or `edge:<opportunityId>:<epochMs>`).
+    source:
+      type: string
+      enum: [fix, edge]
+      description: Persistence source backing the event.
     opportunityId:
       type: string
       format: uuid
     opportunityTitle:
       type: [string, 'null']
       description: The deployed opportunity's title, or null if it could not be resolved.
+    opportunityType:
+      type: [string, 'null']
+      description: Opportunity type associated with the deployment.
     type:
       type: string
-      description: Fix type (e.g. CONTENT_UPDATE, REDIRECT_UPDATE).
+      description: |
+        Fix or suggestion change type (e.g. CONTENT_UPDATE, CODE_CHANGE, CONFIG_UPDATE). An edge
+        event whose batched suggestions have different change types reports `MULTIPLE`.
     status:
       type: string
-      description: Fix status — DEPLOYED or PUBLISHED.
+      description: Fix status (`DEPLOYED`/`PUBLISHED`) or `EDGE_DEPLOYED`.
     fixId:
-      type: string
+      type: [string, 'null']
       format: uuid
-    deployedAt:
+      description: Fix entity UUID, or null for edge-backed events.
+    eventAt:
       type: string
       format: date-time
-      description: The deploy moment (deployedAt, falling back to executedAt).
+      description: Effective timestamp used to place the event on the timeline.
+    deployedAt:
+      type: [string, 'null']
+      format: date-time
+      description: Actual deploy moment. Edge events use their edge deployment timestamp.
+    publishedAt:
+      type: [string, 'null']
+      format: date-time
+      description: Publication moment for a published fix, otherwise null.
+    affectedCount:
+      type: integer
+      minimum: 1
+      description: Number of fix or suggestion records represented by this event.
+    affectedUrlCount:
+      type: integer
+      minimum: 0
+      description: Number of distinct affected URLs in an edge deployment batch.
+    examples:
+      type: array
+      maxItems: 3
+      description: Up to three deterministic edge-deployment examples (edge events only).
+      items:
+        $ref: '#/EdgeDeploymentExample'
     changeDetails:
       type: object
       description: |
-        Structured description of what the fix changed (mirrors the fix's `changeDetails`).
-        May be large — can include diffs — and is returned for every deploy in the response.
+        Structured description of what changed. Fix-backed events mirror the fix's
+        `changeDetails`. Edge-backed events carry `source: edge` and a `target` in the same
+        shape as v2 fix change details, built from the event's `examples`; counts and examples
+        themselves are only returned at the top level.
+      properties:
+        source:
+          type: string
+          enum: [edge]
+          description: Present on edge-backed events only.
+        target:
+          type: object
+          description: Edge-backed events only. Mirrors the v2 fix `changeDetails.target` shape.
+          properties:
+            changeType:
+              type: string
+              description: Opportunity type of the edge deployment.
+            changes:
+              type: array
+              maxItems: 3
+              items:
+                type: object
+                properties:
+                  targetPath:
+                    type: string
+                    description: Affected page URL, when known.
+                  property:
+                    type: string
+                    description: Suggestion change type.
+                  previousValue:
+                    type: string
+                    description: Bounded pre-deployment value. Render as plain text, never as HTML.
+                  intendedValue:
+                    type: string
+                    description: Bounded deployed value. Render as plain text, never as HTML.
+
+EdgeDeploymentExample:
+  type: object
+  description: |
+    One example from an edge deployment batch. `before`, `after` and `summary` are derived from
+    suggestion data and may contain page markup or generated text; consumers must render them
+    as plain text, never as HTML.
+  required:
+    - suggestionId
+    - changeType
+  properties:
+    suggestionId:
+      type: string
+      format: uuid
+    url:
+      type: string
+      format: uri
+      description: The suggestion's page URL as stored (trimmed, otherwise unmodified). Omitted when unknown.
+    changeType:
+      type: string
+      description: Suggestion change type.
+    before:
+      type: string
+      description: Bounded pre-deployment value when available.
+    after:
+      type: string
+      description: Bounded deployed value when available.
+    summary:
+      type: string
+      description: Bounded human-readable change summary when available.
 
 DeployedOpportunitiesTimeline:
   type: array
-  description: Deployed opportunities grouped by UTC deploy date, ascending.
+  description: Deployed opportunities grouped by effective UTC event date, ascending.
   items:
     type: object
     properties:
       date:
         type: string
-        description: UTC deploy date (YYYY-MM-DD).
+        description: UTC effective event date (YYYY-MM-DD).
         example: '2026-08-15'
       deployments:
         type: array

@@ -98,6 +98,7 @@ describe('Fixes Controller', () => {
     sandbox.stub(fixEntityCollection, 'updateByKeys');
     sandbox.stub(fixEntityCollection, 'getSuggestionsByFixEntityId');
     sandbox.stub(suggestionCollection, 'bulkUpdateStatus');
+    sandbox.stub(suggestionCollection, 'all');
     sandbox.stub(suggestionCollection, 'allByIndexKeys');
     sandbox.stub(suggestionCollection, 'findById');
     sandbox.stub(suggestionCollection, 'getFixEntitiesBySuggestionId').resolves([]);
@@ -1118,7 +1119,12 @@ describe('Fixes Controller', () => {
 
   describe('Deployed opportunities for a site', () => {
     const opportunityId2 = 'b4e3f2fa-6f5c-4e6b-8c7d-0c7b5a2f1a2f';
-    const oppStub = (id, title) => ({ getId: () => id, getTitle: () => title });
+    const oppStub = (id, title, type = 'faq', tags = ['isElmo']) => ({
+      getId: () => id,
+      getTitle: () => title,
+      getType: () => type,
+      getTags: () => tags,
+    });
 
     beforeEach(() => {
       sandbox.stub(fixEntityCollection, 'allByOpportunityIds');
@@ -1168,6 +1174,15 @@ describe('Fixes Controller', () => {
       const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
       expect(response).includes({ status: 400 });
       expect(await response.json()).deep.equals({ message: 'from must not be after to' });
+      expect(fixEntityCollection.allByOpportunityIds).to.not.have.been.called;
+    });
+
+    it('responds 400 for an invalid includeEdge value', async () => {
+      dataAccess.Opportunity.allBySiteId.resolves([oppStub(opportunityId, 'A')]);
+      requestContext.data = { includeEdge: 'yes' };
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).deep.equals({ message: 'includeEdge must be true or false' });
       expect(fixEntityCollection.allByOpportunityIds).to.not.have.been.called;
     });
 
@@ -1226,6 +1241,356 @@ describe('Fixes Controller', () => {
         deployedAt: '2026-08-15T10:00:00.000Z',
       });
       expect(first.changeDetails).to.deep.equal({ file: '/a' });
+      expect(suggestionCollection.all).to.not.have.been.called;
+    });
+
+    it('includes batched edge deployments when requested', async () => {
+      const deployedAt = Date.parse('2026-09-18T17:35:01.730Z');
+      const edgeSuggestions = await Promise.all([
+        suggestionCollection.create({
+          suggestionId: '0a111111-1111-4111-b111-111111111111',
+          opportunityId,
+          type: Suggestion.TYPES.CONTENT_UPDATE,
+          data: {
+            url: 'https://example.com/d',
+            edgeDeployed: deployedAt,
+            item: { question: 'Question D?', answer: 'Answer D.' },
+          },
+        }),
+        suggestionCollection.create({
+          suggestionId: '0a222222-2222-4222-a222-222222222222',
+          opportunityId,
+          type: Suggestion.TYPES.CONTENT_UPDATE,
+          data: {
+            url: 'https://example.com/b',
+            edgeDeployed: deployedAt,
+            item: { question: 'Question B?', answer: 'Answer B.' },
+          },
+        }),
+        suggestionCollection.create({
+          suggestionId: '0a333333-3333-4333-b333-333333333333',
+          opportunityId,
+          type: Suggestion.TYPES.CONTENT_UPDATE,
+          data: {
+            url: 'https://example.com/a',
+            edgeDeployed: deployedAt,
+            item: { question: 'Question A?', answer: 'Answer A.' },
+          },
+        }),
+        suggestionCollection.create({
+          suggestionId: '0a444444-4444-4444-a444-444444444444',
+          opportunityId,
+          type: Suggestion.TYPES.CONTENT_UPDATE,
+          data: {
+            url: 'https://example.com/c',
+            edgeDeployed: deployedAt,
+            item: { question: 'Question C?', answer: 'Answer C.' },
+          },
+        }),
+      ]);
+      dataAccess.Opportunity.allBySiteId.resolves([
+        oppStub(opportunityId, 'Add relevant FAQs', 'faq'),
+      ]);
+      fixEntityCollection.allByOpportunityIds.resolves([]);
+      suggestionCollection.all.resolves(edgeSuggestions);
+      requestContext.data = {
+        includeEdge: 'true',
+        from: '2026-09-18',
+        to: '2026-09-18',
+      };
+
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      const body = await response.json();
+
+      expect(body).to.have.lengthOf(1);
+      expect(body[0].date).to.equal('2026-09-18');
+      expect(body[0].deployments).to.have.lengthOf(1);
+      expect(body[0].deployments[0]).to.include({
+        source: 'edge',
+        status: 'EDGE_DEPLOYED',
+        opportunityId,
+        opportunityTitle: 'Add relevant FAQs',
+        opportunityType: 'faq',
+        affectedCount: 4,
+        affectedUrlCount: 4,
+      });
+      expect(body[0].deployments[0].examples.map((item) => item.url)).to.deep.equal([
+        'https://example.com/a',
+        'https://example.com/b',
+        'https://example.com/c',
+      ]);
+    });
+
+    it('uses publishedAt as the enhanced timeline date while preserving deployedAt', async () => {
+      const fix = await fixEntityCollection.create({
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        opportunityId,
+        status: FixEntity.STATUSES.PUBLISHED,
+        deployedAt: '2026-08-15T10:00:00.000Z',
+        publishedAt: '2026-09-10T12:00:00.000Z',
+      });
+      dataAccess.Opportunity.allBySiteId.resolves([
+        oppStub(opportunityId, 'Hero readability', 'readability'),
+      ]);
+      fixEntityCollection.allByOpportunityIds.resolves([fix]);
+      suggestionCollection.all.resolves([]);
+      requestContext.data = {
+        includeEdge: true,
+        from: '2026-09-01',
+        to: '2026-09-30',
+      };
+
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      const body = await response.json();
+
+      expect(body).to.have.lengthOf(1);
+      expect(body[0].date).to.equal('2026-09-10');
+      expect(body[0].deployments[0]).to.include({
+        source: 'fix',
+        eventId: `fix:${fix.getId()}`,
+        eventAt: '2026-09-10T12:00:00.000Z',
+        deployedAt: '2026-08-15T10:00:00.000Z',
+        publishedAt: '2026-09-10T12:00:00.000Z',
+        opportunityType: 'readability',
+      });
+    });
+
+    it('limits the combined enhanced timeline after edge batching', async () => {
+      const olderFix = await fixEntityCollection.create({
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        opportunityId,
+        status: FixEntity.STATUSES.DEPLOYED,
+        deployedAt: '2026-09-10T10:00:00.000Z',
+      });
+      const edgeSuggestion = await suggestionCollection.create({
+        suggestionId: '0a555555-5555-4555-9555-555555555555',
+        opportunityId,
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        data: {
+          url: 'https://example.com/newer',
+          edgeDeployed: Date.parse('2026-09-20T10:00:00.000Z'),
+        },
+      });
+      dataAccess.Opportunity.allBySiteId.resolves([
+        oppStub(opportunityId, 'A', 'faq'),
+      ]);
+      fixEntityCollection.allByOpportunityIds.resolves([olderFix]);
+      suggestionCollection.all.resolves([edgeSuggestion]);
+      requestContext.data = { includeEdge: 'true', limit: '1' };
+
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      const body = await response.json();
+
+      expect(body).to.have.lengthOf(1);
+      expect(body[0].date).to.equal('2026-09-20');
+      expect(body[0].deployments[0].source).to.equal('edge');
+    });
+
+    describe('suggestion:read gate for S2S consumers', () => {
+      const s2sConsumer = { getClientId: () => 'client-1' };
+      const createS2SController = (extraLog = {}) => new FixesController(
+        { dataAccess, log: { ...log, ...extraLog }, s2sConsumer },
+        accessControlUtil,
+      );
+
+      beforeEach(() => {
+        dataAccess.Opportunity.allBySiteId.resolves([oppStub(opportunityId, 'A', 'faq')]);
+        fixEntityCollection.allByOpportunityIds.resolves([]);
+        suggestionCollection.all.resolves([]);
+        accessControlUtil.hasAdminAccess.returns(false);
+      });
+
+      it('responds 403 when an S2S consumer lacks suggestion:read', async () => {
+        const info = sandbox.stub();
+        fixesController = createS2SController({ info });
+        accessControlUtil.hasS2SCapability.resolves({
+          allowed: false, reason: 'missing-capability', clientId: 'client-1', consumerId: 'consumer-1',
+        });
+        requestContext.data = { includeEdge: 'true' };
+        requestContext.invocation = { id: 'req-1' };
+
+        const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+
+        expect(response).includes({ status: 403 });
+        expect(accessControlUtil.hasS2SCapability).to.have.been.calledOnceWith('suggestion:read');
+        expect(fixEntityCollection.allByOpportunityIds).to.not.have.been.called;
+        expect(suggestionCollection.all).to.not.have.been.called;
+        expect(info.firstCall.args[0]).to.include('[acl] Denied').and.include('reason=missing-capability')
+          .and.include('requestId=req-1');
+      });
+
+      it('returns edge events when an S2S consumer holds suggestion:read', async () => {
+        const info = sandbox.stub();
+        fixesController = createS2SController({ info });
+        accessControlUtil.hasS2SCapability.resolves({ allowed: true, reason: 'granted' });
+        requestContext.data = { includeEdge: 'true' };
+
+        const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+
+        expect(response).includes({ status: 200 });
+        expect(suggestionCollection.all).to.have.been.calledOnce;
+        expect(info.firstCall.args[0]).to.include('[s2s]').and.include('clientId=n/a')
+          .and.include('requestId=unknown');
+      });
+
+      it('does not require suggestion:read for the legacy response', async () => {
+        fixesController = createS2SController();
+        requestContext.data = {};
+
+        const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+
+        expect(response).includes({ status: 200 });
+        expect(accessControlUtil.hasS2SCapability).to.not.have.been.called;
+      });
+
+      it('lets admins bypass the S2S capability check', async () => {
+        fixesController = createS2SController();
+        accessControlUtil.hasAdminAccess.returns(true);
+        requestContext.data = { includeEdge: 'true' };
+
+        const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+
+        expect(response).includes({ status: 200 });
+        expect(accessControlUtil.hasS2SCapability).to.not.have.been.called;
+      });
+
+      it('does not apply the S2S check to non-S2S callers', async () => {
+        requestContext.data = { includeEdge: 'true' };
+
+        const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+
+        expect(response).includes({ status: 200 });
+        expect(accessControlUtil.hasS2SCapability).to.not.have.been.called;
+      });
+    });
+
+    it('returns fix events when loading edge suggestions fails', async () => {
+      const error = sandbox.stub();
+      fixesController = new FixesController(
+        { dataAccess, log: { ...log, error } },
+        accessControlUtil,
+      );
+      const fix = await fixEntityCollection.create({
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        opportunityId,
+        status: FixEntity.STATUSES.DEPLOYED,
+        deployedAt: '2026-09-10T10:00:00.000Z',
+      });
+      dataAccess.Opportunity.allBySiteId.resolves([oppStub(opportunityId, 'A', 'faq')]);
+      fixEntityCollection.allByOpportunityIds.resolves([fix]);
+      suggestionCollection.all.rejects(new Error('boom'));
+      requestContext.data = { includeEdge: 'true' };
+
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      const body = await response.json();
+
+      expect(response).includes({ status: 200 });
+      expect(body).to.have.lengthOf(1);
+      expect(body[0].deployments).to.have.lengthOf(1);
+      expect(body[0].deployments[0]).to.include({ source: 'fix', fixId: fix.getId() });
+      expect(error).to.have.been.calledOnce;
+      expect(error.firstCall.args[0]).to.include(siteId).and.include('boom');
+    });
+
+    it('anchors PUBLISHED fixes on deployedAt when publishedAt is missing or invalid', async () => {
+      const withoutPublishedAt = await fixEntityCollection.create({
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        opportunityId,
+        status: FixEntity.STATUSES.PUBLISHED,
+        deployedAt: '2026-08-15T10:00:00.000Z',
+      });
+      const withInvalidPublishedAt = await fixEntityCollection.create({
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        opportunityId,
+        status: FixEntity.STATUSES.PUBLISHED,
+        deployedAt: '2026-08-16T10:00:00.000Z',
+      });
+      sandbox.stub(withoutPublishedAt, 'getPublishedAt').returns(null);
+      sandbox.stub(withInvalidPublishedAt, 'getPublishedAt').returns('not-a-date');
+      dataAccess.Opportunity.allBySiteId.resolves([oppStub(opportunityId, 'A', 'faq')]);
+      fixEntityCollection.allByOpportunityIds.resolves([
+        withoutPublishedAt,
+        withInvalidPublishedAt,
+      ]);
+      suggestionCollection.all.resolves([]);
+      requestContext.data = { includeEdge: 'true' };
+
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      const body = await response.json();
+
+      expect(body.map((bucket) => bucket.date)).to.deep.equal(['2026-08-15', '2026-08-16']);
+      expect(body[0].deployments[0]).to.include({
+        eventAt: '2026-08-15T10:00:00.000Z',
+        publishedAt: null,
+      });
+      expect(body[1].deployments[0].eventAt).to.equal('2026-08-16T10:00:00.000Z');
+    });
+
+    it('excludes edge events outside the from/to window', async () => {
+      const before = await suggestionCollection.create({
+        suggestionId: '0a888888-8888-4888-8888-888888888888',
+        opportunityId,
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        data: { url: 'https://example.com/before', edgeDeployed: Date.parse('2026-08-31T23:59:59.999Z') },
+      });
+      const inside = await suggestionCollection.create({
+        suggestionId: '0a999999-9999-4999-9999-999999999999',
+        opportunityId,
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        data: { url: 'https://example.com/inside', edgeDeployed: Date.parse('2026-09-15T10:00:00.000Z') },
+      });
+      const after = await suggestionCollection.create({
+        suggestionId: '0aaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+        opportunityId,
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        data: { url: 'https://example.com/after', edgeDeployed: Date.parse('2026-10-01T00:00:00.000Z') },
+      });
+      dataAccess.Opportunity.allBySiteId.resolves([oppStub(opportunityId, 'A', 'faq')]);
+      fixEntityCollection.allByOpportunityIds.resolves([]);
+      suggestionCollection.all.resolves([before, inside, after]);
+      requestContext.data = { includeEdge: 'true', from: '2026-09-01', to: '2026-09-30' };
+
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      const body = await response.json();
+
+      expect(body).to.have.lengthOf(1);
+      expect(body[0].deployments).to.have.lengthOf(1);
+      expect(body[0].deployments[0].examples[0].url).to.equal('https://example.com/inside');
+    });
+
+    it('excludes edge suggestions for opportunities without the isElmo tag', async () => {
+      const included = await suggestionCollection.create({
+        suggestionId: '0a666666-6666-4666-a666-666666666666',
+        opportunityId,
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        data: {
+          url: 'https://example.com/included',
+          edgeDeployed: Date.parse('2026-09-20T10:00:00.000Z'),
+        },
+      });
+      const excluded = await suggestionCollection.create({
+        suggestionId: '0a777777-7777-4777-b777-777777777777',
+        opportunityId: opportunityId2,
+        type: Suggestion.TYPES.CONTENT_UPDATE,
+        data: {
+          url: 'https://example.com/excluded',
+          edgeDeployed: Date.parse('2026-09-20T10:00:00.000Z'),
+        },
+      });
+      dataAccess.Opportunity.allBySiteId.resolves([
+        oppStub(opportunityId, 'Included', 'faq', ['isElmo']),
+        oppStub(opportunityId2, 'Excluded', 'faq', ['seo']),
+      ]);
+      fixEntityCollection.allByOpportunityIds.resolves([]);
+      suggestionCollection.all.resolves([included, excluded]);
+      requestContext.data = { includeEdge: 'true' };
+
+      const response = await fixesController.getDeployedOpportunitiesForSite(requestContext);
+      const body = await response.json();
+
+      expect(body).to.have.lengthOf(1);
+      expect(body[0].deployments).to.have.lengthOf(1);
+      expect(body[0].deployments[0].opportunityId).to.equal(opportunityId);
     });
 
     it('excludes fixes that are not DEPLOYED or PUBLISHED', async () => {

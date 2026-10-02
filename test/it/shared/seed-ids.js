@@ -127,6 +127,7 @@ export const OPPTY_1_ID = 'aa111111-1111-4111-b111-111111111111'; // SITE_1, cod
 export const OPPTY_2_ID = 'aa222222-2222-4222-a222-222222222222'; // SITE_1, broken-backlinks, RESOLVED
 export const OPPTY_3_ID = 'aa333333-3333-4333-b333-333333333333'; // SITE_3 (denied), code-suggestions, NEW
 export const OPPTY_4_ID = 'aa444444-4444-4444-a444-444444444444'; // SITE_1, structured-data, IN_PROGRESS — second oppty with a fix, for site-wide aggregation
+export const OPPTY_5_ID = 'aa555555-5555-4555-9555-555555555555'; // SITE_1, faq, NEW — isElmo edge deployment timeline
 
 // ── Suggestions (all under OPPTY_1, unless noted) ──
 
@@ -134,6 +135,10 @@ export const SUGG_1_ID = 'bb111111-1111-4111-b111-111111111111'; // CODE_CHANGE,
 export const SUGG_2_ID = 'bb222222-2222-4222-a222-222222222222'; // REDIRECT_UPDATE, APPROVED
 export const SUGG_3_ID = 'bb333333-3333-4333-b333-333333333333'; // CODE_CHANGE, NEW
 export const SUGG_4_ID = 'bb444444-4444-4444-a444-444444444444'; // under OPPTY_3 (SITE_3, denied), REDIRECT_UPDATE, NEW
+export const SUGG_5_ID = 'bb555555-5555-4555-9555-555555555555'; // OPPTY_5 edge deployment
+export const SUGG_6_ID = 'bb666666-6666-4666-a666-666666666666'; // OPPTY_5 edge deployment
+export const SUGG_7_ID = 'bb777777-7777-4777-b777-777777777777'; // OPPTY_5 edge deployment
+export const SUGG_8_ID = 'bb888888-8888-4888-8888-888888888888'; // OPPTY_5 edge deployment
 
 // ── FixEntities (all under OPPTY_1) ──
 

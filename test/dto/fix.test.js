@@ -341,6 +341,34 @@ describe('Fix DTO', () => {
 
       expect(json.changeDetails.documentPath).to.equal('https://author.example.com/edit.xlsx');
     });
+
+    it('adds enhanced event metadata without changing the fix deployment fields', () => {
+      const fix = createMockFix({
+        getStatus: () => 'PUBLISHED',
+        getPublishedAt: () => '2026-09-10T12:00:00.000Z',
+      });
+
+      const json = FixDto.toDeployedOpportunityJSON(
+        fix,
+        'A',
+        '2026-08-15T10:00:00.000Z',
+        {
+          eventAt: '2026-09-10T12:00:00.000Z',
+          opportunityType: 'readability',
+          includeEventMetadata: true,
+        },
+      );
+
+      expect(json).to.include({
+        eventId: 'fix:fix-id-123',
+        source: 'fix',
+        eventAt: '2026-09-10T12:00:00.000Z',
+        deployedAt: '2026-08-15T10:00:00.000Z',
+        publishedAt: '2026-09-10T12:00:00.000Z',
+        opportunityType: 'readability',
+        affectedCount: 1,
+      });
+    });
   });
 
   describe('withLegacyDocumentPath', () => {

@@ -38,6 +38,7 @@ export const CAP_ENTITLEMENT_CREATE = 'entitlement:create';
 
 export const CAP_FIX_ENTITY_CREATE = 'fixEntity:create';
 
+export const CAP_SUGGESTION_READ = 'suggestion:read';
 export const CAP_SUGGESTION_WRITE = 'suggestion:write';
 
 export const CAP_TRIAL_USER_READ = 'trialUser:read';

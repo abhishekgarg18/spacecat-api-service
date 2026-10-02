@@ -19,6 +19,7 @@ import {
   OPPTY_1_ID,
   OPPTY_2_ID,
   OPPTY_4_ID,
+  OPPTY_5_ID,
   NON_EXISTENT_OPPTY_ID,
 } from '../seed-ids.js';
 
@@ -55,13 +56,15 @@ export default function opportunityTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.user.get(`/sites/${SITE_1_ID}/opportunities`);
         expect(res.status).to.equal(200);
-        expect(res.body).to.be.an('array').with.lengthOf(3);
+        // OPPTY_5 is the isElmo edge-deployment opportunity used by the fixes timeline tests.
+        expect(res.body).to.be.an('array').with.lengthOf(4);
         res.body.forEach((oppty) => expectOpportunityDto(oppty));
 
         const ids = sortById(res.body).map((o) => o.id);
         expect(ids).to.include(OPPTY_1_ID);
         expect(ids).to.include(OPPTY_2_ID);
         expect(ids).to.include(OPPTY_4_ID);
+        expect(ids).to.include(OPPTY_5_ID);
       });
 
       it('user: returns 403 for denied site', async () => {
@@ -100,7 +103,7 @@ export default function opportunityTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.user.get(`/sites/${SITE_1_ID}/opportunities?fields=title,type`);
         expect(res.status).to.equal(200);
-        expect(res.body).to.be.an('array').with.lengthOf(3);
+        expect(res.body).to.be.an('array').with.lengthOf(4);
         res.body.forEach((oppty) => {
           expect(Object.keys(oppty).sort()).to.deep.equal(['id', 'title', 'type']);
         });
@@ -120,10 +123,13 @@ export default function opportunityTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.user.get(`/sites/${SITE_1_ID}/opportunities/by-status/NEW`);
         expect(res.status).to.equal(200);
-        expect(res.body).to.be.an('array').with.lengthOf(1);
-        expectOpportunityDto(res.body[0]);
-        expect(res.body[0].id).to.equal(OPPTY_1_ID);
-        expect(res.body[0].status).to.equal('NEW');
+        // OPPTY_1 and OPPTY_5 are both NEW under SITE_1.
+        expect(res.body).to.be.an('array').with.lengthOf(2);
+        res.body.forEach((oppty) => {
+          expectOpportunityDto(oppty);
+          expect(oppty.status).to.equal('NEW');
+        });
+        expect(res.body.map((o) => o.id)).to.have.members([OPPTY_1_ID, OPPTY_5_ID]);
       });
 
       it('user: returns empty array for status with no matches', async () => {
@@ -143,18 +149,18 @@ export default function opportunityTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.user.get(`/sites/${SITE_1_ID}/opportunities/by-status/new`);
         expect(res.status).to.equal(200);
-        expect(res.body).to.be.an('array').with.lengthOf(1);
-        expect(res.body[0].id).to.equal(OPPTY_1_ID);
-        expect(res.body[0].status).to.equal('NEW');
+        expect(res.body).to.be.an('array').with.lengthOf(2);
+        expect(res.body.map((o) => o.id)).to.have.members([OPPTY_1_ID, OPPTY_5_ID]);
+        res.body.forEach((oppty) => expect(oppty.status).to.equal('NEW'));
       });
 
       it('user: returns opportunities when status is mixed-case', async () => {
         const http = getHttpClient();
         const res = await http.user.get(`/sites/${SITE_1_ID}/opportunities/by-status/New`);
         expect(res.status).to.equal(200);
-        expect(res.body).to.be.an('array').with.lengthOf(1);
-        expect(res.body[0].id).to.equal(OPPTY_1_ID);
-        expect(res.body[0].status).to.equal('NEW');
+        expect(res.body).to.be.an('array').with.lengthOf(2);
+        expect(res.body.map((o) => o.id)).to.have.members([OPPTY_1_ID, OPPTY_5_ID]);
+        res.body.forEach((oppty) => expect(oppty.status).to.equal('NEW'));
       });
 
       it('returns 400 for malformed locale parameter', async () => {

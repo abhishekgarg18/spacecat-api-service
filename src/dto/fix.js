@@ -110,19 +110,29 @@ export const FixDto = {
    *
    * @param {Readonly<FixEntity>} fix - FixEntity object.
    * @param {string|null} opportunityTitle - resolved opportunity title (null if unresolved).
-   * @param {string} anchor - the deploy anchor timestamp (ISO string).
+   * @param {string|null} anchor - the deploy anchor timestamp (ISO string).
+   * @param {object} [options] - Optional enhanced timeline fields.
+   * @param {string} [options.eventAt] - Effective timeline timestamp.
+   * @param {string|null} [options.opportunityType] - Opportunity type.
+   * @param {boolean} [options.includeEventMetadata=false] - Include source-aware event fields.
    * @returns {{
    *  opportunityId: string
    *  opportunityTitle: string|null
    *  type: string
    *  status: string
    *  fixId: string
-   *  deployedAt: string
+   *  deployedAt: string|null
    *  changeDetails: object
+   *  eventId?: string
+   *  source?: string
+   *  opportunityType?: string|null
+   *  eventAt?: string|null
+   *  publishedAt?: string|null
+   *  affectedCount?: number
    * }} JSON object.
    */
-  toDeployedOpportunityJSON(fix, opportunityTitle, anchor) {
-    return {
+  toDeployedOpportunityJSON(fix, opportunityTitle, anchor, options = {}) {
+    const result = {
       opportunityId: fix.getOpportunityId(),
       opportunityTitle: opportunityTitle ?? null,
       type: fix.getType(),
@@ -130,6 +140,20 @@ export const FixDto = {
       fixId: fix.getId(),
       deployedAt: anchor,
       changeDetails: withLegacyDocumentPath(fix.getChangeDetails()),
+    };
+
+    if (!options.includeEventMetadata) {
+      return result;
+    }
+
+    return {
+      eventId: `fix:${fix.getId()}`,
+      source: 'fix',
+      ...result,
+      opportunityType: options.opportunityType ?? null,
+      eventAt: options.eventAt ?? anchor,
+      publishedAt: fix.getPublishedAt() ?? null,
+      affectedCount: 1,
     };
   },
 };

@@ -17,9 +17,9 @@
  * - FIX_1: CODE_CHANGE, PENDING — linked to SUGG_1 via junction
  * - FIX_2: CODE_CHANGE, DEPLOYED — different status for by-status filter; carries a
  *   deployed_at (2026-08-15) so it surfaces on the deployed-opportunities timeline
- * - FIX_3: CODE_CHANGE, DEPLOYED — NO junction entry; must still be returned
+ * - FIX_3: CODE_CHANGE, PUBLISHED — NO junction entry; must still be returned
  *   with an empty suggestions array (the silent-drop bug this PR fixes); also carries a
- *   deployed_at (2026-08-15) for the deployed-opportunities timeline
+ *   deployed_at (2026-08-15) and published_at (2026-09-10) for timeline tests
  * - FIX_4: CODE_CHANGE, FAILED — under OPPTY_4 (also SITE_1), for site-wide
  *   aggregation tests that need fixes spread across more than one opportunity
  *
@@ -50,10 +50,11 @@ export const fixes = [
     id: 'cc333333-3333-4333-b333-333333333333',
     opportunity_id: 'aa111111-1111-4111-b111-111111111111',
     type: 'CODE_CHANGE',
-    status: 'DEPLOYED',
+    status: 'PUBLISHED',
     change_details: { file: '/blocks/header/header.js', diff: '-a +b' },
     origin: 'spacecat',
     deployed_at: '2026-08-15T14:00:00.000Z',
+    published_at: '2026-09-10T12:00:00.000Z',
   },
   {
     id: 'cc444444-4444-4444-a444-444444444444',

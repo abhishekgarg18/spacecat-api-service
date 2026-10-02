@@ -1882,8 +1882,9 @@ site-deployed-opportunities:
     - $ref: './parameters.yaml#/siteId'
     - name: from
       description: |
-        Optional start of the deploy-time window (`YYYY-MM-DD`, inclusive — the whole UTC
-        day). Deploys are anchored on `deployedAt` (falling back to `executedAt`).
+        Optional start of the event-time window (`YYYY-MM-DD`, inclusive — the whole UTC
+        day). Legacy responses use deploy time. Enhanced responses use the effective event
+        time documented under `includeEdge`.
       in: query
       required: false
       schema:
@@ -1892,8 +1893,9 @@ site-deployed-opportunities:
         example: '2026-08-01'
     - name: to
       description: |
-        Optional end of the deploy-time window (`YYYY-MM-DD`, inclusive — the whole UTC day).
-        Anchored on `deployedAt` (falling back to `executedAt`).
+        Optional end of the event-time window (`YYYY-MM-DD`, inclusive — the whole UTC day).
+        Legacy responses use deploy time. Enhanced responses use the effective event time
+        documented under `includeEdge`.
       in: query
       required: false
       schema:
@@ -1913,6 +1915,21 @@ site-deployed-opportunities:
         maximum: 1000
         default: 200
         example: 200
+    - name: includeEdge
+      description: |
+        When `true`, includes batched edge deployments for `isElmo` opportunities and returns
+        source-aware event metadata. Edge suggestions sharing an opportunity and exact deployment
+        timestamp are represented as one event with the total affected count and up to three
+        URL examples. In this enhanced mode, `PUBLISHED` fixes are anchored on
+        `publishedAt` when available; other fixes retain their deploy-time anchor.
+
+        Omitted or `false` preserves the legacy fix-only response and deploy-time behavior.
+      in: query
+      required: false
+      schema:
+        type: boolean
+        default: false
+        example: true
   get:
     operationId: getDeployedOpportunitiesForSite
     summary: |
@@ -1921,12 +1938,16 @@ site-deployed-opportunities:
       **Experimental — this endpoint backs the Overview "deployed opportunities" timeline
       overlay experiment and may be removed or reshaped with it.**
 
-      Returns the site's deployed opportunities grouped by deploy date. A deploy is a fix in
-      `DEPLOYED` or `PUBLISHED` status; its date is `deployedAt` (falling back to
-      `executedAt`). Each fix is joined to its opportunity title. Optionally windowed by
-      `from`/`to` (`YYYY-MM-DD`, inclusive UTC days). Fixes with no anchor timestamp are
-      excluded. Capped by `limit` (default 200, max 1000), keeping the most recent deploys
-      when the cap is reached.
+      Returns the site's deployed opportunities grouped by event date. By default, a deploy is a
+      fix in `DEPLOYED` or `PUBLISHED` status, anchored on `deployedAt` (falling back to
+      `executedAt`), preserving the original contract.
+
+      With `includeEdge=true`, the response additionally includes edge-deployed suggestions for
+      `isElmo` opportunities. Suggestions are batched by opportunity and exact edge deployment
+      timestamp, with bounded evidence rather than raw suggestion data. Enhanced fix events use
+      `publishedAt` when present, then `deployedAt`, then `executedAt`. Optionally windowed by
+      `from`/`to` (`YYYY-MM-DD`, inclusive UTC days). Events with no usable timestamp are excluded.
+      Capped by `limit` (default 200, max 1000), keeping the most recent combined events.
     tags:
       - opportunity-fixes
     responses:

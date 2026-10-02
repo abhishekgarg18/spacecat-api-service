@@ -98,6 +98,7 @@ describe('capability-constants drift coverage', () => {
       join(projectRoot, 'src/controllers/site-enrollments.js'),
       join(projectRoot, 'src/controllers/event/abv-onboarding.js'),
       join(projectRoot, 'src/controllers/brands.js'),
+      join(projectRoot, 'src/controllers/fixes.js'),
     ];
     const controllerSource = controllerFiles
       .map((file) => readFileSync(file, 'utf8'))

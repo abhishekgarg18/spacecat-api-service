@@ -42,6 +42,8 @@ import { isValidLocale } from '../utils/validations.js';
 import { isYmdDate } from '../utils/date-utils.js';
 import { resolveDocumentPath } from '../support/document-path-resolver.js';
 import { filterOpportunitiesByFacsComposite } from '../support/facs-composite-resolvers.js';
+import { buildEdgeDeploymentEvents } from '../support/edge-deployment-events.js';
+import { CAP_SUGGESTION_READ } from '../routes/capability-constants.js';
 import { getIMSPromiseToken, exchangePromiseToken } from '../support/utils.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
@@ -65,6 +67,41 @@ const ACTIVE_FIX_STATUSES = [
   FixEntityModel.STATUSES.DEPLOYED,
   FixEntityModel.STATUSES.PUBLISHED,
 ];
+
+function parseOptionalBoolean(value) {
+  if (value === null || value === undefined) {
+    return { valid: true, value: false };
+  }
+  if (value === true || value === 'true') {
+    return { valid: true, value: true };
+  }
+  if (value === false || value === 'false') {
+    return { valid: true, value: false };
+  }
+  return { valid: false, value: false };
+}
+
+function groupTimelineEvents(events) {
+  const bucketsByDate = new Map();
+  events.forEach(({ event, t }) => {
+    const date = new Date(t).toISOString().slice(0, 10);
+    if (bucketsByDate.has(date)) {
+      bucketsByDate.get(date).push(event);
+    } else {
+      bucketsByDate.set(date, [event]);
+    }
+  });
+
+  return [...bucketsByDate.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([date, deployments]) => ({
+      date,
+      deployments: deployments.sort(
+        (left, right) => new Date(left.eventAt ?? left.deployedAt).getTime()
+          - new Date(right.eventAt ?? right.deployedAt).getTime(),
+      ),
+    }));
+}
 
 /**
  * @typedef {Object} DataAccess
@@ -286,19 +323,14 @@ export class FixesController {
 
   /**
    * Returns a site's opportunities deployed per date, for the (experiment) overview
-   * "deployed opportunities" timeline overlay. A deploy is a fix in DEPLOYED/PUBLISHED
-   * status; its date is `deployedAt ?? executedAt` (the deploy moment). Optionally
-   * windowed by `from`/`to` (`YYYY-MM-DD`, inclusive UTC-day bounds). Each fix is joined to
-   * its opportunity title server-side, so the client renders markers without a second fetch.
+   * timeline overlay. The default response remains fix-only and deploy-time anchored.
+   * `includeEdge=true` adds batched edge deployments for isElmo opportunities and makes
+   * published fixes publication-time anchored.
    *
-   * This is a purpose-shaped, experiment-scoped endpoint kept separate from
-   * `getAllForSite` (the stable generic fixes list) so it can evolve or be removed with
-   * the experiment. Response: `[{ date: 'YYYY-MM-DD', deployments: [{ opportunityId,
-   * opportunityTitle, type, status, fixId, deployedAt, changeDetails }] }]`, sorted
-   * ascending by date. Fixes with no anchor timestamp are excluded (can't be placed on a
-   * date). The aggregation is multiplicative across a site's opportunities, so it is
-   * capped by `limit` (default DEFAULT_SITE_FIXES_LIMIT, max MAX_SITE_FIXES_LIMIT),
-   * keeping the **most recent** deploys when the cap bites.
+   * Edge suggestions sharing an exact deployment timestamp and opportunity are one event,
+   * with the full affected count and up to three normalized URL examples. The enhanced
+   * combined event list is capped by `limit`, keeping the most recent events before
+   * grouping them into ascending UTC date buckets.
    *
    * @param {RequestContext} context - request context
    * @returns {Promise<Response>} Deploy-timeline buckets response.
@@ -308,6 +340,7 @@ export class FixesController {
     const from = context.data?.from ?? null;
     const to = context.data?.to ?? null;
     const limitParam = context.data?.limit ?? null;
+    const parsedIncludeEdge = parseOptionalBoolean(context.data?.includeEdge);
 
     if (!isValidUUID(siteId)) {
       return badRequest('Site ID required');
@@ -324,6 +357,9 @@ export class FixesController {
     if (hasText(to) && !isYmdDate(to)) {
       return badRequest('to must be a valid date (YYYY-MM-DD)');
     }
+    if (!parsedIncludeEdge.valid) {
+      return badRequest('includeEdge must be true or false');
+    }
     // Inclusive UTC-day window: from = start of the day, to = end of the day.
     const fromTime = hasText(from) ? Date.parse(`${from}T00:00:00.000Z`) : null;
     const toTime = hasText(to) ? Date.parse(`${to}T23:59:59.999Z`) : null;
@@ -337,34 +373,124 @@ export class FixesController {
     }
     const effectiveLimit = Math.min(parsedLimit, MAX_SITE_FIXES_LIMIT);
 
+    // The route needs only fixEntity:read, but edge events expose suggestion content, so an
+    // S2S consumer must also hold suggestion:read (as /edge-deployed-urls requires).
+    if (parsedIncludeEdge.value) {
+      const denied = await this.#authorizeEdgeSuggestionRead(context);
+      if (denied) {
+        return denied;
+      }
+    }
+
     // FACS composite scope (see getAllForSite) + opportunity-title lookup for the join.
     const opportunities = filterOpportunitiesByFacsComposite(
       context,
       await this.#Opportunity.allBySiteId(siteId),
     );
-    const titleByOpportunityId = new Map(opportunities.map((o) => [o.getId(), o.getTitle()]));
+    const opportunityById = new Map(opportunities.map((opportunity) => [
+      opportunity.getId(),
+      {
+        title: opportunity.getTitle(),
+        type: opportunity.getType?.() ?? null,
+        tags: [...(opportunity.getTags?.() ?? [])],
+      },
+    ]));
     const opportunityIds = opportunities.map((o) => o.getId());
 
     const fixEntities = opportunityIds.length > 0
       ? await this.#FixEntity.allByOpportunityIds(opportunityIds)
       : [];
 
-    // Keep only already-live deploys with a usable anchor inside the window, ordered by
-    // deploy time DESCENDING so the cap keeps the most recent deploys (the end of the
-    // timeline the overlay most wants) rather than the oldest. The numeric anchor `t` is
-    // computed once and reused for filtering, sorting, and day-bucketing.
-    const deploys = fixEntities
+    if (!parsedIncludeEdge.value) {
+      const legacyDeploys = fixEntities
+        .map((fix) => {
+          const anchor = fix.getDeployedAt() ?? fix.getExecutedAt();
+          return { fix, anchor, t: anchor ? new Date(anchor).getTime() : NaN };
+        })
+        .filter(({ fix, t }) => {
+          if (!ACTIVE_FIX_STATUSES.includes(fix.getStatus())) {
+            return false;
+          }
+          if (Number.isNaN(t)) {
+            return false;
+          }
+          if (fromTime !== null && t < fromTime) {
+            return false;
+          }
+          if (toTime !== null && t > toTime) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.t - a.t)
+        .slice(0, effectiveLimit);
+
+      return ok(groupTimelineEvents(legacyDeploys.map(({ fix, anchor, t }) => ({
+        t,
+        event: FixDto.toDeployedOpportunityJSON(
+          fix,
+          opportunityById.get(fix.getOpportunityId())?.title ?? null,
+          anchor,
+        ),
+      }))));
+    }
+
+    const fixEvents = fixEntities
       .map((fix) => {
-        const anchor = fix.getDeployedAt() ?? fix.getExecutedAt();
-        return { fix, anchor, t: anchor ? new Date(anchor).getTime() : NaN };
-      })
-      .filter(({ fix, t }) => {
         if (!ACTIVE_FIX_STATUSES.includes(fix.getStatus())) {
-          return false;
+          return null;
         }
+        const deployedAt = fix.getDeployedAt() ?? fix.getExecutedAt();
+        const publishedAt = fix.getPublishedAt();
+        const publishedTime = publishedAt ? new Date(publishedAt).getTime() : NaN;
+        const eventAt = fix.getStatus() === FixEntityModel.STATUSES.PUBLISHED
+          && !Number.isNaN(publishedTime)
+          ? publishedAt
+          : deployedAt;
+        const t = eventAt ? new Date(eventAt).getTime() : NaN;
         if (Number.isNaN(t)) {
-          return false;
+          return null;
         }
+        const opportunity = opportunityById.get(fix.getOpportunityId());
+        return {
+          t,
+          event: FixDto.toDeployedOpportunityJSON(
+            fix,
+            opportunity?.title ?? null,
+            deployedAt,
+            {
+              eventAt,
+              opportunityType: opportunity?.type ?? null,
+              includeEventMetadata: true,
+            },
+          ),
+        };
+      })
+      .filter(Boolean);
+
+    const edgeOpportunityById = new Map(
+      [...opportunityById.entries()].filter(([, opportunity]) => opportunity.tags.includes('isElmo')),
+    );
+    const edgeOpportunityIds = [...edgeOpportunityById.keys()];
+    let edgeEvents = [];
+    // Edge events are best-effort: a failure here must not drop the fix-backed markers.
+    try {
+      const edgeSuggestions = edgeOpportunityIds.length > 0
+        ? await this.#Suggestion.all(
+          {},
+          { where: (attrs, op) => op.in(attrs.opportunityId, edgeOpportunityIds) },
+        )
+        : [];
+      edgeEvents = buildEdgeDeploymentEvents(edgeSuggestions, edgeOpportunityById)
+        .map((event) => ({ event, t: new Date(event.eventAt).getTime() }));
+    } catch (error) {
+      (this.#ctx.log || console).error(
+        `[deployed-opportunities] edge events unavailable for site ${siteId}; returning fix events only: ${error.message}`,
+      );
+    }
+
+    const events = [...fixEvents, ...edgeEvents]
+      .filter(({ t }) => {
         if (fromTime !== null && t < fromTime) {
           return false;
         }
@@ -373,36 +499,10 @@ export class FixesController {
         }
         return true;
       })
-      .sort((a, b) => b.t - a.t)
+      .sort((left, right) => right.t - left.t)
       .slice(0, effectiveLimit);
 
-    // Group by UTC deploy day.
-    const bucketsByDate = new Map();
-    deploys.forEach(({ fix, anchor, t }) => {
-      const date = new Date(t).toISOString().slice(0, 10);
-      const deployment = FixDto.toDeployedOpportunityJSON(
-        fix,
-        titleByOpportunityId.get(fix.getOpportunityId()) ?? null,
-        anchor,
-      );
-      if (bucketsByDate.has(date)) {
-        bucketsByDate.get(date).push(deployment);
-      } else {
-        bucketsByDate.set(date, [deployment]);
-      }
-    });
-
-    const buckets = [...bucketsByDate.entries()]
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([date, deployments]) => ({
-        date,
-        // Chronological within a day (the retained set is newest-first from the cap sort).
-        deployments: deployments.sort(
-          (x, y) => new Date(x.deployedAt).getTime() - new Date(y.deployedAt).getTime(),
-        ),
-      }));
-
-    return ok(buckets);
+    return ok(groupTimelineEvents(events));
   }
 
   /**
@@ -1120,6 +1220,29 @@ export class FixesController {
    * @param {string} siteId
    * @returns {Response | null} forbidden response or null.
    */
+  /**
+   * Layer-2 suggestion:read check for S2S consumers requesting edge events. Non-S2S callers
+   * (JWT users) are unaffected; their access is governed by #checkAccess.
+   *
+   * @param {RequestContext} context - request context
+   * @returns {Promise<Response|null>} forbidden response when denied, otherwise null.
+   */
+  async #authorizeEdgeSuggestionRead(context) {
+    if (!this.#ctx.s2sConsumer || this.#accessControl.hasAdminAccess()) {
+      return null;
+    }
+    const log = this.#ctx.log || console;
+    const requestId = context?.invocation?.id || 'unknown';
+    const route = 'GET /sites/:siteId/deployed-opportunities?includeEdge=true';
+    const result = await this.#accessControl.hasS2SCapability(CAP_SUGGESTION_READ);
+    if (!result.allowed) {
+      log.info(`[acl] Denied ${route} - reason=${result.reason} clientId=${result.clientId || 'n/a'} consumerId=${result.consumerId || 'n/a'} requestId=${requestId}`);
+      return forbidden('Forbidden');
+    }
+    log.info(`[s2s] ${route} granted clientId=${result.clientId || 'n/a'} consumerId=${result.consumerId || 'n/a'} capability=${CAP_SUGGESTION_READ} requestId=${requestId}`);
+    return null;
+  }
+
   async #checkAccess(siteId) {
     const site = await this.#Site.findById(siteId);
     /* c8 ignore start */

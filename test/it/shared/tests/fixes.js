@@ -19,6 +19,7 @@ import {
   OPPTY_2_ID,
   OPPTY_3_ID,
   OPPTY_4_ID,
+  OPPTY_5_ID,
   FIX_1_ID,
   FIX_2_ID,
   FIX_3_ID,
@@ -216,7 +217,7 @@ export default function fixTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.user.get(DEPLOYED_BASE);
         expect(res.status).to.equal(200);
-        // FIX_2 + FIX_3 are DEPLOYED under OPPTY_1, both deployed on 2026-08-15;
+        // FIX_2 + FIX_3 are active under OPPTY_1, both deployed on 2026-08-15;
         // FIX_1 (PENDING) and FIX_4 (FAILED) are excluded.
         expect(res.body).to.be.an('array').with.lengthOf(1);
         const bucket = res.body[0];
@@ -274,6 +275,43 @@ export default function fixTests(getHttpClient, resetData) {
         expect(res.body).to.have.lengthOf(1);
         expect(res.body[0].date).to.equal('2026-08-15');
         expect(res.body[0].deployments).to.have.lengthOf(2);
+      });
+
+      it('user: includes edge batches and published-date precedence when requested', async () => {
+        const http = getHttpClient();
+        const res = await http.user.get(
+          `${DEPLOYED_BASE}?includeEdge=true&from=2026-09-01&to=2026-09-30`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.be.an('array').with.lengthOf(2);
+
+        const publishedBucket = res.body.find((bucket) => bucket.date === '2026-09-10');
+        expect(publishedBucket).to.exist;
+        expect(publishedBucket.deployments).to.have.lengthOf(1);
+        expect(publishedBucket.deployments[0]).to.include({
+          source: 'fix',
+          fixId: FIX_3_ID,
+          eventAt: '2026-09-10T12:00:00.000Z',
+          deployedAt: '2026-08-15T14:00:00.000Z',
+          publishedAt: '2026-09-10T12:00:00.000Z',
+        });
+
+        const edgeBucket = res.body.find((bucket) => bucket.date === '2026-09-18');
+        expect(edgeBucket).to.exist;
+        expect(edgeBucket.deployments).to.have.lengthOf(1);
+        expect(edgeBucket.deployments[0]).to.include({
+          source: 'edge',
+          opportunityId: OPPTY_5_ID,
+          opportunityTitle: 'Add relevant FAQs',
+          status: 'EDGE_DEPLOYED',
+          affectedCount: 4,
+          affectedUrlCount: 4,
+        });
+        expect(edgeBucket.deployments[0].examples.map((example) => example.url)).to.deep.equal([
+          'https://site1.example.com/a',
+          'https://site1.example.com/b',
+          'https://site1.example.com/c',
+        ]);
       });
 
       it('returns 400 for an invalid from date', async () => {

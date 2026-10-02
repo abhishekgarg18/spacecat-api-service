@@ -68,4 +68,15 @@ export const opportunities = [
     data: { issues: 2 },
     tags: ['seo', 'structured-data'],
   },
+  {
+    id: 'aa555555-5555-4555-9555-555555555555',
+    site_id: '33333333-3333-4333-b333-333333333333',
+    type: 'faq',
+    origin: 'AI',
+    title: 'Add relevant FAQs',
+    description: 'Add concise answers to common customer questions',
+    status: 'NEW',
+    data: {},
+    tags: ['isElmo', 'content-optimization'],
+  },
 ];
