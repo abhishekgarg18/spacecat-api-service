@@ -806,9 +806,9 @@ paths:
     $ref: './llmo-api.yaml#/llmo-brand-claims-request'
   /sites/{siteId}/llmo/brand-claims/feedback:
     $ref: './llmo-api.yaml#/llmo-brand-claims-feedback'
-  /sites/{siteId}/llmo/overview/recommendations/feedback:
+  /v2/orgs/{spaceCatId}/brands/{brandId}/overview/recommendations/feedback:
     $ref: './llmo-api.yaml#/llmo-overview-recommendation-feedback'
-  /sites/{siteId}/llmo/overview/recommendations/dismissals:
+  /v2/orgs/{spaceCatId}/brands/{brandId}/overview/recommendations/dismissals:
     $ref: './llmo-api.yaml#/llmo-overview-recommendation-dismissals'
   /sites/{siteId}/llmo/strategy/demo/brand-presence:
     $ref: './llmo-api.yaml#/llmo-opportunity-workspace-demo-brand-presence'

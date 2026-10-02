@@ -29,10 +29,9 @@ describe('handleOverviewRecommendationFeedback', () => {
   let handleOverviewRecommendationDismissals;
   let sandbox;
   let s3Send;
-  let getBrandById;
-  let brandBelongsToSite;
   let context;
   let site;
+  let brand;
 
   const httpUtils = {
     accepted: (body) => ({ status: 202, json: async () => body }),
@@ -46,33 +45,29 @@ describe('handleOverviewRecommendationFeedback', () => {
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
     s3Send = sandbox.stub().resolves({});
-    getBrandById = sandbox.stub().resolves({
+    brand = {
       id: BRAND_ID,
       name: 'Sample Brand',
       baseSiteId: SITE_ID,
-      siteIds: [SITE_ID],
-    });
-    brandBelongsToSite = sandbox.stub().callsFake((brand, siteId) => (
-      brand?.baseSiteId === siteId
-      || (Array.isArray(brand?.siteIds) && brand.siteIds.includes(siteId))
-    ));
+    };
 
     const mod = await esmock('../../../src/controllers/llmo/overview-feedback.js', {
       '@adobe/spacecat-shared-http-utils': httpUtils,
-      '../../../src/support/brands-storage.js': { brandBelongsToSite, getBrandById },
     });
-    handleOverviewRecommendationFeedback = mod.handleOverviewRecommendationFeedback;
-    handleOverviewRecommendationDismissals = mod.handleOverviewRecommendationDismissals;
+    handleOverviewRecommendationFeedback = (requestContext, requestSite) => (
+      mod.handleOverviewRecommendationFeedback(requestContext, requestSite, brand)
+    );
+    handleOverviewRecommendationDismissals = (requestContext, requestSite) => (
+      mod.handleOverviewRecommendationDismissals(requestContext, requestSite, brand)
+    );
 
     site = {
       getId: () => SITE_ID,
       getOrganizationId: () => ORG_ID,
     };
     context = {
-      request: { url: `https://example.com/dismissals?brandId=${BRAND_ID}` },
       data: {
         eventId: EVENT_ID,
-        brandId: BRAND_ID,
         action: 'dismiss',
         source: 'prompt_strategy',
         reason: 'not_relevant',
@@ -100,9 +95,6 @@ describe('handleOverviewRecommendationFeedback', () => {
           findByOrganizationIdAndProductCode: sandbox.stub().resolves({
             getTier: () => 'PAID',
           }),
-        },
-        services: {
-          postgrestClient: { from: sandbox.stub() },
         },
       },
       attributes: {
@@ -192,12 +184,11 @@ describe('handleOverviewRecommendationFeedback', () => {
       ContentType: 'application/json',
     });
     expect(markerCommand.input.Key).to.equal(
-      `product_feedback/overview/dismissal_state/${ORG_ID}/${SITE_ID}/${BRAND_ID}/prompt_strategy/${createHash('sha256').update(record.recommendation.id).digest('hex')}.json`,
+      `product_feedback/overview/dismissal_state/${ORG_ID}/${BRAND_ID}/prompt_strategy/${createHash('sha256').update(record.recommendation.id).digest('hex')}.json`,
     );
     expect(marker).to.deep.equal({
       schemaVersion: 1,
       organizationId: ORG_ID,
-      siteId: SITE_ID,
       brandId: BRAND_ID,
       source: record.source,
       recommendationId: record.recommendation.id,
@@ -245,7 +236,6 @@ describe('handleOverviewRecommendationFeedback', () => {
   it('rejects invalid request-level fields before writing', async () => {
     const invalidRequests = [
       { ...context.data, eventId: 'bad' },
-      { ...context.data, brandId: 'bad' },
       { ...context.data, action: 'hide' },
       { ...context.data, source: 'other' },
       { ...context.data, reason: 'no_reason' },
@@ -258,7 +248,7 @@ describe('handleOverviewRecommendationFeedback', () => {
     )));
 
     expect(results.map((result) => result.status)).to.deep.equal([
-      400, 400, 400, 400, 400, 400, 400,
+      400, 400, 400, 400, 400, 400,
     ]);
     expect(s3Send).not.to.have.been.called;
   });
@@ -305,23 +295,6 @@ describe('handleOverviewRecommendationFeedback', () => {
     expect(s3Send).not.to.have.been.called;
   });
 
-  it('rejects a brand that is missing or not linked to the site', async () => {
-    getBrandById.onFirstCall().resolves(null);
-    getBrandById.onSecondCall().resolves({
-      id: BRAND_ID,
-      name: 'Sample Brand',
-      baseSiteId: '55555555-5555-4555-8555-555555555555',
-      siteIds: [],
-    });
-
-    const missing = await handleOverviewRecommendationFeedback(context, site);
-    const unlinked = await handleOverviewRecommendationFeedback(context, site);
-
-    expect(missing.status).to.equal(404);
-    expect(unlinked.status).to.equal(400);
-    expect(s3Send).not.to.have.been.called;
-  });
-
   it('fails closed when shared storage configuration is missing', async () => {
     const result = await handleOverviewRecommendationFeedback({
       ...context,
@@ -329,29 +302,6 @@ describe('handleOverviewRecommendationFeedback', () => {
     }, site);
 
     expect(result.status).to.equal(500);
-    expect(s3Send).not.to.have.been.called;
-  });
-
-  it('fails closed with a standard error when PostgREST brand lookup is unavailable', async () => {
-    const message = 'Overview feedback is temporarily unavailable';
-    await Promise.all([undefined, {}].map(async (postgrestClient) => {
-      const result = await handleOverviewRecommendationFeedback({
-        ...context,
-        dataAccess: {
-          ...context.dataAccess,
-          services: { postgrestClient },
-        },
-      }, site);
-
-      expect(result.status).to.equal(500);
-      expect(result.headers.get('x-error')).to.equal(message);
-      expect((await result.json()).message).to.equal(message);
-    }));
-
-    expect(context.log.error).to.have.been.calledWith(
-      'Overview feedback requires PostgREST brand lookup',
-    );
-    expect(getBrandById).not.to.have.been.called;
     expect(s3Send).not.to.have.been.called;
   });
 
@@ -364,7 +314,7 @@ describe('handleOverviewRecommendationFeedback', () => {
     expect((await result.json()).message).to.equal('Unable to submit Overview feedback');
   });
 
-  it('treats the same event id and recommendation identity as an idempotent retry', async () => {
+  it('treats the same event and brand identity as an idempotent retry after site reassignment', async () => {
     const markerRecord = {
       schemaVersion: 1,
       recordType: 'product_feedback',
@@ -403,7 +353,10 @@ describe('handleOverviewRecommendationFeedback', () => {
       return Promise.resolve({});
     });
 
-    const result = await handleOverviewRecommendationFeedback(context, site);
+    const result = await handleOverviewRecommendationFeedback(context, {
+      getId: () => '55555555-5555-4555-8555-555555555555',
+      getOrganizationId: () => ORG_ID,
+    });
 
     expect(result.status).to.equal(202);
     expect(s3Send.thirdCall.args[0].input.Key).to.equal(
@@ -466,13 +419,12 @@ describe('handleOverviewRecommendationFeedback', () => {
   });
 
   describe('dismissal reads', () => {
-    const prefix = `product_feedback/overview/dismissal_state/${ORG_ID}/${SITE_ID}/${BRAND_ID}/`;
+    const prefix = `product_feedback/overview/dismissal_state/${ORG_ID}/${BRAND_ID}/`;
     const markerKey = (marker) => `${prefix}${marker.source}/${createHash('sha256')
       .update(marker.recommendationId).digest('hex')}.json`;
     const markerRecord = (overrides = {}) => ({
       schemaVersion: 1,
       organizationId: ORG_ID,
-      siteId: SITE_ID,
       brandId: BRAND_ID,
       source: 'prompt_strategy',
       recommendationId: 'recommendation-1',
@@ -561,9 +513,9 @@ describe('handleOverviewRecommendationFeedback', () => {
         .not.to.include('secret prose');
     });
 
-    it('fails explicitly for missing read configuration or PostgREST lookup', async () => {
+    it('fails explicitly for missing read configuration', async () => {
       for (const changes of [
-        { env: {} }, { s3: {} }, { dataAccess: { services: {} } },
+        { env: {} }, { s3: {} },
       ]) {
         const readContext = { ...context, ...changes };
         // eslint-disable-next-line no-await-in-loop
@@ -573,7 +525,7 @@ describe('handleOverviewRecommendationFeedback', () => {
           .to.equal('Overview dismissals are temporarily unavailable');
       }
       expect(s3Send).not.to.have.been.called;
-      expect(context.log.error.callCount).to.equal(3);
+      expect(context.log.error.callCount).to.equal(2);
     });
 
     it('returns errors for failed listings or marker reads, not partial success', async () => {

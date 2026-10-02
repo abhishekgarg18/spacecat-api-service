@@ -2260,7 +2260,20 @@ llmo-brand-claims-feedback:
 
 llmo-overview-recommendation-feedback:
   parameters:
-    - $ref: './parameters.yaml#/siteId'
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization ID.
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand whose Overview recommendation is being dismissed.
+      schema:
+        type: string
+        format: uuid
   post:
     tags:
       - llmo
@@ -2268,16 +2281,19 @@ llmo-overview-recommendation-feedback:
     description: |
       Stores an authenticated user's dismissal of one card in the
       "Where should I focus next?" section, with optional structured feedback.
-      Requires viewer-level permissions on the requested brand when FACS
-      enforcement is enabled.
+      Requires viewer-level permissions on the path brand when FACS enforcement
+      is enabled. The service resolves the brand's canonical primary site and
+      requires ordinary access to that site.
 
       The full normalized recommendation card is stored as an immutable snapshot.
       Organization, site, brand, entitlement tier, and pseudonymous user context
       are derived by the service. The client-supplied `eventId` is an idempotency
       key, so retrying the same dismissal does not create a duplicate.
       A successful response confirms both the feedback event and the operational
-      dismissal marker scoped to the requested site and brand. The dismissal is
-      shared by all viewers of that site and brand, not by other linked sites.
+      dismissal marker scoped to the brand. The append-only event retains the
+      canonical primary site as historical provenance, but the operational
+      dismissal is shared by all viewers of the brand and survives primary-site
+      reassignment.
       If marker persistence fails, retry with the
       same eventId to complete the dismissal without changing the original event.
       Operational dismissals persist until explicit cleanup.
@@ -2318,32 +2334,36 @@ llmo-overview-recommendation-feedback:
 
 llmo-overview-recommendation-dismissals:
   parameters:
-    - $ref: './parameters.yaml#/siteId'
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization ID.
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand whose Overview dismissal state is requested.
+      schema:
+        type: string
+        format: uuid
   get:
     tags:
       - llmo
-    summary: Get Overview recommendation dismissals for a site and brand
+    summary: Get Overview recommendation dismissals for a brand
     description: |
       Returns dismissed recommendation identifiers grouped by source for the
-      requested site and brand. Dismissals are shared by all viewers of that
-      site and brand, but do not apply to other sites linked to the same brand.
-      Requires ordinary site access and viewer-level permissions on the requested
-      brand when FACS enforcement is enabled. The brand must belong to the site,
-      either as its primary site or a linked site.
+      requested brand. Dismissals are shared by all viewers of that brand and are
+      independent of primary-site reassignment. Requires viewer-level permissions
+      on the requested brand when FACS enforcement is enabled and ordinary access
+      to its current primary site.
 
       Reads only the operational dismissal-state prefix, not analytics events.
       All S3 listing pages are consumed. Malformed markers are logged and skipped;
       storage failures return an error rather than an empty dismissal list.
       Dismissal markers do not automatically expire.
     operationId: getOverviewRecommendationDismissals
-    parameters:
-      - name: brandId
-        in: query
-        required: true
-        description: Brand belonging to the requested site.
-        schema:
-          type: string
-          format: uuid
     responses:
       '200':
         description: Dismissed identifiers for each recommendation source

@@ -298,8 +298,8 @@ const routeFacsCapabilities = {
       'PATCH /sites/:siteId/llmo/config': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/request': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/feedback': 'llmo/can_view',
-      'POST /sites/:siteId/llmo/overview/recommendations/feedback': 'llmo/can_view',
-      'GET /sites/:siteId/llmo/overview/recommendations/dismissals': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals': 'llmo/can_view',
       // Site-level scraper config — a site write surfaced through the
       // generic /config namespace rather than under /llmo/, but
       // configuration nonetheless.
@@ -1312,8 +1312,7 @@ const routeFacsCapabilities = {
    * independently which resources go through the state-layer (ReBAC) check.
    *
    * The resolver scans path params first. Body/query aliases are consulted
-   * only when the route declares zero path params. Site-scoped Overview routes
-   * therefore enforce their body/query brand through the secondary resolver.
+   * only when the route declares zero path params.
    *
    * Adding `siteId`, `organizationId`, etc. into a product's map graduates
    * those params from `FACS_NON_RESOURCE_PARAMS` below — the coverage test

@@ -1312,7 +1312,6 @@ OverviewRecommendationFeedbackRequest:
   summary: Dismiss an Overview focus recommendation
   value:
     eventId: 55555555-5555-4555-8555-555555555555
-    brandId: 22222222-2222-4222-8222-222222222222
     action: dismiss
     source: prompt_strategy
     reason: not_relevant

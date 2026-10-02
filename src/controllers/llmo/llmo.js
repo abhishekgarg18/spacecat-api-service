@@ -37,6 +37,7 @@ import TokowakaClient, {
 } from '@adobe/spacecat-shared-tokowaka-client';
 import { ImsClient } from '@adobe/spacecat-shared-ims-client';
 import AccessControlUtil from '../../support/access-control-util.js';
+import { getBrandIdentity } from '../../support/brands-storage.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
 import { cachedOk } from '../../support/cached-response.js';
 import {
@@ -1505,37 +1506,64 @@ function LlmoController(ctx) {
     }
   };
 
+  const resolveOverviewRecommendationContext = async (context) => {
+    const {
+      log,
+      params: { spaceCatId, brandId },
+    } = context;
+    if (!isValidUUID(brandId)) {
+      return { error: badRequest('Brand id must be a valid UUID') };
+    }
+    const postgrestClient = context.dataAccess?.services?.postgrestClient;
+    if (!postgrestClient?.from) {
+      log.error('Overview recommendations require PostgREST brand lookup');
+      return { error: internalServerError('Overview recommendations are temporarily unavailable') };
+    }
+
+    const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+    if (!brand) {
+      return { error: notFound(`Brand not found: ${brandId}`) };
+    }
+    if (!hasText(brand.baseSiteId)) {
+      return { error: notFound(`Brand has no primary site: ${brandId}`) };
+    }
+
+    const site = await context.dataAccess.Site.findById(brand.baseSiteId);
+    if (!site || site.getOrganizationId() !== spaceCatId) {
+      log.error(`Overview brand ${brandId} references an invalid primary site ${brand.baseSiteId}`);
+      return { error: notFound(`Brand primary site not found: ${brandId}`) };
+    }
+    if (!await accessControlUtil.hasAccess(site)) {
+      return { error: forbidden('Only users belonging to the organization can view its sites') };
+    }
+    return { site, brand };
+  };
+
   const submitOverviewRecommendationFeedback = async (context) => {
     const { log } = context;
-    const { siteId } = context.params;
+    const { spaceCatId, brandId } = context.params;
     try {
-      const site = await context.dataAccess.Site.findById(siteId);
-      if (!site) {
-        return notFound(`Site not found: ${siteId}`);
+      const resolved = await resolveOverviewRecommendationContext(context);
+      if (resolved.error) {
+        return resolved.error;
       }
-      if (!await accessControlUtil.hasAccess(site)) {
-        return forbidden('Only users belonging to the organization can view its sites');
-      }
-      return await handleOverviewRecommendationFeedback(context, site);
+      return await handleOverviewRecommendationFeedback(context, resolved.site, resolved.brand);
     } catch (error) {
-      log.error(`Error submitting Overview feedback for site ${siteId}: ${error.message}`);
+      log.error(`Error submitting Overview feedback for org ${spaceCatId} brand ${brandId}: ${error.message}`);
       return internalServerError('Unable to submit Overview feedback');
     }
   };
 
   const getOverviewRecommendationDismissals = async (context) => {
-    const { log, params: { siteId } } = context;
+    const { log, params: { spaceCatId, brandId } } = context;
     try {
-      const site = await context.dataAccess.Site.findById(siteId);
-      if (!site) {
-        return notFound(`Site not found: ${siteId}`);
+      const resolved = await resolveOverviewRecommendationContext(context);
+      if (resolved.error) {
+        return resolved.error;
       }
-      if (!await accessControlUtil.hasAccess(site)) {
-        return forbidden('Only users belonging to the organization can view its sites');
-      }
-      return await handleOverviewRecommendationDismissals(context, site);
+      return await handleOverviewRecommendationDismissals(context, resolved.site, resolved.brand);
     } catch (error) {
-      log.error(`Error reading Overview dismissals for site ${siteId}: ${error.message}`);
+      log.error(`Error reading Overview dismissals for org ${spaceCatId} brand ${brandId}: ${error.message}`);
       return internalServerError('Overview dismissals are temporarily unavailable');
     }
   };

@@ -15,14 +15,9 @@ import {
   badRequest,
   createResponse,
   internalServerError,
-  notFound,
   ok,
 } from '@adobe/spacecat-shared-http-utils';
-import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
-import {
-  brandBelongsToSite,
-  getBrandById,
-} from '../../support/brands-storage.js';
+import { hasText } from '@adobe/spacecat-shared-utils';
 import {
   PRODUCT_FEEDBACK_UUID_V4_RE,
   storeProductFeedback,
@@ -46,7 +41,6 @@ const SOURCES = ['prompt_strategy', 'brand_claim', 'opportunity'];
 const REASONS = ['not_relevant', 'already_addressed', 'impact_unclear', 'inaccurate', 'other'];
 const REQUEST_FIELDS = new Set([
   'eventId',
-  'brandId',
   'action',
   'source',
   'reason',
@@ -63,7 +57,7 @@ const RECOMMENDATION_FIELDS = new Set([
 ]);
 const IMPACT_METRIC_FIELDS = new Set(['value', 'label']);
 const DISMISSAL_FIELDS = new Set([
-  'schemaVersion', 'organizationId', 'siteId', 'brandId', 'source',
+  'schemaVersion', 'organizationId', 'brandId', 'source',
   'recommendationId', 'dismissedAt', 'dismissedByAbvId',
 ]);
 
@@ -153,36 +147,19 @@ function normalizeRecommendation(value) {
   };
 }
 
-async function resolveOverviewBrand(context, site, brandId, label, unavailableMessage) {
-  const postgrestClient = context.dataAccess?.services?.postgrestClient;
-  if (!postgrestClient?.from) {
-    context.log.error(`${label} requires PostgREST brand lookup`);
-    return { error: internalServerError(unavailableMessage) };
-  }
-  const brand = await getBrandById(site.getOrganizationId(), brandId, postgrestClient);
-  if (!brand) {
-    return { error: notFound(`Brand not found: ${brandId}`) };
-  }
-  if (!brandBelongsToSite(brand, site.getId())) {
-    return { error: badRequest('Brand does not belong to this site') };
-  }
-  return { brand };
-}
-
-function dismissalPrefix(organizationId, siteId, brandId) {
-  return `${DISMISSAL_STATE_PREFIX}/${organizationId}/${siteId}/${brandId}/`;
+function dismissalPrefix(organizationId, brandId) {
+  return `${DISMISSAL_STATE_PREFIX}/${organizationId}/${brandId}/`;
 }
 
 function dismissalKey(record) {
   const hash = createHash('sha256').update(record.recommendationId).digest('hex');
-  return `${dismissalPrefix(record.organizationId, record.siteId, record.brandId)}${record.source}/${hash}.json`;
+  return `${dismissalPrefix(record.organizationId, record.brandId)}${record.source}/${hash}.json`;
 }
 
 async function persistDismissal(context, record) {
   const marker = {
     schemaVersion: 1,
     organizationId: record.organizationId,
-    siteId: record.siteId,
     brandId: record.brandId,
     source: record.source,
     recommendationId: record.recommendation.id,
@@ -211,7 +188,6 @@ function validDismissalMarker(record, key, scope) {
       && hasOnlyFields(record, DISMISSAL_FIELDS)
       && record.schemaVersion === 1
       && record.organizationId === scope.organizationId
-      && record.siteId === scope.siteId
       && record.brandId === scope.brandId
       && SOURCES.includes(record.source)
       && typeof record.recommendationId === 'string'
@@ -224,29 +200,19 @@ function validDismissalMarker(record, key, scope) {
       && dismissalKey(record) === key;
 }
 
-export async function handleOverviewRecommendationDismissals(context, site) {
+export async function handleOverviewRecommendationDismissals(context, site, brand) {
   const { env = {}, s3, log } = context;
   const unavailableMessage = 'Overview dismissals are temporarily unavailable';
-  const query = new URL(context.request.url).searchParams;
-  const brandIds = query.getAll('brandId');
-  if (brandIds.length !== 1 || !isValidUUID(brandIds[0])) {
-    return badRequest('brandId must be a valid UUID');
-  }
   if (!hasText(env.ABV_LEARNING_DATA_BUCKET) || !s3?.s3Client
       || !s3?.GetObjectCommand || !s3?.ListObjectsV2Command) {
     log.error('Overview dismissal storage is not configured');
     return internalServerError(unavailableMessage);
   }
-  const { brand, error } = await resolveOverviewBrand(context, site, brandIds[0], 'Overview dismissals', unavailableMessage);
-  if (error) {
-    return error;
-  }
   const scope = {
     organizationId: site.getOrganizationId(),
-    siteId: site.getId(),
     brandId: brand.id,
   };
-  const prefix = dismissalPrefix(scope.organizationId, scope.siteId, scope.brandId);
+  const prefix = dismissalPrefix(scope.organizationId, scope.brandId);
   const dismissals = Object.fromEntries(SOURCES.map((source) => [source, new Set()]));
   const invalidMarker = (key) => log.warn(`overview_dismissals.invalid_marker ${JSON.stringify({ ...scope, key })}`);
   const readMarker = async ({ Key: key }) => {
@@ -315,9 +281,10 @@ export async function handleOverviewRecommendationDismissals(context, site) {
  *
  * @param {object} context Request context.
  * @param {object} site Access-checked Site model.
+ * @param {object} brand Organization-scoped brand identity.
  * @returns {Promise<Response>} 202 when stored (or already stored).
  */
-export async function handleOverviewRecommendationFeedback(context, site) {
+export async function handleOverviewRecommendationFeedback(context, site, brand) {
   const { data = {} } = context;
   if (!isPlainObject(data) || !hasOnlyFields(data, REQUEST_FIELDS)) {
     return badRequest('Request contains unsupported fields');
@@ -325,7 +292,6 @@ export async function handleOverviewRecommendationFeedback(context, site) {
 
   const {
     eventId,
-    brandId,
     action,
     source,
     reason,
@@ -333,9 +299,6 @@ export async function handleOverviewRecommendationFeedback(context, site) {
   } = data;
   if (typeof eventId !== 'string' || !PRODUCT_FEEDBACK_UUID_V4_RE.test(eventId)) {
     return badRequest('eventId must be a valid UUID');
-  }
-  if (!isValidUUID(brandId)) {
-    return badRequest('brandId must be a valid UUID');
   }
   if (action !== 'dismiss') {
     return badRequest('action must be "dismiss"');
@@ -371,11 +334,6 @@ export async function handleOverviewRecommendationFeedback(context, site) {
     return storageError;
   }
 
-  const { brand, error } = await resolveOverviewBrand(context, site, brandId, 'Overview feedback', 'Overview feedback is temporarily unavailable');
-  if (error) {
-    return error;
-  }
-
   return storeProductFeedback(context, site, {
     eventId,
     brand,
@@ -390,6 +348,7 @@ export async function handleOverviewRecommendationFeedback(context, site) {
     },
     note: normalizedNote.value,
     redactRecordFields: true,
+    siteScopedIdentity: false,
     markerMatches: (stored, expected) => stored.feedbackScope === 'recommendation'
       && stored.action === action
       && stored.source === source

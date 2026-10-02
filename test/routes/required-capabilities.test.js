@@ -134,15 +134,16 @@ describe('routeRequiredCapabilities', () => {
         });
       });
 
-      it('keeps product-feedback writes available to site readers', () => {
-        const feedbackRoutes = [
-          'POST /sites/:siteId/llmo/brand-claims/feedback',
-          'POST /sites/:siteId/llmo/overview/recommendations/feedback',
-          'GET /sites/:siteId/llmo/overview/recommendations/dismissals',
+      it('uses the resource capability identified by each feedback route', () => {
+        expect(routeRequiredCapabilities['POST /sites/:siteId/llmo/brand-claims/feedback'])
+          .to.equal('site:read');
+        const overviewRoutes = [
+          'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback',
+          'GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals',
         ];
-        feedbackRoutes.forEach((route) => {
-          expect(routeRequiredCapabilities[route], `${route} must map to site:read`)
-            .to.equal('site:read');
+        overviewRoutes.forEach((route) => {
+          expect(routeRequiredCapabilities[route], `${route} must map to brand:read`)
+            .to.equal('brand:read');
         });
       });
     });

@@ -13692,17 +13692,13 @@ BrandClaimsFeedbackResponse:
 OverviewRecommendationFeedbackRequest:
   type: object
   additionalProperties: false
-  required: [eventId, brandId, action, source, recommendation]
+  required: [eventId, action, source, recommendation]
   properties:
     eventId:
       type: string
       format: uuid
       pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
       description: Client-generated UUIDv4 idempotency key for this dismissal.
-    brandId:
-      type: string
-      format: uuid
-      description: Brand shown on Overview. The service verifies it belongs to the site.
     action:
       type: string
       enum: [dismiss]

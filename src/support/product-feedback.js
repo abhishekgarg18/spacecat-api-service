@@ -58,6 +58,7 @@ export async function storeProductFeedback(context, site, options) {
     recordFields,
     note,
     redactRecordFields = false,
+    siteScopedIdentity = true,
     markerMatches,
     buildRecordKey,
     afterPersist,
@@ -164,7 +165,7 @@ export async function storeProductFeedback(context, site, options) {
         || !ISO_TIMESTAMP_RE.test(recordToStore?.timestamp)
         || !['free', 'paid'].includes(recordToStore?.tier)
         || recordToStore.organizationId !== organizationId
-        || recordToStore.siteId !== site.getId()
+        || (siteScopedIdentity && recordToStore.siteId !== site.getId())
         || recordToStore.brandId !== brand.id
         || recordToStore.abv_id !== record.abv_id
         || !markerMatches(recordToStore, record)) {

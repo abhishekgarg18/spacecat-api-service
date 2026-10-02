@@ -30,6 +30,7 @@ use(sinonChai);
 // Constants
 const TEST_SITE_ID = 'test-site-id';
 const TEST_ORG_ID = 'test-org-id';
+const TEST_BRAND_ID = '22222222-2222-4222-8222-222222222222';
 const TEST_IMS_ORG_ID = 'test-ims-org-id';
 const TEST_FOLDER = 'test-folder';
 const TEST_BRAND = 'test-brand';
@@ -628,6 +629,18 @@ describe('LlmoController', () => {
         PROVIDER_TYPES: { GOOGLE: 'GOOGLE', AZURE: 'AZURE' },
       },
       Configuration: { findLatest: sinon.stub() },
+      services: {
+        postgrestClient: {
+          from: sinon.stub().returns({
+            select: sinon.stub().returnsThis(),
+            eq: sinon.stub().returnsThis(),
+            maybeSingle: sinon.stub().resolves({
+              data: { id: TEST_BRAND_ID, name: 'Sample Brand', site_id: TEST_SITE_ID },
+              error: null,
+            }),
+          }),
+        },
+      },
     };
 
     mockLog = {
@@ -4753,10 +4766,9 @@ describe('LlmoController', () => {
     beforeEach(() => {
       overviewReqCtx = {
         ...mockContext,
-        params: { siteId: TEST_SITE_ID },
+        params: { spaceCatId: TEST_ORG_ID, brandId: TEST_BRAND_ID },
         data: {
           eventId: 'invalid',
-          brandId: '22222222-2222-4222-8222-222222222222',
           action: 'dismiss',
           source: 'prompt_strategy',
           recommendation: {},
@@ -4764,10 +4776,22 @@ describe('LlmoController', () => {
       };
     });
 
-    it('validates site access before handling feedback', async () => {
+    it('resolves the brand primary site before handling feedback', async () => {
       const result = await controller.submitOverviewRecommendationFeedback(overviewReqCtx);
       expect(result.status).to.equal(400);
       expect((await result.json()).message).to.equal('eventId must be a valid UUID');
+      expect(mockDataAccess.Site.findById).to.have.been.calledWith(TEST_SITE_ID);
+    });
+
+    it('returns 400 when brandId is the unsupported all sentinel', async () => {
+      overviewReqCtx.params.brandId = 'all';
+
+      const result = await controller.submitOverviewRecommendationFeedback(overviewReqCtx);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Brand id must be a valid UUID');
+      expect(mockDataAccess.services.postgrestClient.from).not.to.have.been.called;
+      expect(mockDataAccess.Site.findById).not.to.have.been.called;
     });
 
     it('returns 403 when site access validation fails', async () => {
@@ -4776,10 +4800,48 @@ describe('LlmoController', () => {
       expect(result.status).to.equal(403);
     });
 
-    it('returns 404 when the site is not found', async () => {
+    it('returns 404 when the brand primary site is not found', async () => {
       mockDataAccess.Site.findById.resolves(null);
       const result = await controller.submitOverviewRecommendationFeedback(overviewReqCtx);
       expect(result.status).to.equal(404);
+    });
+
+    it('returns 404 when the brand has no primary site', async () => {
+      mockDataAccess.services.postgrestClient.from().maybeSingle.resolves({
+        data: { id: TEST_BRAND_ID, name: 'Sample Brand', site_id: null },
+        error: null,
+      });
+      const result = await controller.submitOverviewRecommendationFeedback(overviewReqCtx);
+      expect(result.status).to.equal(404);
+      expect(mockDataAccess.Site.findById).not.to.have.been.called;
+    });
+
+    it('returns 404 when the brand does not belong to the route organization', async () => {
+      mockDataAccess.services.postgrestClient.from().maybeSingle.resolves({
+        data: null,
+        error: null,
+      });
+      const result = await controller.submitOverviewRecommendationFeedback(overviewReqCtx);
+      expect(result.status).to.equal(404);
+      expect(mockDataAccess.Site.findById).not.to.have.been.called;
+    });
+
+    it('fails closed when PostgREST brand lookup is unavailable', async () => {
+      mockDataAccess.services.postgrestClient = undefined;
+      const result = await controller.submitOverviewRecommendationFeedback(overviewReqCtx);
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message)
+        .to.equal('Overview recommendations are temporarily unavailable');
+      expect(mockDataAccess.Site.findById).not.to.have.been.called;
+    });
+
+    it('rejects a primary site outside the route organization', async () => {
+      mockSite.getOrganizationId.returns('different-org');
+      const result = await controller.submitOverviewRecommendationFeedback(overviewReqCtx);
+      expect(result.status).to.equal(404);
+      expect(overviewReqCtx.log.error).to.have.been.calledWithMatch(
+        `Overview brand ${TEST_BRAND_ID} references an invalid primary site`,
+      );
     });
   });
 
@@ -4789,8 +4851,7 @@ describe('LlmoController', () => {
     beforeEach(() => {
       reqCtx = {
         ...mockContext,
-        params: { siteId: TEST_SITE_ID },
-        request: { url: 'https://example.com/dismissals?brandId=invalid' },
+        params: { spaceCatId: TEST_ORG_ID, brandId: TEST_BRAND_ID },
       };
     });
 

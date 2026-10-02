@@ -24,7 +24,6 @@ import {
 
 import {
   BRAND_1_ID,
-  MARKET_SITE_1_ID,
   ORG_1_ID,
   ORG_1_IMS_ORG_ID,
   SITE_1_ID,
@@ -35,7 +34,9 @@ import { POSTGREST_WRITER_JWT } from '../postgrest-jwt.js';
 
 const BUCKET = 'spacecat-it-test';
 const MINIO_PORT = process.env.IT_MINIO_PORT || '9100';
-const PATH = (siteId) => `/sites/${siteId}/llmo/overview/recommendations/feedback`;
+const PATH = (organizationId = ORG_1_ID, brandId = BRAND_1_ID) => (
+  `/v2/orgs/${organizationId}/brands/${brandId}/overview/recommendations/feedback`
+);
 
 function s3() {
   return new S3Client({
@@ -66,9 +67,9 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
     const client = s3();
     const eventIds = new Set();
     const ownedKeys = new Set();
-    const prefix = `product_feedback/overview/dismissal_state/${ORG_1_ID}/${SITE_1_ID}/${BRAND_1_ID}/`;
-    const stateKey = (id, source = 'prompt_strategy', brandId = BRAND_1_ID, siteId = SITE_1_ID) => (
-      `product_feedback/overview/dismissal_state/${ORG_1_ID}/${siteId}/${brandId}/${source}/${createHash('sha256').update(id).digest('hex')}.json`
+    const prefix = `product_feedback/overview/dismissal_state/${ORG_1_ID}/${BRAND_1_ID}/`;
+    const stateKey = (id, source = 'prompt_strategy', brandId = BRAND_1_ID) => (
+      `product_feedback/overview/dismissal_state/${ORG_1_ID}/${brandId}/${source}/${createHash('sha256').update(id).digest('hex')}.json`
     );
     const readRecord = async (Key) => {
       const object = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key }));
@@ -87,13 +88,16 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
       } while (ContinuationToken);
       return objects;
     };
-    const dismissalsPath = (siteId = SITE_1_ID, brandId = BRAND_1_ID) => (
-      `/sites/${siteId}/llmo/overview/recommendations/dismissals?brandId=${brandId}`
+    const dismissalsPath = (organizationId = ORG_1_ID, brandId = BRAND_1_ID) => (
+      `/v2/orgs/${organizationId}/brands/${brandId}/overview/recommendations/dismissals`
     );
-    const submit = (changes = {}, persona = 'user', siteId = SITE_1_ID) => {
+    const submit = (changes = {}, persona = 'user', scope = {}) => {
+      const {
+        organizationId = ORG_1_ID,
+        brandId = BRAND_1_ID,
+      } = scope;
       const body = {
         eventId: crypto.randomUUID(),
-        brandId: BRAND_1_ID,
         action: 'dismiss',
         source: 'prompt_strategy',
         recommendation,
@@ -101,8 +105,8 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
       };
       eventIds.add(body.eventId);
       ownedKeys.add(`product_feedback/overview/idempotency/${body.eventId}.json`);
-      ownedKeys.add(stateKey(body.recommendation.id, body.source, body.brandId, siteId));
-      return getHttpClient()[persona].post(PATH(siteId), body);
+      ownedKeys.add(stateKey(body.recommendation.id, body.source, brandId));
+      return getHttpClient()[persona].post(PATH(organizationId, brandId), body);
     };
     const putMarker = async (id, overrides = {}, key = stateKey(id)) => {
       ownedKeys.add(key);
@@ -113,7 +117,6 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
         Body: JSON.stringify({
           schemaVersion: 1,
           organizationId: ORG_1_ID,
-          siteId: SITE_1_ID,
           brandId: BRAND_1_ID,
           source: 'prompt_strategy',
           recommendationId: id,
@@ -131,6 +134,17 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
           Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
         },
         body: JSON.stringify(record),
+      });
+      expect(response.ok, await response.text()).to.equal(true);
+    };
+    const updateFixture = async (table, id, changes) => {
+      const response = await fetch(`${process.env.POSTGREST_URL}/${table}?id=eq.${id}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: ['Bearer', POSTGREST_WRITER_JWT].join(' '),
+        },
+        body: JSON.stringify(changes),
       });
       expect(response.ok, await response.text()).to.equal(true);
     };
@@ -157,7 +171,6 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
       const http = getHttpClient();
       const res = await submit({
         eventId,
-        brandId: BRAND_1_ID,
         action: 'dismiss',
         source: 'prompt_strategy',
         reason: 'not_relevant',
@@ -194,7 +207,6 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
       expect(await readRecord(stateKey(recommendation.id))).to.deep.equal({
         schemaVersion: 1,
         organizationId: ORG_1_ID,
-        siteId: SITE_1_ID,
         brandId: BRAND_1_ID,
         source: 'prompt_strategy',
         recommendationId: recommendation.id,
@@ -211,24 +223,22 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
       });
     });
 
-    it('rejects a site outside the caller organization', async () => {
+    it('rejects a brand outside the route organization', async () => {
       const http = getHttpClient();
-      const res = await http.user.post(PATH(SITE_3_ID), {
+      const res = await http.user.post(PATH(SITE_3_ID, BRAND_1_ID), {
         eventId: crypto.randomUUID(),
-        brandId: BRAND_1_ID,
         action: 'dismiss',
         source: 'prompt_strategy',
         recommendation,
       });
 
-      expect(res.status).to.equal(403);
+      expect(res.status).to.equal(404);
     });
 
     it('rejects a malformed recommendation snapshot', async () => {
       const http = getHttpClient();
-      const res = await http.user.post(PATH(SITE_1_ID), {
+      const res = await http.user.post(PATH(), {
         eventId: crypto.randomUUID(),
-        brandId: BRAND_1_ID,
         action: 'dismiss',
         source: 'prompt_strategy',
         recommendation: {
@@ -276,6 +286,25 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
         .not.to.equal((await readRecord(events[1].Key)).abv_id);
     });
 
+    it('preserves brand dismissal and idempotent retry across primary-site reassignment', async () => {
+      const eventId = crypto.randomUUID();
+      expect((await submit({ eventId })).status).to.equal(202);
+      const originalEvent = (await listObjects('product_feedback/overview/recommendation/'))
+        .find(({ Key }) => Key.endsWith(`_${eventId}.json`));
+      expect((await readRecord(originalEvent.Key)).siteId).to.equal(SITE_1_ID);
+
+      await updateFixture('brands', BRAND_1_ID, {
+        site_id: SITE_2_ID,
+        updated_by: 'test',
+      });
+
+      expect((await submit({ eventId })).status).to.equal(202);
+      const read = await getHttpClient().user.get(dismissalsPath());
+      expect(read.status).to.equal(200);
+      expect(read.body.dismissals.prompt_strategy).to.deep.equal([recommendation.id]);
+      expect(await listObjects(prefix)).to.have.length(1);
+    });
+
     it('heals event-success/marker-failure over the real HTTP and MinIO path', async () => {
       const eventId = crypto.randomUUID();
       await options.withMarkerWriteFailure(stateKey(recommendation.id), async () => {
@@ -307,7 +336,7 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
       expect(result.body.dismissals.prompt_strategy).to.deep.equal(ids.sort());
     });
 
-    it('rejects malformed marker envelopes and isolates source, site, and brand prefixes', async () => {
+    it('rejects malformed marker envelopes and isolates source and brand prefixes', async () => {
       const otherBrandId = crypto.randomUUID();
       await putMarker('valid');
       await putMarker('valid', { source: 'brand_claim' }, stateKey('valid', 'brand_claim'));
@@ -321,11 +350,6 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
         { brandId: otherBrandId },
         stateKey('other-brand', 'prompt_strategy', otherBrandId),
       );
-      await putMarker(
-        'other-site',
-        { siteId: SITE_2_ID },
-        stateKey('other-site', 'prompt_strategy', BRAND_1_ID, SITE_2_ID),
-      );
       const malformedKey = stateKey('malformed-json');
       ownedKeys.add(malformedKey);
       await client.send(new PutObjectCommand({
@@ -338,50 +362,34 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
       });
     });
 
-    it('enforces site and brand ownership for reads and writes and validates query UUIDs', async () => {
+    it('enforces brand ownership and validates path UUIDs and request fields', async () => {
       const http = getHttpClient();
-      expect((await http.user.get(dismissalsPath(SITE_3_ID))).status).to.equal(403);
-      expect((await http.user.get(dismissalsPath(SITE_2_ID))).status).to.equal(400);
-      expect((await http.user.get(dismissalsPath(SITE_1_ID, crypto.randomUUID()))).status)
+      expect((await http.user.get(dismissalsPath(ORG_1_ID, crypto.randomUUID()))).status)
         .to.equal(404);
       const outsideOrgBrand = 'ac000000-b000-4000-8000-000000000001';
-      expect((await http.user.get(dismissalsPath(SITE_1_ID, outsideOrgBrand))).status)
+      expect((await http.user.get(dismissalsPath(ORG_1_ID, outsideOrgBrand))).status)
         .to.equal(404);
-      expect((await submit({ brandId: outsideOrgBrand })).status).to.equal(404);
-      expect((await submit({}, 'user', SITE_2_ID)).status).to.equal(400);
-      expect((await http.user.get(dismissalsPath(SITE_1_ID, 'bad'))).status).to.equal(400);
-      expect((await http.user.get(dismissalsPath('bad'))).status).to.equal(400);
-      expect((await http.user.get(`/sites/${SITE_1_ID}/llmo/overview/recommendations/dismissals`))
-        .status).to.equal(400);
+      expect((await submit({ brandId: BRAND_1_ID })).status).to.equal(400);
+      expect((await http.user.get(dismissalsPath(ORG_1_ID, 'bad'))).status).to.equal(400);
+      expect((await http.user.get(dismissalsPath('bad', BRAND_1_ID))).status).to.equal(400);
     });
 
-    it('accepts linked sites while keeping each brand/site dismissal index separate', async () => {
-      const otherBrandId = crypto.randomUUID();
+    it('rejects a brand without a canonical primary site', async () => {
+      const brandId = crypto.randomUUID();
       await insertFixture('brands', {
-        id: otherBrandId,
+        id: brandId,
         organization_id: ORG_1_ID,
-        site_id: SITE_2_ID,
-        name: 'Second Fixture Brand',
-        status: 'active',
+        site_id: null,
+        name: 'Pending Brand Without Site',
+        status: 'pending',
         origin: 'human',
         updated_by: 'test',
       });
-      await insertFixture('brand_sites', {
-        organization_id: ORG_1_ID,
-        brand_id: BRAND_1_ID,
-        site_id: SITE_2_ID,
-        paths: ['/'],
-        updated_by: 'test',
-      });
-      expect((await submit()).status).to.equal(202);
-      const http = getHttpClient();
-      expect((await http.user.get(dismissalsPath(SITE_2_ID))).body.dismissals.prompt_strategy)
-        .to.deep.equal([]);
-      expect((await submit({}, 'user', SITE_2_ID)).status).to.equal(202);
-      expect((await http.user.get(dismissalsPath(SITE_2_ID))).body.dismissals.prompt_strategy)
-        .to.deep.equal([recommendation.id]);
-      expect((await http.user.get(dismissalsPath(SITE_2_ID, otherBrandId)))
-        .body.dismissals.prompt_strategy).to.deep.equal([]);
+
+      expect((await getHttpClient().user.get(dismissalsPath(ORG_1_ID, brandId))).status)
+        .to.equal(404);
+      expect((await submit({}, 'user', { brandId })).status).to.equal(404);
+      expect(await listObjects('product_feedback/overview/dismissal_state/')).to.have.length(0);
     });
 
     describe('FACS brand-scoped dismissals', () => {
@@ -402,7 +410,7 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
 
       afterEach(() => sandbox.restore());
 
-      it('denies GET and POST for another linked brand while allowing the granted brand', async () => {
+      it('denies GET and POST for another brand while allowing the granted brand', async () => {
         const otherBrandId = crypto.randomUUID();
         await insertFixture('brands', {
           id: otherBrandId,
@@ -413,13 +421,6 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
           origin: 'human',
           updated_by: 'test',
         });
-        await insertFixture('brand_sites', {
-          organization_id: ORG_1_ID,
-          brand_id: otherBrandId,
-          site_id: SITE_1_ID,
-          paths: ['/'],
-          updated_by: 'test',
-        });
         await insertFixture('facs_access_mappings', {
           subject_type: 'user',
           subject_id: 'test-user@example.com',
@@ -432,15 +433,15 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
         });
 
         const http = getHttpClient();
-        expect((await http.user.get(dismissalsPath(SITE_1_ID, otherBrandId))).status)
+        expect((await http.user.get(dismissalsPath(ORG_1_ID, otherBrandId))).status)
           .to.equal(403);
-        expect((await submit({ brandId: otherBrandId })).status).to.equal(403);
-        const trailingSlashPath = dismissalsPath(SITE_1_ID, otherBrandId)
-          .replace('/dismissals?', '/dismissals/?');
-        expect((await http.user.get(trailingSlashPath)).status).to.equal(403);
-        expect((await http.user.post(`${PATH(SITE_1_ID)}/`, {
-          eventId: crypto.randomUUID(),
+        expect((await submit({}, 'user', {
           brandId: otherBrandId,
+        })).status).to.equal(403);
+        const trailingSlashPath = `${dismissalsPath(ORG_1_ID, otherBrandId)}/`;
+        expect((await http.user.get(trailingSlashPath)).status).to.equal(403);
+        expect((await http.user.post(`${PATH(ORG_1_ID, otherBrandId)}/`, {
+          eventId: crypto.randomUUID(),
           action: 'dismiss',
           source: 'prompt_strategy',
           recommendation,
@@ -451,24 +452,6 @@ export default function overviewFeedbackTests(getHttpClient, resetData, options 
         const allowed = await http.user.get(dismissalsPath());
         expect(allowed.status).to.equal(200);
         expect(allowed.body.dismissals.prompt_strategy).to.deep.equal([recommendation.id]);
-      });
-
-      it('denies a backend-only Serenity market mirror for the granted brand', async () => {
-        await insertFixture('facs_access_mappings', {
-          subject_type: 'user',
-          subject_id: 'test-user@example.com',
-          resource_type: 'brand',
-          resource_id: BRAND_1_ID,
-          ims_org_id: ORG_1_IMS_ORG_ID,
-          product: 'LLMO',
-          granted_capabilities: ['llmo/can_view'],
-          created_by: 'test',
-        });
-
-        const http = getHttpClient();
-        expect((await http.user.get(dismissalsPath(MARKET_SITE_1_ID))).status).to.equal(403);
-        expect((await submit({}, 'user', MARKET_SITE_1_ID)).status).to.equal(403);
-        expect(await listObjects('product_feedback/overview/dismissal_state/')).to.have.length(0);
       });
 
       it('preserves the admin bypass without a per-brand grant', async () => {
