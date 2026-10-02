@@ -1,3 +1,10 @@
+# [1.836.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.835.0...v1.836.0) (2026-10-02)
+
+
+### Features
+
+* **serenity:** expose complete Brand Presence metrics ([#89](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/89)) ([d9f2409](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d9f24099b5767fd22ffe1797476d1658e0b1d64b))
+
 # [1.835.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.834.0...v1.835.0) (2026-10-02)
 
 
