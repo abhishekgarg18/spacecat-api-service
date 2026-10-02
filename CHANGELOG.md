@@ -1,3 +1,10 @@
+# [1.833.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.832.0...v1.833.0) (2026-10-02)
+
+
+### Features
+
+* **opportunities:** by-topics on the redesigned semantic index (LLMO-7445) ([#79](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/79)) ([9d97245](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9d972451073af56fdfd2516c620640dde14583fe)), closes [Hi#level](https://github.com/Hi/issues/level) [#1966](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1966) [#1153](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1153) [#1153](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1153) [#1966](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1966) [#27](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/27) [spacecat-shared#1967](https://github.com/spacecat-shared/issues/1967)
+
 # [1.832.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.831.0...v1.832.0) (2026-10-01)
 
 
