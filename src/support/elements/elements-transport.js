@@ -245,6 +245,33 @@ function nextRetryDelayMs(completedAttempt, baseDelayMs, response) {
   return Math.min(delay, MAX_RETRY_DELAY_MS);
 }
 
+// Correlation-id headers worth quoting to Semrush (or AWS/Cloudflare) when escalating a
+// failed call. Only these allowlisted ids are logged, never the full header set.
+const UPSTREAM_REQUEST_ID_HEADERS = [
+  'x-request-id', 'x-correlation-id', 'x-trace-id', 'x-amzn-requestid', 'x-amz-cf-id', 'cf-ray',
+];
+const MAX_REQUEST_ID_LEN = 200;
+
+/**
+ * Picks the allowlisted correlation-id headers off an upstream response.
+ *
+ * @param {Response} [response]
+ * @returns {Record<string, string>|undefined} header name → value, or undefined if none
+ */
+function upstreamRequestIdsOf(response) {
+  if (!response) {
+    return undefined;
+  }
+  const ids = {};
+  for (const name of UPSTREAM_REQUEST_ID_HEADERS) {
+    const value = response.headers.get(name);
+    if (hasText(value)) {
+      ids[name] = value.slice(0, MAX_REQUEST_ID_LEN);
+    }
+  }
+  return Object.keys(ids).length > 0 ? ids : undefined;
+}
+
 /**
  * POSTs to the Elements API with bounded retry on HTTP 429.
  *
@@ -288,6 +315,9 @@ async function request(url, headers, body, {
   const errorUrl = redactWorkspaceInErrors
     ? url.replace(/\/workspaces\/[^/]+/, '/workspaces/[redacted]')
     : url;
+  const startedAt = Date.now();
+  let attempt = 0;
+  let response;
   // Structured request descriptor for the upstream-error log line (SITES-49993).
   // Built only when a throw actually happens — never on the happy path.
   const requestInfo = () => ({
@@ -295,12 +325,15 @@ async function request(url, headers, body, {
     endpoint: endpointOf(errorUrl),
     workspaceId: redactWorkspaceInErrors ? undefined : workspaceId,
     elementId,
+    attempts: attempt + 1,
+    durationMs: Date.now() - startedAt,
+    upstreamRequestIds: upstreamRequestIdsOf(response),
   });
 
-  for (let attempt = 0; ; attempt += 1) {
+  for (; ; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let response;
+    response = undefined;
     let parsed;
     try {
       // eslint-disable-next-line no-await-in-loop

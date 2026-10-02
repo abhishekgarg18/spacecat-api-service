@@ -35,7 +35,8 @@ const MAX_BODY_LEN = 2000;
 /**
  * Builds the structured payload for one failed upstream call: the fields the
  * error itself carries (`status`, `body`, and — where the transport attached
- * them — `method`, `endpoint`, `workspaceId`, `elementId`) merged over the
+ * them — `method`, `endpoint`, `workspaceId`, `elementId`, `attempts`, `durationMs`,
+ * `upstreamRequestIds`) merged over the
  * caller-supplied request context (tenant ids from the controller scope). The
  * error's own fields win on collision — they describe the call that actually
  * went to the wire.
@@ -51,7 +52,8 @@ const MAX_BODY_LEN = 2000;
  */
 export function upstreamLogPayload(err, reqCtx = {}) {
   /** @type {{ status?: number, method?: string, endpoint?: string, workspaceId?: string,
-   *   elementId?: string, message?: string, body?: unknown }} */
+   *   elementId?: string, attempts?: number, durationMs?: number,
+   *   upstreamRequestIds?: Record<string, string>, message?: string, body?: unknown }} */
   const e = (err && typeof err === 'object') ? err : {};
   /** @type {Record<string, unknown>} */
   const payload = { ...reqCtx };
@@ -72,6 +74,15 @@ export function upstreamLogPayload(err, reqCtx = {}) {
   }
   if (e.elementId) {
     payload.elementId = e.elementId;
+  }
+  if (e.attempts !== undefined) {
+    payload.attempts = e.attempts;
+  }
+  if (e.durationMs !== undefined) {
+    payload.durationMs = e.durationMs;
+  }
+  if (e.upstreamRequestIds) {
+    payload.upstreamRequestIds = e.upstreamRequestIds;
   }
   if (e.message) {
     // Server-side only: may embed the upstream URL (internal host + ids) —

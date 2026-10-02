@@ -717,6 +717,27 @@ describe('ElementsController', () => {
       expect(payload.body).to.equal(JSON.stringify({ code: 'boom' }));
     });
 
+    it('logs a 5xx ErrorWithStatusCode response but not a 4xx one', async () => {
+      const err = new ErrorWithStatusCode('SEMRUSH_ADMIN_ELEMENT_API_KEY missing', 503);
+      serviceStub.getUrlInspectorFilterDimensions.onCall(0).rejects(err);
+      serviceStub.getUrlInspectorFilterDimensions.onCall(1)
+        .rejects(new ErrorWithStatusCode('bad filter', 400));
+      const ctx = fakeContext();
+      const log = fakeLog();
+      const ctrl = ElementsController(ctx, log, ENV);
+
+      expect((await ctrl.listUrlInspectorFilterDimensions(ctx)).status).to.equal(503);
+      expect(log.error).to.have.been.calledOnce;
+      const [line] = log.error.firstCall.args;
+      expect(line).to.match(/^Elements controller error response /);
+      expect(JSON.parse(line.replace('Elements controller error response ', ''))).to.include({
+        spaceCatId: ORG_ID, status: 503, error: 'configurationError',
+      });
+
+      expect((await ctrl.listUrlInspectorFilterDimensions(ctx)).status).to.equal(400);
+      expect(log.error).to.have.been.calledOnce;
+    });
+
     it('maps ErrorWithStatusCode with a code property to that code token', async () => {
       const err = new ErrorWithStatusCode('config error', 503);
       err.code = 'configurationError';
@@ -2011,6 +2032,135 @@ describe('ElementsController', () => {
 
       expect(res.status).to.equal(502);
       expect(log.error).to.have.been.calledWithMatch('Elements upstream error');
+    });
+
+    const outcomePrefix = 'Elements domain-urls ';
+    const outcomeLines = (log) => log.info.getCalls()
+      .filter((call) => String(call.args[0]).startsWith(outcomePrefix))
+      .map((call) => JSON.parse(call.args[0].slice(outcomePrefix.length)));
+    const outcomeLine = (log, outcome) => outcomeLines(log)
+      .find((line) => line.outcome === outcome);
+
+    it('logs a served outcome line with status, duration and result size', async () => {
+      serviceStub.getDomainUrls.resolves({ urls: [], totalCount: 7 });
+      const ctx = fakeContext({ url: domainUrlsUrl('?startDate=2026-07-01&endDate=2026-07-14') });
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listDomainUrls(ctx);
+
+      expect(res.status).to.equal(200);
+      const line = outcomeLine(log, 'served');
+      expect(line).to.include({
+        spaceCatId: ORG_ID, brandId: BRAND_ID, status: 200, totalCount: 7,
+      });
+      expect(line.durationMs).to.be.a('number');
+      expect(line.projectCount).to.be.a('number');
+      expect(outcomeLines(log)).to.have.lengthOf(1);
+    });
+
+    it('logs a failed outcome line with the mapped status', async () => {
+      serviceStub.getDomainUrls.rejects(new MockElementsTransportError(500, 'upstream failed'));
+      const ctx = fakeContext({ url: domainUrlsUrl('?startDate=2026-07-01&endDate=2026-07-14') });
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listDomainUrls(ctx);
+
+      expect(res.status).to.equal(502);
+      expect(outcomeLine(log, 'failed')).to.include({
+        spaceCatId: ORG_ID, status: 502, error: 'elementsUpstreamError',
+      });
+      expect(outcomeLines(log)).to.have.lengthOf(1);
+    });
+
+    it('logs a rejected outcome for an invalid date range', async () => {
+      const ctx = fakeContext({
+        url: domainUrlsUrl('?startDate=2026-07-14&endDate=2026-07-01'),
+      });
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listDomainUrls(ctx);
+
+      expect(res.status).to.equal(400);
+      expect(outcomeLine(log, 'rejected')).to.include({ status: 400 });
+      expect(outcomeLines(log)).to.have.lengthOf(1);
+      expect(serviceStub.getDomainUrls).to.not.have.been.called;
+    });
+
+    it('logs a rejected outcome for a project that is not owned by the brand', async () => {
+      const ctx = fakeContext({
+        url: domainUrlsUrl(`?startDate=2026-07-01&endDate=2026-07-14&projectId=${PROJECT_ID_B}`),
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A]),
+      });
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listDomainUrls(ctx);
+
+      expect(res.status).to.equal(403);
+      expect(outcomeLine(log, 'rejected')).to.include({ status: 403 });
+      expect(outcomeLines(log)).to.have.lengthOf(1);
+      expect(serviceStub.getDomainUrls).to.not.have.been.called;
+    });
+
+    it('logs self-raised 5xx errors at error level with the mapped error token', async () => {
+      serviceStub.getDomainUrls.rejects(new ErrorWithStatusCode('Missing S2S key', 503));
+      const ctx = fakeContext({ url: domainUrlsUrl('?startDate=2026-07-01&endDate=2026-07-14') });
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listDomainUrls(ctx);
+
+      expect(res.status).to.equal(503);
+      expect(log.error).to.have.been.calledOnce;
+      expect(log.error.firstCall.args[0]).to.include('Elements controller error response');
+      expect(log.warn).to.not.have.been.called;
+      const mappedError = JSON.parse(log.error.firstCall.args[0].slice(
+        'Elements controller error response '.length,
+      )).error;
+      expect(outcomeLine(log, 'failed')).to.include({
+        status: 503, error: mappedError,
+      });
+      expect(outcomeLines(log)).to.have.lengthOf(1);
+    });
+
+    it('logs a rejected outcome line when authorization fails', async () => {
+      const ctx = fakeContext({
+        url: domainUrlsUrl('?startDate=2026-07-01&endDate=2026-07-14'), org: undefined,
+      });
+      ctx.dataAccess.Organization.findById.resolves(null);
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listDomainUrls(ctx);
+
+      expect(res.status).to.equal(404);
+      expect(outcomeLine(log, 'rejected')).to.include({ status: 404, reason: 'authorization' });
+      expect(outcomeLines(log)).to.have.lengthOf(1);
+      expect(log.error).to.not.have.been.called;
+      expect(serviceStub.getDomainUrls).to.not.have.been.called;
+    });
+
+    it('logs a controller error for authorization configuration failures', async () => {
+      const ctx = fakeContext({
+        url: domainUrlsUrl('?startDate=2026-07-01&endDate=2026-07-14'),
+        postgrestClient: null,
+      });
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).listDomainUrls(ctx);
+      const responseBody = await readBody(res);
+
+      expect(res.status).to.equal(503);
+      expect(responseBody.error).to.equal('configurationError');
+      expect(log.error).to.have.been.calledOnce;
+      expect(log.error.firstCall.args[0]).to.include('Elements controller error response');
+      expect(JSON.parse(log.error.firstCall.args[0].slice(
+        'Elements controller error response '.length,
+      ))).to.include({
+        spaceCatId: ORG_ID,
+        brandId: BRAND_ID,
+        status: 503,
+        error: 'configurationError',
+        message: 'PostgREST client not available',
+      });
+      expect(outcomeLine(log, 'failed')).to.include({
+        status: 503,
+        error: 'configurationError',
+        reason: 'authorization',
+      });
+      expect(outcomeLines(log)).to.have.lengthOf(1);
+      expect(serviceStub.getDomainUrls).to.not.have.been.called;
     });
 
     it('keeps a single domain query param as a string', async () => {

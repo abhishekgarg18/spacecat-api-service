@@ -49,6 +49,16 @@ describe('upstream-log', () => {
       expect(payload.body).to.equal('denied');
     });
 
+    it('emits the attempts, duration and upstream request ids an error carries', () => {
+      const err = new ElementsTransportError(502, 'Elements API POST https://gw/x failed: 502', null, {
+        attempts: 3, durationMs: 1234, upstreamRequestIds: { 'x-request-id': 'req-1' },
+      });
+      const payload = upstreamLogPayload(err, {});
+      expect(payload.attempts).to.equal(3);
+      expect(payload.durationMs).to.equal(1234);
+      expect(payload.upstreamRequestIds).to.deep.equal({ 'x-request-id': 'req-1' });
+    });
+
     it('lets the error-attached workspaceId win over the request-context one', () => {
       const err = new ElementsTransportError(500, 'x', null, { workspaceId: 'ws-from-error' });
       const payload = upstreamLogPayload(err, { workspaceId: 'ws-from-ctx' });

@@ -188,14 +188,24 @@ function configuredByteLimit(env, name, fallback) {
   return parsed;
 }
 
-function mapError(e, log, reqCtx = {}) {
+function mapError(e, log, reqCtx, onMappedError) {
+  const requestContext = reqCtx ?? {};
   if (e instanceof ErrorWithStatusCode) {
     const status = Number.isInteger(e.status) ? e.status : 400;
     const errorToken = hasText(e.code) ? e.code : errorTokenForStatus(status);
+    // A 5xx raised here (e.g. a 503 configurationError for a missing S2S key) is
+    // otherwise invisible server-side: only the caller sees it. 4xx stay unlogged
+    // (caller mistakes, and too noisy).
+    if (status >= 500) {
+      log.error(`Elements controller error response ${JSON.stringify({
+        ...requestContext, status, error: errorToken, message: safeError(e.message),
+      })}`);
+    }
+    onMappedError?.({ status, error: errorToken });
     return createResponse({ error: errorToken, message: safeError(e.message) }, status);
   }
   if (e instanceof ElementsTransportError) {
-    logUpstreamError(log, 'Elements upstream error', e, reqCtx);
+    logUpstreamError(log, 'Elements upstream error', e, requestContext);
     if (e.status === 401 || e.status === 403) {
       // An S2S caller presents no upstream credential of its own - the request is
       // authenticated with the shared SEMRUSH_ADMIN_ELEMENT_API_KEY, so a 401/403 here
@@ -205,28 +215,36 @@ function mapError(e, log, reqCtx = {}) {
       // platform-wide credential outage as scattered per-tenant auth errors instead of
       // one clear signal - mirrors buildS2SHeaders' missing-key case, which is
       // deliberately 503 rather than 401 for the same reason.
-      if (reqCtx.isS2SConsumer) {
+      if (requestContext.isS2SConsumer) {
         log.error(`Elements upstream rejected the SEMRUSH_ADMIN_ELEMENT_API_KEY credential (status=${e.status}) - check whether it was rotated, expired, or lost workspace access`);
       } else {
+        const errorToken = errorTokenForStatus(e.status);
+        onMappedError?.({ status: e.status, error: errorToken });
         return createResponse(
-          { error: errorTokenForStatus(e.status), message: 'Upstream authorization failed' },
+          { error: errorToken, message: 'Upstream authorization failed' },
           e.status,
         );
       }
     }
-    return createResponse({ error: 'elementsUpstreamError', message: 'Upstream request failed' }, 502);
+    const errorToken = 'elementsUpstreamError';
+    onMappedError?.({ status: 502, error: errorToken });
+    return createResponse({ error: errorToken, message: 'Upstream request failed' }, 502);
   }
   if (e instanceof SerenityTransportError) {
     // Only reachable from checkAccess: the User Manager resource-allowance probe. A 401/403 is
     // intercepted there and turned into `{ hasAccess: false }`, so anything reaching here is a
     // genuine upstream failure (5xx / 504 timeout) — surfaced as a 502, never as a false denial.
-    logUpstreamError(log, 'Serenity upstream error', e, reqCtx);
-    return createResponse({ error: 'serenityUpstreamError', message: 'Upstream request failed' }, 502);
+    logUpstreamError(log, 'Serenity upstream error', e, requestContext);
+    const errorToken = 'serenityUpstreamError';
+    onMappedError?.({ status: 502, error: errorToken });
+    return createResponse({ error: errorToken, message: 'Upstream request failed' }, 502);
   }
   // Not an upstream error: keep the Error as the second argument — the stack
   // is the useful part here — and carry the tenant ids in the message.
-  log.error(`Elements controller error ${JSON.stringify(reqCtx)}`, e);
-  return createResponse({ error: 'internalServerError', message: 'Internal server error' }, 500);
+  log.error(`Elements controller error ${JSON.stringify(requestContext)}`, e);
+  const errorToken = 'internalServerError';
+  onMappedError?.({ status: 500, error: errorToken });
+  return createResponse({ error: errorToken, message: 'Internal server error' }, 500);
 }
 
 /**
@@ -2404,12 +2422,41 @@ export default function ElementsController(context, log, env) {
    * domain (`hostname`) client-side instead of `domain_type='Owned'`.
    */
   const listDomainUrls = async (ctx) => {
-    try {
+    const startedAt = Date.now();
+    const outcomeDetails = {};
+    // Keep a stable prefix and put the outcome in the payload for consistent log queries.
+    const logOutcome = (outcome, status, extra = {}) => log.info(`Elements domain-urls ${JSON.stringify({
+      ...reqCtxOf(ctx),
+      ...outcomeDetails,
+      outcome,
+      status,
+      durationMs: Date.now() - startedAt,
+      ...extra,
+    })}`);
+    const outcomeForStatus = (status) => {
+      if (status >= 500) {
+        return 'failed';
+      }
+      return status >= 400 ? 'rejected' : 'served';
+    };
+    const handleRequest = async () => {
       const auth = await authorizeOrg(ctx);
       if (auth.error) {
+        outcomeDetails.reason = 'authorization';
+        if (auth.error.status >= 500) {
+          const { error, message } = await auth.error.clone().json();
+          outcomeDetails.error = error;
+          log.error(`Elements controller error response ${JSON.stringify({
+            ...reqCtxOf(ctx),
+            status: auth.error.status,
+            error,
+            message: safeError(message),
+          })}`);
+        }
         return auth.error;
       }
       const { workspaceId, brand } = auth;
+      outcomeDetails.workspaceId = workspaceId;
       const query = extractQuery(ctx);
 
       // Date range is required + validated (mirrors cited-domains/owned-urls).
@@ -2476,9 +2523,19 @@ export default function ElementsController(context, log, env) {
         ...tagFilterParams(query),
       });
 
+      Object.assign(outcomeDetails, {
+        projectCount: projects.length, totalCount: result.totalCount,
+      });
       return cachedOk(result);
+    };
+    try {
+      const response = await handleRequest();
+      logOutcome(outcomeForStatus(response.status), response.status);
+      return response;
     } catch (e) {
-      return mapError(e, log, reqCtxOf(ctx));
+      return mapError(e, log, reqCtxOf(ctx), ({ status, error }) => {
+        logOutcome(outcomeForStatus(status), status, { error });
+      });
     }
   };
 

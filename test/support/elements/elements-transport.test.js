@@ -310,6 +310,49 @@ describe('createElementsTransport', () => {
       expect(err.elementId).to.equal(ELEMENT_ID);
     });
 
+    it('attaches attempts, duration and allowlisted upstream request ids to the error', async () => {
+      fetchStub.resolves(makeResponse(502, { error: 'bad gateway' }, {
+        'X-Request-Id': 'req-123',
+        'CF-Ray': `${'r'.repeat(250)}`,
+        'Set-Cookie': 'session=secret',
+      }));
+      const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+      const err = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}).catch((e) => e);
+      expect(err).to.be.instanceOf(ElementsTransportError);
+      expect(err.attempts).to.equal(1);
+      expect(err.durationMs).to.be.a('number').and.at.least(0);
+      expect(err.upstreamRequestIds).to.deep.equal({
+        'x-request-id': 'req-123',
+        'cf-ray': 'r'.repeat(200),
+      });
+    });
+
+    it('omits upstream request ids when the response carries none or never arrived', async () => {
+      fetchStub.onCall(0).resolves(makeResponse(500, { error: 'boom' }));
+      fetchStub.onCall(1).rejects(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+      const noHeaders = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}).catch((e) => e);
+      const timedOut = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}).catch((e) => e);
+      expect(noHeaders.upstreamRequestIds).to.be.undefined;
+      expect(timedOut.status).to.equal(504);
+      expect(timedOut.attempts).to.equal(1);
+      expect(timedOut.upstreamRequestIds).to.be.undefined;
+    });
+
+    it('does not carry request ids from a 429 response into an aborted retry', async () => {
+      fetchStub.onCall(0).resolves(makeResponse(429, { error: 'rate limited' }, {
+        'X-Request-Id': 'req-429',
+      }));
+      fetchStub.onCall(1).rejects(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
+      const err = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}).catch((e) => e);
+
+      expect(fetchStub).to.have.been.calledTwice;
+      expect(err.status).to.equal(504);
+      expect(err.attempts).to.equal(2);
+      expect(err.upstreamRequestIds).to.be.undefined;
+    });
+
     it('includes parsed response body on ElementsTransportError', async () => {
       const errorBody = { error: 'upstream detail' };
       fetchStub.resolves(makeResponse(422, errorBody));
@@ -505,6 +548,7 @@ describe('createElementsTransport', () => {
       expect(err).to.be.instanceOf(ElementsTransportError);
       expect(err.status).to.equal(429);
       expect(err.body).to.deep.equal({ error: 'rate limited' });
+      expect(err.attempts).to.equal(3);
       expect(fetchStub.callCount).to.equal(3);
     });
 

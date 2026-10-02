@@ -30,6 +30,10 @@ export class ElementsTransportError extends Error {
    * @param {string} [requestInfo.endpoint] - upstream URL path (no host).
    * @param {string} [requestInfo.workspaceId] - id of the workspace called.
    * @param {string} [requestInfo.elementId] - id of the element called.
+   * @param {number} [requestInfo.attempts] - attempts made, including 429 retries.
+   * @param {number} [requestInfo.durationMs] - wall time across all attempts.
+   * @param {Record<string, string>} [requestInfo.upstreamRequestIds] - correlation
+   *   ids the upstream returned (header name → value), quoted when escalating to Semrush.
    */
   constructor(status, message, body, requestInfo = {}) {
     super(message);
@@ -40,5 +44,8 @@ export class ElementsTransportError extends Error {
     this.endpoint = requestInfo.endpoint;
     this.workspaceId = requestInfo.workspaceId;
     this.elementId = requestInfo.elementId;
+    this.attempts = requestInfo.attempts;
+    this.durationMs = requestInfo.durationMs;
+    this.upstreamRequestIds = requestInfo.upstreamRequestIds;
   }
 }

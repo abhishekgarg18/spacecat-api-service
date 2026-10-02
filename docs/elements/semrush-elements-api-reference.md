@@ -126,9 +126,10 @@ export const ELEMENT_IDS = Object.freeze({
 
 ```js
 export class ElementsTransportError extends Error {
-  constructor(status, message, body) { ... }
-  // .status  — upstream HTTP status code
-  // .body    — parsed upstream body (logged server-side ONLY, never sent to clients)
+  constructor(status, message, body, requestInfo = {}) { ... }
+  // .status, .body — upstream status and parsed body (body is logged server-side only)
+  // .method, .endpoint, .workspaceId, .elementId — upstream request descriptor
+  // .attempts, .durationMs, .upstreamRequestIds — retry, timing and allowlisted correlation data
 }
 ```
 
@@ -144,7 +145,9 @@ Single method: `fetchElement(workspaceId, elementId, payload)`.
 - `AbortController` timeout defaults to 30 seconds and covers response headers plus complete body consumption — throws `ElementsTransportError(504)` on timeout
 - Brand Claims overrides this to 20 seconds with no in-request 429 retry, keeping the synchronous route below API Gateway's integration ceiling; the consumer retries a failed page as a separate bounded request
 - Parses response body as JSON (falls back to raw text)
-- Throws `ElementsTransportError(status, message, body)` for non-2xx responses
+- Throws `ElementsTransportError(status, message, body, requestInfo)` for non-2xx responses.
+  `requestInfo` supplies the method, endpoint, workspace/element ids, attempt count, elapsed
+  duration and allowlisted upstream request ids used in server-side diagnostics.
 
 ---
 
