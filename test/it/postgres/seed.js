@@ -20,6 +20,8 @@ import {
   ABV_CONSUMER_CLIENT_ID,
   ABV_CONSUMER_TECHNICAL_ACCOUNT_ID,
   ABV_CONSUMER_IMS_ORG_ID,
+  FLAT_MODE_BRAND_ID,
+  ORG_1_ID,
 } from '../shared/seed-ids.js';
 import { organizations } from './seed-data/organizations.js';
 import { facsAccessMappingAuditEvents } from './seed-data/facs-access-mapping-audit-events.js';
@@ -346,6 +348,26 @@ export async function seedSentimentAnalysisProjectFixture() {
     [sentimentAnalysisBrandSemrushProject],
     { asWriter: true },
   );
+}
+
+/**
+ * Optional per-test fixture: an ORG_1 brand with NO Semrush sub-workspace (flat mode),
+ * for the Brand Presence elements IT's 404 `subWorkspaceRequired` case. Pending with no
+ * primary site (mirrors the activate-brand conflict fixture) so it cannot collide with
+ * `brands_base_site_unique`. NOT part of the baseline seed — brand-count ITs assume ORG_1
+ * holds only BRAND_1; cleared by the next resetPostgres (organizations CASCADE).
+ */
+export async function seedFlatModeBrandFixture() {
+  await insertRows('brands', [{
+    id: FLAT_MODE_BRAND_ID,
+    organization_id: ORG_1_ID,
+    name: 'Flat Mode IT Brand',
+    site_id: null,
+    status: 'pending',
+    origin: 'human',
+    regions: ['us'],
+    updated_by: 'seed',
+  }]);
 }
 
 /**

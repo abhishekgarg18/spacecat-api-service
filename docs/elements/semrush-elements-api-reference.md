@@ -330,6 +330,78 @@ Fetches Brands, Topics, and Markets elements in parallel (three upstream calls).
 
 ---
 
+### Brand Presence granularity, Total Responses and Prompt Rankings
+
+These routes proxy raw Semrush Brand Presence metrics so consumers never call semrush.com
+directly. All use `authorizeOrg` (FACS `llmo/can_view`, S2S `brand:read`). The full
+request/response contract is in `docs/openapi/serenity-api.yaml`.
+
+**`granularity` (`day` | `week` | `month`):** maps to Semrush `auto_bucketing` `date` | `week` |
+`month` (verified against live raw Elements calls; the payload builders forward `day` → `date`).
+Any other value returns 400. On the pre-existing routes the param is an explicit opt-in: when it is
+omitted, the upstream bucketing keeps its original value and the response is the exact legacy shape
+(no `granularity`, `trends` or points metadata). MCP always sends it.
+
+- **Weeks begin on Sunday** (Semrush bucketing). In every explicit-granularity row `period` is the
+  raw bucket start `YYYY-MM-DD` (for `week`, the Sunday), never an ISO week label. The legacy
+  `weeklyTrends` rows keep their original `week`/`weekNumber`/`year` fields.
+- **Uniform rows:** `trends` rows have the same keys for `day`, `week` and `month`. There are no
+  week-only fields. Market tracking rows use only the explicit counts (`mentionOccurrences`,
+  `promptsMentioned`, `totalPrompts`, `citationOccurrences`, `promptsCited`, `sourceTotalPrompts`,
+  `averagePosition`), with no ambiguous `mentions`/`citations` aliases; competitors use the same
+  names. Legacy `weeklyTrends` keep `mentions`/`citations`.
+- **Point cap:** explicit-granularity `trends` (market tracking, sentiment, KPI, source visibility,
+  total responses) are capped to the latest 400 buckets, returned in ascending date order, with
+  `pointsTotal`, `pointsReturned` and `truncated`.
+- **KPI headlines:** `value`/`comparisonValue` are always whole-window aggregates. Granularity
+  changes only the `trends` series.
+
+| Route | Omitted (legacy) | Explicit `granularity` |
+|---|---|---|
+| `.../brand-presence/market-tracking-trends` | weekly, `{ weeklyTrends }` | `{ granularity, trends[], pointsTotal, pointsReturned, truncated }` (see `market-tracking-trends-plan.md`) |
+| `.../brand-presence/sentiment-overview` | weekly, `{ metric, weeklyTrends }` | `{ metric, granularity, trends[], pointsTotal, pointsReturned, truncated }` |
+| `.../brand-presence/kpi-headlines` | daily, exactly `{ value, comparisonValue }` per card | per card also `granularity`, `trends[{period,date,value}]` from `lineData` and the points metadata |
+| `.../brand-presence/source-visibility-headline` | daily, exactly `{ value, comparisonValue }` | also `granularity`, `trends` and the points metadata |
+
+| Method | Path | Controller | Element |
+|---|---|---|---|
+| GET | `/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses` | `getTotalResponses` | `TOTAL_RESPONSES` |
+| GET | `/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings` | `listPromptRankings` | `BRAND_URLS` → `PROMPTS_BY_TOPIC` |
+
+Both new routes require the brand's own Semrush sub-workspace (flat mode → 404
+`subWorkspaceRequired`; sub-workspace equal to the parent → 409 `workspaceMisconfigured`), accept a
+strict query allow-list (any other parameter → 400), require `startDate`/`endDate` together, and
+count date ranges inclusively (`endDate - startDate + 1` days).
+
+- **Total Responses:** returns `{ granularity, trends: [{ period, date, value }], pointsTotal, pointsReturned, truncated, total, startDate, endDate }`.
+  - `granularity` defaults to `day`. The range is at most 366 days inclusive.
+  - Values are raw response counts. There is no comparison window. `total` sums every bucket.
+  - Only `model`/`platform` and `projectId` filters are accepted: the raw element evidences no
+    category or tag filter, so `category`/`tagPath` are rejected as unsupported.
+  - The route is scoped to the brand's own (or a caller-selected, owned) Semrush projects and never runs unscoped.
+- **Prompt Rankings:** returns one row per prompt × model × project.
+  - The light `BRAND_URLS` hop is a single attempt with a 7s timeout. The heavy `PROMPTS_BY_TOPIC`
+    comparison fetch gets up to 20s with no retries, clamped to what remains of a 28s route budget
+    (API Gateway's ~29-30s ceiling). If less than 5s remains, the route fails fast with 504
+    `upstreamTimeoutBudgetExceeded` instead of starting a doomed fetch.
+  - A brand with no resolvable name skips the `BRAND_URLS` hop and sends `[]` (never an
+    unfiltered URL lookup).
+  - The heavy response is read with `maxResponseBytes` = `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES`
+    (default 8 MiB); a larger body fails with 502.
+  - The current window is at most 183 days inclusive, so current + comparison stay within 366 days.
+  - Each row has current and comparison values, the comparison being the preceding equal-length period. The fields are mentions, citations, visibility, position (raw `-1` → `null`), sentiment and executions, plus each `*Diff`, along with `model` and `region`.
+  - `platform` is the upstream model slug. `rowModel` filters the returned rows by their display
+    name (`model`). There is no `model` alias on this route.
+  - Semrush has no server-side paging, so the server filters, sorts and pages the rows. The supported query params are `intent`, `topic`, `rowModel`, `search`, `sortBy` and `sortOrder`.
+  - Validation is strict: an unknown `sortBy`, a `sortOrder` other than `asc`/`desc`, a `page`
+    that is not an integer >= 0, or a `pageSize` outside 1..200 is a 400 (no clamping or fallback).
+  - The response is always bounded: `pageSize` defaults to 20 and `page` is 0-based. It returns `total`/`hasMore` so exports can page.
+  - The response echoes `startDate`/`endDate` and `comparisonStartDate`/`comparisonEndDate`.
+    Paging and export clients must reuse the echoed `startDate`/`endDate` on every page.
+  - **No cache (deliberate):** every page currently refetches the upstream table. A per-process
+    cache of multi-MB, user-scoped payloads was rejected for now: it would need its own design for
+    Lambda memory pressure and for cross-user/tenant isolation of the cache key.
+
 ### Phase 2 — Brand-scoped (subworkspace-level, not yet implemented)
 
 These endpoints will use `authorizeBrand` and require `:brandId` in the path. Callers first read the filter-dimensions `regions` array to discover `semrush_project_id` values, then pass them as `?projectIds=uuid1,uuid2`.
@@ -434,12 +506,13 @@ Source: `src/support/elements/element-ids.js`
 | `TOPIC_SENTIMENTS` | `324c9c6a-2f30-426c-9bce-d692b5a5e52b` | Topics | 19 |
 | `TOPIC_MV_PROMPTS` | `0564b061-0985-4d1e-a3d9-0fc6f37b7ed9` | Topics + Search | 20, 26 |
 | `CITATIONS_SOURCES` ⚠️ shared | `141adc88-830c-4801-a67d-f8a86d0a21f7` | Topics + Topic Prompts + Topic Details | 21, 23, 30 |
-| `PROMPTS_BY_TOPIC` | `78864493-90a7-449a-89ab-1ba3d09a712e` | Topic Prompts | 22 |
+| `PROMPTS_BY_TOPIC` | `78864493-90a7-449a-89ab-1ba3d09a712e` | Topic Prompts + Prompt Rankings | 22 |
 | `SOURCES` | `553cd819-d507-460d-a8ff-e34486bad3e1` | Topic Prompts | 24 |
 | `SOURCES_DATES` | `404fb017-7e44-41ec-896f-7138f731da60` | Topic Prompts + Execution Sources | 25, 31, 35 |
 | `PROMPT_AI_ANSWERS` | `45d6251f-15cd-4b33-a7f6-de97925e900e` | Prompt Details | 32 |
 | `PROMPT_SOURCES` | `7db0df5c-6679-4495-8ea8-ef2dfd7e5251` | Prompt Details | 33 |
 | `PROMPT_VISIBILITY` | `f5230e00-b14f-4a52-bf89-2952ef7fe39b` | Prompt Details | 34 |
+| `TOTAL_RESPONSES` | `15788215-fe6e-4017-b863-df4ae2b960b2` | Total Responses | — |
 
 > ⚠️ **Shared UUID** — same element ID is used with different payloads for different dashboard sections. Each section gets its own definition file and service method.
 
@@ -469,6 +542,7 @@ Upstream error bodies are **never forwarded to clients** — they are logged ser
 | `SEO_API_BASE_URL` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `s2sBaseUrl()` — the v4-raw external-api host (`https://api.semrush.com`) used for S2S-consumer calls |
 | `SEMRUSH_ADMIN_ELEMENT_API_KEY` | Vault `dx_mysticat/<env>/api-service` | `elements-transport.js` `buildS2SHeaders()` — the `Apikey` credential used to authenticate S2S-consumer calls to the Elements API |
 | `BRAND_CLAIMS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed `55e89619` response body read before the transport cancels and fails with 502 |
+| `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` | Optional environment override; default 8 MiB | Maximum decompressed Prompt Rankings `PROMPTS_BY_TOPIC` response body read before the transport cancels and fails with 502 |
 | `BRAND_CLAIMS_MAX_OUTBOUND_BYTES` | Optional environment override; default 5 MiB | Maximum serialized Brand Claims API envelope before the controller fails with 502 |
 
 The Elements transport reuses the same `SEMRUSH_PROJECTS_BASE_URL` already configured for the Serenity (prompts/markets) transport for regular callers. S2S consumers (see [S2S Elements Access](#s2s-elements-access) below) use a different upstream gateway and credential entirely.

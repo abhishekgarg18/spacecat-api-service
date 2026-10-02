@@ -13,6 +13,7 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 import { buildAdvancedFilters, buildModelFilter } from '../constants.js';
 import { dateToIsoWeek } from '../week-utils.js';
+import { toAutoBucketing, toPeriod } from '../granularity.js';
 import { buildFacetedTagFilters } from './prompts.js';
 
 /**
@@ -41,8 +42,9 @@ import { buildFacetedTagFilters } from './prompts.js';
 
 /* c8 ignore start -- market-tracking-trends payload builders; unit tests intentionally deferred */
 /**
- * Builds the weekly-bucketed payload for a market-tracking trend `line` element.
- * Shape verified against the live MFE: top-level `auto_bucketing: "week"`, plain
+ * Builds the bucketed payload for a market-tracking trend `line` element.
+ * Shape verified against the live MFE: top-level `auto_bucketing` (`"week"` by default;
+ * `granularity` day/month maps to `"date"`/`"month"`, see granularity.js), plain
  * `start_date`/`end_date` in `simple`, and `advanced` = model (in an `or` block) +
  * an `or` block of project ids under `projectCol`. No brand filter, no
  * `comparison_data_formatting` (the MFE omits it for these elements). When neither filter
@@ -60,10 +62,12 @@ import { buildFacetedTagFilters } from './prompts.js';
  *   single selected region → one id; the aggregate "all regions" view → every project
  *   the brand owns. Empty → no project scoping (workspace-wide).
  * @param {string} params.projectCol - `CBF_project` (mentions) or `CBF_projects` (citations).
+ * @param {string} [params.granularity='week'] - `day` | `week` | `month`.
  * @returns {object} Elements API request payload.
  */
 function buildMarketTrendPayload({
   model, platform, startDate, endDate, projectIds = [], projectCol, tagPaths, category,
+  granularity = 'week',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -80,7 +84,7 @@ function buildMarketTrendPayload({
   }
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
   return {
-    auto_bucketing: 'week',
+    auto_bucketing: toAutoBucketing(granularity),
     filters: {
       simple: { start_date: startDate, end_date: endDate },
       ...buildAdvancedFilters(advancedFilters),
@@ -106,29 +110,81 @@ export function buildMarketCitationsTrendPayload(params = {}) {
 }
 /* c8 ignore stop */
 
+// Raw TRENDS_MV / MARKET_CITATIONS_TREND count + position keys surfaced verbatim when the
+// caller opts into the enriched shape (`options.granularity`). Keyed by the response field
+// they populate. `y__mentions` is occurrences on both elements (mentions vs. citations);
+// `y__prompts_mentioned` / `y__prompts_with_mentions` are the DISTINCT-prompt counts the
+// Semrush MFE labels "Mentions" / "Citations".
+const MENTION_COUNT_FIELDS = Object.freeze({
+  mentionOccurrences: 'y__mentions',
+  promptsMentioned: 'y__prompts_mentioned',
+  totalPrompts: 'y__total_num_prompts',
+});
+const CITATION_COUNT_FIELDS = Object.freeze({
+  citationOccurrences: 'y__mentions',
+  promptsCited: 'y__prompts_with_mentions',
+  sourceTotalPrompts: 'y__total_prompts',
+});
+const ENRICHED_COUNT_FIELDS = Object.freeze([
+  ...Object.keys(MENTION_COUNT_FIELDS),
+  ...Object.keys(CITATION_COUNT_FIELDS),
+]);
+
+function finiteOrNull(value) {
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Null-preserving sum: absent stays null so callers can tell "no raw field" from 0.
+function addCount(target, field, value) {
+  const n = finiteOrNull(value);
+  if (n === null) {
+    return;
+  }
+  // eslint-disable-next-line no-param-reassign
+  target[field] = (target[field] ?? 0) + n;
+}
+
 /**
  * Merges the mentions + citations `line` responses into the weekly Competitor
  * Comparison shape, enriched with the tracked brand's Share of Voice / Brand
  * Visibility / Source Visibility rate metrics (LLMO-6515). Both elements are already
- * weekly-bucketed (`auto_bucketing:week`), so each `blocks.lines[]` row is
- * `{ legend: name, x: weekStartIso, y__mentions: N, y__sov: N, y__visibility: N }`;
+ * bucketed by Semrush (`auto_bucketing`), so each `blocks.lines[]` row is
+ * `{ legend: name, x: bucketStartIso, y__mentions: N, y__sov: N, y__visibility: N, ... }`;
  * `y__mentions` is the mention count in the mentions response and the citation count
- * in the citations response. Rows are grouped by week (the `x` date, YYYY-MM-DD); the
+ * in the citations response. Rows are grouped by bucket (the `x` date, YYYY-MM-DD); the
  * tracked brand's own line (`legend === brandName`, case-insensitive) becomes the
- * week's top-level `mentions`/`citations`/`shareOfVoice`/`brandVisibility`/
+ * bucket's top-level `mentions`/`citations`/`shareOfVoice`/`brandVisibility`/
  * `sourceVisibility`, every other legend becomes a `competitors[]` entry carrying only
  * `mentions`/`citations` (unchanged). A field a legend/element doesn't carry defaults
  * to 0.
+ *
+ * Without `options` (or `options.granularity` unset) the output is the legacy
+ * weekly shape, byte-for-byte (`week`/`weekNumber`/`year` + `mentions`/`citations`).
+ * With `options.granularity` every row has ONE schema for day/week/month:
+ * `period`/`date` (see {@link toPeriod}; week = raw Sunday bucket start), the brand's
+ * `shareOfVoice`/`brandVisibility`/`sourceVisibility` rates, the explicit counts
+ * `mentionOccurrences`, `promptsMentioned`, `totalPrompts`, `citationOccurrences`,
+ * `promptsCited`, `sourceTotalPrompts` and `averagePosition` (`null` when Semrush did not
+ * send the raw field), and `competitors[]` with the same explicit count fields +
+ * `averagePosition`. There are deliberately NO `mentions`/`citations` aliases and no
+ * week-only fields in enriched rows. Rates are never added to competitors.
  *
  * @param {object} mentionsRaw - Raw TRENDS_MV response (mentions, share of voice,
  *   brand visibility).
  * @param {object} citationsRaw - Raw MARKET_CITATIONS_TREND response (citations,
  *   source visibility).
  * @param {string} brandName - Tracked brand's display name (matches its `legend`).
- * @returns {Array<object>} weeklyTrends sorted ascending by week.
+ * @param {{ granularity?: 'day'|'week'|'month' }} [options]
+ * @returns {Array<object>} trend rows sorted ascending by bucket start.
  */
-export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandName) {
+export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandName, options = {}) {
   const wantedBrand = String(brandName ?? '').trim().toLowerCase();
+  const enriched = typeof options?.granularity === 'string';
+  const granularity = enriched ? options.granularity : 'week';
   const weeks = new Map();
 
   const ensureWeek = (week) => {
@@ -141,6 +197,8 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
         shareOfVoice: 0,
         brandVisibility: 0,
         sourceVisibility: 0,
+        averagePosition: null,
+        counts: {},
         competitors: new Map(),
       };
       weeks.set(week, bucket);
@@ -150,7 +208,9 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
   const ensureCompetitor = (bucket, name) => {
     let comp = bucket.competitors.get(name);
     if (!comp) {
-      comp = { name, mentions: 0, citations: 0 };
+      comp = {
+        name, mentions: 0, citations: 0, counts: {}, averagePosition: undefined,
+      };
       bucket.competitors.set(name, comp);
     }
     return comp;
@@ -158,7 +218,7 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
 
   // `brandFields` maps this element's raw `y__*` keys to the brand-only weekly
   // fields they populate — competitor rows never get these (only mentions/citations).
-  const accumulate = (raw, metric, brandFields = {}) => {
+  const accumulate = (raw, metric, brandFields, countFields) => {
     for (const line of (raw?.blocks?.lines ?? [])) {
       if (!line || !hasText(line.legend) || typeof line.x !== 'string') {
         // eslint-disable-next-line no-continue
@@ -174,40 +234,97 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
       const bucket = ensureWeek(week);
       // `Number(x) || 0` (not `?? 0`) so a non-numeric value coerces to 0, not NaN.
       const value = Number(line.y__mentions) || 0;
-      if (line.legend.trim().toLowerCase() === wantedBrand) {
-        bucket[metric] += value;
+      const isBrand = line.legend.trim().toLowerCase() === wantedBrand;
+      const target = isBrand ? bucket : ensureCompetitor(bucket, line.legend);
+      target[metric] += value;
+      for (const [field, rawKey] of Object.entries(countFields)) {
+        addCount(target.counts, field, line[rawKey]);
+      }
+      if (metric === 'mentions') {
+        const position = finiteOrNull(line.y__position);
+        if (position !== null) {
+          target.averagePosition = position;
+        }
+      }
+      if (isBrand) {
         // Assignment, not `+=`: these are 0-1 fraction/rate fields, not counts. Summing
         // would be semantically wrong if the upstream ever emitted more than one row for
-        // the same brand+week (today's `auto_bucketing:"week"` contract guarantees it
+        // the same brand+week (today's `auto_bucketing` contract guarantees it
         // doesn't, but this makes the code correct by construction regardless). Clamp to
         // [0,1] in case upstream ever sends a slightly out-of-range rate.
         for (const [field, rawKey] of Object.entries(brandFields)) {
           bucket[field] = Math.min(1, Math.max(0, Number(line[rawKey]) || 0));
         }
-      } else {
-        ensureCompetitor(bucket, line.legend)[metric] += value;
       }
     }
   };
 
-  accumulate(mentionsRaw, 'mentions', { shareOfVoice: 'y__sov', brandVisibility: 'y__visibility' });
-  accumulate(citationsRaw, 'citations', { sourceVisibility: 'y__visibility' });
+  accumulate(
+    mentionsRaw,
+    'mentions',
+    { shareOfVoice: 'y__sov', brandVisibility: 'y__visibility' },
+    MENTION_COUNT_FIELDS,
+  );
+  accumulate(
+    citationsRaw,
+    'citations',
+    { sourceVisibility: 'y__visibility' },
+    CITATION_COUNT_FIELDS,
+  );
+
+  const legacyRow = (bucket) => {
+    const [year, weekNumber] = dateToIsoWeek(bucket.week).split('-W');
+    return {
+      week: bucket.week,
+      weekNumber: Number.parseInt(weekNumber, 10),
+      year: Number.parseInt(year, 10),
+      mentions: bucket.mentions,
+      citations: bucket.citations,
+      shareOfVoice: bucket.shareOfVoice,
+      brandVisibility: bucket.brandVisibility,
+      sourceVisibility: bucket.sourceVisibility,
+    };
+  };
+
+  // Enriched rows carry ONLY the explicit count fields (no `mentions`/`citations`
+  // aliases, no week-only labels): the same keys for day/week/month, `null` when Semrush
+  // did not send the raw field.
+  const explicitCounts = (entity) => Object.fromEntries(
+    ENRICHED_COUNT_FIELDS.map((field) => [field, entity.counts[field] ?? null]),
+  );
+
+  const enrichedCompetitor = (comp) => ({
+    name: comp.name,
+    ...explicitCounts(comp),
+    averagePosition: comp.averagePosition ?? null,
+  });
+
+  const enrichedRow = (bucket) => {
+    const { period, date } = toPeriod(bucket.week, granularity);
+    return {
+      period,
+      date,
+      shareOfVoice: bucket.shareOfVoice,
+      brandVisibility: bucket.brandVisibility,
+      sourceVisibility: bucket.sourceVisibility,
+      ...explicitCounts(bucket),
+      averagePosition: bucket.averagePosition,
+      competitors: [...bucket.competitors.values()]
+        .map(enrichedCompetitor)
+        // Deterministic: most mention occurrences first, then name.
+        .sort((x, y) => ((y.mentionOccurrences ?? 0) - (x.mentionOccurrences ?? 0))
+          || x.name.localeCompare(y.name)),
+    };
+  };
 
   return [...weeks.values()]
-    .map((bucket) => {
-      const [year, weekNumber] = dateToIsoWeek(bucket.week).split('-W');
-      return {
-        week: bucket.week,
-        weekNumber: Number.parseInt(weekNumber, 10),
-        year: Number.parseInt(year, 10),
-        mentions: bucket.mentions,
-        citations: bucket.citations,
-        shareOfVoice: bucket.shareOfVoice,
-        brandVisibility: bucket.brandVisibility,
-        sourceVisibility: bucket.sourceVisibility,
+    .sort((a, b) => a.week.localeCompare(b.week))
+    .map((bucket) => (enriched
+      ? enrichedRow(bucket)
+      : {
+        ...legacyRow(bucket),
         competitors: [...bucket.competitors.values()]
+          .map(({ name, mentions, citations }) => ({ name, mentions, citations }))
           .sort((a, b) => b.mentions - a.mentions),
-      };
-    })
-    .sort((a, b) => a.week.localeCompare(b.week));
+      }));
 }

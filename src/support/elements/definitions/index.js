@@ -85,7 +85,21 @@ export {
   transformBrandUrlsResponse,
   buildSourceVisibilityPayload,
   transformKpiHeadlineResponse,
+  MAX_KPI_SERIES_POINTS,
 } from './kpi-headlines.js';
+export {
+  buildTotalResponsesPayload,
+  transformTotalResponsesResponse,
+} from './total-responses.js';
+export {
+  buildPromptRankingsPayload,
+  transformPromptRankingsResponse,
+  DEFAULT_PROMPT_RANKINGS_PAGE_SIZE,
+  MAX_PROMPT_RANKINGS_PAGE_SIZE,
+  PROMPT_RANKINGS_SORT_FIELDS,
+  selectPromptRankingsPage,
+  validatePromptRankingsPaging,
+} from './prompt-rankings.js';
 export {
   transformStatsSimpleNumericResponse,
   buildStatsTotalExecutionsPayload,

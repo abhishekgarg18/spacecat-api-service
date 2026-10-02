@@ -969,6 +969,8 @@ const routeFacsCapabilities = {
       // eslint-disable-next-line max-len
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/stats': 'llmo/can_view',
       // Site-level scraper config read
       'GET /sites/:siteId/config/scraper': 'llmo/can_view',

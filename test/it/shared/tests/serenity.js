@@ -12,7 +12,7 @@
 
 import { expect } from 'chai';
 import {
-  ORG_1_ID, ORG_3_ID, BRAND_1_ID, SITE_1_ID, SITE_2_ID,
+  ORG_1_ID, ORG_3_ID, BRAND_1_ID, SITE_1_ID, SITE_2_ID, FLAT_MODE_BRAND_ID,
 } from '../seed-ids.js';
 import { INTENT_ROOT_NAME } from '../../../../src/support/serenity/prompt-tags.js';
 import { SERENITY_CLASSIFY_JOB_ID } from '../../postgres/seed-data/async-jobs.js';
@@ -2091,6 +2091,185 @@ export default function serenityTests(
       // asymmetry this whole change rests on. The mock is over-strict (its own 409
       // reads 'duplicate brand name or alias' and never mentions domain); until it is
       // corrected, the sibling-benchmark write is covered by the unit suite.
+    });
+  });
+
+  describe('Serenity API — Brand Presence elements (live via the Elements fixtures)', () => {
+    // Real HTTP → route capability → org/brand authorization → PostgreSQL brand/project
+    // resolution → Elements transport → HTTPS to the PE mock's Caddy Elements fixtures
+    // (project-engine.Caddyfile, keyed by element id) → parse/shape. The Elements
+    // controller's IMS gate has no non-IMS escape hatch (unlike /serenity/*'s
+    // SERENITY_ALLOW_NON_IMS_AUTH), so the reads use the S2S `brand:read` client, which
+    // takes the S2S transport (Apikey on /apis/v4-raw/...). The fixtures answer the same
+    // JSON regardless of the request payload; payload shape is covered by the unit suites.
+    const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence`;
+    const s2s = () => getHttpClient().s2sSentimentRead;
+    const { seedBrandPresenceProject, seedFlatModeBrand } = mockControls;
+
+    before(async () => {
+      await resetData();
+      await seedBrandPresenceProject();
+      await seedFlatModeBrand();
+    });
+
+    // Leave the baseline (no BRAND_1 project mapping, no extra ORG_1 brand) for anything
+    // that runs after this suite.
+    after(() => resetData());
+
+    describe('GET total-responses', () => {
+      it('returns 200 with the mocked daily rows, total and point metadata', async () => {
+        const res = await s2s().get(
+          `${base}/total-responses?startDate=2026-09-01&endDate=2026-09-07&granularity=day`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({
+          granularity: 'day',
+          trends: [
+            { period: '2026-09-04', date: '2026-09-04', value: 9639 },
+            { period: '2026-09-05', date: '2026-09-05', value: 9700 },
+          ],
+          pointsTotal: 2,
+          pointsReturned: 2,
+          truncated: false,
+          total: 19339,
+          startDate: '2026-09-01',
+          endDate: '2026-09-07',
+        });
+      });
+
+      [
+        ['a one-sided date window', 'startDate=2026-09-01', /provided together/],
+        ['an invalid date', 'startDate=2026-02-30&endDate=2026-03-01', /valid YYYY-MM-DD/],
+        ['an invalid granularity', 'startDate=2026-09-01&endDate=2026-09-07&granularity=hour', /granularity/],
+        ['a 367-day window', 'startDate=2026-01-01&endDate=2027-01-02', /366 days/],
+        ['an unsupported category filter', 'startDate=2026-09-01&endDate=2026-09-07&category=Shoes', /Unsupported query parameter: category/],
+      ].forEach(([label, qs, message]) => {
+        it(`returns 400 for ${label}`, async () => {
+          const res = await s2s().get(`${base}/total-responses?${qs}`);
+          expect(res.status).to.equal(400);
+          expect(res.body.message).to.match(message);
+        });
+      });
+
+      it('returns 404 subWorkspaceRequired for a flat-mode brand', async () => {
+        const res = await s2s().get(
+          `/v2/orgs/${ORG_1_ID}/brands/${FLAT_MODE_BRAND_ID}/serenity/brand-presence/total-responses`,
+        );
+        expect(res.status).to.equal(404);
+        expect(res.body.error).to.equal('subWorkspaceRequired');
+      });
+
+      it('returns 403 for a caller without access to the organization', async () => {
+        const res = await getHttpClient().user.get(
+          `/v2/orgs/${ORG_3_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/total-responses`,
+        );
+        expect(res.status).to.equal(403);
+      });
+    });
+
+    describe('GET prompt-rankings', () => {
+      it('returns 200 with the mocked rows and the pinned current + comparison dates', async () => {
+        const res = await s2s().get(
+          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&sortBy=volume&sortOrder=desc`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({
+          total: 2,
+          page: 0,
+          pageSize: 20,
+          hasMore: false,
+          sortBy: 'volume',
+          sortOrder: 'desc',
+          startDate: '2026-09-01',
+          endDate: '2026-09-30',
+          comparisonStartDate: '2026-08-02',
+          comparisonEndDate: '2026-08-31',
+        });
+        expect(res.body.prompts.map((p) => p.prompt))
+          .to.deep.equal(['best running shoes', 'trail running shoes']);
+        expect(res.body.prompts[0]).to.include({
+          topic: 'Running', model: 'ChatGPT', volume: 1200, mentions: 8, citations: 3,
+        });
+        // -1 is the element's "never ranked" sentinel → null, not a real position.
+        expect(res.body.prompts[1].position).to.equal(null);
+      });
+
+      it('filters rows by their display-name model via rowModel', async () => {
+        const res = await s2s().get(
+          `${base}/prompt-rankings?startDate=2026-09-01&endDate=2026-09-30&rowModel=gemini`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.total).to.equal(1);
+        expect(res.body.prompts[0].model).to.equal('Gemini');
+      });
+
+      [
+        ['an invalid date', 'startDate=2026-13-01&endDate=2026-13-02', /valid YYYY-MM-DD/],
+        ['a 184-day current window', 'startDate=2026-01-01&endDate=2026-07-03', /183 days/],
+        ['an unknown sortBy', 'sortBy=bogus', /sortBy must be one of/],
+        ['an out-of-range pageSize', 'pageSize=201', /pageSize must be an integer/],
+        ['the ambiguous model alias', 'model=search-gpt', /Unsupported query parameter: model/],
+      ].forEach(([label, qs, message]) => {
+        it(`returns 400 for ${label}`, async () => {
+          const res = await s2s().get(`${base}/prompt-rankings?${qs}`);
+          expect(res.status).to.equal(400);
+          expect(res.body.message).to.match(message);
+        });
+      });
+
+      it('returns 404 subWorkspaceRequired for a flat-mode brand', async () => {
+        const res = await s2s().get(
+          `/v2/orgs/${ORG_1_ID}/brands/${FLAT_MODE_BRAND_ID}/serenity/brand-presence/prompt-rankings`,
+        );
+        expect(res.status).to.equal(404);
+        expect(res.body.error).to.equal('subWorkspaceRequired');
+      });
+
+      it('returns 403 for a caller without access to the organization', async () => {
+        const res = await getHttpClient().user.get(
+          `/v2/orgs/${ORG_3_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/prompt-rankings`,
+        );
+        expect(res.status).to.equal(403);
+      });
+
+      it('returns 403 for an S2S caller without brand:read', async () => {
+        const res = await getHttpClient().s2sConsumerReadOnly.get(`${base}/prompt-rankings`);
+        expect(res.status).to.equal(403);
+      });
+    });
+
+    describe('GET sentiment-overview with an explicit granularity (existing route)', () => {
+      it('returns neutral trends keyed by the Sunday week start', async () => {
+        const res = await s2s().get(
+          `${base}/sentiment-overview?startDate=2026-09-06&endDate=2026-09-12&granularity=week`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.include({
+          metric: 'prompts',
+          granularity: 'week',
+          pointsTotal: 1,
+          pointsReturned: 1,
+          truncated: false,
+        });
+        expect(res.body).to.not.have.property('weeklyTrends');
+        expect(res.body.trends).to.have.lengthOf(1);
+        const [row] = res.body.trends;
+        expect(row).to.include({
+          period: '2026-09-06', date: '2026-09-06', totalPrompts: 5, promptsWithSentiment: 4,
+        });
+        expect(row.sentiment.map((s) => s.value)).to.deep.equal([50, 25, 25]);
+        // Neutral rows carry no legacy week-only fields.
+        expect(row).to.not.have.any.keys('week', 'weekNumber', 'year', 'mentions', 'citations');
+      });
+
+      it('keeps the legacy weeklyTrends shape when granularity is absent', async () => {
+        const res = await s2s().get(
+          `${base}/sentiment-overview?startDate=2026-09-06&endDate=2026-09-12`,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body).to.have.all.keys('metric', 'weeklyTrends');
+        expect(res.body.weeklyTrends[0]).to.include.keys('week', 'weekNumber', 'year');
+      });
     });
   });
 }

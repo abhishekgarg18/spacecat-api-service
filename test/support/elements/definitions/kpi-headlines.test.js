@@ -18,6 +18,7 @@ import {
   transformBrandUrlsResponse,
   buildSourceVisibilityPayload,
   transformKpiHeadlineResponse,
+  MAX_KPI_SERIES_POINTS,
 } from '../../../../src/support/elements/definitions/kpi-headlines.js';
 
 describe('kpi-headlines definitions', () => {
@@ -309,6 +310,92 @@ describe('kpi-headlines definitions', () => {
       };
       expect(transformKpiHeadlineResponse(raw))
         .to.deep.equal({ value: 0.3726, comparisonValue: null });
+    });
+  });
+
+  describe('granularity + trends', () => {
+    const range = { startDate: '2026-09-03', endDate: '2026-10-02' };
+
+    // auto_bucketing reference (live raw curls, every element): day → `date`, week → `week`,
+    // month → `month`. Only the line trend is re-bucketed; the headline stays aggregate.
+    ['day', 'week', 'month'].forEach((granularity) => {
+      const expected = { day: 'date', week: 'week', month: 'month' }[granularity];
+      it(`forwards granularity=${granularity} as auto_bucketing=${expected} on both KPI payloads`, () => {
+        expect(buildKpiHeadlinePayload({
+          ...range, elementId: 'e', brandName: 'Lovesac', granularity,
+        }).auto_bucketing).to.equal(expected);
+        expect(buildSourceVisibilityPayload({
+          ...range, brandUrls: ['lovesac.com'], granularity,
+        }).auto_bucketing).to.equal(expected);
+      });
+    });
+
+    it('defaults auto_bucketing to date (legacy payload)', () => {
+      expect(buildKpiHeadlinePayload({ ...range, elementId: 'e', brandName: 'Lovesac' }).auto_bucketing).to.equal('date');
+      expect(buildSourceVisibilityPayload({ ...range, brandUrls: ['lovesac.com'] }).auto_bucketing).to.equal('date');
+    });
+
+    const raw = {
+      blocks: {
+        lineData: [
+          { x: '2026-10-01T00:00:00Z', y: 0.2548 },
+          { x: '2026-09-30T00:00:00Z', y: 0.2611 },
+          { x: '2026-08-31T00:00:00Z', y: 0.9, period: 'previous' },
+          { x: 'bad', y: 0.1 },
+          { x: '2026-09-29T00:00:00Z', y: null },
+        ],
+        mainValue: [{ mainValue: 0.2579 }],
+        secondaryValue: [{ period: 'previous', secondaryValue: 0.24 }],
+      },
+    };
+
+    it('returns the bounded lineData trends alongside unchanged window-aggregate value/comparisonValue', () => {
+      expect(transformKpiHeadlineResponse(raw, { granularity: 'day' })).to.deep.equal({
+        value: 0.2579,
+        comparisonValue: 0.24,
+        granularity: 'day',
+        trends: [
+          { period: '2026-09-30', date: '2026-09-30', value: 0.2611 },
+          { period: '2026-10-01', date: '2026-10-01', value: 0.2548 },
+        ],
+        pointsTotal: 2,
+        pointsReturned: 2,
+        truncated: false,
+      });
+    });
+
+    it('keeps the headline identical across granularities (only the trend is re-bucketed)', () => {
+      ['day', 'week', 'month'].forEach((granularity) => {
+        expect(transformKpiHeadlineResponse(raw, { granularity }))
+          .to.include({ value: 0.2579, comparisonValue: 0.24 });
+      });
+    });
+
+    it('labels week buckets by the raw Sunday start and months by YYYY-MM; legacy has no trends', () => {
+      const weekly = {
+        blocks: { mainValue: [{ mainValue: 1 }], lineData: [{ x: '2026-09-06T00:00:00Z', y: 0.3 }] },
+      };
+      expect(transformKpiHeadlineResponse(weekly, { granularity: 'week' }).trends[0])
+        .to.deep.equal({ period: '2026-09-06', date: '2026-09-06', value: 0.3 });
+      expect(transformKpiHeadlineResponse(raw, { granularity: 'month' }).trends[0].period).to.equal('2026-09');
+      expect(transformKpiHeadlineResponse(raw))
+        .to.deep.equal({ value: 0.2579, comparisonValue: 0.24 });
+      expect(transformKpiHeadlineResponse({}, { granularity: 'day' })).to.deep.include({
+        trends: [], pointsTotal: 0, pointsReturned: 0, truncated: false,
+      });
+    });
+
+    it('caps trends at MAX_KPI_SERIES_POINTS, keeping the latest buckets', () => {
+      const start = Date.UTC(2025, 0, 1);
+      const lineData = Array.from({ length: 450 }, (_, i) => ({
+        x: new Date(start + i * 86400000).toISOString(), y: i,
+      }));
+      const out = transformKpiHeadlineResponse({ blocks: { lineData } }, { granularity: 'day' });
+      expect(MAX_KPI_SERIES_POINTS).to.equal(400);
+      expect(out.trends).to.have.length(MAX_KPI_SERIES_POINTS);
+      expect(out.trends[0].value).to.equal(50);
+      expect(out.trends[out.trends.length - 1].value).to.equal(449);
+      expect(out).to.include({ pointsTotal: 450, pointsReturned: 400, truncated: true });
     });
   });
 });

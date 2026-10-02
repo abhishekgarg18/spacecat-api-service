@@ -12,6 +12,7 @@
 
 import { buildAdvancedFilters, buildModelFilter } from '../constants.js';
 import { dateToIsoWeek } from '../week-utils.js';
+import { capTrendPoints, toAutoBucketing } from '../granularity.js';
 import { buildFacetedTagFilters } from './prompts.js';
 
 // Legacy default window is a rolling 28 days (see defaultDateRange in
@@ -105,6 +106,7 @@ function defaultDateRange() {
  */
 export function buildSentimentOverviewPayload({
   model, platform, startDate, endDate, category, tagPaths, projectId, projectIds, brandName,
+  granularity = 'week',
 } = {}) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -145,7 +147,8 @@ export function buildSentimentOverviewPayload({
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
 
   return {
-    auto_bucketing: 'week',
+    // `week` by default (the original contract); `granularity` day/month → `date`/`month`.
+    auto_bucketing: toAutoBucketing(granularity),
     filters: {
       simple: { start_date: start, end_date: end },
       ...buildAdvancedFilters(advancedFilters),
@@ -277,9 +280,31 @@ function isoDayOf(bar) {
  *   Normalised via `normalizeSentimentMetric`, so a trimmed/cased value from a direct
  *   service caller resolves the same way an HTTP query value does. Anything other than
  *   `'mentions'` (including absent) means `'prompts'`.
- * @returns {{ metric: string, weeklyTrends: Array<object> }}
+ * @param {'day'|'week'|'month'} [options.granularity] - When set, the response also
+ *   returns exactly `{ metric, granularity, trends }`; every `trends[]` row has the same
+ *   keys for day/week/month — `period` (`YYYY-MM-DD` for day, the raw Sunday bucket start
+ *   `YYYY-MM-DD` for week, `YYYY-MM` for month), `date`
+ *   (earliest bucket day), `sentiment`, `mentionCounts`, `promptCounts`, `sentimentTotal`,
+ *   `totalPrompts`, `promptsWithSentiment` — and none of the legacy hardcoded-zero
+ *   `mentions`/`citations`/`visibilityScore`/`competitors` — plus `pointsTotal`,
+ *   `pointsReturned` and `truncated` (the latest 400 buckets are kept, see
+ *   {@link capTrendPoints}). Absent → exact legacy `{ metric, weeklyTrends }`.
+ * @returns {{ metric: string, granularity?: string, trends?: Array<object>,
+ *   weeklyTrends?: Array<object> }}
  */
-export function transformSentimentOverviewResponse(raw, { metric } = {}) {
+export function transformSentimentOverviewResponse(raw, { metric, granularity } = {}) {
+  const enriched = typeof granularity === 'string';
+  const resolvedGranularity = enriched ? granularity : 'week';
+  // Legacy (no granularity) keys rows by ISO week, unchanged. Explicit granularity keys
+  // by the raw Semrush bucket: `day` and `week` buckets are already one row per bucket
+  // start (week = the SUNDAY bucket start, never relabelled as an ISO week); `month` by
+  // `YYYY-MM`.
+  const periodOf = (day) => {
+    if (!enriched) {
+      return dateToIsoWeek(day);
+    }
+    return resolvedGranularity === 'month' ? day.slice(0, 7) : day;
+  };
   // Shared with the controller's query parsing so both layers agree; only the
   // explicit 'mentions' opt-in switches the source field.
   const resolvedMetric = normalizeSentimentMetric(metric);
@@ -289,15 +314,20 @@ export function transformSentimentOverviewResponse(raw, { metric } = {}) {
 
   // week -> per-legend mention + prompt counts, plus the distinct-response line total.
   const weekMap = new Map();
-  const ensureWeek = (week) => {
+  const ensureWeek = (week, day) => {
     if (!weekMap.has(week)) {
       weekMap.set(week, {
         mentions: { positive: 0, neutral: 0, negative: 0 },
         prompts: { positive: 0, neutral: 0, negative: 0 },
         totalPrompts: 0,
+        date: day,
       });
     }
-    return weekMap.get(week);
+    const entry = weekMap.get(week);
+    if (day < entry.date) {
+      entry.date = day;
+    }
+    return entry;
   };
 
   rows.forEach((row) => {
@@ -306,7 +336,7 @@ export function transformSentimentOverviewResponse(raw, { metric } = {}) {
     if (!day || !SENTIMENT_BUCKETS.includes(bucket)) {
       return;
     }
-    const entry = ensureWeek(dateToIsoWeek(day));
+    const entry = ensureWeek(periodOf(day), day);
     // `Number(x) || 0` (not `?? 0`) so a non-numeric value coerces to 0, not NaN.
     // Both counts are accumulated on every row so the response can carry both sets
     // regardless of which one `metric` selects for the percentages.
@@ -320,13 +350,12 @@ export function transformSentimentOverviewResponse(raw, { metric } = {}) {
     if (!day) {
       return;
     }
-    ensureWeek(dateToIsoWeek(day)).totalPrompts += Number(row.value) || 0;
+    ensureWeek(periodOf(day), day).totalPrompts += Number(row.value) || 0;
   });
 
-  const weeklyTrends = [...weekMap.entries()]
+  const bucketRows = [...weekMap.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([week, entry]) => {
-      const { weekNumber, year } = parseIsoWeekParts(week);
       const { mentions: mentionCounts, prompts: promptCounts } = entry;
       // The selected metric drives the percentages; the other set still ships.
       const basis = useMentions ? mentionCounts : promptCounts;
@@ -357,9 +386,8 @@ export function transformSentimentOverviewResponse(raw, { metric } = {}) {
       }
 
       return {
-        week,
-        weekNumber,
-        year,
+        period: week,
+        date: entry.date,
         sentiment: [
           { name: 'Positive', value: positivePct, color: SENTIMENT_COLORS.positive },
           { name: 'Neutral', value: neutralPct, color: SENTIMENT_COLORS.neutral },
@@ -372,16 +400,37 @@ export function transformSentimentOverviewResponse(raw, { metric } = {}) {
         sentimentTotal: basisTotal,
         totalPrompts: entry.totalPrompts,
         promptsWithSentiment,
-        mentions: 0,
-        citations: 0,
-        visibilityScore: 0,
-        competitors: [],
       };
     });
 
+  // Legacy weekly row: exact pre-granularity shape and key order.
+  // eslint-disable-next-line no-unused-vars
+  const toWeeklyRow = ({ period, date, ...counts }) => {
+    const { weekNumber, year } = parseIsoWeekParts(period);
+    return {
+      week: period,
+      weekNumber,
+      year,
+      ...counts,
+      mentions: 0,
+      citations: 0,
+      visibilityScore: 0,
+      competitors: [],
+    };
+  };
+
+  if (!enriched) {
+    return {
+      metric: resolvedMetric,
+      weeklyTrends: bucketRows.map(toWeeklyRow),
+    };
+  }
+  // Neutral rows: one schema for day/week/month, built from the bucket rows directly
+  // (never from the legacy weekly rows, so none of their hardcoded-zero fields leak in).
   return {
     metric: resolvedMetric,
-    weeklyTrends,
+    granularity: resolvedGranularity,
+    ...capTrendPoints(bucketRows),
   };
 }
 

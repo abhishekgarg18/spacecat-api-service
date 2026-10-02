@@ -12,6 +12,9 @@
 
 import { buildModelFilter } from '../constants.js';
 import { addDaysToDate } from '../week-utils.js';
+import {
+  capTrendPoints, MAX_TREND_POINTS, toAutoBucketing, toPeriod,
+} from '../granularity.js';
 import { buildFacetedTagFilters } from './prompts.js';
 
 /**
@@ -65,9 +68,11 @@ export function derivePreviousPeriod(startDate, endDate) {
  * @param {string[]} [params.projectIds] - Semrush project UUIDs to OR together.
  * @param {string} [params.category] - Full `category__<label>` tag value (caller
  *   includes the `category__` prefix), sent as-is.
+ * @param {string} [params.granularity='day'] - `day` | `week` | `month` line bucketing.
  */
 export function buildKpiHeadlinePayload({
   brandName, model, platform, startDate, endDate, projectIds = [], category, tagPaths,
+  granularity = 'day',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -85,7 +90,9 @@ export function buildKpiHeadlinePayload({
   filters.push(...buildFacetedTagFilters({ tagPaths, category }));
   return {
     comparison_data_formatting: 'union',
-    auto_bucketing: 'date',
+    // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket
+    // only the line trend; the headline mainValue/secondaryValue stay window aggregates.
+    auto_bucketing: toAutoBucketing(granularity),
     filters: {
       simple: {
         start_date: startDate,
@@ -143,9 +150,11 @@ export function transformBrandUrlsResponse(raw) {
  * @param {string[]} [params.projectIds] - Semrush project UUIDs to OR together.
  * @param {string} [params.category] - Full `category__<label>` tag value (caller
  *   includes the `category__` prefix), sent as-is.
+ * @param {string} [params.granularity='day'] - `day` | `week` | `month` line bucketing.
  */
 export function buildSourceVisibilityPayload({
   brandUrls, model, platform, startDate, endDate, projectIds = [], category, tagPaths,
+  granularity = 'day',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -166,7 +175,9 @@ export function buildSourceVisibilityPayload({
   filters.push(...buildFacetedTagFilters({ tagPaths, category }));
   return {
     comparison_data_formatting: 'union',
-    auto_bucketing: 'date',
+    // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket
+    // only the line trend; the headline mainValue/secondaryValue stay window aggregates.
+    auto_bucketing: toAutoBucketing(granularity),
     filters: {
       simple: {
         start_date: startDate,
@@ -179,6 +190,9 @@ export function buildSourceVisibilityPayload({
   };
 }
 
+// Upper bound on the returned line trend: shared with every explicit-granularity trend.
+export const MAX_KPI_SERIES_POINTS = MAX_TREND_POINTS;
+
 /**
  * Extracts `{ value, comparisonValue }` from a `kpiLineChart` element response:
  * `blocks.mainValue[0].mainValue` (current period) and the `secondaryValue`
@@ -190,16 +204,44 @@ export function buildSourceVisibilityPayload({
  * no numeric data for the comparison period, so callers can distinguish "no data" from a
  * real 0% and show e.g. "N/A" instead of computing a fake delta against a 0 baseline.
  *
+ * The headline `value`/`comparisonValue` are ALWAYS whole-window aggregates computed by
+ * Semrush; `granularity` only changes the bucketing of the line trend, never the headline.
+ *
+ * With `options.granularity` the result also carries `granularity`, `trends` (the neutral
+ * name shared with every other enriched Brand Presence route) — the current-period
+ * `blocks.lineData[{ x, y }]` buckets as `{ period, date, value }` (see {@link toPeriod}),
+ * sorted ascending and capped to the latest {@link MAX_KPI_SERIES_POINTS} — plus
+ * `pointsTotal`/`pointsReturned`/`truncated` (see {@link capTrendPoints}). Rows
+ * tagged `period: "previous"` (comparison window under `union` formatting) and rows with a
+ * non-date `x` or non-numeric `y` are skipped; values are passed through unscaled.
+ *
  * @param {object} raw - Raw response from the Elements API.
- * @returns {{ value: number, comparisonValue: number | null }}
+ * @param {{ granularity?: 'day'|'week'|'month' }} [options]
+ * @returns {{ value: number, comparisonValue: number | null, granularity?: string,
+ *   trends?: Array<{ period: string, date: string, value: number }>,
+ *   pointsTotal?: number, pointsReturned?: number, truncated?: boolean }}
  */
-export function transformKpiHeadlineResponse(raw) {
+export function transformKpiHeadlineResponse(raw, options = {}) {
   const value = raw?.blocks?.mainValue?.[0]?.mainValue;
   const secondaryValues = raw?.blocks?.secondaryValue ?? [];
   const previous = secondaryValues.find((s) => s?.period === 'previous');
   const comparisonValue = previous?.secondaryValue;
-  return {
+  const headline = {
     value: typeof value === 'number' ? value : 0,
     comparisonValue: typeof comparisonValue === 'number' ? comparisonValue : null,
   };
+  const { granularity } = options ?? {};
+  if (typeof granularity !== 'string') {
+    return headline;
+  }
+  const lineData = Array.isArray(raw?.blocks?.lineData) ? raw.blocks.lineData : [];
+  const rows = lineData
+    .filter((row) => row?.period !== 'previous' && typeof row?.y === 'number' && Number.isFinite(row.y))
+    .map((row) => {
+      const label = toPeriod(row.x, granularity);
+      return label ? { period: label.period, date: label.date, value: row.y } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { ...headline, granularity, ...capTrendPoints(rows, MAX_KPI_SERIES_POINTS) };
 }

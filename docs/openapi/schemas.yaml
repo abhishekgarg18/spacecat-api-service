@@ -13971,14 +13971,28 @@ SerenityWorkspaceAccess:
         caller has no access (the only case that shows the "access needed" banner).
 
 SerenityBrandPresenceSentimentOverview:
-  type: object
   description: |
-    Per-week brand sentiment for the Serenity (Semrush Elements-backed) brand
-    presence dashboard, sourced from the Semrush Sentiment element and rolled up
-    from daily rows into ISO weeks. Emits the legacy `sentiment-overview` contract
-    verbatim so the existing chart consumes it drop-in — the absolute values
-    differ from the Postgres-backed legacy endpoint (Semrush metrics), but the
-    shape, `sentiment[]` ordering, and colors are identical.
+    Brand sentiment for the Serenity (Semrush Elements-backed) brand presence
+    dashboard, sourced from the Semrush Sentiment element. Exactly one of two
+    shapes:
+
+    - **Legacy** (no `granularity` query param) — exactly the original
+      `{ metric, weeklyTrends }` contract, emitted verbatim so the existing chart
+      consumes it drop-in (ISO-week labels plus the stubbed placeholder fields).
+    - **Enriched** (explicit `granularity` = `day` | `week` | `month`, including
+      `week`) — `{ metric, granularity, trends, pointsTotal, pointsReturned,
+      truncated }`; no `weeklyTrends`. Every `trends` row has the same keys for
+      all three granularities.
+
+    The values differ from the Postgres-backed legacy endpoint (Semrush metrics),
+    but `sentiment[]` ordering and colors are identical in both shapes.
+  oneOf:
+    - $ref: '#/SerenityBrandPresenceSentimentOverviewLegacy'
+    - $ref: '#/SerenityBrandPresenceSentimentOverviewEnriched'
+SerenityBrandPresenceSentimentOverviewLegacy:
+  type: object
+  additionalProperties: false
+  description: Original weekly contract (no `granularity` requested).
   required: [metric, weeklyTrends]
   properties:
     metric:
@@ -13995,7 +14009,9 @@ SerenityBrandPresenceSentimentOverview:
         are permanent; `promptCounts` goes with the `prompts` branch.
     weeklyTrends:
       type: array
-      description: One entry per ISO week in the requested range, ordered oldest-first.
+      description: |
+        One entry per ISO week in the requested range, ordered oldest-first —
+        the original contract, unchanged (including the stubbed placeholders).
       items:
         type: object
         required:
@@ -14097,6 +14113,94 @@ SerenityBrandPresenceSentimentOverview:
             type: array
             description: Stubbed empty (parity with the legacy contract).
             items: { type: object }
+SerenityBrandPresenceSentimentOverviewEnriched:
+  type: object
+  additionalProperties: false
+  description: Explicit-granularity contract (neutral `trends`).
+  required: [metric, granularity, trends, pointsTotal, pointsReturned, truncated]
+  properties:
+    metric:
+      type: string
+      enum: [prompts, mentions]
+      description: |
+        The resolved `metric` the `sentiment[]` percentages were computed over —
+        echoed back so a caller can confirm which definition it received.
+
+        Temporary (LLMO-7457). The `metric` REQUEST parameter is removed once the
+        UI has migrated to `mentions`, but this response field is not simply
+        dropped: at that point the enum must NARROW to `[mentions]`, so a client
+        that switches on it keeps working. `mentionCounts` and `sentimentTotal`
+        are permanent; `promptCounts` goes with the `prompts` branch.
+    granularity:
+      type: string
+      enum: [day, week, month]
+      description: The resolved time bucketing.
+    trends:
+      type: array
+      maxItems: 400
+      description: |
+        One entry per bucket, ordered oldest-first, capped to the latest 400
+        buckets (see `pointsTotal`/`truncated`). Every row has exactly the same
+        keys for day/week/month: the same counts and percentages as legacy
+        `weeklyTrends` rows, keyed by a neutral `period`, without the legacy
+        week labels or the hardcoded-zero `mentions`/`citations`/`visibilityScore`/
+        `competitors` placeholders.
+      items:
+        type: object
+        additionalProperties: false
+        required: [period, date, sentiment, mentionCounts, promptCounts, sentimentTotal, totalPrompts, promptsWithSentiment]
+        properties:
+          period:
+            type: string
+            description: |
+              `YYYY-MM-DD` (day), the raw Semrush week-bucket start `YYYY-MM-DD`
+              (week; Semrush weeks begin on SUNDAY, e.g. `2026-09-06`) or
+              `YYYY-MM` (month).
+          date:
+            type: string
+            format: date
+            description: Bucket start date from the Semrush bucket's `x`.
+          sentiment:
+            type: array
+            items:
+              type: object
+              required: [name, value, color]
+              properties:
+                name: { type: string, enum: [Positive, Neutral, Negative] }
+                value: { type: integer }
+                color: { type: string }
+          mentionCounts:
+            type: object
+            description: Raw per-sentiment mention counts (the element's `value`).
+            required: [positive, neutral, negative]
+            properties:
+              positive: { type: integer }
+              neutral: { type: integer }
+              negative: { type: integer }
+          promptCounts:
+            type: object
+            description: Raw per-sentiment prompt counts (the element's `value__prompts`).
+            required: [positive, neutral, negative]
+            properties:
+              positive: { type: integer }
+              neutral: { type: integer }
+              negative: { type: integer }
+          sentimentTotal: { type: integer }
+          totalPrompts:
+            type: integer
+            description: Raw `blocks.line` total for the bucket, passed through as-is.
+          promptsWithSentiment: { type: integer }
+    pointsTotal:
+      type: integer
+      minimum: 0
+      description: Buckets Semrush returned before the 400-point cap.
+    pointsReturned:
+      type: integer
+      minimum: 0
+      description: Buckets in `trends` (`min(pointsTotal, 400)`).
+    truncated:
+      type: boolean
+      description: True when older buckets were dropped (the LATEST 400 are kept, ascending).
 
 SerenityBrandPresenceSubredditRow:
   type: object
@@ -14592,21 +14696,36 @@ SerenityUrlInspectorFilterDimensions:
     items: { $ref: '#/SerenityFilterDimensionItem' }
 
 SerenityMarketTrackingTrends:
-  type: object
   description: |
-    Weekly Market Tracking Trends for the Serenity (Semrush Elements-backed)
-    Brand Presence Competitor Comparison chart and the Overview-SR KPI cards
-    (LLMO-6515). Each entry is one ISO week; the tracked brand's own totals are
-    at the top level and every tracked competitor (a Semrush benchmark) is an
-    entry in `competitors`. Mentions/Share of Voice/Brand Visibility come from
-    the Trends Mentions/Visibility element and citations/Source Visibility from
-    the Market Tracking citations element; both are already weekly-bucketed by
-    Semrush.
+    Market Tracking Trends for the Serenity (Semrush Elements-backed) Brand
+    Presence Competitor Comparison chart and the Overview-SR KPI cards
+    (LLMO-6515). Mentions/Share of Voice/Brand Visibility come from the Trends
+    Mentions/Visibility element and citations/Source Visibility from the Market
+    Tracking citations element; Semrush buckets both (`auto_bucketing`). Exactly
+    one of two shapes:
+
+    - **Legacy** (no `granularity` query param) — exactly the original
+      `{ weeklyTrends }` contract: ISO-week labels plus `mentions`/`citations`.
+    - **Enriched** (explicit `granularity` = `day` | `week` | `month`, including
+      `week`) — `{ granularity, trends, pointsTotal, pointsReturned, truncated }`;
+      no `weeklyTrends`. Every `trends` row has ONE schema for all three
+      granularities and uses only explicit count names (`mentionOccurrences`,
+      `promptsMentioned`, `citationOccurrences`, `promptsCited`, ...); there are
+      no ambiguous `mentions`/`citations` aliases and no week-only fields.
+  oneOf:
+    - $ref: '#/SerenityMarketTrackingTrendsLegacy'
+    - $ref: '#/SerenityMarketTrackingTrendsEnriched'
+SerenityMarketTrackingTrendsLegacy:
+  type: object
+  additionalProperties: false
+  description: Original weekly contract (no `granularity` requested), byte-shape unchanged.
   required: [weeklyTrends]
   properties:
     weeklyTrends:
       type: array
-      description: One entry per ISO week, sorted ascending by `week`.
+      description: |
+        One entry per ISO week, sorted ascending by `week`. Present only when
+        `granularity` is omitted — the original contract, byte-shape unchanged.
       items:
         type: object
         required: [week, weekNumber, year, mentions, citations, shareOfVoice, brandVisibility, sourceVisibility, competitors]
@@ -14655,6 +14774,92 @@ SerenityMarketTrackingTrends:
                 name: { type: string }
                 mentions: { type: integer }
                 citations: { type: integer }
+SerenityMarketTrackingCounts:
+  type: object
+  description: |
+    Explicit raw count fields shared by the brand row and each competitor in an
+    enriched Market Tracking `trends` bucket. `null` when Semrush did not send
+    the raw field (never coerced to 0).
+  required: [mentionOccurrences, promptsMentioned, totalPrompts, citationOccurrences, promptsCited, sourceTotalPrompts, averagePosition]
+  properties:
+    mentionOccurrences:
+      type: [number, 'null']
+      description: Raw `y__mentions` — mention occurrences.
+    promptsMentioned:
+      type: [number, 'null']
+      description: Raw `y__prompts_mentioned` — distinct prompts mentioning the entity (the Semrush UI "Mentions").
+    totalPrompts:
+      type: [number, 'null']
+      description: Raw `y__total_num_prompts` — prompts analyzed in the bucket (Brand Visibility denominator).
+    citationOccurrences:
+      type: [number, 'null']
+      description: Raw citations `y__mentions` — citation occurrences.
+    promptsCited:
+      type: [number, 'null']
+      description: Raw `y__prompts_with_mentions` — distinct prompts citing the entity's domain (the Semrush UI "Citations").
+    sourceTotalPrompts:
+      type: [number, 'null']
+      description: Raw citations `y__total_prompts` (Source Visibility denominator).
+    averagePosition:
+      type: [number, 'null']
+      description: Raw `y__position` — average rank position when mentioned.
+SerenityMarketTrackingTrendsEnriched:
+  type: object
+  additionalProperties: false
+  description: Explicit-granularity contract (neutral `trends`).
+  required: [granularity, trends, pointsTotal, pointsReturned, truncated]
+  properties:
+    granularity:
+      type: string
+      enum: [day, week, month]
+      description: The resolved time bucketing.
+    trends:
+      type: array
+      maxItems: 400
+      description: |
+        One entry per bucket, sorted ascending by `date`, capped to the latest 400
+        buckets (see `pointsTotal`/`truncated`).
+      items:
+        allOf:
+          - $ref: '#/SerenityMarketTrackingCounts'
+          - type: object
+            required: [period, date, shareOfVoice, brandVisibility, sourceVisibility, competitors]
+            properties:
+              period:
+                type: string
+                description: |
+                  `YYYY-MM-DD` (day), the raw Semrush week-bucket start `YYYY-MM-DD`
+                  (week; Semrush weeks begin on SUNDAY) or `YYYY-MM` (month).
+              date:
+                type: string
+                format: date
+                description: Bucket start date from the Semrush bucket's `x`.
+              shareOfVoice: { type: number, format: double, minimum: 0, maximum: 1 }
+              brandVisibility: { type: number, format: double, minimum: 0, maximum: 1 }
+              sourceVisibility: { type: number, format: double, minimum: 0, maximum: 1 }
+              competitors:
+                type: array
+                description: |
+                  Per-competitor explicit counts (no rates), sorted by
+                  `mentionOccurrences` desc then `name`.
+                items:
+                  allOf:
+                    - $ref: '#/SerenityMarketTrackingCounts'
+                    - type: object
+                      required: [name]
+                      properties:
+                        name: { type: string }
+    pointsTotal:
+      type: integer
+      minimum: 0
+      description: Buckets Semrush returned before the 400-point cap.
+    pointsReturned:
+      type: integer
+      minimum: 0
+      description: Buckets in `trends` (`min(pointsTotal, 400)`).
+    truncated:
+      type: boolean
+      description: True when older buckets were dropped (the LATEST 400 are kept, ascending).
 SerenityCompetitorSummary:
   type: object
   description: |
@@ -14676,7 +14881,7 @@ SerenityCompetitorSummary:
           name: { type: string }
           mentions: { type: integer }
           citations: { type: integer }
-SerenityKpiHeadline:
+SerenityKpiHeadlineValue:
   type: object
   description: |
     A single KPI headline value with its period-over-period comparison figure,
@@ -14684,7 +14889,8 @@ SerenityKpiHeadline:
     — the same Semrush-computed aggregate the Brand Presence MFE itself
     displays (verified live), NOT derived from `SerenityMarketTrackingTrends`'s
     weekly series. Both fields are 0-1 fractions; the UI multiplies by 100 for
-    display.
+    display. They are always WHOLE-WINDOW aggregates: `granularity` only changes
+    the bucketing of the enriched `trends` line, never these two values.
   required: [value, comparisonValue]
   properties:
     value:
@@ -14703,16 +14909,185 @@ SerenityKpiHeadline:
         fraction. `null` when Semrush has no data for that period (e.g. it predates data
         collection) — distinct from a real 0%; consumers should render this as "no
         comparison available" rather than computing a delta against 0.
+SerenityKpiHeadlineLegacy:
+  description: Original card contract (no `granularity` requested) — exactly `{ value, comparisonValue }`.
+  allOf:
+    - $ref: '#/SerenityKpiHeadlineValue'
+    - type: object
+      properties:
+        value: {}
+        comparisonValue: {}
+      additionalProperties: false
+SerenityKpiHeadlineEnriched:
+  description: |
+    Explicit-granularity contract: the same whole-window headline plus the
+    element's current-period line as neutral `trends` (the name shared with every
+    other enriched Brand Presence route).
+  allOf:
+    - $ref: '#/SerenityKpiHeadlineValue'
+    - type: object
+      required: [granularity, trends, pointsTotal, pointsReturned, truncated]
+      properties:
+        value: {}
+        comparisonValue: {}
+        granularity:
+          type: string
+          enum: [day, week, month]
+          description: The requested bucketing of `trends`.
+        trends:
+          type: array
+          maxItems: 400
+          description: |
+            The element's current-period line (`blocks.lineData`), one point per
+            bucket, sorted ascending, capped to the latest 400 buckets, values
+            passed through unscaled (0-1 fractions). Empty when no data / no
+            brand URLs / no owned projects.
+          items:
+            type: object
+            additionalProperties: false
+            required: [period, date, value]
+            properties:
+              period:
+                type: string
+                description: |
+                  `YYYY-MM-DD` (day), the raw Semrush week-bucket start `YYYY-MM-DD`
+                  (week; Semrush weeks begin on SUNDAY) or `YYYY-MM` (month).
+              date: { type: string, format: date }
+              value: { type: number, format: double }
+        pointsTotal:
+          type: integer
+          minimum: 0
+          description: Buckets Semrush returned before the 400-point cap.
+        pointsReturned:
+          type: integer
+          minimum: 0
+          description: Buckets in `trends` (`min(pointsTotal, 400)`).
+        truncated:
+          type: boolean
+          description: True when older buckets were dropped (the LATEST 400 are kept, ascending).
+      additionalProperties: false
+SerenityKpiHeadline:
+  description: |
+    One KPI headline card: exactly one of the legacy `{ value, comparisonValue }`
+    shape (no `granularity` requested) or the enriched shape (explicit
+    `granularity`, adds `granularity` + `trends` + point metadata).
+  oneOf:
+    - $ref: '#/SerenityKpiHeadlineLegacy'
+    - $ref: '#/SerenityKpiHeadlineEnriched'
 SerenityKpiHeadlines:
   type: object
   description: |
     Share of Voice + Brand Visibility KPI headline cards for Overview-SR — see
-    `SerenityKpiHeadline` for the shape of each. Source Visibility is served by
+    `SerenityKpiHeadline` for the shape of each (both cards share the same
+    legacy/enriched shape for a given request). Source Visibility is served by
     the separate `listSerenitySourceVisibilityHeadline` endpoint.
   required: [shareOfVoice, brandVisibility]
   properties:
     shareOfVoice: { $ref: '#/SerenityKpiHeadline' }
     brandVisibility: { $ref: '#/SerenityKpiHeadline' }
+SerenityTotalResponses:
+  type: object
+  additionalProperties: false
+  description: |
+    Total Responses line for the Brand Presence dashboard — raw AI responses
+    Semrush collected per bucket (`blocks.lines[{ x, y }]`), unscaled. No
+    comparison period (the element returns none). Always the neutral
+    explicit-granularity shape (`granularity` defaults to `day`).
+  required: [granularity, trends, pointsTotal, pointsReturned, truncated, total, startDate, endDate]
+  properties:
+    granularity: { type: string, enum: [day, week, month] }
+    trends:
+      type: array
+      maxItems: 400
+      description: One point per bucket, sorted ascending by `date`, capped to the latest 400 buckets.
+      items:
+        type: object
+        additionalProperties: false
+        required: [period, date, value]
+        properties:
+          period:
+            type: string
+            description: |
+              `YYYY-MM-DD` (day), the raw Semrush week-bucket start `YYYY-MM-DD`
+              (week; Semrush weeks begin on SUNDAY) or `YYYY-MM` (month).
+          date: { type: string, format: date }
+          value: { type: number }
+    pointsTotal:
+      type: integer
+      minimum: 0
+      description: Buckets Semrush returned before the 400-point cap.
+    pointsReturned:
+      type: integer
+      minimum: 0
+      description: Buckets in `trends` (`min(pointsTotal, 400)`).
+    truncated:
+      type: boolean
+      description: True when older buckets were dropped (the LATEST 400 are kept, ascending).
+    total:
+      type: number
+      description: Sum of every bucket's value over the range (including any buckets dropped by the 400-point cap).
+    startDate: { type: string, format: date, description: The resolved (pinned) range start. }
+    endDate: { type: string, format: date, description: The resolved (pinned) range end. }
+SerenityPromptRankingRow:
+  type: object
+  description: |
+    One Prompt Rankings row (prompt × model × project). `*Comparison` fields are
+    the preceding equal-length period; `*Diff` fields are Semrush's own diffs
+    except `visibilityDiff` (derived, `visibility - visibilityComparison`). Any
+    missing raw value is `null`; position `-1` ("not ranked") is `null`.
+  required: [prompt, topic, primaryIntent, region, model, modelProjectCbf]
+  properties:
+    prompt: { type: string }
+    topic: { type: string }
+    primaryIntent: { type: string }
+    region: { type: string, description: 'Semrush project title (market), e.g. `US-en`.' }
+    model: { type: string, description: 'Semrush model display name, e.g. `Chat GPT`.' }
+    modelProjectCbf: { type: string }
+    volume: { type: [number, 'null'] }
+    mentions: { type: [number, 'null'] }
+    mentionsComparison: { type: [number, 'null'] }
+    mentionsDiff: { type: [number, 'null'] }
+    citations: { type: [number, 'null'] }
+    citationsComparison: { type: [number, 'null'] }
+    citationsDiff: { type: [number, 'null'] }
+    visibility: { type: [number, 'null'], description: '0-100 as sent by Semrush.' }
+    visibilityComparison: { type: [number, 'null'] }
+    visibilityDiff: { type: [number, 'null'] }
+    position: { type: [number, 'null'] }
+    positionComparison: { type: [number, 'null'] }
+    positionDiff: { type: [number, 'null'] }
+    sentiment: { type: [number, 'null'] }
+    sentimentComparison: { type: [number, 'null'] }
+    sentimentDiff: { type: [number, 'null'] }
+    executions: { type: [number, 'null'], description: 'Raw `days` (executions in the current period).' }
+    executionsComparison: { type: [number, 'null'] }
+SerenityPromptRankings:
+  type: object
+  description: |
+    One bounded page of Prompt Rankings rows plus paging metadata. The resolved
+    current (`startDate`/`endDate`) and comparison
+    (`comparisonStartDate`/`comparisonEndDate`) windows are always echoed;
+    paging/export clients must send the echoed `startDate`/`endDate` on every
+    subsequent page so a default trailing window cannot shift mid-export. Each
+    page request currently refetches the full table upstream (no server cache).
+  required: [prompts, total, page, pageSize, hasMore, sortBy, sortOrder, startDate, endDate, comparisonStartDate, comparisonEndDate]
+  properties:
+    prompts:
+      type: array
+      maxItems: 200
+      items: { $ref: '#/SerenityPromptRankingRow' }
+    total: { type: integer, description: Rows matching the filters (before paging). }
+    page: { type: integer, minimum: 0 }
+    pageSize: { type: integer, minimum: 1, maximum: 200 }
+    hasMore: { type: boolean }
+    sortBy:
+      type: string
+      enum: [prompt, topic, volume, mentions, mentionsDiff, citations, citationsDiff, visibility, visibilityDiff, position, positionDiff, sentiment, sentimentDiff, executions]
+    sortOrder: { type: string, enum: [asc, desc] }
+    startDate: { type: string, format: date, description: Pinned current-window start. }
+    endDate: { type: string, format: date, description: Pinned current-window end. }
+    comparisonStartDate: { type: string, format: date, description: Pinned comparison-window start (preceding equal-length period). }
+    comparisonEndDate: { type: string, format: date, description: Pinned comparison-window end. }
 SerenityBrandPresenceStatsValues:
   type: object
   description: The four aggregated Brand Presence KPI values, shared by the top-level `stats` and each `trends[].data.stats` entry.

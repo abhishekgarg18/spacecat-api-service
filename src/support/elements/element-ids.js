@@ -226,4 +226,8 @@ export const ELEMENT_IDS = Object.freeze({
   SENTIMENT_ANALYSIS_PRODUCT_FILTER: '28554224-0a8d-4a18-81f2-530ca446ec39',
   SENTIMENT_ANALYSIS_MODEL_FILTER: '810aed33-3521-4a76-a1de-b64f800ab894',
   SENTIMENT_ANALYSIS_DATES_FILTER: '31bf2ad6-8af8-4558-ae62-aea34c252109',
+  // Total Responses `line` element (`blocks.lines[{ x, y }]`): AI responses collected per
+  // bucket, scoped by CBF_model + CBF_project only (no brand filter). Verified live
+  // against the Brand Presence MFE, 2026-10-02 (see total-responses.js).
+  TOTAL_RESPONSES: '15788215-fe6e-4017-b863-df4ae2b960b2',
 });

@@ -594,17 +594,122 @@ const FIXTURES = {
     usesElementsController: true,
     controllerMethod: 'getMarketTrackingTrends',
     serviceMethod: 'getMarketTrackingTrends',
-    handlerResult: {
-      weeklyTrends: [{
-        week: '2026-07-05',
-        weekNumber: 27,
-        year: 2026,
-        mentions: 900,
-        citations: 5000,
+    // Explicit `granularity` (as MCP sends it) → neutral `{ granularity, trends }` only;
+    // omitting it keeps the legacy `{ weeklyTrends }` contract (controller tests).
+    query: { granularity: 'day' },
+    expectServiceParams: { granularity: 'day' },
+    handlerResult: (() => {
+      const row = {
+        period: '2026-07-05',
+        date: '2026-07-05',
         shareOfVoice: 0.42,
         brandVisibility: 0.61,
         sourceVisibility: 0.33,
-        competitors: [{ name: 'Rival One', mentions: 150, citations: 300 }],
+        mentionOccurrences: 900,
+        promptsMentioned: 410,
+        totalPrompts: 672,
+        citationOccurrences: 5000,
+        promptsCited: 222,
+        sourceTotalPrompts: 672,
+        averagePosition: 1.7,
+        competitors: [{
+          name: 'Rival One',
+          mentionOccurrences: 150,
+          promptsMentioned: 90,
+          totalPrompts: 672,
+          citationOccurrences: 300,
+          promptsCited: 40,
+          sourceTotalPrompts: 672,
+          averagePosition: null,
+        }],
+      };
+      return {
+        granularity: 'day', trends: [row], pointsTotal: 1, pointsReturned: 1, truncated: false,
+      };
+    })(),
+  },
+  // Total Responses line (raw AI responses per bucket) — served by ElementsController.
+  listSerenityBrandPresenceTotalResponses: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'getTotalResponses',
+    serviceMethod: 'getTotalResponses',
+    query: { startDate: '2026-09-03', endDate: '2026-10-02', granularity: 'month' },
+    expectServiceParams: { granularity: 'month', startDate: '2026-09-03', endDate: '2026-10-02' },
+    handlerResult: {
+      granularity: 'month',
+      trends: [
+        { period: '2026-09', date: '2026-09-03', value: 250000 },
+        { period: '2026-10', date: '2026-10-01', value: 19000 },
+      ],
+      pointsTotal: 2,
+      pointsReturned: 2,
+      truncated: false,
+      total: 269000,
+    },
+  },
+  // Prompt Rankings table (current + comparison) — served by ElementsController; the
+  // service returns all rows and the controller pages them.
+  listSerenityBrandPresencePromptRankings: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listPromptRankings',
+    serviceMethod: 'getPromptRankings',
+    query: { startDate: '2026-09-03', endDate: '2026-10-02', pageSize: '1' },
+    expectServiceParams: { startDate: '2026-09-03', endDate: '2026-10-02' },
+    handlerResult: {
+      comparisonStartDate: '2026-08-04',
+      comparisonEndDate: '2026-09-02',
+      rows: [{
+        prompt: 'best modular sofa',
+        topic: 'Sofas',
+        primaryIntent: 'commercial',
+        region: 'US-en',
+        model: 'Chat GPT',
+        modelProjectCbf: 'search-gpt|proj-1',
+        volume: 1200,
+        mentions: 30,
+        mentionsComparison: 25,
+        mentionsDiff: 5,
+        citations: 4,
+        citationsComparison: 6,
+        citationsDiff: -2,
+        visibility: 100,
+        visibilityComparison: 80,
+        visibilityDiff: 20,
+        position: null,
+        positionComparison: 2,
+        positionDiff: null,
+        sentiment: 0.8,
+        sentimentComparison: 0.7,
+        sentimentDiff: 0.1,
+        executions: 30,
+        executionsComparison: 30,
+      }, {
+        prompt: 'sectional couch reviews',
+        topic: 'Sofas',
+        primaryIntent: 'informational',
+        region: 'US-es',
+        model: 'Chat GPT',
+        modelProjectCbf: 'search-gpt|proj-2',
+        volume: null,
+        mentions: 10,
+        mentionsComparison: null,
+        mentionsDiff: null,
+        citations: 0,
+        citationsComparison: 0,
+        citationsDiff: 0,
+        visibility: 50,
+        visibilityComparison: null,
+        visibilityDiff: null,
+        position: 3,
+        positionComparison: null,
+        positionDiff: null,
+        sentiment: null,
+        sentimentComparison: null,
+        sentimentDiff: null,
+        executions: 30,
+        executionsComparison: null,
       }],
     },
   },
@@ -629,6 +734,8 @@ const FIXTURES = {
     usesElementsController: true,
     controllerMethod: 'getKpiHeadlines',
     serviceMethod: 'getKpiHeadlines',
+    // No `granularity` query → forwarded as undefined → legacy cards (no trends).
+    expectServiceParams: { granularity: undefined },
     handlerResult: {
       shareOfVoice: { value: 0.3628, comparisonValue: 0.3927 },
       brandVisibility: { value: 0.4959, comparisonValue: 0.548 },
@@ -639,9 +746,16 @@ const FIXTURES = {
     usesElementsController: true,
     controllerMethod: 'getSourceVisibilityHeadline',
     serviceMethod: 'getSourceVisibilityHeadline',
+    query: { granularity: 'week' },
+    expectServiceParams: { granularity: 'week' },
     handlerResult: {
       value: 0.3954,
       comparisonValue: 0.4865,
+      granularity: 'week',
+      trends: [{ period: '2026-09-27', date: '2026-09-27', value: 0.39 }],
+      pointsTotal: 1,
+      pointsReturned: 1,
+      truncated: false,
     },
   },
   // Source Analysis (LLMO-7736) — also served by ElementsController. `proj-1`
@@ -928,7 +1042,7 @@ const FIXTURES = {
     // elements.js:1321 is inside a `c8 ignore` block, so renaming it or dropping
     // the line would leave `?metric=mentions` a permanent silent no-op with green
     // CI — the failure this PR's production A/B depends on not having.
-    expectServiceParams: { metric: 'mentions' },
+    expectServiceParams: { metric: 'mentions', granularity: undefined },
     handlerResult: {
       metric: 'prompts',
       weeklyTrends: [{

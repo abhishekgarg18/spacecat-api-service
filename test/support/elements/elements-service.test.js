@@ -1130,6 +1130,305 @@ describe('createElementsService', () => {
     });
   });
 
+  describe('granularity pass-through', () => {
+    const range = { brandName: 'Lovesac', startDate: '2026-09-03', endDate: '2026-10-02' };
+    const lineData = [{ x: '2026-10-01T00:00:00Z', y: 0.2548 }];
+
+    it('getKpiHeadlines keeps the legacy cards + date bucketing without granularity', async () => {
+      transport.fetchElement.resolves({ blocks: { lineData, mainValue: [{ mainValue: 0.25 }] } });
+      const result = await service.getKpiHeadlines('ws-1', range);
+      expect(result.shareOfVoice).to.deep.equal({ value: 0.25, comparisonValue: null });
+      expect(transport.fetchElement.firstCall.args[2].auto_bucketing).to.equal('date');
+    });
+
+    it('getKpiHeadlines threads granularity into both payloads and returns neutral trends', async () => {
+      transport.fetchElement.resolves({ blocks: { lineData, mainValue: [{ mainValue: 0.25 }] } });
+      const result = await service.getKpiHeadlines('ws-1', { ...range, granularity: 'week' });
+      for (const call of transport.fetchElement.getCalls()) {
+        expect(call.args[2].auto_bucketing).to.equal('week');
+      }
+      expect(result.brandVisibility).to.deep.equal({
+        value: 0.25,
+        comparisonValue: null,
+        granularity: 'week',
+        trends: [{ period: '2026-10-01', date: '2026-10-01', value: 0.2548 }],
+        pointsTotal: 1,
+        pointsReturned: 1,
+        truncated: false,
+      });
+      expect(result.shareOfVoice).to.not.have.property('series');
+    });
+
+    it('getSourceVisibilityHeadline returns empty trends when the brand has no URLs', async () => {
+      transport.fetchElement.resolves({ blocks: { value: [] } });
+      const result = await service.getSourceVisibilityHeadline('ws-1', { ...range, granularity: 'day' });
+      expect(result).to.deep.equal({
+        value: 0,
+        comparisonValue: null,
+        granularity: 'day',
+        trends: [],
+        pointsTotal: 0,
+        pointsReturned: 0,
+        truncated: false,
+      });
+      expect(transport.fetchElement).to.have.been.calledOnce;
+    });
+
+    it('getSourceVisibilityHeadline returns trends for the requested granularity', async () => {
+      transport.fetchElement.callsFake(async (workspaceId, elementId) => (
+        elementId === ELEMENT_IDS.BRAND_URLS
+          ? { blocks: { value: [{ value: 'lovesac.com' }] } }
+          : { blocks: { lineData, mainValue: [{ mainValue: 0.39 }] } }
+      ));
+      const result = await service.getSourceVisibilityHeadline('ws-1', { ...range, granularity: 'month' });
+      const kpiCall = transport.fetchElement.getCalls()
+        .find((c) => c.args[1] === ELEMENT_IDS.KPI_SOURCE_VISIBILITY);
+      expect(kpiCall.args[2].auto_bucketing).to.equal('month');
+      expect(result.trends).to.deep.equal([{ period: '2026-10', date: '2026-10-01', value: 0.2548 }]);
+      expect(result).to.include({ pointsTotal: 1, pointsReturned: 1, truncated: false });
+    });
+
+    it('getMarketTrackingTrends keeps legacy weeklyTrends only without granularity', async () => {
+      transport.fetchElement.resolves({ blocks: { lines: [] } });
+      expect(await service.getMarketTrackingTrends('ws-1', range)).to.deep.equal({ weeklyTrends: [] });
+      expect(transport.fetchElement.firstCall.args[2].auto_bucketing).to.equal('week');
+    });
+
+    it('getMarketTrackingTrends returns exactly { granularity, trends, point meta } for any explicit granularity', async () => {
+      transport.fetchElement.callsFake(async (workspaceId, elementId) => ({
+        blocks: {
+          lines: elementId === ELEMENT_IDS.TRENDS_MV
+            ? [{
+              x: '2026-09-06T00:00:00Z', legend: 'Lovesac', y__mentions: 5552, y__prompts_mentioned: 3104,
+            }]
+            : [],
+        },
+      }));
+      const day = await service.getMarketTrackingTrends('ws-1', { ...range, granularity: 'day' });
+      expect(transport.fetchElement.firstCall.args[2].auto_bucketing).to.equal('date');
+      expect(day).to.not.have.property('weeklyTrends');
+      expect(day.granularity).to.equal('day');
+      expect(day.trends[0]).to.include({ period: '2026-09-06', mentionOccurrences: 5552, promptsMentioned: 3104 });
+      const ENRICHED_KEYS = ['granularity', 'trends', 'pointsTotal', 'pointsReturned', 'truncated'];
+      expect(day).to.have.all.keys(...ENRICHED_KEYS);
+      expect(day).to.include({ pointsTotal: 1, pointsReturned: 1, truncated: false });
+      const week = await service.getMarketTrackingTrends('ws-1', { ...range, granularity: 'week' });
+      expect(week).to.have.all.keys(...ENRICHED_KEYS);
+      expect(week.granularity).to.equal('week');
+      expect(week.trends[0]).to.not.have.any.keys('week', 'weekNumber', 'year', 'mentions');
+    });
+
+    it('getSentimentOverview threads granularity into payload + transform', async () => {
+      transport.fetchElement.resolves({ blocks: { data: [], line: [] } });
+      const result = await service.getSentimentOverview('ws-1', { ...range, granularity: 'month' });
+      expect(transport.fetchElement.firstCall.args[2].auto_bucketing).to.equal('month');
+      expect(result).to.deep.equal({
+        metric: 'prompts',
+        granularity: 'month',
+        trends: [],
+        pointsTotal: 0,
+        pointsReturned: 0,
+        truncated: false,
+      });
+    });
+  });
+
+  describe('getTotalResponses', () => {
+    it('fetches the Total Responses element scoped by projects and returns raw daily counts', async () => {
+      transport.fetchElement.resolves({ blocks: { lines: [{ x: '2026-09-04T00:00:00Z', y: 9639 }] } });
+      const result = await service.getTotalResponses('ws-1', {
+        model: 'search-gpt', startDate: '2026-09-03', endDate: '2026-10-02', projectIds: ['p1', 'p2'],
+      });
+      expect(result).to.deep.equal({
+        granularity: 'day',
+        trends: [{ period: '2026-09-04', date: '2026-09-04', value: 9639 }],
+        pointsTotal: 1,
+        pointsReturned: 1,
+        truncated: false,
+        total: 9639,
+      });
+      const [ws, elementId, payload] = transport.fetchElement.firstCall.args;
+      expect(ws).to.equal('ws-1');
+      expect(elementId).to.equal(ELEMENT_IDS.TOTAL_RESPONSES);
+      expect(payload.auto_bucketing).to.equal('date');
+      expect(payload.filters.advanced.filters[1].filters.map((f) => f.val)).to.deep.equal(['p1', 'p2']);
+    });
+
+    it('never forwards category/tag filters (unsupported by the element contract)', async () => {
+      transport.fetchElement.resolves({ blocks: { lines: [] } });
+      await service.getTotalResponses('ws-1', {
+        startDate: '2026-09-03', endDate: '2026-10-02', category: 'category__Sofas', tagPaths: ['x'],
+      });
+      expect(JSON.stringify(transport.fetchElement.firstCall.args[2])).to.not.include('CBF_tags');
+    });
+
+    it('prefers a single projectId and honours week granularity', async () => {
+      transport.fetchElement.resolves({ blocks: { lines: [] } });
+      const result = await service.getTotalResponses('ws-1', {
+        startDate: '2026-09-03', endDate: '2026-10-02', projectId: 'only', projectIds: ['a'], granularity: 'week',
+      });
+      expect(result.granularity).to.equal('week');
+      const [, , payload] = transport.fetchElement.firstCall.args;
+      expect(payload.auto_bucketing).to.equal('week');
+      expect(payload.filters.advanced.filters).to.deep.equal([
+        { op: 'or', filters: [{ op: 'eq', val: 'only', col: 'CBF_project' }] },
+      ]);
+    });
+
+    it('defaults to all projects (none) when no project scope is given', async () => {
+      transport.fetchElement.resolves({ blocks: { lines: [] } });
+      await service.getTotalResponses('ws-1', { startDate: '2026-09-03', endDate: '2026-10-02' });
+      expect(transport.fetchElement.firstCall.args[2].filters).to.not.have.property('advanced');
+    });
+  });
+
+  describe('getPromptRankings', () => {
+    it('fetches the brand URLs, then PROMPTS_BY_TOPIC with comparison dates, sequentially', async () => {
+      const callOrder = [];
+      transport.fetchElement.callsFake(async (workspaceId, elementId) => {
+        callOrder.push(elementId);
+        if (elementId === ELEMENT_IDS.BRAND_URLS) {
+          return { blocks: { value: [{ value: 'lovesac.com' }] } };
+        }
+        return {
+          blocks: {
+            data: [{
+              prompt: 'best sofa', model: 'Chat GPT', project_title: 'US-en', position: -1, position_comparison: 2,
+            }],
+          },
+        };
+      });
+      const result = await service.getPromptRankings('ws-1', {
+        brandName: 'Lovesac',
+        platform: 'search-gpt',
+        startDate: '2026-09-03',
+        endDate: '2026-10-02',
+        projectId: 'p1',
+        projectIds: ['x'],
+      });
+      expect(callOrder).to.deep.equal([ELEMENT_IDS.BRAND_URLS, ELEMENT_IDS.PROMPTS_BY_TOPIC]);
+      expect(result.comparisonStartDate).to.equal('2026-08-04');
+      expect(result.comparisonEndDate).to.equal('2026-09-02');
+      expect(result.rows[0]).to.include({
+        prompt: 'best sofa', model: 'Chat GPT', region: 'US-en', position: null, positionComparison: 2,
+      });
+      const promptsCall = transport.fetchElement.getCalls()
+        .find((c) => c.args[1] === ELEMENT_IDS.PROMPTS_BY_TOPIC);
+      expect(promptsCall.args[2].filters.advanced.filters).to.deep.include(
+        { op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_project' }] },
+      );
+      expect(promptsCall.args[2].filters.advanced.filters).to.deep.include(
+        { op: 'or', filters: [{ op: 'eq', val: 'search-gpt', col: 'CBF_model' }] },
+      );
+      const [urlsCall, heavyCall] = transport.fetchElement.getCalls();
+      // Light BRAND_URLS hop: 7s, no retry. Heavy PROMPTS_BY_TOPIC hop: 20s, no retry, 8 MiB.
+      expect(urlsCall.args[3]).to.deep.equal({ timeoutMs: 7_000, maxRetries: 0 });
+      expect(heavyCall.args[3]).to.deep.equal({
+        timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 8 * 1024 * 1024,
+      });
+    });
+
+    it('passes the caller-configured maxUpstreamBytes to the heavy fetch only', async () => {
+      transport.fetchElement.callsFake(async (workspaceId, elementId) => (
+        elementId === ELEMENT_IDS.BRAND_URLS ? { blocks: { value: [] } } : { blocks: { data: [] } }
+      ));
+      await service.getPromptRankings('ws-1', {
+        brandName: 'Lovesac', startDate: '2026-09-03', endDate: '2026-10-02', maxUpstreamBytes: 1234,
+      });
+      expect(transport.fetchElement.firstCall.args[3])
+        .to.deep.equal({ timeoutMs: 7_000, maxRetries: 0 });
+      expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
+        timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 1234,
+      });
+    });
+
+    it('skips the BRAND_URLS lookup entirely when the brand name is missing', async () => {
+      transport.fetchElement.resolves({ blocks: { data: [] } });
+      for (const brandName of [undefined, '', '   ']) {
+        transport.fetchElement.resetHistory();
+        // eslint-disable-next-line no-await-in-loop
+        await service.getPromptRankings('ws-1', {
+          brandName, startDate: '2026-09-03', endDate: '2026-10-02',
+        });
+        expect(transport.fetchElement).to.have.been.calledOnce;
+        expect(transport.fetchElement.firstCall.args[1]).to.equal(ELEMENT_IDS.PROMPTS_BY_TOPIC);
+        expect(JSON.stringify(transport.fetchElement.firstCall.args[2])).to.not.include('CBF_brand');
+      }
+    });
+
+    describe('28s route time budget', () => {
+      let now;
+      let nowStub;
+      const slowBrandUrls = (elapsedMs) => {
+        transport.fetchElement.callsFake(async (workspaceId, elementId) => {
+          if (elementId === ELEMENT_IDS.BRAND_URLS) {
+            now += elapsedMs;
+            return { blocks: { value: [] } };
+          }
+          return { blocks: { data: [] } };
+        });
+      };
+      const call = () => service.getPromptRankings('ws-1', {
+        brandName: 'Lovesac', startDate: '2026-09-03', endDate: '2026-10-02',
+      });
+
+      beforeEach(() => {
+        now = 1_000_000;
+        nowStub = sinon.stub(Date, 'now').callsFake(() => now);
+      });
+
+      afterEach(() => {
+        nowStub.restore();
+      });
+
+      it('gives the heavy hop its full 20s after a BRAND_URLS hop within its 7s budget', async () => {
+        slowBrandUrls(7_000);
+        await call();
+        expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
+          timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 8 * 1024 * 1024,
+        });
+      });
+
+      it('clamps the heavy hop to the remaining budget after a slow BRAND_URLS hop', async () => {
+        slowBrandUrls(15_000);
+        await call();
+        expect(transport.fetchElement.secondCall.args[3]).to.deep.equal({
+          timeoutMs: 13_000, maxRetries: 0, maxResponseBytes: 8 * 1024 * 1024,
+        });
+      });
+
+      it('still starts the heavy hop at exactly the 5s minimum remaining', async () => {
+        slowBrandUrls(23_000);
+        await call();
+        expect(transport.fetchElement.secondCall.args[3].timeoutMs).to.equal(5_000);
+      });
+
+      it('fails fast with 504 instead of starting a heavy hop with < 5s remaining', async () => {
+        slowBrandUrls(23_001);
+        const err = await call().then(() => null, (e) => e);
+        expect(err).to.be.instanceOf(Error);
+        expect(err.status).to.equal(504);
+        expect(err.code).to.equal('upstreamTimeoutBudgetExceeded');
+        expect(transport.fetchElement).to.have.been.calledOnce;
+      });
+    });
+
+    it('omits the brand URL filter when the brand has none and handles no project scope', async () => {
+      transport.fetchElement.callsFake(async (workspaceId, elementId) => (
+        elementId === ELEMENT_IDS.BRAND_URLS ? { blocks: { value: [] } } : { blocks: { data: [] } }
+      ));
+      const result = await service.getPromptRankings('ws-1', {
+        brandName: 'Lovesac', startDate: '2026-09-03', endDate: '2026-10-02',
+      });
+      expect(result.rows).to.deep.equal([]);
+      const promptsCall = transport.fetchElement.getCalls()
+        .find((c) => c.args[1] === ELEMENT_IDS.PROMPTS_BY_TOPIC);
+      expect(promptsCall.args[2].filters.advanced.filters).to.deep.equal([
+        { op: 'eq', val: 'Lovesac', col: 'CBF_brand' },
+      ]);
+    });
+  });
+
   describe('getCitedDomains', () => {
     const rawWith = (...rows) => ({ blocks: { data: rows } });
     const domainRow = (overrides = {}) => ({

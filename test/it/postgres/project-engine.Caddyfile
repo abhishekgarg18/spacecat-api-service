@@ -47,6 +47,60 @@ https://:8443 {
 		respond `{"message":"unauthorized"}` 401
 	}
 
+	# Semrush Elements API fixtures for the Brand Presence elements ITs
+	# (test/it/shared/tests/serenity.js). The pinned PE mock image does not implement Elements,
+	# so authenticated POSTs on either Elements transport are rewritten to a fixture path keyed by
+	# element id and answered with deterministic JSON (the payload is not inspected):
+	#   user (IMS):  /enterprise/pages/api/v3/workspaces/{ws}/products/ai/elements/{id}/data  + Bearer
+	#   S2S:         /apis/v4-raw/external-api/v1/workspaces/{ws}/products/ai/elements/{id}   + Apikey
+	# `rewrite` runs before `handle` in Caddy's directive order, so these never reach the catch-all.
+	@elements_user {
+		method POST
+		path_regexp elements_user ^/enterprise/pages/api/v3/workspaces/[^/]+/products/ai/elements/([^/]+)/data$
+		header Authorization "Bearer *"
+	}
+	rewrite @elements_user /__it_elements/{re.elements_user.1}
+
+	@elements_s2s {
+		method POST
+		path_regexp elements_s2s ^/apis/v4-raw/external-api/v1/workspaces/[^/]+/products/ai/elements/([^/]+)$
+		header Authorization "Apikey *"
+	}
+	rewrite @elements_s2s /__it_elements/{re.elements_s2s.1}
+
+	# BRAND_URLS
+	handle /__it_elements/c8bea9ec-dca4-4121-9353-4189c0edd4b5 {
+		header Content-Type application/json
+		respond `{"blocks":{"value":[{"value":"https://test-brand.example.com"}]}}` 200
+	}
+
+	# TOTAL_RESPONSES
+	handle /__it_elements/15788215-fe6e-4017-b863-df4ae2b960b2 {
+		header Content-Type application/json
+		respond `{"blocks":{"lines":[{"x":"2026-09-04T00:00:00Z","y":9639},{"x":"2026-09-05T00:00:00Z","y":9700}]}}` 200
+	}
+
+	# PROMPTS_BY_TOPIC
+	handle /__it_elements/78864493-90a7-449a-89ab-1ba3d09a712e {
+		header Content-Type application/json
+		respond `{"blocks":{"data":[{"prompt":"best running shoes","prompt_topic":"Running","primary_intent":"Commercial","project_title":"US","model":"ChatGPT","model_project_cbf":"search-gpt","volume":1200,"mentions":8,"mentions_comparison":6,"mentions___diff":2,"citations":3,"citations_comparison":1,"citations___diff":2,"visibility":0.5,"visibility_comparison":0.4,"position":2,"position_comparison":3,"position___diff":-1,"sentiment":70,"sentiment_comparison":60,"sentiment___diff":10,"days":30,"days_comparison":30},{"prompt":"trail running shoes","prompt_topic":"Running","primary_intent":"Informational","project_title":"US","model":"Gemini","model_project_cbf":"gemini","volume":800,"mentions":4,"mentions_comparison":5,"mentions___diff":-1,"citations":1,"citations_comparison":2,"citations___diff":-1,"visibility":0.25,"visibility_comparison":0.3,"position":-1,"position_comparison":4,"position___diff":0,"sentiment":55,"sentiment_comparison":50,"sentiment___diff":5,"days":28,"days_comparison":30}]}}` 200
+	}
+
+	# SENTIMENT (existing Brand Presence sentiment-overview element)
+	handle /__it_elements/f4153af8-6ce9-4058-8872-8a3cf11b9907 {
+		header Content-Type application/json
+		respond `{"blocks":{"data":[{"bar":"2026-09-06T00:00:00Z","legend":"Positive","value":3,"value__prompts":2},{"bar":"2026-09-06T00:00:00Z","legend":"Neutral","value":1,"value__prompts":1},{"bar":"2026-09-06T00:00:00Z","legend":"Negative","value":1,"value__prompts":1}],"line":[{"bar":"2026-09-06T00:00:00Z","value":5}]}}` 200
+	}
+
+	handle /__it_elements/* {
+		respond `{"message":"element fixture not found"}` 404
+	}
+
+	@elements_unauthorized path_regexp elements_unauthorized ^/(enterprise/pages/api/v3|apis/v4-raw/external-api/v1)/workspaces/[^/]+/products/ai/elements/
+	handle @elements_unauthorized {
+		respond `{"message":"unauthorized"}` 401
+	}
+
 	handle {
 		reverse_proxy 127.0.0.1:4010
 	}

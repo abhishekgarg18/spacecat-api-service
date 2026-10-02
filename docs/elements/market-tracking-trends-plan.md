@@ -43,8 +43,41 @@ is supplied, both are ignored and the full 28-day default range is used as a uni
 half-supplied bound never pairs with the default's other half. The resolved span is capped at
 **`MAX_RANGE_DAYS = 366`** (400 otherwise) to bound upstream fan-out.
 
-Bucketing is **weekly only** for now (`auto_bucketing: "week"` is hardcoded). Day/month is a
-trivial future extension via a `granularity` param.
+Bucketing is controlled by the optional `granularity` param: `day` | `week` | `month`,
+case-insensitive, mapped to Semrush `auto_bucketing` `date` | `week` | `month`. Any other
+value is a 400. When omitted, the upstream payload stays weekly and the response is exactly the
+original `{ weeklyTrends }` contract, so existing callers see no change.
+
+### Granularity-aware fields (additive)
+
+Only an explicitly supplied `granularity` (MCP sends `day`) opts in: the response is then
+exactly `{ granularity, trends, pointsTotal, pointsReturned, truncated }`, with no duplicate
+`weeklyTrends` array (even for `week`). Every `trends[]` row has the same keys for `day`, `week`
+and `month`: `period` and `date` are both the raw Semrush bucket start `YYYY-MM-DD` (Semrush weeks
+begin on **Sunday**, so a `week` period is the Sunday, e.g. `2026-09-06`, never an ISO week label).
+There are no week-only fields. `trends` is capped to the latest 400 buckets (ascending order);
+`pointsTotal`/`pointsReturned`/`truncated` report the cap.
+
+The raw Semrush counts the legacy shape drops are surfaced verbatim (`null` when Semrush does
+not send the field, never a fabricated 0). Enriched rows use only these explicit names; the
+ambiguous legacy `mentions`/`citations` aliases are NOT repeated in `trends` (legacy
+`weeklyTrends` keep them unchanged):
+
+| Field | Raw source | Meaning |
+|---|---|---|
+| `mentionOccurrences` | TRENDS_MV `y__mentions` | Mention **occurrences** (legacy `mentions`) |
+| `promptsMentioned` | TRENDS_MV `y__prompts_mentioned` | Distinct prompts with a brand mention (Semrush UI "Mentions") |
+| `averagePosition` | TRENDS_MV `y__position` | Average mention position |
+| `totalPrompts` | TRENDS_MV `y__total_num_prompts` | Brand-visibility denominator |
+| `citationOccurrences` | MARKET_CITATIONS_TREND `y__mentions` | Citation **occurrences** (legacy `citations`) |
+| `promptsCited` | MARKET_CITATIONS_TREND `y__prompts_with_mentions` | Distinct prompts citing the brand (Semrush UI "Citations") |
+| `sourceTotalPrompts` | MARKET_CITATIONS_TREND `y__total_prompts` | Source-visibility denominator |
+
+Enriched `competitors[]` carry `name` plus the same explicit count fields and `averagePosition`
+(each `null` where Semrush did not return it for that legend); rates are never added to
+competitors. Example (2026-09-06 capture, US-en + US-es, search-gpt, day): Lovesac
+`mentionOccurrences` 5552 / `promptsMentioned` 3104 / `totalPrompts` 7837; West Elm
+`mentionOccurrences` 1084 / `promptsMentioned` 941.
 
 ### Response shape
 

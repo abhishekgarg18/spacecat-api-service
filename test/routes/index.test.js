@@ -1094,6 +1094,8 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/product-sentiment',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/tag-sentiment',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/concepts',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate',
       'POST /v2/orgs/:spaceCatId/semrush-onboarding',

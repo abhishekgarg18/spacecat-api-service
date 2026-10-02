@@ -286,6 +286,11 @@ export const SITE_4_BASE_URL = 'https://site4-delegate.example.com';
 export const ACTIVATE_PENDING_BRAND_ID = 'ac000000-b000-4000-8000-000000000001';
 export const ACTIVATE_CONFLICT_BRAND_ID = 'ac000000-b000-4000-8000-000000000002';
 
+// ── Brand Presence elements IT (ORG_1) ──
+// A flat-mode (no Semrush sub-workspace) brand seeded only by the Brand Presence
+// elements IT (seedFlatModeBrandFixture) for the 404 subWorkspaceRequired case.
+export const FLAT_MODE_BRAND_ID = 'af000000-b000-4000-8000-000000000001';
+
 // ── ENTITLEMENT_3 (LLMO, PAID, ORG_3) ──
 
 export const ENTITLEMENT_3_ID = 'dd333333-3333-4333-b333-333333333333';

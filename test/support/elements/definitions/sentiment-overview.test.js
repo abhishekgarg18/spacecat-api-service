@@ -503,4 +503,108 @@ describe('sentiment-overview definitions', () => {
       });
     });
   });
+
+  describe('granularity', () => {
+    const raw = {
+      blocks: {
+        data: [
+          {
+            bar: '2026-09-13T00:00:00Z', legend: 'Neutral', value: 718, value__prompts: 258,
+          },
+          {
+            bar: '2026-09-13T00:00:00Z', legend: 'Positive', value: 2104, value__prompts: 427,
+          },
+          {
+            bar: '2026-09-14T00:00:00Z', legend: 'Negative', value: 10, value__prompts: 5,
+          },
+        ],
+        line: [{ bar: '2026-09-13T00:00:00Z', value: 459 }],
+      },
+    };
+
+    it('maps auto_bucketing (week default, day → date, week, month)', () => {
+      const base = { startDate: '2026-09-03', endDate: '2026-10-02', brandName: 'Lovesac' };
+      expect(buildSentimentOverviewPayload(base).auto_bucketing).to.equal('week');
+      expect(buildSentimentOverviewPayload({ ...base, granularity: 'day' }).auto_bucketing).to.equal('date');
+      expect(buildSentimentOverviewPayload({ ...base, granularity: 'week' }).auto_bucketing).to.equal('week');
+      expect(buildSentimentOverviewPayload({ ...base, granularity: 'month' }).auto_bucketing).to.equal('month');
+    });
+
+    it('returns daily trends with raw counts and no weeklyTrends at day granularity', () => {
+      const result = transformSentimentOverviewResponse(raw, { granularity: 'day' });
+      expect(result).to.not.have.property('weeklyTrends');
+      expect(result.granularity).to.equal('day');
+      expect(result.trends.map((t) => t.period)).to.deep.equal(['2026-09-13', '2026-09-14']);
+      expect(result.trends[0]).to.deep.include({
+        date: '2026-09-13',
+        mentionCounts: { positive: 2104, neutral: 718, negative: 0 },
+        promptCounts: { positive: 427, neutral: 258, negative: 0 },
+        totalPrompts: 459,
+        promptsWithSentiment: 685,
+      });
+    });
+
+    it('rolls days up to YYYY-MM at month granularity', () => {
+      const { trends } = transformSentimentOverviewResponse(raw, { granularity: 'month' });
+      expect(trends).to.have.length(1);
+      expect(trends[0]).to.deep.include({
+        period: '2026-09',
+        date: '2026-09-13',
+        promptCounts: { positive: 427, neutral: 258, negative: 5 },
+      });
+    });
+
+    const NEUTRAL_KEYS = [
+      'period', 'date', 'sentiment', 'mentionCounts', 'promptCounts',
+      'sentimentTotal', 'totalPrompts', 'promptsWithSentiment',
+    ];
+
+    it('uses one exact neutral row schema for day/week/month, without legacy fields', () => {
+      for (const granularity of ['day', 'week', 'month']) {
+        const result = transformSentimentOverviewResponse(raw, { granularity });
+        expect(result).to.have.all.keys([
+          'metric', 'granularity', 'trends', 'pointsTotal', 'pointsReturned', 'truncated',
+        ]);
+        expect(result.truncated).to.equal(false);
+        expect(result.pointsReturned).to.equal(result.trends.length);
+        expect(result.granularity).to.equal(granularity);
+        for (const row of result.trends) {
+          expect(Object.keys(row)).to.deep.equal(NEUTRAL_KEYS);
+        }
+      }
+    });
+
+    it('keeps the exact legacy weeklyTrends shape only when granularity is absent', () => {
+      const legacy = transformSentimentOverviewResponse(raw);
+      expect(legacy).to.have.all.keys('metric', 'weeklyTrends');
+      expect(Object.keys(legacy.weeklyTrends[0])).to.deep.equal([
+        'week', 'weekNumber', 'year', 'sentiment', 'mentionCounts', 'promptCounts',
+        'sentimentTotal', 'totalPrompts', 'promptsWithSentiment',
+        'mentions', 'citations', 'visibilityScore', 'competitors',
+      ]);
+      const weekly = transformSentimentOverviewResponse(raw, { granularity: 'week' });
+      expect(weekly).to.not.have.property('weeklyTrends');
+      // Explicit week labels the raw Sunday bucket start; legacy keeps its ISO week fields.
+      expect(weekly.trends[0]).to.deep.include({ period: '2026-09-13', date: '2026-09-13' });
+      const {
+        week, weekNumber, year, ...legacyCounts
+      } = legacy.weeklyTrends[0];
+      expect(week).to.equal('2026-W37');
+      expect([weekNumber, year]).to.deep.equal([37, 2026]);
+      for (const key of ['sentiment', 'mentionCounts', 'promptCounts', 'sentimentTotal', 'totalPrompts', 'promptsWithSentiment']) {
+        expect(weekly.trends[0][key]).to.deep.equal(legacyCounts[key]);
+      }
+    });
+
+    it('caps explicit trends at the latest 400 buckets (legacy weeklyTrends uncapped)', () => {
+      const start = Date.UTC(2025, 0, 1);
+      const data = Array.from({ length: 401 }, (_, i) => ({
+        bar: new Date(start + i * 86400000).toISOString(), legend: 'Positive', value: 1, value__prompts: 1,
+      }));
+      const out = transformSentimentOverviewResponse({ blocks: { data } }, { granularity: 'day' });
+      expect(out.trends).to.have.length(400);
+      expect(out.trends[0].period).to.equal('2025-01-02');
+      expect(out).to.include({ pointsTotal: 401, pointsReturned: 400, truncated: true });
+    });
+  });
 });

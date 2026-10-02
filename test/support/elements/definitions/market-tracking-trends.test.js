@@ -318,4 +318,142 @@ describe('market-tracking-trends definitions', () => {
       expect(week).to.deep.include({ shareOfVoice: 1, brandVisibility: 0 });
     });
   });
+
+  describe('granularity (Semrush capture 2026-10-02, US-en/US-es, search-gpt)', () => {
+    const mentionsRaw = {
+      blocks: {
+        lines: [
+          {
+            x: '2026-09-06T00:00:00Z',
+            legend: 'Lovesac',
+            y__mentions: 5552,
+            y__prompts_mentioned: 3104,
+            y__position: 1.51398,
+            y__sov: 0.287858,
+            y__total_num_prompts: 7837,
+            y__visibility: 0.397094,
+          },
+          {
+            x: '2026-09-06T00:00:00Z',
+            legend: 'West Elm',
+            y__mentions: 1084,
+            y__prompts_mentioned: 941,
+            y__position: 3.2,
+            y__sov: 0.05,
+            y__total_num_prompts: 7837,
+            y__visibility: 0.12,
+          },
+        ],
+      },
+    };
+    const citationsRaw = {
+      blocks: {
+        lines: [
+          {
+            x: '2026-09-06T00:00:00Z',
+            legend: 'Lovesac',
+            y__mentions: 2261,
+            y__prompts_with_mentions: 353,
+            y__total_prompts: 1229,
+            y__visibility: 0.28723,
+          },
+        ],
+      },
+    };
+
+    it('maps auto_bucketing from granularity (week default, day → date, week, month)', () => {
+      // Live raw curls verified `date`/`week`/`month` on TRENDS_MV + MARKET_CITATIONS_TREND.
+      const range = { startDate: '2026-09-03', endDate: '2026-10-02' };
+      expect(buildMarketMentionsTrendPayload(range).auto_bucketing).to.equal('week');
+      ['day', 'week', 'month'].forEach((granularity) => {
+        const expected = { day: 'date', week: 'week', month: 'month' }[granularity];
+        expect(buildMarketMentionsTrendPayload({ ...range, granularity }).auto_bucketing)
+          .to.equal(expected);
+        expect(buildMarketCitationsTrendPayload({ ...range, granularity }).auto_bucketing)
+          .to.equal(expected);
+      });
+    });
+
+    it('keeps the legacy shape byte-for-byte when no granularity is requested', () => {
+      expect(transformMarketTrackingTrends(mentionsRaw, citationsRaw, 'Lovesac')).to.deep.equal([{
+        week: '2026-09-06',
+        weekNumber: 36,
+        year: 2026,
+        mentions: 5552,
+        citations: 2261,
+        shareOfVoice: 0.287858,
+        brandVisibility: 0.397094,
+        sourceVisibility: 0.28723,
+        competitors: [{ name: 'West Elm', mentions: 1084, citations: 0 }],
+      }]);
+    });
+
+    const expectedEnriched = (period) => ({
+      period,
+      date: '2026-09-06',
+      shareOfVoice: 0.287858,
+      brandVisibility: 0.397094,
+      sourceVisibility: 0.28723,
+      mentionOccurrences: 5552,
+      promptsMentioned: 3104,
+      totalPrompts: 7837,
+      citationOccurrences: 2261,
+      promptsCited: 353,
+      sourceTotalPrompts: 1229,
+      averagePosition: 1.51398,
+      competitors: [{
+        name: 'West Elm',
+        mentionOccurrences: 1084,
+        promptsMentioned: 941,
+        totalPrompts: 7837,
+        citationOccurrences: null,
+        promptsCited: null,
+        sourceTotalPrompts: null,
+        averagePosition: 3.2,
+      }],
+    });
+
+    it('uses ONE explicit-count row schema for day, week and month (no aliases, no week-only fields)', () => {
+      // 2026-09-06 is a Sunday: the week bucket keeps its raw start, not ISO 2026-W36.
+      const expected = { day: '2026-09-06', week: '2026-09-06', month: '2026-09' };
+      Object.entries(expected).forEach(([granularity, period]) => {
+        const [row] = transformMarketTrackingTrends(mentionsRaw, citationsRaw, 'Lovesac', { granularity });
+        expect(row, granularity).to.deep.equal(expectedEnriched(period));
+        expect(row).to.not.have.any.keys('mentions', 'citations', 'week', 'weekNumber', 'year');
+        expect(row.competitors[0]).to.not.have.any.keys('mentions', 'citations');
+      });
+    });
+
+    it('sorts enriched competitors by mentionOccurrences desc, then name', () => {
+      const raw = {
+        blocks: {
+          lines: [
+            { x: '2026-09-06', legend: 'Lovesac', y__mentions: 1 },
+            { x: '2026-09-06', legend: 'Zeta', y__mentions: 5 },
+            { x: '2026-09-06', legend: 'Alpha', y__mentions: 5 },
+            { x: '2026-09-06', legend: 'Mid', y__mentions: 9 },
+            { x: '2026-09-06', legend: 'None' },
+          ],
+        },
+      };
+      const [row] = transformMarketTrackingTrends(raw, undefined, 'Lovesac', { granularity: 'day' });
+      expect(row.competitors.map((c) => c.name)).to.deep.equal(['Mid', 'Alpha', 'Zeta', 'None']);
+    });
+
+    it('returns null brand counts (not 0) when the raw fields are absent', () => {
+      const legacyOnly = {
+        blocks: { lines: [{ x: '2026-09-06', legend: 'Lovesac', y__mentions: 'x' }] },
+      };
+      const [row] = transformMarketTrackingTrends(legacyOnly, undefined, 'Lovesac', { granularity: 'day' });
+      expect(row).to.include({
+        mentionOccurrences: null,
+        promptsMentioned: null,
+        totalPrompts: null,
+        citationOccurrences: null,
+        promptsCited: null,
+        sourceTotalPrompts: null,
+        averagePosition: null,
+      });
+    });
+  });
 });

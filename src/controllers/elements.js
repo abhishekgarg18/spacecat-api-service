@@ -27,7 +27,9 @@ import { mapWithConcurrency } from '../support/elements/concurrency.js';
 import { addDaysToDate } from '../support/elements/week-utils.js';
 import {
   normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
+  selectPromptRankingsPage, validatePromptRankingsPaging, derivePreviousPeriod,
 } from '../support/elements/definitions/index.js';
+import { GRANULARITIES, parseGranularity } from '../support/elements/granularity.js';
 import {
   sentimentAnalysisSortOptions, buildSentimentAnalysisSortColumns,
 } from '../support/elements/definitions/sentiment-analysis.js';
@@ -61,6 +63,34 @@ const BRAND_CLAIMS_MAX_OUTBOUND_BYTES = 5 * 1024 * 1024;
 const BRAND_CLAIMS_QUERY_KEYS = new Set([
   'geoTargetId', 'languageCode', 'date', 'offset', 'pageSize',
 ]);
+// Prompt Rankings' PROMPTS_BY_TOPIC response is every prompt x model x project row for the
+// current AND comparison windows; bound it like brand-claims so a pathological workspace
+// fails with a 502 instead of exhausting Lambda memory. Env override: lower-only in practice.
+const PROMPT_RANKINGS_MAX_UPSTREAM_BYTES = 8 * 1024 * 1024;
+// Inclusive maximum days for Total Responses (no comparison window) and Prompt Rankings'
+// CURRENT window. Prompt Rankings also fetches an equal-length comparison window, so its
+// current window is capped at 183 days to keep the combined upstream span <= 366 days.
+const TOTAL_RESPONSES_MAX_DAYS = 366;
+const PROMPT_RANKINGS_MAX_DAYS = 183;
+// Strict query allowlists for the two new routes: an unexpected parameter (e.g. an
+// unsupported `category`/`tagPath` on total-responses, or the ambiguous `model` alias on
+// prompt-rankings) is a 400 instead of being silently ignored.
+const TOTAL_RESPONSES_QUERY_KEYS = new Set([
+  'startDate', 'endDate', 'start_date', 'end_date', 'granularity',
+  'model', 'platform', 'projectId', 'project_id', 'siteId', 'site_id',
+]);
+const PROMPT_RANKINGS_QUERY_KEYS = new Set([
+  'startDate', 'endDate', 'start_date', 'end_date', 'platform', 'projectId', 'project_id',
+  'siteId', 'site_id', 'category', 'categoryId', 'tagPath', 'tagFilterMode',
+  'intent', 'topic', 'rowModel', 'search', 'sortBy', 'sortOrder', 'page', 'pageSize',
+]);
+
+// Point-count metadata for an empty explicit-granularity `trends` (see capTrendPoints).
+const EMPTY_TREND_META = Object.freeze({ pointsTotal: 0, pointsReturned: 0, truncated: false });
+
+function firstUnsupportedQueryKey(query, allowed) {
+  return Object.keys(query).find((key) => !allowed.has(key));
+}
 
 /**
  * Emits a `debug` log when a requested `model`/`platform` subset does not survive resolution
@@ -345,6 +375,60 @@ function rejectUnsupportedTagFilter(query) {
 function defaultStatsDateRange() {
   const endDate = new Date().toISOString().slice(0, 10);
   const startDate = addDaysToDate(endDate, -28);
+  return { startDate, endDate };
+}
+
+/**
+ * Resolves the Brand Presence `granularity` query param (`day | week | month`).
+ * Absent/blank → `fallback`. Routes that predate `granularity` pass no fallback, so an
+ * absent value resolves to `undefined` and the legacy response shape is kept unchanged;
+ * only an explicitly supplied value opts into the neutral `{ granularity, trends }` shape.
+ *
+ * @param {object} query - Extracted query params.
+ * @param {'day'|'week'|'month'} [fallback] - The route's default, if it has one.
+ * @returns {{ granularity: string|undefined } | { error: Response }}
+ */
+function resolveGranularity(query, fallback) {
+  const granularity = parseGranularity(query?.granularity, fallback);
+  if (granularity === null) {
+    return { error: badRequest(`granularity must be one of: ${GRANULARITIES.join(', ')}`) };
+  }
+  return { granularity };
+}
+
+/**
+ * Resolves the optional `startDate`/`endDate` window shared by the Total Responses and
+ * Prompt Rankings routes: both-or-neither (exactly one → 400; both absent → default
+ * trailing window), valid YYYY-MM-DD, ordered, and at most `maxDays` days long counted
+ * INCLUSIVELY (`2026-01-01..2026-01-01` is 1 day; `diff + 1 > maxDays` → 400).
+ *
+ * @param {object} query - Extracted query params.
+ * @param {number} [maxDays=366] - Maximum inclusive span in days.
+ * @returns {{ startDate: string, endDate: string } | { error: Response }}
+ */
+function resolveOptionalDateWindow(query, maxDays = 366) {
+  let startDate = query.startDate || query.start_date;
+  let endDate = query.endDate || query.end_date;
+  if (hasText(startDate) !== hasText(endDate)) {
+    return { error: badRequest('startDate and endDate must be provided together') };
+  }
+  if (hasText(startDate) && !isYmdDate(startDate)) {
+    return { error: badRequest('startDate must be a valid YYYY-MM-DD date') };
+  }
+  if (hasText(endDate) && !isYmdDate(endDate)) {
+    return { error: badRequest('endDate must be a valid YYYY-MM-DD date') };
+  }
+  if (!hasText(startDate)) {
+    ({ startDate, endDate } = defaultStatsDateRange());
+  }
+  if (startDate > endDate) {
+    return { error: badRequest('startDate must not be after endDate') };
+  }
+  const spanDays = (Date.parse(`${endDate}T00:00:00Z`)
+    - Date.parse(`${startDate}T00:00:00Z`)) / 86400000 + 1;
+  if (spanDays > maxDays) {
+    return { error: badRequest(`Date range must not exceed ${maxDays} days`) };
+  }
   return { startDate, endDate };
 }
 
@@ -1948,6 +2032,11 @@ export default function ElementsController(context, log, env) {
       }
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
+      // No fallback: absent → legacy `{ metric, weeklyTrends }`; explicit → neutral trends.
+      const granularityResult = resolveGranularity(query);
+      if (granularityResult.error) {
+        return granularityResult.error;
+      }
 
       // Date range is required + validated (mirrors cited-domains) — never silently
       // default to a rolling window nor forward a malformed date to Semrush.
@@ -1992,6 +2081,7 @@ export default function ElementsController(context, log, env) {
         category: query.categoryId || query.category,
         brandName: resolveBrandFilterName(brand, log, 'listSentimentOverview'),
         metric: parseSentimentMetric(query),
+        granularity: granularityResult.granularity,
         ...tagFilterParams(query),
       };
 
@@ -2007,7 +2097,7 @@ export default function ElementsController(context, log, env) {
       // A zero basis while the other count set is non-empty means the upstream
       // field this metric reads has gone missing, which otherwise surfaces only
       // as an unexplained empty chart.
-      const suspectWeek = (result?.weeklyTrends ?? []).find((w) => {
+      const suspectWeek = (result?.weeklyTrends ?? result?.trends ?? []).find((w) => {
         const isMentions = params.metric === SENTIMENT_METRICS.MENTIONS;
         const basis = isMentions ? w.mentionCounts : w.promptCounts;
         const other = isMentions ? w.promptCounts : w.mentionCounts;
@@ -2015,7 +2105,7 @@ export default function ElementsController(context, log, env) {
         return sum(basis) === 0 && sum(other) > 0;
       });
       if (suspectWeek) {
-        log.warn(`[serenity] sentiment-overview metric=${params.metric} has a zero basis while the other count set is non-empty - week=${suspectWeek.week} brandId=${brand?.id}`);
+        log.warn(`[serenity] sentiment-overview metric=${params.metric} has a zero basis while the other count set is non-empty - week=${suspectWeek.week ?? suspectWeek.period} brandId=${brand?.id}`);
       }
       return cachedOk(result);
     } catch (e) {
@@ -2563,6 +2653,13 @@ export default function ElementsController(context, log, env) {
       const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
+      // No fallback: absent → legacy weekly `{ weeklyTrends }`; an explicit value (e.g. MCP
+      // sends `day`) opts into the neutral `{ granularity, trends }` shape.
+      const granularityResult = resolveGranularity(query);
+      if (granularityResult.error) {
+        return granularityResult.error;
+      }
+      const { granularity } = granularityResult;
 
       // The path already names the brand; a siteId filter is only honored when it
       // belongs to that brand (mirrors listWeeks / listCitedDomains).
@@ -2631,7 +2728,9 @@ export default function ElementsController(context, log, env) {
         // is other brands' data. A brand with zero Semrush projects has no trends, so
         // return empty rather than issue an unscoped upstream query.
         if (projectIds.length === 0) {
-          return cachedOk({ weeklyTrends: [] });
+          return cachedOk(granularity
+            ? { granularity, trends: [], ...EMPTY_TREND_META }
+            : { weeklyTrends: [] });
         }
       }
 
@@ -2642,6 +2741,7 @@ export default function ElementsController(context, log, env) {
         endDate,
         projectIds,
         brandName: brand.name,
+        granularity,
         ...tagFilterParams(query),
       });
       return cachedOk(result);
@@ -2998,6 +3098,14 @@ export default function ElementsController(context, log, env) {
       const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
+      // No fallback: absent → legacy `{ value, comparisonValue }` with daily
+      // (`auto_bucketing: date`) payloads; explicit → also `granularity` + `trends`
+      // (+ pointsTotal/pointsReturned/truncated); headline values stay window aggregates.
+      const granularityResult = resolveGranularity(query);
+      if (granularityResult.error) {
+        return granularityResult.error;
+      }
+      const { granularity } = granularityResult;
 
       const siteId = query.siteId || query.site_id;
       if (hasText(siteId)) {
@@ -3048,10 +3156,12 @@ export default function ElementsController(context, log, env) {
           .map((p) => p.semrushProjectId)
           .filter(hasText);
         if (projectIds.length === 0) {
-          return cachedOk({
-            shareOfVoice: { value: 0, comparisonValue: null },
-            brandVisibility: { value: 0, comparisonValue: null },
-          });
+          const empty = () => (granularity
+            ? {
+              value: 0, comparisonValue: null, granularity, trends: [], ...EMPTY_TREND_META,
+            }
+            : { value: 0, comparisonValue: null });
+          return cachedOk({ shareOfVoice: empty(), brandVisibility: empty() });
         }
       }
 
@@ -3062,6 +3172,7 @@ export default function ElementsController(context, log, env) {
         endDate,
         projectIds,
         brandName: brand.name,
+        granularity,
         // Already carries the `category__<label>` prefix from the caller; sent
         // through as-is, not re-prefixed (see PR #2912).
         category: query.categoryId || query.category,
@@ -3092,6 +3203,14 @@ export default function ElementsController(context, log, env) {
       const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
+      // No fallback: absent → legacy `{ value, comparisonValue }` with daily
+      // (`auto_bucketing: date`) payloads; explicit → also `granularity` + `trends`
+      // (+ pointsTotal/pointsReturned/truncated); headline values stay window aggregates.
+      const granularityResult = resolveGranularity(query);
+      if (granularityResult.error) {
+        return granularityResult.error;
+      }
+      const { granularity } = granularityResult;
 
       const siteId = query.siteId || query.site_id;
       if (hasText(siteId)) {
@@ -3142,7 +3261,11 @@ export default function ElementsController(context, log, env) {
           .map((p) => p.semrushProjectId)
           .filter(hasText);
         if (projectIds.length === 0) {
-          return cachedOk({ value: 0, comparisonValue: null });
+          return cachedOk(granularity
+            ? {
+              value: 0, comparisonValue: null, granularity, trends: [], ...EMPTY_TREND_META,
+            }
+            : { value: 0, comparisonValue: null });
         }
       }
 
@@ -3153,6 +3276,7 @@ export default function ElementsController(context, log, env) {
         endDate,
         projectIds,
         brandName: brand.name,
+        granularity,
         // Already carries the `category__<label>` prefix from the caller; sent
         // through as-is, not re-prefixed (see PR #2912).
         category: query.categoryId || query.category,
@@ -3164,6 +3288,233 @@ export default function ElementsController(context, log, env) {
     }
   };
   /* c8 ignore stop */
+
+  /**
+   * Shared preamble for the Brand Presence routes that scope by the brand's Semrush
+   * projects: org/brand auth, optional siteId cross-check, and project ownership.
+   * Resolves `projectIds` to the caller's (owned) ids, else every project the brand owns;
+   * an empty result means the brand has no projects and the caller must NOT issue an
+   * unscoped upstream query (it would read the whole — possibly parent — workspace).
+   *
+   * `requireSubWorkspace` switches auth to {@link authorizeBrandSubWorkspace} (404 for a
+   * flat-mode brand, 409 when the sub-workspace equals the org parent) — required for
+   * PROMPTS_BY_TOPIC-backed routes, like the topics / topic-prompts routes.
+   *
+   * @param {object} ctx - Request context.
+   * @param {{ requireSubWorkspace?: boolean }} [options]
+   * @returns {Promise<{ workspaceId: string, brand: object, query: object }
+   *   | { error: Response }>}
+   */
+  async function resolveBrandPresenceScope(ctx, { requireSubWorkspace = false } = {}) {
+    const auth = requireSubWorkspace
+      ? await authorizeBrandSubWorkspace(ctx, log)
+      : await authorizeOrg(ctx);
+    if (auth.error) {
+      return auth;
+    }
+    const { spaceCatId } = ctx?.params ?? {};
+    const { workspaceId, brand } = auth;
+    const query = extractQuery(ctx);
+    const siteId = query.siteId || query.site_id;
+    if (hasText(siteId)) {
+      const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
+      const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
+      if (!resolved || resolved.id !== brand.id) {
+        return { error: badRequest('siteId does not belong to the specified brand') };
+      }
+    }
+    return { workspaceId, brand, query };
+  }
+
+  async function resolveOwnedProjectIds(ctx, brand, query) {
+    const { BrandSemrushProject } = ctx?.dataAccess ?? {};
+    // Tombstoned (soft-deleted) rows are neither owned nor part of the aggregate view.
+    const brandSemrushProjects = (await fetchBrandSemrushProjects(BrandSemrushProject, [brand]))
+      .filter((p) => !p.deletedAt);
+    const requestedProjectIds = extractProjectIds(query);
+    const ownershipError = checkProjectIdsOwnership(requestedProjectIds, brandSemrushProjects);
+    if (ownershipError) {
+      return { error: ownershipError };
+    }
+    if (requestedProjectIds.length > 0) {
+      return { projectIds: requestedProjectIds };
+    }
+    return {
+      projectIds: brandSemrushProjects.map((p) => p.semrushProjectId).filter(hasText),
+    };
+  }
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses
+   * Brand Presence "Total Responses" line: raw AI responses collected per bucket, from
+   * the TOTAL_RESPONSES element (15788215). The element has no brand filter, so scoping
+   * is by the brand's own Semrush projects (never unscoped). Like the PROMPTS_BY_TOPIC
+   * routes it requires the brand's Semrush sub-workspace (404 `subWorkspaceRequired` for a
+   * flat-mode brand, 409 `workspaceMisconfigured` when it equals the org parent), so a
+   * flat-mode brand can never read the shared parent workspace's totals.
+   *
+   * Query params (all optional, anything else → 400): `startDate`/`endDate` (default
+   * trailing window, max 366 days inclusive), `model`/`platform` (absent/`all` → all
+   * models), `projectId` (CSV, must be owned by the brand; absent → all the brand's
+   * projects), `granularity` (`day` default | `week` | `month`), `siteId` (cross-check
+   * only). The raw element evidences only model + project filters, so category/tag
+   * filters are deliberately NOT accepted.
+   *
+   * Response: `{ granularity, trends: [{ period, date, value }], pointsTotal,
+   * pointsReturned, truncated, total, startDate, endDate }`. No comparison window — the
+   * element returns none.
+   */
+  const getTotalResponses = async (ctx) => {
+    try {
+      const scope = await resolveBrandPresenceScope(ctx, { requireSubWorkspace: true });
+      if (scope.error) {
+        return scope.error;
+      }
+      const { workspaceId, brand, query } = scope;
+      const unsupported = firstUnsupportedQueryKey(query, TOTAL_RESPONSES_QUERY_KEYS);
+      if (unsupported) {
+        return badRequest(`Unsupported query parameter: ${unsupported}`);
+      }
+      const granularityResult = resolveGranularity(query, 'day');
+      if (granularityResult.error) {
+        return granularityResult.error;
+      }
+      const { granularity } = granularityResult;
+      const window = resolveOptionalDateWindow(query, TOTAL_RESPONSES_MAX_DAYS);
+      if (window.error) {
+        return window.error;
+      }
+      const { startDate, endDate } = window;
+
+      const service = await buildService(ctx);
+      const projects = await resolveOwnedProjectIds(ctx, brand, query);
+      if (projects.error) {
+        return projects.error;
+      }
+      if (projects.projectIds.length === 0) {
+        return cachedOk({
+          granularity,
+          trends: [],
+          pointsTotal: 0,
+          pointsReturned: 0,
+          truncated: false,
+          total: 0,
+          startDate,
+          endDate,
+        });
+      }
+
+      const result = await service.getTotalResponses(workspaceId, {
+        model: query.model,
+        platform: query.platform,
+        startDate,
+        endDate,
+        projectIds: projects.projectIds,
+        granularity,
+      });
+      return cachedOk({ ...result, startDate, endDate });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings
+   * Brand Presence "Prompt Rankings" table: one row per prompt × model × project with
+   * current + comparison (preceding equal-length period) mentions, citations, visibility,
+   * position (-1 → null), sentiment and executions, from PROMPTS_BY_TOPIC (78864493)
+   * scoped by `CBF_brand` + the brand's `CBF_brand_urls`, model, projects and tags.
+   * Like the other PROMPTS_BY_TOPIC routes (topics / topic prompts) it requires the
+   * brand's Semrush sub-workspace: 404 `subWorkspaceRequired` for a flat-mode brand,
+   * 409 `workspaceMisconfigured` when the sub-workspace equals the org parent.
+   *
+   * Semrush has no server-side paging, so the full result is fetched and filtered/sorted/
+   * paged here; every page request refetches upstream (no per-process cache, by design).
+   * The response always echoes the pinned `startDate`/`endDate` and
+   * `comparisonStartDate`/`comparisonEndDate`; paging/export clients must reuse the echoed
+   * `startDate`/`endDate` on subsequent pages so a default (trailing) window cannot shift
+   * between pages.
+   *
+   * Query params (all optional, anything else → 400): `startDate`/`endDate` (default
+   * trailing window; current window max 183 days inclusive, so current + comparison stays
+   * <= 366 days), `platform` (upstream AI model slug), `projectId` (CSV, owned), `intent`,
+   * `topic`, `rowModel` (CSV allow-lists on the row's display-name `model`,
+   * case-insensitive exact), `search` (prompt substring), `sortBy` (one of
+   * PROMPT_RANKINGS_SORT_FIELDS, default `visibility`), `sortOrder` (`asc`|`desc`, default
+   * `desc`), `page` (integer >= 0), `pageSize` (integer 1..200, default 20),
+   * `category`/`categoryId` + `tagPath`/`tagFilterMode`, `siteId`. Invalid values → 400.
+   */
+  const listPromptRankings = async (ctx) => {
+    try {
+      const scope = await resolveBrandPresenceScope(ctx, { requireSubWorkspace: true });
+      if (scope.error) {
+        return scope.error;
+      }
+      const { workspaceId, brand, query } = scope;
+      const unsupported = firstUnsupportedQueryKey(query, PROMPT_RANKINGS_QUERY_KEYS);
+      if (unsupported) {
+        return badRequest(`Unsupported query parameter: ${unsupported}`);
+      }
+      const window = resolveOptionalDateWindow(query, PROMPT_RANKINGS_MAX_DAYS);
+      if (window.error) {
+        return window.error;
+      }
+      const { startDate, endDate } = window;
+      const paging = validatePromptRankingsPaging(query);
+      if (paging.error) {
+        return badRequest(paging.error);
+      }
+      const maxUpstreamBytes = configuredByteLimit(
+        ctx?.env,
+        'PROMPT_RANKINGS_MAX_UPSTREAM_BYTES',
+        PROMPT_RANKINGS_MAX_UPSTREAM_BYTES,
+      );
+
+      const service = await buildService(ctx);
+      const projects = await resolveOwnedProjectIds(ctx, brand, query);
+      if (projects.error) {
+        return projects.error;
+      }
+      const pageOptions = {
+        intent: query.intent,
+        topic: query.topic,
+        rowModel: query.rowModel,
+        search: query.search,
+        ...paging,
+      };
+      if (projects.projectIds.length === 0) {
+        return cachedOk({
+          ...selectPromptRankingsPage([], pageOptions),
+          startDate,
+          endDate,
+          ...derivePreviousPeriod(startDate, endDate),
+        });
+      }
+
+      const { rows, comparisonStartDate, comparisonEndDate } = await service.getPromptRankings(
+        workspaceId,
+        {
+          brandName: resolveBrandFilterName(brand, log, 'listPromptRankings'),
+          platform: query.platform,
+          startDate,
+          endDate,
+          projectIds: projects.projectIds,
+          category: query.categoryId || query.category,
+          ...tagFilterParams(query),
+          maxUpstreamBytes,
+        },
+      );
+      return cachedOk({
+        ...selectPromptRankingsPage(rows, pageOptions),
+        startDate,
+        endDate,
+        comparisonStartDate,
+        comparisonEndDate,
+      });
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
 
   /**
    * Returns one page of one owned market's combined Brand Claims execution corpus.
@@ -3820,5 +4171,7 @@ export default function ElementsController(context, log, env) {
     listProductSentiment,
     listTagSentiment,
     listConcepts,
+    getTotalResponses,
+    listPromptRankings,
   };
 }

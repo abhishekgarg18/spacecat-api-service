@@ -242,6 +242,26 @@ describe('ElementsController', () => {
       getOwnedUrlProjects: sinon.stub().resolves([{ region: 'US', projectId: 'proj-1' }]),
       getTopics: sinon.stub().resolves([]),
       getTopicPrompts: sinon.stub().resolves([]),
+      getMarketTrackingTrends: sinon.stub().resolves({ weeklyTrends: [] }),
+      getSentimentOverview: sinon.stub().resolves({ metric: 'prompts', weeklyTrends: [] }),
+      getKpiHeadlines: sinon.stub().resolves({
+        shareOfVoice: { value: 0, comparisonValue: null },
+        brandVisibility: { value: 0, comparisonValue: null },
+      }),
+      getSourceVisibilityHeadline: sinon.stub().resolves({ value: 0, comparisonValue: null }),
+      getTotalResponses: sinon.stub().resolves({
+        granularity: 'day',
+        trends: [{ period: '2026-09-04', date: '2026-09-04', value: 9639 }],
+        pointsTotal: 1,
+        pointsReturned: 1,
+        truncated: false,
+        total: 9639,
+      }),
+      getPromptRankings: sinon.stub().resolves({
+        rows: [],
+        comparisonStartDate: '2026-08-04',
+        comparisonEndDate: '2026-09-02',
+      }),
     };
     createElementsServiceStub = sinon.stub().returns(serviceStub);
     createElementsTransportStub = sinon.stub().returns({ fetchElement: sinon.stub() });
@@ -2391,6 +2411,697 @@ describe('ElementsController', () => {
       const [, params] = serviceStub.getTopics.firstCall.args;
       expect(params.brandName).to.be.undefined;
       expect(log.warn.calledWithMatch(/falls back to brand-agnostic counts/)).to.equal(true);
+    });
+  });
+
+  describe('Brand Presence granularity / total-responses / prompt-rankings', () => {
+    const bpUrl = (route, qs = '') => `https://api.example.com/v2/orgs/${ORG_ID}`
+      + `/brands/${BRAND_ID}/serenity/brand-presence/${route}${qs}`;
+    const bpCtx = (route, qs = '', overrides = {}) => fakeContext({
+      url: bpUrl(route, qs),
+      withBrandSemrushProject: true,
+      brandSemrushProjects: [makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_A })],
+      ...overrides,
+    });
+    const RANKING_ROWS = [
+      {
+        prompt: 'best modular sofa',
+        topic: 'Sofas',
+        primaryIntent: 'commercial',
+        region: 'US-en',
+        model: 'Chat GPT',
+        visibility: 100,
+        visibilityComparison: 80,
+        position: null,
+        positionComparison: 2,
+      },
+      {
+        prompt: 'sectional couch',
+        topic: 'Sofas',
+        primaryIntent: 'informational',
+        region: 'US-es',
+        model: 'Gemini',
+        visibility: 40,
+        visibilityComparison: 50,
+        position: 1.5,
+        positionComparison: 1,
+      },
+    ];
+
+    describe('existing routes keep their legacy shape without granularity', () => {
+      it('market-tracking-trends omits granularity when absent and rejects an unknown value', async () => {
+        const ctx = bpCtx('market-tracking-trends', '?startDate=2026-09-03&endDate=2026-10-02');
+        const ctrl = ElementsController(ctx, fakeLog(), ENV);
+        const res = await ctrl.getMarketTrackingTrends(ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getMarketTrackingTrends.firstCall.args[1].granularity)
+          .to.equal(undefined);
+        expect(await readBody(res)).to.deep.equal({ weeklyTrends: [] });
+
+        const bad = bpCtx('market-tracking-trends', '?granularity=hour');
+        const badRes = await ElementsController(bad, fakeLog(), ENV).getMarketTrackingTrends(bad);
+        expect(badRes.status).to.equal(400);
+        expect(serviceStub.getMarketTrackingTrends.calledOnce).to.equal(true);
+      });
+
+      it('market-tracking-trends forwards an explicit day granularity', async () => {
+        const ctx = bpCtx('market-tracking-trends', '?startDate=2026-09-03&endDate=2026-10-02&granularity=DAY');
+        await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
+        expect(serviceStub.getMarketTrackingTrends.firstCall.args[1].granularity).to.equal('day');
+      });
+
+      it('market-tracking-trends returns the neutral empty shape for an explicit granularity on a project-less brand', async () => {
+        const qs = '?startDate=2026-09-03&endDate=2026-10-02';
+        const legacy = bpCtx('market-tracking-trends', qs, { brandSemrushProjects: [] });
+        const legacyRes = await ElementsController(legacy, fakeLog(), ENV)
+          .getMarketTrackingTrends(legacy);
+        expect(await readBody(legacyRes)).to.deep.equal({ weeklyTrends: [] });
+        const week = bpCtx('market-tracking-trends', `${qs}&granularity=week`, { brandSemrushProjects: [] });
+        const weekRes = await ElementsController(week, fakeLog(), ENV)
+          .getMarketTrackingTrends(week);
+        expect(await readBody(weekRes)).to.deep.equal({
+          granularity: 'week', trends: [], pointsTotal: 0, pointsReturned: 0, truncated: false,
+        });
+        expect(serviceStub.getMarketTrackingTrends.called).to.equal(false);
+      });
+
+      it('sentiment-overview omits granularity when absent and rejects an unknown value', async () => {
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getSentimentOverview.firstCall.args[1].granularity).to.equal(undefined);
+
+        const bad = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&granularity=year');
+        const badRes = await ElementsController(bad, fakeLog(), ENV).listSentimentOverview(bad);
+        expect(badRes.status).to.equal(400);
+      });
+
+      it('sentiment-overview forwards an explicit week granularity', async () => {
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&granularity=week');
+        await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);
+        expect(serviceStub.getSentimentOverview.firstCall.args[1].granularity).to.equal('week');
+      });
+
+      it('sentiment-overview flags a suspect zero-basis bucket in explicit trends by its period', async () => {
+        const trendRow = {
+          period: '2026-09-06',
+          date: '2026-09-06',
+          mentionCounts: { positive: 3, neutral: 0, negative: 0 },
+          promptCounts: { positive: 0, neutral: 0, negative: 0 },
+        };
+        serviceStub.getSentimentOverview.resolves({
+          metric: 'prompts',
+          granularity: 'week',
+          trends: [trendRow],
+          pointsTotal: 1,
+          pointsReturned: 1,
+          truncated: false,
+        });
+        const log = fakeLog();
+        const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02&granularity=week');
+        const res = await ElementsController(ctx, log, ENV).listSentimentOverview(ctx);
+        expect(res.status).to.equal(200);
+        expect((await readBody(res)).trends).to.deep.equal([trendRow]);
+        expect(log.warn.calledWithMatch(/zero basis.*week=2026-09-06 /)).to.equal(true);
+      });
+
+      it('sentiment-overview does not flag explicit trends with a non-zero basis', async () => {
+        serviceStub.getSentimentOverview.resolves({
+          metric: 'prompts',
+          granularity: 'day',
+          trends: [{
+            period: '2026-09-06',
+            mentionCounts: { positive: 3, neutral: 0, negative: 0 },
+            promptCounts: { positive: 2, neutral: 0, negative: 0 },
+          }],
+        });
+        const log = fakeLog();
+        const ctx = bpCtx('sentiment-overview', '?granularity=day');
+        await ElementsController(ctx, log, ENV).listSentimentOverview(ctx);
+        expect(log.warn.calledWithMatch(/zero basis/)).to.equal(false);
+      });
+
+      it('kpi-headlines forwards an explicit granularity and returns the enriched trends shape', async () => {
+        const enriched = {
+          value: 0.4,
+          comparisonValue: 0.3,
+          granularity: 'month',
+          trends: [{ period: '2026-09', date: '2026-09-03', value: 0.4 }],
+          pointsTotal: 1,
+          pointsReturned: 1,
+          truncated: false,
+        };
+        serviceStub.getKpiHeadlines.resolves({ shareOfVoice: enriched, brandVisibility: enriched });
+        const ctx = bpCtx('kpi-headlines', '?startDate=2026-09-03&endDate=2026-10-02&granularity=Month');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getKpiHeadlines(ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getKpiHeadlines.firstCall.args[1]).to.include({
+          granularity: 'month', startDate: '2026-09-03', endDate: '2026-10-02',
+        });
+        expect((await readBody(res)).shareOfVoice).to.deep.equal(enriched);
+      });
+
+      it('kpi-headlines returns the enriched empty shape for an explicit granularity on a project-less brand', async () => {
+        const ctx = bpCtx('kpi-headlines', '?granularity=day', { brandSemrushProjects: [] });
+        const res = await ElementsController(ctx, fakeLog(), ENV).getKpiHeadlines(ctx);
+        const empty = {
+          value: 0,
+          comparisonValue: null,
+          granularity: 'day',
+          trends: [],
+          pointsTotal: 0,
+          pointsReturned: 0,
+          truncated: false,
+        };
+        expect(await readBody(res)).to.deep.equal({ shareOfVoice: empty, brandVisibility: empty });
+        expect(serviceStub.getKpiHeadlines.called).to.equal(false);
+      });
+
+      it('kpi-headlines keeps the exact legacy empty shape (no granularity/trends) without granularity', async () => {
+        const ctx = bpCtx('kpi-headlines', '', { brandSemrushProjects: [] });
+        const res = await ElementsController(ctx, fakeLog(), ENV).getKpiHeadlines(ctx);
+        const empty = { value: 0, comparisonValue: null };
+        expect(await readBody(res)).to.deep.equal({ shareOfVoice: empty, brandVisibility: empty });
+      });
+
+      it('source-visibility-headline rejects an unknown granularity with 400', async () => {
+        const ctx = bpCtx('source-visibility-headline', '?granularity=hour');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getSourceVisibilityHeadline(ctx);
+        expect(res.status).to.equal(400);
+        expect(serviceStub.getSourceVisibilityHeadline.called).to.equal(false);
+      });
+
+      it('source-visibility-headline forwards an explicit granularity and omits it when absent', async () => {
+        const week = bpCtx('source-visibility-headline', '?startDate=2026-09-03&endDate=2026-10-02&granularity=week');
+        await ElementsController(week, fakeLog(), ENV).getSourceVisibilityHeadline(week);
+        expect(serviceStub.getSourceVisibilityHeadline.firstCall.args[1].granularity).to.equal('week');
+        const legacy = bpCtx('source-visibility-headline', '?startDate=2026-09-03&endDate=2026-10-02');
+        await ElementsController(legacy, fakeLog(), ENV).getSourceVisibilityHeadline(legacy);
+        expect(serviceStub.getSourceVisibilityHeadline.secondCall.args[1].granularity)
+          .to.equal(undefined);
+      });
+
+      it('source-visibility-headline returns the enriched empty shape for an explicit granularity on a project-less brand', async () => {
+        const ctx = bpCtx('source-visibility-headline', '?granularity=month', { brandSemrushProjects: [] });
+        const res = await ElementsController(ctx, fakeLog(), ENV).getSourceVisibilityHeadline(ctx);
+        expect(await readBody(res)).to.deep.equal({
+          value: 0,
+          comparisonValue: null,
+          granularity: 'month',
+          trends: [],
+          pointsTotal: 0,
+          pointsReturned: 0,
+          truncated: false,
+        });
+        expect(serviceStub.getSourceVisibilityHeadline.called).to.equal(false);
+      });
+
+      it('source-visibility-headline keeps the exact legacy empty shape without granularity', async () => {
+        const ctx = bpCtx('source-visibility-headline', '', { brandSemrushProjects: [] });
+        const res = await ElementsController(ctx, fakeLog(), ENV).getSourceVisibilityHeadline(ctx);
+        expect(await readBody(res)).to.deep.equal({ value: 0, comparisonValue: null });
+      });
+
+      it('kpi-headlines omits granularity when absent and rejects an unknown value', async () => {
+        const ctx = bpCtx('kpi-headlines', '?startDate=2026-09-03&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getKpiHeadlines(ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getKpiHeadlines.firstCall.args[1].granularity).to.equal(undefined);
+
+        const bad = bpCtx('kpi-headlines', '?granularity=quarter');
+        const badRes = await ElementsController(bad, fakeLog(), ENV).getKpiHeadlines(bad);
+        expect(badRes.status).to.equal(400);
+      });
+    });
+
+    describe('getTotalResponses', () => {
+      it('returns the raw series scoped to the brand projects with default day granularity', async () => {
+        const ctx = bpCtx('total-responses', '?startDate=2026-09-03&endDate=2026-10-02&model=search-gpt');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(200);
+        expect(await readBody(res)).to.deep.equal({
+          granularity: 'day',
+          trends: [{ period: '2026-09-04', date: '2026-09-04', value: 9639 }],
+          pointsTotal: 1,
+          pointsReturned: 1,
+          truncated: false,
+          total: 9639,
+          startDate: '2026-09-03',
+          endDate: '2026-10-02',
+        });
+        const [workspaceId, params] = serviceStub.getTotalResponses.firstCall.args;
+        expect(workspaceId).to.equal(SUB_WORKSPACE_ID);
+        expect(params).to.include({
+          model: 'search-gpt', startDate: '2026-09-03', endDate: '2026-10-02', granularity: 'day',
+        });
+        expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+      });
+
+      it('defaults to a trailing window and forwards week/month granularity', async () => {
+        const ctx = bpCtx('total-responses', '?granularity=month');
+        await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        const [, params] = serviceStub.getTotalResponses.firstCall.args;
+        expect(params.granularity).to.equal('month');
+        expect(params.startDate).to.match(/^\d{4}-\d{2}-\d{2}$/);
+        expect(params.endDate).to.match(/^\d{4}-\d{2}-\d{2}$/);
+      });
+
+      it('rejects an unknown granularity with 400', async () => {
+        const ctx = bpCtx('total-responses', '?granularity=hourly');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(400);
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+
+      [
+        ['a malformed startDate', '?startDate=2026-13-01&endDate=2026-10-02'],
+        ['a malformed endDate', '?startDate=2026-09-01&endDate=oct'],
+        ['an inverted range', '?startDate=2026-10-02&endDate=2026-09-01'],
+        ['a range over 366 days', '?startDate=2024-01-01&endDate=2026-10-02'],
+        ['367 inclusive days', '?startDate=2025-01-01&endDate=2026-01-02'],
+        ['an unsupported category filter', '?category=category__Sofas'],
+        ['an unsupported categoryId filter', '?categoryId=category__Sofas'],
+        ['an unsupported tagPath filter', '?tagPath=category__Sofas'],
+        ['an unknown query parameter', '?foo=bar'],
+      ].forEach(([label, query]) => {
+        it(`rejects ${label} with 400`, async () => {
+          const ctx = bpCtx('total-responses', query);
+          const controller = ElementsController(ctx, fakeLog(), ENV);
+          const res = await controller.getTotalResponses(ctx);
+          expect(res.status).to.equal(400);
+          expect(serviceStub.getTotalResponses.called).to.equal(false);
+        });
+      });
+
+      it('names the unsupported query parameter in the 400 message', async () => {
+        const ctx = bpCtx('total-responses', '?tagPath=category__Sofas');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect((await readBody(res)).message).to.equal('Unsupported query parameter: tagPath');
+      });
+
+      it('accepts exactly 366 inclusive days', async () => {
+        const ctx = bpCtx('total-responses', '?startDate=2025-01-01&endDate=2026-01-01');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getTotalResponses.firstCall.args[1]).to.not.have.any.keys('category', 'tagPaths');
+      });
+
+      it('404s (subWorkspaceRequired) when the brand is in flat mode', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        });
+        const ctx = bpCtx('total-responses', '?startDate=2026-09-03&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(404);
+        expect((await readBody(res)).error).to.equal('subWorkspaceRequired');
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+
+      it('409s (workspaceMisconfigured) when the sub-workspace equals the org parent', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        });
+        const ctx = bpCtx('total-responses', '?startDate=2026-09-03&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(409);
+        expect((await readBody(res)).error).to.equal('workspaceMisconfigured');
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+
+      it('rejects a projectId the brand does not own with 403', async () => {
+        const ctx = bpCtx('total-responses', `?projectId=${PROJECT_ID_B}`);
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(403);
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+
+      it('scopes to a caller-selected owned project', async () => {
+        const ctx = bpCtx('total-responses', `?projectId=${PROJECT_ID_B}`, {
+          brandSemrushProjects: brandSemrushProjectsFor([PROJECT_ID_A, PROJECT_ID_B]),
+        });
+        await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(serviceStub.getTotalResponses.firstCall.args[1].projectIds)
+          .to.deep.equal([PROJECT_ID_B]);
+      });
+
+      it('returns an empty series without an unscoped upstream call when the brand has no projects', async () => {
+        const ctx = bpCtx('total-responses', '?startDate=2026-09-03&endDate=2026-10-02&granularity=week', {
+          brandSemrushProjects: [],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(await readBody(res)).to.deep.equal({
+          granularity: 'week',
+          trends: [],
+          pointsTotal: 0,
+          pointsReturned: 0,
+          truncated: false,
+          total: 0,
+          startDate: '2026-09-03',
+          endDate: '2026-10-02',
+        });
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+
+      [
+        ['only startDate', '?startDate=2026-09-03'],
+        ['only endDate', '?endDate=2026-10-02'],
+        ['only start_date (alias)', '?start_date=2026-09-03'],
+      ].forEach(([label, query]) => {
+        it(`rejects ${label} with 400 (both-or-neither)`, async () => {
+          const ctx = bpCtx('total-responses', query);
+          const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+          expect(res.status).to.equal(400);
+          expect((await readBody(res)).message)
+            .to.equal('startDate and endDate must be provided together');
+          expect(serviceStub.getTotalResponses.called).to.equal(false);
+        });
+      });
+
+      it('rejects an explicitly requested tombstoned projectId with 403', async () => {
+        const ctx = bpCtx('total-responses', `?projectId=${PROJECT_ID_B}`, {
+          brandSemrushProjects: [
+            makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_A }),
+            makeBrandSemrushProject({
+              getSemrushProjectId: () => PROJECT_ID_B,
+              getDeletedAt: () => '2026-09-01T00:00:00.000Z',
+            }),
+          ],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(403);
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+
+      it('aggregates only live projects when no projectId is supplied', async () => {
+        const ctx = bpCtx('total-responses', '', {
+          brandSemrushProjects: [
+            makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_A }),
+            makeBrandSemrushProject({
+              getSemrushProjectId: () => PROJECT_ID_B,
+              getDeletedAt: () => '2026-09-01T00:00:00.000Z',
+            }),
+          ],
+        });
+        await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(serviceStub.getTotalResponses.firstCall.args[1].projectIds)
+          .to.deep.equal([PROJECT_ID_A]);
+      });
+
+      it('returns an empty series without an upstream call when every project is tombstoned', async () => {
+        const ctx = bpCtx('total-responses', '?startDate=2026-09-03&endDate=2026-10-02', {
+          brandSemrushProjects: [makeBrandSemrushProject({
+            getSemrushProjectId: () => PROJECT_ID_A,
+            getDeletedAt: () => '2026-09-01T00:00:00.000Z',
+          })],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect((await readBody(res)).total).to.equal(0);
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+
+      it('rejects a siteId that belongs to another brand with 400', async () => {
+        getBrandBySiteStub.resolves({ id: 'other-brand' });
+        const ctx = bpCtx('total-responses', '?siteId=site-x');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(400);
+      });
+
+      it('accepts a siteId that belongs to the brand', async () => {
+        getBrandBySiteStub.resolves({ id: BRAND_ID });
+        const ctx = bpCtx('total-responses', '?siteId=site-x');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(200);
+      });
+
+      it('maps an upstream failure through mapError', async () => {
+        serviceStub.getTotalResponses.rejects(new MockElementsTransportError(502, 'bad gateway'));
+        const ctx = bpCtx('total-responses');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.be.at.least(400);
+      });
+
+      it('denies when org authorization fails', async () => {
+        accessControlHasAccessStub.resolves(false);
+        const ctx = bpCtx('total-responses');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
+        expect(res.status).to.equal(403);
+        expect(serviceStub.getTotalResponses.called).to.equal(false);
+      });
+    });
+
+    describe('listPromptRankings', () => {
+      it('returns a bounded default page with current + comparison fields, model and market', async () => {
+        serviceStub.getPromptRankings.resolves({
+          rows: RANKING_ROWS, comparisonStartDate: '2026-08-04', comparisonEndDate: '2026-09-02',
+        });
+        const ctx = bpCtx('prompt-rankings', '?startDate=2026-09-03&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(200);
+        const body = await readBody(res);
+        expect(body).to.include({
+          total: 2,
+          page: 0,
+          pageSize: 20,
+          hasMore: false,
+          sortBy: 'visibility',
+          sortOrder: 'desc',
+          startDate: '2026-09-03',
+          endDate: '2026-10-02',
+          comparisonStartDate: '2026-08-04',
+          comparisonEndDate: '2026-09-02',
+        });
+        expect(body.prompts[0]).to.deep.equal(RANKING_ROWS[0]);
+        const [workspaceId, params] = serviceStub.getPromptRankings.firstCall.args;
+        expect(workspaceId).to.equal(SUB_WORKSPACE_ID);
+        expect(params).to.include({
+          brandName: 'Adobe Brand',
+          startDate: '2026-09-03',
+          endDate: '2026-10-02',
+          maxUpstreamBytes: 8 * 1024 * 1024,
+        });
+        expect(params).to.not.have.property('model');
+        expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+      });
+
+      it('forwards platform as the upstream model slug and filters rows by rowModel/intent/search', async () => {
+        serviceStub.getPromptRankings.resolves({
+          rows: RANKING_ROWS, comparisonStartDate: 'a', comparisonEndDate: 'b',
+        });
+        const ctx = bpCtx(
+          'prompt-rankings',
+          '?platform=search-gpt&rowModel=gemini&intent=informational&search=couch&sortBy=position&sortOrder=asc&pageSize=200',
+        );
+        const controller = ElementsController(ctx, fakeLog(), ENV);
+        const body = await readBody(await controller.listPromptRankings(ctx));
+        expect(serviceStub.getPromptRankings.firstCall.args[1].platform).to.equal('search-gpt');
+        expect(body.pageSize).to.equal(200);
+        expect(body.sortBy).to.equal('position');
+        expect(body.sortOrder).to.equal('asc');
+        expect(body.prompts.map((r) => r.prompt)).to.deep.equal(['sectional couch']);
+      });
+
+      it('passes a configured PROMPT_RANKINGS_MAX_UPSTREAM_BYTES to the service', async () => {
+        const ctx = bpCtx('prompt-rankings');
+        await ElementsController(ctx, fakeLog(), ENV).listPromptRankings({
+          ...ctx, env: { ...ctx.env, PROMPT_RANKINGS_MAX_UPSTREAM_BYTES: '4096' },
+        });
+        expect(serviceStub.getPromptRankings.firstCall.args[1].maxUpstreamBytes).to.equal(4096);
+      });
+
+      it('fails closed with 503 for an invalid PROMPT_RANKINGS_MAX_UPSTREAM_BYTES', async () => {
+        const ctx = bpCtx('prompt-rankings');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings({
+          ...ctx, env: { ...ctx.env, PROMPT_RANKINGS_MAX_UPSTREAM_BYTES: '8MiB' },
+        });
+        expect(res.status).to.equal(503);
+        expect(serviceStub.getPromptRankings.called).to.equal(false);
+      });
+
+      it('surfaces a 504 time-budget failure from the service', async () => {
+        const err = new ErrorWithStatusCode('budget', 504);
+        err.code = 'upstreamTimeoutBudgetExceeded';
+        serviceStub.getPromptRankings.rejects(err);
+        const ctx = bpCtx('prompt-rankings');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(504);
+        expect((await readBody(res)).error).to.equal('upstreamTimeoutBudgetExceeded');
+      });
+
+      [
+        ['an unknown sortBy', '?sortBy=nope'],
+        ['a wrong-case sortOrder', '?sortOrder=ASC'],
+        ['a negative page', '?page=-1'],
+        ['a fractional page', '?page=1.5'],
+        ['a non-numeric page', '?page=first'],
+        ['pageSize 0', '?pageSize=0'],
+        ['pageSize 201', '?pageSize=201'],
+        ['pageSize 5000 (no clamp)', '?pageSize=5000'],
+        ['a non-numeric pageSize', '?pageSize=all'],
+        ['the removed model alias', '?model=search-gpt'],
+        ['the renamed resultModel filter', '?resultModel=gemini'],
+        ['an unknown query parameter', '?foo=bar'],
+        ['184 inclusive days', '?startDate=2026-01-01&endDate=2026-07-03'],
+      ].forEach(([label, query]) => {
+        it(`rejects ${label} with 400`, async () => {
+          const ctx = bpCtx('prompt-rankings', query);
+          const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+          expect(res.status).to.equal(400);
+          expect(serviceStub.getPromptRankings.called).to.equal(false);
+        });
+      });
+
+      it('accepts exactly 183 inclusive days (current + comparison = 366)', async () => {
+        const ctx = bpCtx('prompt-rankings', '?startDate=2026-01-01&endDate=2026-07-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getPromptRankings.firstCall.args[1]).to.include({
+          startDate: '2026-01-01', endDate: '2026-07-02',
+        });
+      });
+
+      it('pages with hasMore', async () => {
+        serviceStub.getPromptRankings.resolves({
+          rows: RANKING_ROWS, comparisonStartDate: 'a', comparisonEndDate: 'b',
+        });
+        const ctx = bpCtx('prompt-rankings', '?pageSize=1&page=0');
+        const controller = ElementsController(ctx, fakeLog(), ENV);
+        const body = await readBody(await controller.listPromptRankings(ctx));
+        expect(body.prompts).to.have.length(1);
+        expect(body.hasMore).to.equal(true);
+      });
+
+      it('rejects an invalid sortOrder with 400', async () => {
+        const ctx = bpCtx('prompt-rankings', '?sortOrder=sideways');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(400);
+        expect(serviceStub.getPromptRankings.called).to.equal(false);
+      });
+
+      it('rejects a malformed date with 400', async () => {
+        const ctx = bpCtx('prompt-rankings', '?startDate=yesterday&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(400);
+      });
+
+      it('rejects a projectId the brand does not own with 403', async () => {
+        const ctx = bpCtx('prompt-rankings', `?projectId=${PROJECT_ID_B}`);
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(403);
+      });
+
+      it('returns an empty page without an upstream call when the brand has no projects', async () => {
+        const ctx = bpCtx('prompt-rankings', '?startDate=2026-09-03&endDate=2026-10-02', {
+          brandSemrushProjects: [],
+        });
+        const controller = ElementsController(ctx, fakeLog(), ENV);
+        const body = await readBody(await controller.listPromptRankings(ctx));
+        // Pinned current + comparison dates are echoed even without an upstream call.
+        expect(body).to.include({
+          total: 0,
+          hasMore: false,
+          startDate: '2026-09-03',
+          endDate: '2026-10-02',
+          comparisonStartDate: '2026-08-04',
+          comparisonEndDate: '2026-09-02',
+        });
+        expect(body.prompts).to.deep.equal([]);
+        expect(serviceStub.getPromptRankings.called).to.equal(false);
+      });
+
+      [
+        ['only startDate', '?startDate=2026-09-03'],
+        ['only endDate', '?endDate=2026-10-02'],
+        ['only end_date (alias)', '?end_date=2026-10-02'],
+      ].forEach(([label, query]) => {
+        it(`rejects ${label} with 400 (both-or-neither)`, async () => {
+          const ctx = bpCtx('prompt-rankings', query);
+          const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+          expect(res.status).to.equal(400);
+          expect((await readBody(res)).message)
+            .to.equal('startDate and endDate must be provided together');
+          expect(serviceStub.getPromptRankings.called).to.equal(false);
+        });
+      });
+
+      it('404s (subWorkspaceRequired) when the brand is in flat mode', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        });
+        const ctx = bpCtx('prompt-rankings', '?startDate=2026-09-03&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(404);
+        expect((await readBody(res)).error).to.equal('subWorkspaceRequired');
+        expect(serviceStub.getPromptRankings.called).to.equal(false);
+      });
+
+      it('409s (workspaceMisconfigured) when the sub-workspace equals the org parent', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        });
+        const ctx = bpCtx('prompt-rankings', '?startDate=2026-09-03&endDate=2026-10-02');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(409);
+        expect((await readBody(res)).error).to.equal('workspaceMisconfigured');
+        expect(serviceStub.getPromptRankings.called).to.equal(false);
+      });
+
+      it('rejects an explicitly requested tombstoned projectId with 403', async () => {
+        const ctx = bpCtx('prompt-rankings', `?projectId=${PROJECT_ID_B}`, {
+          brandSemrushProjects: [
+            makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_A }),
+            makeBrandSemrushProject({
+              getSemrushProjectId: () => PROJECT_ID_B,
+              getDeletedAt: () => '2026-09-01T00:00:00.000Z',
+            }),
+          ],
+        });
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(403);
+        expect(serviceStub.getPromptRankings.called).to.equal(false);
+      });
+
+      it('aggregates only live projects when no projectId is supplied', async () => {
+        const ctx = bpCtx('prompt-rankings', '', {
+          brandSemrushProjects: [
+            makeBrandSemrushProject({
+              getSemrushProjectId: () => PROJECT_ID_A,
+              getDeletedAt: () => '2026-09-01T00:00:00.000Z',
+            }),
+            makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_B }),
+          ],
+        });
+        await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(serviceStub.getPromptRankings.firstCall.args[1].projectIds)
+          .to.deep.equal([PROJECT_ID_B]);
+      });
+
+      it('accepts a siteId that belongs to the brand', async () => {
+        getBrandBySiteStub.resolves({ id: BRAND_ID });
+        const ctx = bpCtx('prompt-rankings', '?siteId=site-x');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(200);
+      });
+
+      it('rejects a siteId that belongs to another brand with 400', async () => {
+        getBrandBySiteStub.resolves({ id: 'other-brand' });
+        const ctx = bpCtx('prompt-rankings', '?siteId=site-x');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(400);
+      });
+
+      it('maps an upstream failure through mapError', async () => {
+        serviceStub.getPromptRankings.rejects(new MockElementsTransportError(504, 'timeout'));
+        const ctx = bpCtx('prompt-rankings');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.be.at.least(400);
+      });
+
+      it('denies when org authorization fails', async () => {
+        accessControlHasAccessStub.resolves(false);
+        const ctx = bpCtx('prompt-rankings');
+        const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
+        expect(res.status).to.equal(403);
+      });
     });
   });
 

@@ -2127,6 +2127,13 @@ v2-serenity-brand-presence-sentiment-overview:
       values differ from the Postgres-backed legacy endpoint, but the shape and
       `sentiment[]` ordering/colors are identical.
 
+      With an explicit `granularity` (`day` | `week` | `month`) the response is
+      instead `{ metric, granularity, trends, pointsTotal, pointsReturned,
+      truncated }`: Semrush buckets the data (`auto_bucketing`), every `trends` row
+      has the same keys for all three granularities, explicit-week `period` is the
+      raw Semrush bucket start (weeks begin on Sunday), and `trends` is capped to
+      the latest 400 buckets. See `SerenityBrandPresenceSentimentOverview`.
+
       Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`);
       `projectId` (CSV of Semrush project UUIDs) scopes directly to those
       projects via a `CBF_project` filter, `category` becomes a
@@ -2138,6 +2145,17 @@ v2-serenity-brand-presence-sentiment-overview:
     parameters:
       - *tagPathParameter
       - *tagFilterModeParameter
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          Time bucketing: `day` | `week` | `month` (Semrush `auto_bucketing`
+          `date` | `week` | `month`). Omitted → the original weekly contract
+          (`weeklyTrends` only, no `granularity`/`trends`). Any explicit value,
+          including `week`, returns `granularity` + a neutral `trends[]` (plus
+          `pointsTotal`/`pointsReturned`/`truncated`) instead of `weeklyTrends`.
+          Semrush weeks begin on Sunday. Any other value is a 400.
+        schema: { type: string, enum: [day, week, month] }
       - name: startDate
         in: query
         required: true
@@ -2249,10 +2267,52 @@ v2-serenity-brand-presence-sentiment-overview:
           enum: [prompts, mentions]
     responses:
       '200':
-        description: Weekly sentiment retrieved.
+        description: Sentiment retrieved (legacy or enriched shape).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBrandPresenceSentimentOverview' }
+            examples:
+              legacy:
+                summary: No granularity — original weekly contract
+                value:
+                  metric: prompts
+                  weeklyTrends:
+                    - week: '2026-W37'
+                      weekNumber: 37
+                      year: 2026
+                      sentiment:
+                        - { name: Positive, value: 50, color: '#047857' }
+                        - { name: Neutral, value: 25, color: '#4B5563' }
+                        - { name: Negative, value: 25, color: '#B91C1C' }
+                      mentionCounts: { positive: 3, neutral: 1, negative: 1 }
+                      promptCounts: { positive: 2, neutral: 1, negative: 1 }
+                      sentimentTotal: 4
+                      totalPrompts: 5
+                      promptsWithSentiment: 4
+                      mentions: 0
+                      citations: 0
+                      visibilityScore: 0
+                      competitors: []
+              enrichedWeek:
+                summary: granularity=week — neutral trends keyed by the Sunday bucket start
+                value:
+                  metric: prompts
+                  granularity: week
+                  trends:
+                    - period: '2026-09-06'
+                      date: '2026-09-06'
+                      sentiment:
+                        - { name: Positive, value: 50, color: '#047857' }
+                        - { name: Neutral, value: 25, color: '#4B5563' }
+                        - { name: Negative, value: 25, color: '#B91C1C' }
+                      mentionCounts: { positive: 3, neutral: 1, negative: 1 }
+                      promptCounts: { positive: 2, neutral: 1, negative: 1 }
+                      sentimentTotal: 4
+                      totalPrompts: 5
+                      promptsWithSentiment: 4
+                  pointsTotal: 1
+                  pointsReturned: 1
+                  truncated: false
       '400': { $ref: './responses.yaml#/400' }
       '403':
         description: Caller lacks access to the organization.
@@ -4080,15 +4140,23 @@ v2-serenity-market-tracking-trends:
         format: uuid
   get:
     tags: [serenity]
-    summary: Weekly Market Tracking Trends for the Brand Presence Competitor Comparison chart
+    summary: Market Tracking Trends for the Brand Presence Competitor Comparison chart
     description: |
-      Returns a weekly time series of mentions and citations for the tracked
-      brand and each of its competitors, sourced from two Semrush Elements
-      (Trends Mentions/Visibility + Market Tracking citations) — not from Adobe
-      Postgres. Competitors are the brand's tracked Semrush benchmarks; they are
-      returned automatically (no competitor list input). Each entry is one ISO
-      week; the brand's own totals are at the top level and each competitor is an
-      entry in `competitors`. See `SerenityMarketTrackingTrends`.
+      Returns a time series of mentions and citations for the tracked brand and
+      each of its competitors, sourced from two Semrush Elements (Trends
+      Mentions/Visibility + Market Tracking citations) — not from Adobe Postgres.
+      Competitors are the brand's tracked Semrush benchmarks; they are returned
+      automatically (no competitor list input). The brand's own totals are at the
+      top level of each bucket and each competitor is an entry in `competitors`.
+
+      Two response shapes (see `SerenityMarketTrackingTrends`): without
+      `granularity` the original ISO-week `{ weeklyTrends }` contract is returned
+      unchanged; with an explicit `granularity` the response is
+      `{ granularity, trends, pointsTotal, pointsReturned, truncated }`, whose rows
+      share one schema for day/week/month and use only explicit count names
+      (`mentionOccurrences`, `promptsMentioned`, `citationOccurrences`,
+      `promptsCited`, ...). Explicit-week `period` is the raw Semrush bucket start
+      (weeks begin on Sunday). `trends` is capped to the latest 400 buckets.
 
       Date range is optional and defaults to a 28-day trailing window. Both
       `startDate` and `endDate` must be supplied together or not at all — a
@@ -4100,6 +4168,17 @@ v2-serenity-market-tracking-trends:
     parameters:
       - *tagPathParameter
       - *tagFilterModeParameter
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          Time bucketing: `day` | `week` | `month` (Semrush `auto_bucketing`
+          `date` | `week` | `month`). Omitted → the original weekly contract
+          (`weeklyTrends` only, no `granularity`/`trends`). Any explicit value,
+          including `week`, returns `granularity` + a neutral `trends[]` (plus
+          `pointsTotal`/`pointsReturned`/`truncated`) instead of `weeklyTrends`.
+          Semrush weeks begin on Sunday. Any other value is a 400.
+        schema: { type: string, enum: [day, week, month] }
       - name: startDate
         in: query
         required: false
@@ -4171,10 +4250,54 @@ v2-serenity-market-tracking-trends:
         schema: { type: string }
     responses:
       '200':
-        description: Weekly market tracking trends retrieved.
+        description: Market tracking trends retrieved (legacy or enriched shape).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityMarketTrackingTrends' }
+            examples:
+              legacy:
+                summary: No granularity — original weekly contract
+                value:
+                  weeklyTrends:
+                    - week: '2026-08-31'
+                      weekNumber: 36
+                      year: 2026
+                      mentions: 900
+                      citations: 5000
+                      shareOfVoice: 0.42
+                      brandVisibility: 0.61
+                      sourceVisibility: 0.33
+                      competitors:
+                        - { name: Rival One, mentions: 150, citations: 300 }
+              enrichedWeek:
+                summary: granularity=week — neutral trends keyed by the Sunday bucket start
+                value:
+                  granularity: week
+                  trends:
+                    - period: '2026-09-06'
+                      date: '2026-09-06'
+                      shareOfVoice: 0.42
+                      brandVisibility: 0.61
+                      sourceVisibility: 0.33
+                      mentionOccurrences: 900
+                      promptsMentioned: 410
+                      totalPrompts: 672
+                      citationOccurrences: 5000
+                      promptsCited: 222
+                      sourceTotalPrompts: 672
+                      averagePosition: 1.7
+                      competitors:
+                        - name: Rival One
+                          mentionOccurrences: 150
+                          promptsMentioned: 90
+                          totalPrompts: 672
+                          citationOccurrences: 300
+                          promptsCited: 40
+                          sourceTotalPrompts: 672
+                          averagePosition: null
+                  pointsTotal: 1
+                  pointsReturned: 1
+                  truncated: false
       '400': { $ref: './responses.yaml#/400' }
       '403':
         description: Caller lacks access to the organization.
@@ -4236,6 +4359,18 @@ v2-serenity-kpi-headlines:
     parameters:
       - *tagPathParameter
       - *tagFilterModeParameter
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          Time bucketing: `day` | `week` | `month` (Semrush `auto_bucketing`
+          `date` | `week` | `month`). Omitted → exactly the original
+          `{ value, comparisonValue }` card(s). An explicit value adds `granularity`,
+          the line `trends` bucketed accordingly (capped to the latest 400 buckets;
+          Semrush weeks begin on Sunday) and `pointsTotal`/`pointsReturned`/`truncated`.
+          The headline `value`/`comparisonValue` are always whole-window aggregates:
+          granularity changes only the `trends` series. Any other value is a 400.
+        schema: { type: string, enum: [day, week, month] }
       - name: startDate
         in: query
         required: false
@@ -4318,10 +4453,39 @@ v2-serenity-kpi-headlines:
         schema: { type: string }
     responses:
       '200':
-        description: KPI headlines retrieved.
+        description: KPI headlines retrieved (legacy or enriched cards).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityKpiHeadlines' }
+            examples:
+              legacy:
+                summary: No granularity — original cards
+                value:
+                  shareOfVoice: { value: 0.3628, comparisonValue: 0.3927 }
+                  brandVisibility: { value: 0.4959, comparisonValue: null }
+              enrichedDay:
+                summary: granularity=day — same headline aggregates plus the line trends
+                value:
+                  shareOfVoice:
+                    value: 0.3628
+                    comparisonValue: 0.3927
+                    granularity: day
+                    trends:
+                      - { period: '2026-09-04', date: '2026-09-04', value: 0.35 }
+                      - { period: '2026-09-05', date: '2026-09-05', value: 0.37 }
+                    pointsTotal: 2
+                    pointsReturned: 2
+                    truncated: false
+                  brandVisibility:
+                    value: 0.4959
+                    comparisonValue: 0.548
+                    granularity: day
+                    trends:
+                      - { period: '2026-09-04', date: '2026-09-04', value: 0.49 }
+                      - { period: '2026-09-05', date: '2026-09-05', value: 0.5 }
+                    pointsTotal: 2
+                    pointsReturned: 2
+                    truncated: false
       '400': { $ref: './responses.yaml#/400' }
       '403':
         description: Caller lacks access to the organization.
@@ -4382,6 +4546,18 @@ v2-serenity-source-visibility-headline:
     parameters:
       - *tagPathParameter
       - *tagFilterModeParameter
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          Time bucketing: `day` | `week` | `month` (Semrush `auto_bucketing`
+          `date` | `week` | `month`). Omitted → exactly the original
+          `{ value, comparisonValue }` card(s). An explicit value adds `granularity`,
+          the line `trends` bucketed accordingly (capped to the latest 400 buckets;
+          Semrush weeks begin on Sunday) and `pointsTotal`/`pointsReturned`/`truncated`.
+          The headline `value`/`comparisonValue` are always whole-window aggregates:
+          granularity changes only the `trends` series. Any other value is a 400.
+        schema: { type: string, enum: [day, week, month] }
       - name: startDate
         in: query
         required: false
@@ -4464,10 +4640,25 @@ v2-serenity-source-visibility-headline:
         schema: { type: string }
     responses:
       '200':
-        description: Source Visibility headline retrieved.
+        description: Source Visibility headline retrieved (legacy or enriched card).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityKpiHeadline' }
+            examples:
+              legacy:
+                summary: No granularity — original card
+                value: { value: 0.3954, comparisonValue: 0.4865 }
+              enrichedWeek:
+                summary: granularity=week — Sunday-start buckets
+                value:
+                  value: 0.3954
+                  comparisonValue: 0.4865
+                  granularity: week
+                  trends:
+                    - { period: '2026-09-06', date: '2026-09-06', value: 0.39 }
+                  pointsTotal: 1
+                  pointsReturned: 1
+                  truncated: false
       '400': { $ref: './responses.yaml#/400' }
       '403':
         description: Caller lacks access to the organization.
@@ -4480,6 +4671,428 @@ v2-serenity-source-visibility-headline:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '503':
         description: PostgREST client not configured for this deployment.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-total-responses:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags: [serenity]
+    summary: Total Responses line for the Brand Presence dashboard
+    description: |
+      Returns the number of AI responses Semrush collected per time bucket,
+      sourced from the Semrush Total Responses `line` element (not Adobe
+      Postgres). Values are the raw upstream counts, passed through unscaled.
+      The element has no brand filter, so the query is always scoped to the
+      brand's own Semrush projects (the caller's `projectId` list, which must be
+      owned by the brand, or every project the brand owns). There is no
+      comparison window: the element returns none and none is invented.
+
+      The raw element only evidences model and project filters, so category and
+      tag filters are NOT accepted: the query string is strictly allow-listed and
+      any other parameter (e.g. `category`, `tagPath`) is a 400.
+
+      Like Prompt Rankings and the other per-brand Prompts-by-Topic routes, this
+      requires the brand's own Semrush sub-workspace: a brand without one (flat
+      mode) is a 404 `subWorkspaceRequired`, and a sub-workspace that equals the
+      organization parent workspace is a 409 `workspaceMisconfigured`.
+
+      `granularity` maps to Semrush `auto_bucketing` (`day` → `date`, `week` →
+      `week`, `month` → `month`). Semrush weeks begin on Sunday; a `week`
+      `period` is the raw bucket start. `trends` is capped to the latest 400
+      buckets (`pointsTotal`/`pointsReturned`/`truncated`); `total` sums every
+      bucket.
+
+      Date range is optional and defaults to a 28-day trailing window. Both
+      `startDate` and `endDate` must be supplied together or not at all;
+      supplying exactly one is a 400. The resolved range is capped at 366 days
+      INCLUSIVE of both ends (a 367-day range is a 400). The resolved dates are
+      echoed back.
+    operationId: listSerenityBrandPresenceTotalResponses
+    security:
+      - session_token: []
+    parameters:
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          Time bucketing: `day` | `week` | `month` (Semrush `auto_bucketing`
+          `date` | `week` | `month`). Defaults to `day`. Any other value is a 400.
+        schema: { type: string, enum: [day, week, month], default: day }
+      - name: startDate
+        in: query
+        required: false
+        description: Range start (`YYYY-MM-DD`). Alias `start_date`. Defaults to 28 days before today.
+        schema: { type: string, format: date }
+        example: '2026-09-01'
+      - name: endDate
+        in: query
+        required: false
+        description: Range end (`YYYY-MM-DD`). Alias `end_date`. Defaults to today. At most 366 days inclusive after `startDate`.
+        schema: { type: string, format: date }
+        example: '2026-09-07'
+      - name: start_date
+        in: query
+        required: false
+        description: Snake_case alias for `startDate`.
+        schema: { type: string, format: date }
+      - name: end_date
+        in: query
+        required: false
+        description: Snake_case alias for `endDate`.
+        schema: { type: string, format: date }
+      - name: model
+        in: query
+        required: false
+        description: |
+          AI model to scope to (Semrush model name or SpaceCat/UI platform code).
+          Omitted or `all` aggregates across every model.
+        schema: { type: string }
+      - name: platform
+        in: query
+        required: false
+        description: Legacy alias for `model`; `model` takes precedence when both are given.
+        schema: { type: string }
+      - name: projectId
+        in: query
+        required: false
+        description: |
+          Comma-separated Semrush project UUIDs (owned by the brand, 403
+          otherwise). Absent → every project the brand owns.
+          Maximum 8 ids; each must be a valid UUID (400 otherwise).
+        schema: { type: string }
+      - name: project_id
+        in: query
+        required: false
+        description: Snake_case alias for `projectId`.
+        schema: { type: string }
+      - name: siteId
+        in: query
+        required: false
+        description: Optional cross-check; must resolve to the same brand as `:brandId` (400 otherwise).
+        schema: { type: string }
+      - name: site_id
+        in: query
+        required: false
+        description: Snake_case alias for `siteId`.
+        schema: { type: string }
+    responses:
+      '200':
+        description: Total Responses series retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityTotalResponses' }
+            examples:
+              day:
+                summary: granularity=day
+                value:
+                  granularity: day
+                  trends:
+                    - { period: '2026-09-04', date: '2026-09-04', value: 9639 }
+                    - { period: '2026-09-05', date: '2026-09-05', value: 9700 }
+                  pointsTotal: 2
+                  pointsReturned: 2
+                  truncated: false
+                  total: 19339
+                  startDate: '2026-09-01'
+                  endDate: '2026-09-07'
+              noProjects:
+                summary: Brand owns no Semrush projects
+                value:
+                  granularity: day
+                  trends: []
+                  pointsTotal: 0
+                  pointsReturned: 0
+                  truncated: false
+                  total: 0
+                  startDate: '2026-09-01'
+                  endDate: '2026-09-07'
+      '400':
+        description: |
+          Invalid request: an unsupported query parameter (e.g. `category`,
+          `tagPath`), a one-sided or malformed date, a range over 366 days
+          inclusive, an invalid `granularity`, or an invalid `projectId`.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '403':
+        description: Caller lacks access to the organization, or a requested projectId is not owned by the brand.
+      '404':
+        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`).
+      '409':
+        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`).
+      '502':
+        description: Upstream returned a non-2xx response.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '504':
+        description: The upstream Elements call timed out.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+
+v2-serenity-prompt-rankings:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags: [serenity]
+    summary: Prompt Rankings table (current + comparison period) for the Brand Presence dashboard
+    description: |
+      Returns one row per prompt × model × project (market) with the current
+      and comparison values Semrush computes for the Prompt Rankings table:
+      mentions, citations, visibility, average position, sentiment and
+      executions, plus the per-metric diffs Semrush sends. Sourced from the
+      Semrush Prompts-by-Topic table element, scoped by the brand name, the
+      brand's own URL list, model, projects and tags. The comparison window is
+      the immediately preceding period of equal length. When the brand has no
+      resolvable name the brand-URL lookup is skipped and an empty URL list is
+      sent (never an unfiltered lookup).
+
+      A position of `-1` upstream ("not ranked") is returned as `null`, and
+      `positionDiff` is `null` whenever either side is unranked. Missing raw
+      values are `null`, never 0.
+
+      Semrush returns the whole table in one response (no server-side paging),
+      so filtering by `intent`/`topic`/`rowModel`/`search`, sorting and paging
+      are applied here after the upstream fetch. The response is always bounded:
+      `pageSize` defaults to 20 and must be 1..200; exports must page with `page`
+      until `hasMore` is false. The upstream body is capped at
+      `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES` (default 8 MiB).
+
+      Paging and exports: the response echoes the resolved `startDate`/`endDate`
+      and `comparisonStartDate`/`comparisonEndDate`. Clients paging through the
+      table (or exporting it) MUST pin the echoed `startDate`/`endDate` on every
+      subsequent page request so the default trailing window cannot drift across
+      a day boundary between pages. Each page currently refetches the upstream
+      table: there is deliberately no server-side cache (a per-process cache of
+      multi-MB, user-scoped data needs a separate design for Lambda memory and
+      cross-user isolation).
+
+      Like the other Prompts-by-Topic routes (topics, topic prompts), this
+      requires the brand's own Semrush sub-workspace: a brand without one (flat
+      mode) is a 404 `subWorkspaceRequired`, and a sub-workspace that equals the
+      organization parent workspace is a 409 `workspaceMisconfigured`.
+
+      Date range is optional and defaults to a 28-day trailing window. Both
+      `startDate` and `endDate` must be supplied together or not at all;
+      supplying exactly one is a 400. Because the comparison window doubles the
+      upstream span, the current window is capped at 183 days INCLUSIVE of both
+      ends (a 184-day range is a 400), keeping current + comparison within 366
+      days. The query string is strictly allow-listed: any parameter not listed
+      here is a 400.
+
+      Upstream latency budget: the brand-URL lookup is a single attempt with a
+      7 s timeout; the heavy table fetch gets up to 20 s. If too little of the
+      request budget remains to start the table fetch, the request fails fast
+      with a 504 `upstreamTimeoutBudgetExceeded`.
+    operationId: listSerenityBrandPresencePromptRankings
+    security:
+      - session_token: []
+    parameters:
+      - *tagPathParameter
+      - *tagFilterModeParameter
+      - name: startDate
+        in: query
+        required: false
+        description: Range start (`YYYY-MM-DD`). Alias `start_date`. Defaults to 28 days before today.
+        schema: { type: string, format: date }
+        example: '2026-09-01'
+      - name: endDate
+        in: query
+        required: false
+        description: Range end (`YYYY-MM-DD`). Alias `end_date`. Defaults to today. At most 183 days inclusive after `startDate`.
+        schema: { type: string, format: date }
+        example: '2026-09-30'
+      - name: start_date
+        in: query
+        required: false
+        description: Snake_case alias for `startDate`.
+        schema: { type: string, format: date }
+      - name: end_date
+        in: query
+        required: false
+        description: Snake_case alias for `endDate`.
+        schema: { type: string, format: date }
+      - name: platform
+        in: query
+        required: false
+        description: |
+          Upstream AI model slug (Semrush model name such as `search-gpt`, or a
+          SpaceCat/UI platform code translated server-side). Omitted or `all`
+          returns rows for every model. This filters the upstream query; to
+          filter the returned rows by their display name use `rowModel`.
+        schema: { type: string }
+        example: search-gpt
+      - name: projectId
+        in: query
+        required: false
+        description: |
+          Comma-separated Semrush project UUIDs (owned by the brand, 403
+          otherwise). Alias `project_id`. Absent → every project the brand owns.
+          Maximum 8 ids; each must be a valid UUID (400 otherwise).
+        schema: { type: string }
+      - name: project_id
+        in: query
+        required: false
+        description: Snake_case alias for `projectId`.
+        schema: { type: string }
+      - name: intent
+        in: query
+        required: false
+        description: Comma-separated allow-list of `primaryIntent` values (case-insensitive exact match).
+        schema: { type: string }
+      - name: topic
+        in: query
+        required: false
+        description: Comma-separated allow-list of `topic` values (case-insensitive exact match).
+        schema: { type: string }
+      - name: rowModel
+        in: query
+        required: false
+        description: |
+          Comma-separated allow-list of the returned rows' `model` display names
+          (e.g. `Chat GPT`), case-insensitive exact match, applied after the
+          upstream fetch. Distinct from `platform`, which filters upstream.
+        schema: { type: string }
+        example: Chat GPT
+      - name: search
+        in: query
+        required: false
+        description: Case-insensitive substring match on `prompt`.
+        schema: { type: string }
+      - name: sortBy
+        in: query
+        required: false
+        description: Sort field; any other value is a 400. `null` values always sort last.
+        schema:
+          type: string
+          enum: [prompt, topic, volume, mentions, mentionsDiff, citations, citationsDiff, visibility, visibilityDiff, position, positionDiff, sentiment, sentimentDiff, executions]
+          default: visibility
+      - name: sortOrder
+        in: query
+        required: false
+        description: Sort direction; any other value is a 400.
+        schema: { type: string, enum: [asc, desc], default: desc }
+      - name: page
+        in: query
+        required: false
+        description: 0-based page index; must be an integer >= 0 (400 otherwise).
+        schema: { type: integer, minimum: 0, default: 0 }
+      - name: pageSize
+        in: query
+        required: false
+        description: Rows per page; must be an integer 1..200 (400 otherwise, never clamped).
+        schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      - name: siteId
+        in: query
+        required: false
+        description: Optional cross-check; must resolve to the same brand as `:brandId` (400 otherwise).
+        schema: { type: string }
+      - name: site_id
+        in: query
+        required: false
+        description: Snake_case alias for `siteId`.
+        schema: { type: string }
+      - name: categoryId
+        in: query
+        required: false
+        description: Full `category__<label>` tag value, sent as-is.
+        schema: { type: string }
+      - name: category
+        in: query
+        required: false
+        description: Alias for `categoryId`.
+        schema: { type: string }
+    responses:
+      '200':
+        description: One page of Prompt Rankings rows, with the pinned current and comparison windows.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityPromptRankings' }
+            examples:
+              page:
+                summary: First page, one row
+                value:
+                  prompts:
+                    - prompt: best crm for small business
+                      topic: CRM
+                      primaryIntent: Commercial
+                      region: US-en
+                      model: Chat GPT
+                      modelProjectCbf: 'search-gpt|11111111-1111-4111-8111-111111111111'
+                      volume: 1200
+                      mentions: 4
+                      mentionsComparison: 3
+                      mentionsDiff: 1
+                      citations: 2
+                      citationsComparison: 2
+                      citationsDiff: 0
+                      visibility: 50
+                      visibilityComparison: 40
+                      visibilityDiff: 10
+                      position: 2
+                      positionComparison: 3
+                      positionDiff: -1
+                      sentiment: 80
+                      sentimentComparison: null
+                      sentimentDiff: null
+                      executions: 8
+                      executionsComparison: 8
+                  total: 1
+                  page: 0
+                  pageSize: 20
+                  hasMore: false
+                  sortBy: visibility
+                  sortOrder: desc
+                  startDate: '2026-09-01'
+                  endDate: '2026-09-30'
+                  comparisonStartDate: '2026-08-02'
+                  comparisonEndDate: '2026-08-31'
+      '400': { $ref: './responses.yaml#/400' }
+      '403':
+        description: Caller lacks access to the organization, or a requested projectId is not owned by the brand.
+      '404':
+        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`).
+      '409':
+        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`).
+      '502':
+        description: Upstream returned a non-2xx response or an oversized body.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '504':
+        description: Upstream timed out, or too little request budget remained to start the table fetch (`upstreamTimeoutBudgetExceeded`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

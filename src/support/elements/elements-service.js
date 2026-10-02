@@ -13,6 +13,7 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
+import { ErrorWithStatusCode } from '../utils.js';
 import { SEP } from './constants.js';
 import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.js';
 import {
@@ -23,6 +24,7 @@ import {
   STATS_PER_URL_MAX_PAGE_BYTES,
 } from './stats-per-url-pagination.js';
 import { splitDateRangeIntoWeeksBackward } from './week-utils.js';
+import { capTrendPoints } from './granularity.js';
 import {
   DIMENSION,
   INTENT_VALUE,
@@ -116,6 +118,10 @@ import {
   normalizeSentimentAnalysisOverTime,
   normalizeSentimentAnalysisFilterRows,
   searchAndPaginateFilterRows,
+  buildTotalResponsesPayload,
+  transformTotalResponsesResponse,
+  buildPromptRankingsPayload,
+  transformPromptRankingsResponse,
 } from './definitions/index.js';
 
 // Tightened per-call budget for getSourceVisibilityHeadline's two SEQUENTIAL
@@ -126,6 +132,21 @@ import {
 // (~12s + one jittered backoff) x 2 safely under that ceiling.
 const SOURCE_VISIBILITY_CALL_TIMEOUT_MS = 12_000;
 const SOURCE_VISIBILITY_CALL_MAX_RETRIES = 1;
+
+// getPromptRankings budget. The light BRAND_URLS hop is capped at 7s with NO retries so
+// the heavy PROMPTS_BY_TOPIC comparison fetch (every prompt x model x project row, current
+// + previous period) still gets up to its full 20s, also without transport retries (a retry
+// plus Retry-After would outlive the client request; mirrors the brand-claims heavy fetch).
+// Both hops share a 28s route budget kept under API Gateway's ~29-30s integration ceiling.
+// If, after the light hop, less than PROMPT_RANKINGS_MIN_HEAVY_TIMEOUT_MS remains, the route
+// fails fast with a 504 instead of starting a heavy call that is all but certain to time out.
+const PROMPT_RANKINGS_BRAND_URLS_TIMEOUT_MS = 7_000;
+const PROMPT_RANKINGS_BRAND_URLS_MAX_RETRIES = 0;
+const PROMPT_RANKINGS_HEAVY_CALL_TIMEOUT_MS = 20_000;
+const PROMPT_RANKINGS_HEAVY_CALL_MAX_RETRIES = 0;
+const PROMPT_RANKINGS_TOTAL_BUDGET_MS = 28_000;
+const PROMPT_RANKINGS_MIN_HEAVY_TIMEOUT_MS = 5_000;
+const PROMPT_RANKINGS_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 
 // Bounds parallel per-week upstream fan-out for the /stats trends array (up to
 // TRENDS_MAX_WEEKS=8 weeks x 4 element calls each) so a wide date range can't
@@ -765,7 +786,12 @@ export function createElementsService(transport, log) {
      *   sentiment percentages. Defaults to `prompts` (the original behaviour); `mentions`
      *   matches the Semrush MFE. Does NOT affect the request payload — the element returns
      *   both counts on every row, so this only selects which one the transform reads.
-     * @returns {Promise<{ metric: string, weeklyTrends: object[] }>} Legacy contract.
+     * @param {'day'|'week'|'month'} [params.granularity] - Bucket size (`auto_bucketing`).
+     *   Absent → the legacy weekly payload AND the legacy `{ metric, weeklyTrends }` shape;
+     *   present (including `week`) → `{ metric, granularity, trends }` with one neutral row
+     *   schema for every granularity and no `weeklyTrends`.
+     * @returns {Promise<{ metric: string, weeklyTrends?: object[], granularity?: string,
+     *   trends?: object[] }>}
      */
     async getSentimentOverview(workspaceId, params) {
       const raw = await transport.fetchElement(
@@ -773,7 +799,10 @@ export function createElementsService(transport, log) {
         ELEMENT_IDS.SENTIMENT,
         buildSentimentOverviewPayload(params),
       );
-      return transformSentimentOverviewResponse(raw, { metric: params?.metric });
+      return transformSentimentOverviewResponse(raw, {
+        metric: params?.metric,
+        granularity: params?.granularity,
+      });
     },
 
     /**
@@ -1047,11 +1076,18 @@ export function createElementsService(transport, log) {
      * @param {string} [params.projectId] - Single Semrush project UUID (one region).
      * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
      * @param {string} params.brandName - Tracked brand display name (matches its legend).
-     * @returns {Promise<{weeklyTrends: object[]}>}
+     * @param {'day'|'week'|'month'} [params.granularity] - Bucket size. Absent → legacy
+     *   weekly payload + exactly `{ weeklyTrends }`; present (including `week`) →
+     *   exactly `{ granularity, trends, pointsTotal, pointsReturned, truncated }` with the
+     *   enriched explicit count fields (no duplicate `weeklyTrends` array); `trends` keeps
+     *   the latest 400 buckets (granularity.js MAX_TREND_POINTS).
+     * @returns {Promise<{weeklyTrends?: object[], granularity?: string, trends?: object[],
+     *   pointsTotal?: number, pointsReturned?: number, truncated?: boolean}>}
      */
     /* c8 ignore start -- market-tracking-trends POC endpoint; unit tests intentionally deferred */
     async getMarketTrackingTrends(workspaceId, {
       model, platform, startDate, endDate, projectId, projectIds, brandName, tagPaths, category,
+      granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [mentions, citations] = await Promise.all([
@@ -1059,18 +1095,40 @@ export function createElementsService(transport, log) {
           workspaceId,
           ELEMENT_IDS.TRENDS_MV,
           buildMarketMentionsTrendPayload({
-            model, platform, startDate, endDate, projectIds: resolvedProjectIds, tagPaths, category,
+            model,
+            platform,
+            startDate,
+            endDate,
+            projectIds: resolvedProjectIds,
+            tagPaths,
+            category,
+            granularity: granularity || 'week',
           }),
         ),
         transport.fetchElement(
           workspaceId,
           ELEMENT_IDS.MARKET_CITATIONS_TREND,
           buildMarketCitationsTrendPayload({
-            model, platform, startDate, endDate, projectIds: resolvedProjectIds, tagPaths, category,
+            model,
+            platform,
+            startDate,
+            endDate,
+            projectIds: resolvedProjectIds,
+            tagPaths,
+            category,
+            granularity: granularity || 'week',
           }),
         ),
       ]);
-      return { weeklyTrends: transformMarketTrackingTrends(mentions, citations, brandName) };
+      if (!granularity) {
+        return { weeklyTrends: transformMarketTrackingTrends(mentions, citations, brandName) };
+      }
+      return {
+        granularity,
+        ...capTrendPoints(
+          transformMarketTrackingTrends(mentions, citations, brandName, { granularity }),
+        ),
+      };
     },
     /* c8 ignore stop */
 
@@ -1451,6 +1509,11 @@ export function createElementsService(transport, log) {
      * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
      * @param {string} [params.category] - Full `category__<label>` tag value (caller
      *   includes the `category__` prefix), sent as-is.
+     * @param {'day'|'week'|'month'} [params.granularity] - `auto_bucketing` of the line
+     *   trend. Absent → legacy `date` payload + exactly `{value, comparisonValue}` cards;
+     *   present → each card also carries `granularity` + a bounded `trends` with
+     *   `pointsTotal`/`pointsReturned`/`truncated`. The headline values are always
+     *   whole-window aggregates — granularity changes only the trend bucketing.
      * @returns {Promise<{
      *   shareOfVoice: {value: number, comparisonValue: number | null},
      *   brandVisibility: {value: number, comparisonValue: number | null},
@@ -1458,6 +1521,7 @@ export function createElementsService(transport, log) {
      */
     async getKpiHeadlines(workspaceId, {
       brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
+      granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [sov, brandVis] = await Promise.all([
@@ -1473,6 +1537,7 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             category,
             tagPaths,
+            granularity: granularity || 'day',
           }),
         ),
         transport.fetchElement(
@@ -1487,12 +1552,14 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             category,
             tagPaths,
+            granularity: granularity || 'day',
           }),
         ),
       ]);
+      const kpiOptions = granularity ? { granularity } : {};
       return {
-        shareOfVoice: transformKpiHeadlineResponse(sov),
-        brandVisibility: transformKpiHeadlineResponse(brandVis),
+        shareOfVoice: transformKpiHeadlineResponse(sov, kpiOptions),
+        brandVisibility: transformKpiHeadlineResponse(brandVis, kpiOptions),
       };
     },
 
@@ -1525,10 +1592,12 @@ export function createElementsService(transport, log) {
      * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
      * @param {string} [params.category] - Full `category__<label>` tag value (caller
      *   includes the `category__` prefix), sent as-is.
+     * @param {'day'|'week'|'month'} [params.granularity] - See {@link getKpiHeadlines}.
      * @returns {Promise<{value: number, comparisonValue: number | null}>}
      */
     async getSourceVisibilityHeadline(workspaceId, {
       brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
+      granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const callOpts = {
@@ -1543,7 +1612,11 @@ export function createElementsService(transport, log) {
       );
       const brandUrls = transformBrandUrlsResponse(brandUrlsRaw);
       if (brandUrls.length === 0) {
-        return { value: 0, comparisonValue: null };
+        return granularity
+          ? {
+            value: 0, comparisonValue: null, granularity, ...capTrendPoints([]),
+          }
+          : { value: 0, comparisonValue: null };
       }
       const raw = await transport.fetchElement(
         workspaceId,
@@ -1557,10 +1630,134 @@ export function createElementsService(transport, log) {
           projectIds: resolvedProjectIds,
           category,
           tagPaths,
+          granularity: granularity || 'day',
         }),
         callOpts,
       );
-      return transformKpiHeadlineResponse(raw);
+      return transformKpiHeadlineResponse(raw, granularity ? { granularity } : {});
+    },
+
+    /**
+     * Fetches the Brand Presence "Total Responses" line
+     * (`GET .../brand-presence/total-responses`) from TOTAL_RESPONSES (15788215): the
+     * raw number of AI responses collected per bucket. Single call, no brand filter
+     * (the element is workspace/project/model scoped), no comparison window.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {object} params
+     * @param {string} [params.model] / [params.platform] - AI model filter.
+     * @param {string} params.startDate / params.endDate - YYYY-MM-DD.
+     * @param {string} [params.projectId] - Single Semrush project UUID (one region).
+     * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
+     * @param {'day'|'week'|'month'} [params.granularity='day'] - Bucket size.
+     * @returns {Promise<{granularity: string, trends: Array<{period: string, date: string,
+     *   value: number}>, pointsTotal: number, pointsReturned: number, truncated: boolean,
+     *   total: number}>}
+     */
+    async getTotalResponses(workspaceId, {
+      model, platform, startDate, endDate, projectId, projectIds,
+      granularity = 'day',
+    }) {
+      const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.TOTAL_RESPONSES,
+        buildTotalResponsesPayload({
+          model,
+          platform,
+          startDate,
+          endDate,
+          projectIds: resolvedProjectIds,
+          granularity,
+        }),
+      );
+      return transformTotalResponsesResponse(raw, { granularity });
+    },
+
+    /**
+     * Fetches the full Brand Presence "Prompt Rankings" table
+     * (`GET .../brand-presence/prompt-rankings`): one row per prompt × model × project from
+     * PROMPTS_BY_TOPIC (78864493) with current + comparison (preceding equal-length period)
+     * values. Sequential two-hop like {@link getSourceVisibilityHeadline}: the brand's URL
+     * list (BRAND_URLS) first, so citations are scoped by `CBF_brand_urls` exactly as the
+     * MFE does; a brand with no URLs (or no brand name, in which case the lookup is
+     * skipped) simply omits that filter. The light BRAND_URLS hop gets 7s with no retries;
+     * the heavy PROMPTS_BY_TOPIC hop gets up to 20s with no retries, clamped to the
+     * remainder of a 28s route budget (API Gateway ceiling) and bounded to
+     * `maxUpstreamBytes`. Less than 5s remaining → 504 `upstreamTimeoutBudgetExceeded`
+     * without starting the heavy call.
+     * Returns ALL rows — the
+     * controller filters/sorts/pages them (bounded) since the element has no server paging.
+     *
+     * @param {string} workspaceId - Semrush workspace UUID.
+     * @param {object} params
+     * @param {string} params.brandName - Brand display name (`CBF_brand`).
+     * @param {string} [params.platform] - Upstream model slug (`CBF_model`, e.g.
+     *   `search-gpt`); absent or `all` → rows per model.
+     * @param {string} params.startDate / params.endDate - YYYY-MM-DD current period.
+     * @param {string} [params.projectId] / [params.projectIds] - Semrush project UUIDs.
+     * @param {number} [params.maxUpstreamBytes=8 MiB] - Response-size bound for the heavy
+     *   PROMPTS_BY_TOPIC fetch (controller passes `PROMPT_RANKINGS_MAX_UPSTREAM_BYTES`).
+     * @returns {Promise<{rows: Array<object>, comparisonStartDate: string,
+     *   comparisonEndDate: string}>}
+     */
+    async getPromptRankings(workspaceId, {
+      brandName, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
+      maxUpstreamBytes = PROMPT_RANKINGS_UPSTREAM_MAX_BYTES,
+    }) {
+      const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
+      const startedAt = Date.now();
+      // No brand name → no BRAND_URLS lookup at all: an unfiltered lookup would return
+      // every brand's URLs in the workspace and mis-scope citations. `[]` simply omits the
+      // `CBF_brand_urls` filter, exactly like a brand that owns no URLs.
+      let brandUrls = [];
+      if (typeof brandName === 'string' && brandName.trim().length > 0) {
+        const brandUrlsRaw = await transport.fetchElement(
+          workspaceId,
+          ELEMENT_IDS.BRAND_URLS,
+          buildBrandUrlsPayload({ brandName }),
+          {
+            timeoutMs: PROMPT_RANKINGS_BRAND_URLS_TIMEOUT_MS,
+            maxRetries: PROMPT_RANKINGS_BRAND_URLS_MAX_RETRIES,
+          },
+        );
+        brandUrls = transformBrandUrlsResponse(brandUrlsRaw);
+      }
+      const remainingMs = PROMPT_RANKINGS_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+      if (remainingMs < PROMPT_RANKINGS_MIN_HEAVY_TIMEOUT_MS) {
+        const err = new ErrorWithStatusCode(
+          'Prompt rankings upstream time budget exhausted before the rankings fetch',
+          504,
+        );
+        err.code = 'upstreamTimeoutBudgetExceeded';
+        throw err;
+      }
+      const heavyTimeoutMs = Math.min(PROMPT_RANKINGS_HEAVY_CALL_TIMEOUT_MS, remainingMs);
+      const payload = buildPromptRankingsPayload({
+        brandName,
+        brandUrls,
+        platform,
+        startDate,
+        endDate,
+        projectIds: resolvedProjectIds,
+        category,
+        tagPaths,
+      });
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPTS_BY_TOPIC,
+        payload,
+        {
+          timeoutMs: heavyTimeoutMs,
+          maxRetries: PROMPT_RANKINGS_HEAVY_CALL_MAX_RETRIES,
+          maxResponseBytes: maxUpstreamBytes,
+        },
+      );
+      return {
+        rows: transformPromptRankingsResponse(raw),
+        comparisonStartDate: payload.filters.simple.comparison_start_date,
+        comparisonEndDate: payload.filters.simple.comparison_end_date,
+      };
     },
 
     /**
