@@ -2320,10 +2320,10 @@ site-opportunities-by-topics:
       Look up opportunities semantically related to the supplied topics
     description: |
       Returns opportunities semantically related to any topic in the request body, among the
-      opportunity types the semantic index covers (`cited-analysis`, `reddit-analysis`,
-      `youtube-analysis`), via a pgvector nearest-neighbour search. This is
+      opportunities whose topics are in the semantic index (today `cited-analysis`,
+      `reddit-analysis`, `youtube-analysis`), via a pgvector nearest-neighbour search. This is
       a POST used for reading: all parameters (`topics`, `k`, `minScore`, `fields`, `status`,
-      `sourceTypes`, `entityTypes`, `locale`) travel in the JSON body - this endpoint accepts no
+      `matchFieldTypes`, `entityTypes`, `locale`) travel in the JSON body - this endpoint accepts no
       query parameters. Each topic
       is embedded and the top-`k` opportunities above `minScore` are returned, ranked by cosine
       similarity, restricted to opportunities the caller may see and passing the status filter.

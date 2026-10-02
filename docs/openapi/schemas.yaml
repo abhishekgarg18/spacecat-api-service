@@ -15912,26 +15912,32 @@ LookupByTopicRequest:
       description: >
         Optional status filter - a single value, or multiple as a comma-separated string.
         Omitted → `IGNORED` opportunities are hidden by default. A non-string value is a 400.
-    sourceTypes:
-      type: array
-      minItems: 1
-      default: ['topic']
+    matchFieldTypes:
+      type: [array, 'null']
+      maxItems: 100
       description: >
-        Kinds of indexed source text to search (the shared `OPPORTUNITY_SEMANTIC_SOURCE_TYPES`
-        registry). Omitted → `['topic']`. Duplicates are ignored. `null`, an empty array, or
-        any value outside the registry is a 400; there is no wildcard.
+        Optional indexed fields to narrow the search to (free-form identifiers set by each
+        opportunity's writer, e.g. `topic` for the offsite types). Omitted, `null`, or an empty
+        array searches every field any writer indexes, so results can change when a new writer
+        starts indexing; pass this filter for stable results. Duplicates are ignored. A non-array, more than 100 values, or
+        a value that is not a 1-64 character string is a 400.
       items:
         type: string
-        enum: [topic]
+        minLength: 1
+        maxLength: 64
     entityTypes:
       type: [array, 'null']
+      maxItems: 100
       description: >
-        Optional opportunity types to narrow the search to (the shared
-        `OPPORTUNITY_SEMANTIC_ENTITY_TYPES` registry). Omitted, `null`, or an empty array
-        searches all entity types. Duplicates are ignored; any value outside the registry is a 400.
+        Optional opportunity types to narrow the search to (free-form, e.g. `cited-analysis`).
+        Omitted, `null`, or an empty array searches every type the caller may see that any writer
+        indexes, so results can change when a new writer starts indexing; pass this filter for
+        stable results. Duplicates are ignored. A non-array, more than 100 values, or a value that is not a 1-255 character
+        string is a 400.
       items:
         type: string
-        enum: [cited-analysis, reddit-analysis, youtube-analysis]
+        minLength: 1
+        maxLength: 255
     locale:
       type: string
       description: Optional locale for the returned DTOs, same as the sibling read endpoints.

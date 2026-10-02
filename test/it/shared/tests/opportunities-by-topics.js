@@ -137,7 +137,7 @@ export default function opportunitiesByTopicsTests(getHttpClient, resetData) {
       // No youtube-analysis vectors are seeded, so the banking topic finds nothing of that type.
       const http = getHttpClient();
       const res = await http.user.post(`/sites/${SITE_1_ID}/opportunities/by-topics`, {
-        topics: [BANKING_QUERY], sourceTypes: ['topic'], entityTypes: ['youtube-analysis'],
+        topics: [BANKING_QUERY], entityTypes: ['youtube-analysis'],
       });
       expect(res.status).to.equal(200);
       expect(res.body.results).to.deep.equal([]);
@@ -157,10 +157,27 @@ export default function opportunitiesByTopicsTests(getHttpClient, resetData) {
       expect(res.body.unmatchedTopics).to.deep.equal([BACKLINKS_QUERY]);
     });
 
-    it('returns 400 for a sourceTypes value outside the registry', async () => {
+    it('user: narrows to matchFieldTypes', async () => {
+      // Every seeded row has match_field_type 'topic'.
+      const http = getHttpClient();
+      const narrowed = await http.user.post(`/sites/${SITE_1_ID}/opportunities/by-topics`, {
+        topics: [BANKING_QUERY], matchFieldTypes: ['title'],
+      });
+      expect(narrowed.status).to.equal(200);
+      expect(narrowed.body.unmatchedTopics).to.deep.equal([BANKING_QUERY]);
+
+      const matched = await http.user.post(`/sites/${SITE_1_ID}/opportunities/by-topics`, {
+        topics: [BANKING_QUERY], matchFieldTypes: ['topic'],
+      });
+      expect(matched.status).to.equal(200);
+      expect(matched.body.results[0].matches.map((m) => m.opportunityId))
+        .to.deep.equal([OPPTY_1_ID]);
+    });
+
+    it('returns 400 for more than 100 matchFieldTypes', async () => {
       const http = getHttpClient();
       const res = await http.user.post(`/sites/${SITE_1_ID}/opportunities/by-topics`, {
-        topics: [BANKING_QUERY], sourceTypes: ['*'],
+        topics: [BANKING_QUERY], matchFieldTypes: Array.from({ length: 101 }, (_, i) => `f${i}`),
       });
       expect(res.status).to.equal(400);
     });

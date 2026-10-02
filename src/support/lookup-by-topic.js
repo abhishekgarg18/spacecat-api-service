@@ -11,14 +11,14 @@
  */
 
 import {
-  lookupOpportunitiesByVectors,
-  getQueryEmbeddings,
-  upsertQueryEmbeddings,
-  touchQueryEmbeddings,
+  lookupOpportunitiesByTopic,
+  embedQueries,
   cleanTopicText,
-  OPPORTUNITY_SEMANTIC_SOURCE_TYPES,
-  OPPORTUNITY_SEMANTIC_ENTITY_TYPES,
-  SEMANTIC_MATCHING_CONFIG,
+  EMBEDDING_TIMEOUT_MS,
+  MAX_TEXT_LENGTH,
+  MAX_TYPE_FILTER_ITEMS,
+  MAX_MATCH_FIELD_TYPE_LENGTH,
+  MAX_ENTITY_TYPE_LENGTH,
 } from '@adobe/spacecat-shared-data-access';
 import { MAX_LOOKUP_MATCHES, parseLookupStatus, projectLookup } from './lookup-by-url.js';
 
@@ -26,10 +26,11 @@ import { MAX_LOOKUP_MATCHES, parseLookupStatus, projectLookup } from './lookup-b
  * Shared engine for `POST .../opportunities/by-topics`. See the Lookup Service architecture doc
  * ("Offsite Intelligence - Funneling"), section 4.3, in the gambit-ai-toolkit knowledge base - not
  * a file in this repo. It:
- *   1. takes a body `{ topics: [...], k?, minScore?, status?, fields?, sourceTypes?,
+ *   1. takes a body `{ topics: [...], k?, minScore?, status?, fields?, matchFieldTypes?,
  *      entityTypes? }` (1-100 topics; invalid entries dropped, not hard-failed),
- *   2. resolves a vector per distinct topic (query-embedding cache, else embed once and cache)
- *      and runs a site-scoped nearest-neighbour search via `lookupOpportunitiesByVectors`,
+ *   2. resolves a vector per distinct topic via data-access `embedQueries` (query-embedding cache,
+ *      else embed once and cache) and runs a site-scoped nearest-neighbour search via
+ *      `lookupOpportunitiesByTopic`,
  *   3. hydrates + authorizes + status-filters the union of matched opportunities in memory,
  *   4. returns `results[]` (matched topics, ranked `{opportunityId, score}`), an id -> DTO map,
  *      and `unmatchedTopics` (topics with no match the caller may see).
@@ -37,31 +38,11 @@ import { MAX_LOOKUP_MATCHES, parseLookupStatus, projectLookup } from './lookup-b
  * No pagination: each topic's matches are already bounded by `k`.
  */
 
+// Must stay <= data-access MAX_QUERY_TEXTS, or valid requests fail inside embedQueries.
 export const MAX_LOOKUP_TOPICS = 100;
-export const MAX_TOPIC_LENGTH = 2048;
 export const DEFAULT_TOPIC_K = 10;
 export const MAX_TOPIC_K = 100;
 export const DEFAULT_MIN_SCORE = 0.5;
-export const DEFAULT_SOURCE_TYPES = Object.freeze([OPPORTUNITY_SEMANTIC_SOURCE_TYPES.TOPIC]);
-/** Budget for the embed call on this synchronous route, well under API Gateway's ~29s limit. */
-export const EMBEDDING_TIMEOUT_MS = 10_000;
-
-/**
- * The embedding step failed: no usable client, an upstream error or timeout, or a malformed
- * response. The message and `cause` are for logs only; callers map it to a 503.
- */
-export class EmbeddingUnavailableError extends Error {
-  constructor(message, { cause, misses } = {}) {
-    super(message, { cause });
-    this.name = 'EmbeddingUnavailableError';
-    this.misses = misses;
-  }
-}
-
-const {
-  model: QUERY_EMBEDDING_MODEL,
-  dims: QUERY_EMBEDDING_DIMS,
-} = SEMANTIC_MATCHING_CONFIG.embedding;
 
 /**
  * Validates the request-body `topics`. Non-array / oversized are hard errors; individual entries
@@ -78,7 +59,7 @@ export function parseLookupTopics(rawTopics) {
     return { error: `topics must contain at most ${MAX_LOOKUP_TOPICS} entries` };
   }
   const topics = rawTopics.filter(
-    (t) => cleanTopicText(t, { maxLength: MAX_TOPIC_LENGTH }) !== null,
+    (t) => cleanTopicText(t, { maxLength: MAX_TEXT_LENGTH }) !== null,
   );
   return { topics };
 }
@@ -123,157 +104,73 @@ export function parseMinScore(rawMinScore, defaultMinScore) {
 }
 
 /**
- * Validates a type list against a shared registry and dedups it, so it can never be longer than
- * the registry.
+ * Validates an optional free-form filter list: omitted, null, or empty means no filter (`[]`);
+ * otherwise an array of non-empty strings of at most `maxLength` characters, at most
+ * `MAX_TYPE_FILTER_ITEMS` values. Deduped.
  * @returns {{ list: string[] } | { error: string }}
  */
-function parseTypeList(raw, name, registry) {
-  const allowed = Object.values(registry);
+function parseFilterList(raw, name, maxLength) {
+  if (raw === undefined || raw === null || (Array.isArray(raw) && raw.length === 0)) {
+    return { list: [] };
+  }
   if (!Array.isArray(raw)) {
     return { error: `${name} must be an array` };
   }
-
+  if (raw.length > MAX_TYPE_FILTER_ITEMS) {
+    return { error: `${name} must have at most ${MAX_TYPE_FILTER_ITEMS} values` };
+  }
+  // for...of, not every(): every() skips the holes of a sparse array.
   for (const value of raw) {
-    if (!allowed.includes(value)) {
-      return { error: `${name} must only contain: ${allowed.join(', ')}` };
+    if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
+      return { error: `${name} must only contain non-empty strings of at most ${maxLength} characters` };
     }
   }
   return { list: [...new Set(raw)] };
 }
 
 /**
- * Validates the optional `sourceTypes`. Omitted defaults to `DEFAULT_SOURCE_TYPES`; null, empty,
- * and values outside `OPPORTUNITY_SEMANTIC_SOURCE_TYPES` are rejected.
- * @param {*} rawSourceTypes
- * @returns {{ sourceTypes: string[] } | { error: string }}
- */
-export function parseSourceTypes(rawSourceTypes) {
-  if (rawSourceTypes === undefined) {
-    return { sourceTypes: [...DEFAULT_SOURCE_TYPES] };
-  }
-  if (Array.isArray(rawSourceTypes) && rawSourceTypes.length === 0) {
-    return { error: 'sourceTypes must be a non-empty array' };
-  }
-  const result = parseTypeList(rawSourceTypes, 'sourceTypes', OPPORTUNITY_SEMANTIC_SOURCE_TYPES);
-  return result.error ? result : { sourceTypes: result.list };
-}
-
-/**
- * Validates the optional `entityTypes`. Omitted, null, or empty searches all entity types;
- * values outside `OPPORTUNITY_SEMANTIC_ENTITY_TYPES` are rejected.
+ * Validates the optional `entityTypes` (opportunity types; free-form).
  * @param {*} rawEntityTypes
  * @returns {{ entityTypes: string[] } | { error: string }}
  */
 export function parseEntityTypes(rawEntityTypes) {
-  if (rawEntityTypes === undefined || rawEntityTypes === null
-    || (Array.isArray(rawEntityTypes) && rawEntityTypes.length === 0)) {
-    return { entityTypes: [] };
-  }
-  const result = parseTypeList(rawEntityTypes, 'entityTypes', OPPORTUNITY_SEMANTIC_ENTITY_TYPES);
+  const result = parseFilterList(rawEntityTypes, 'entityTypes', MAX_ENTITY_TYPE_LENGTH);
   return result.error ? result : { entityTypes: result.list };
 }
 
 /**
- * Narrows the requested entity types (`[]` = all) to the ones the caller may see (`allowed`:
- * absent = unrestricted).
+ * Validates the optional `matchFieldTypes` (the indexed fields to search; free-form).
+ * @param {*} rawMatchFieldTypes
+ * @returns {{ matchFieldTypes: string[] } | { error: string }}
+ */
+export function parseMatchFieldTypes(rawMatchFieldTypes) {
+  const result = parseFilterList(rawMatchFieldTypes, 'matchFieldTypes', MAX_MATCH_FIELD_TYPE_LENGTH);
+  return result.error ? result : { matchFieldTypes: result.list };
+}
+
+/**
+ * Restricts the requested entity types (`[]` = all) to the ones the caller may see (`allowed`:
+ * absent = unrestricted). Malformed `allowed` values are dropped, so a bad binding hides only
+ * that type instead of failing the search.
  * @returns {string[]|null} the types to search (`[]` = all), or null when none is visible
  */
 function restrictEntityTypes(requested, allowed) {
   if (!Array.isArray(allowed)) {
     return requested;
   }
-  const candidates = requested.length > 0
-    ? requested
-    : Object.values(OPPORTUNITY_SEMANTIC_ENTITY_TYPES);
-  const visible = candidates.filter((type) => allowed.includes(type));
+  const valid = allowed.filter((type) => typeof type === 'string'
+    && type.length > 0 && type.length <= MAX_ENTITY_TYPE_LENGTH);
+  const visible = requested.length > 0
+    ? requested.filter((type) => valid.includes(type))
+    : [...new Set(valid)];
   return visible.length > 0 ? visible : null;
-}
-
-async function embedWithinBudget(embeddingClient, texts, timeoutMs) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
-  });
-  try {
-    return await Promise.race([embeddingClient.createEmbeddings(texts), timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Resolve a vector per distinct topic: one batched cache read, then one embed call for the
- * misses. The cache writes (access bump for hits, populate for misses) are best-effort and come
- * back as a promise the caller awaits alongside the search; they never fail the lookup.
- * @returns {Promise<{ vectors: number[][], cacheWrites: Promise<unknown>, hits: number,
- *   misses: number }>} vectors in `texts` order
- */
-async function resolveTopicVectors(postgrestClient, embeddingClient, texts, log, timeoutMs) {
-  const cacheKey = { model: QUERY_EMBEDDING_MODEL, dims: QUERY_EMBEDDING_DIMS };
-
-  const cached = await getQueryEmbeddings(postgrestClient, { texts, ...cacheKey });
-  const vectors = cached.map((hit) => hit?.vector ?? null);
-  const missIndexes = [];
-  vectors.forEach((vector, i) => {
-    if (!vector) {
-      missIndexes.push(i);
-    }
-  });
-  const misses = missIndexes.map((i) => texts[i]);
-
-  if (misses.length > 0) {
-    let embedded;
-    try {
-      embedded = await embedWithinBudget(embeddingClient, misses, timeoutMs);
-    } catch (e) {
-      throw new EmbeddingUnavailableError(`Embedding call failed: ${e.message}`, {
-        cause: e, misses: misses.length,
-      });
-    }
-    // A short response must fail loudly, not cache and search with `undefined` vectors.
-    if (!Array.isArray(embedded) || embedded.length !== misses.length) {
-      const want = misses.length;
-      const got = embedded?.length;
-      throw new EmbeddingUnavailableError(
-        `Embedding response length mismatch: expected ${want}, got ${got}`,
-        { misses: misses.length },
-      );
-    }
-    const bad = embedded.findIndex((v) => !Array.isArray(v) || v.length !== QUERY_EMBEDDING_DIMS);
-    if (bad !== -1) {
-      throw new EmbeddingUnavailableError(
-        `Embedding dimension mismatch: expected ${QUERY_EMBEDDING_DIMS}, got ${embedded[bad]?.length} (check AZURE_EMBEDDING_DEPLOYMENT)`,
-        { misses: misses.length },
-      );
-    }
-    missIndexes.forEach((idx, j) => {
-      vectors[idx] = embedded[j];
-    });
-  }
-
-  // warn, not debug: a persistently failing upsert turns every repeat topic into an Azure call.
-  const swallow = (label) => (e) => {
-    log?.warn?.(`[lookup-by-topic] ${label} failed (non-fatal): ${e.message}`);
-  };
-  const cacheWrites = Promise.all([
-    touchQueryEmbeddings(postgrestClient, {
-      textHashes: cached.filter(Boolean).map((hit) => hit.textHash), ...cacheKey,
-    }).catch(swallow('touchQueryEmbeddings')),
-    upsertQueryEmbeddings(postgrestClient, {
-      entries: missIndexes.map((idx) => ({ text: texts[idx], vector: vectors[idx] })), ...cacheKey,
-    }).catch(swallow('upsertQueryEmbeddings')),
-  ]);
-
-  return {
-    vectors, cacheWrites, hits: texts.length - misses.length, misses: misses.length,
-  };
 }
 
 /**
  * Runs a by-topic lookup and builds the normalized response (or a validation error the caller
- * should surface as `badRequest`). Embedding failures throw `EmbeddingUnavailableError`; other
- * failures (e.g. the RPC) propagate. Site existence + access control are the caller's concern -
- * this runs after those pass.
+ * should surface as `badRequest`). Embedding failures throw data-access's
+ * `EmbeddingUnavailableError`; other failures (e.g. the RPC) propagate. Site existence + access
+ * control are the caller's concern - this runs after those pass.
  *
  * @param {object} postgrestClient - `dataAccess.services.postgrestClient`
  * @param {() => object} getEmbeddingClient - returns an `EmbeddingProvider`; called only once the
@@ -281,8 +178,8 @@ async function resolveTopicVectors(postgrestClient, embeddingClient, texts, log,
  * @param {object} cfg
  * @param {string} cfg.siteId
  * @param {*} cfg.rawTopics - request body `topics`
- * @param {object} cfg.params - body fields (`fields`, `status`, `k`, `minScore`, `sourceTypes`,
- *   `entityTypes`)
+ * @param {object} cfg.params - body fields (`fields`, `status`, `k`, `minScore`,
+ *   `matchFieldTypes`, `entityTypes`)
  * @param {number} cfg.defaultMinScore - floor used when `minScore` is omitted
  * @param {string[]|null} [cfg.allowedEntityTypes] - entity types the caller may see; searched
  *   types are narrowed to these before the search (absent = unrestricted)
@@ -325,9 +222,9 @@ export async function lookupByTopic(postgrestClient, getEmbeddingClient, cfg) {
   if (minScoreResult.error) {
     return { error: minScoreResult.error };
   }
-  const sourceTypesResult = parseSourceTypes(params.sourceTypes);
-  if (sourceTypesResult.error) {
-    return { error: sourceTypesResult.error };
+  const matchFieldTypesResult = parseMatchFieldTypes(params.matchFieldTypes);
+  if (matchFieldTypesResult.error) {
+    return { error: matchFieldTypesResult.error };
   }
   const entityTypesResult = parseEntityTypes(params.entityTypes);
   if (entityTypesResult.error) {
@@ -343,7 +240,7 @@ export async function lookupByTopic(postgrestClient, getEmbeddingClient, cfg) {
   const { statuses } = statusResult;
   const { k } = kResult;
   const { minScore } = minScoreResult;
-  const { sourceTypes } = sourceTypesResult;
+  const { matchFieldTypes } = matchFieldTypesResult;
   const { entityTypes } = entityTypesResult;
 
   // Bounds the matched union up front, before any embed/search work.
@@ -367,48 +264,30 @@ export async function lookupByTopic(postgrestClient, getEmbeddingClient, cfg) {
 
   const embeddingClient = getEmbeddingClient();
 
-  // Dedup on the shared normalized key so case/whitespace variants share one embed + search,
-  // while every original topic is still echoed. The null guard is defensive (parse already
-  // filtered with the same function).
-  const keyToText = new Map();
-  const keyByTopic = topics.map((t) => {
-    const cleaned = cleanTopicText(t, { maxLength: MAX_TOPIC_LENGTH });
-    if (cleaned === null) {
-      return null;
-    }
-    const { key, text } = cleaned;
-    if (!keyToText.has(key)) {
-      keyToText.set(key, text);
-    }
-    return key;
-  });
-  const distinctKeys = [...keyToText.keys()];
-  const distinctTexts = distinctKeys.map((key) => keyToText.get(key));
+  // Dedup on the shared normalized key (what `embedQueries` embeds) so case/whitespace variants
+  // share one embed + search, while every original topic is still echoed. `topics` already
+  // passed the same `cleanTopicText` check, so every key is non-null.
+  const keyByTopic = topics.map((t) => cleanTopicText(t, { maxLength: MAX_TEXT_LENGTH }).key);
+  const distinctKeys = [...new Set(keyByTopic)];
 
   const vectorsStart = Date.now();
   const {
-    vectors, cacheWrites, hits, misses,
-  } = await resolveTopicVectors(
-    postgrestClient,
-    embeddingClient,
-    distinctTexts,
-    log,
-    embeddingTimeoutMs,
-  );
+    vectors, cacheWrites, hits, misses, cacheError,
+  } = await embedQueries(postgrestClient, embeddingClient, distinctKeys, {
+    timeoutMs: embeddingTimeoutMs, log,
+  });
   const vectorsMs = Date.now() - vectorsStart;
 
   const searchStart = Date.now();
   let matchesList;
   let searchMs;
   try {
-    matchesList = await lookupOpportunitiesByVectors(postgrestClient, {
+    matchesList = await lookupOpportunitiesByTopic(postgrestClient, {
       siteId,
-      sourceTypes,
+      matchFieldTypes,
       entityTypes: searchEntityTypes,
       statuses: searchStatuses,
       vectors,
-      model: QUERY_EMBEDDING_MODEL,
-      dims: QUERY_EMBEDDING_DIMS,
       k,
       minScore,
     });
@@ -484,7 +363,7 @@ export async function lookupByTopic(postgrestClient, getEmbeddingClient, cfg) {
     }
   });
 
-  log?.info?.(`[lookup-by-topic] siteId=${siteId} topics=${topics.length} distinct=${distinctTexts.length} cacheHits=${hits} cacheMisses=${misses} vectorsMs=${vectorsMs} searchMs=${searchMs} matchedIds=${allIds.length} hydrated=${hydrated.length} afterAuth=${entities.length} survivors=${survivors.length}`);
+  log?.info?.(`[lookup-by-topic] siteId=${siteId} topics=${topics.length} distinct=${distinctKeys.length} cacheHits=${hits} cacheMisses=${misses} cacheReadFailed=${Boolean(cacheError)} vectorsMs=${vectorsMs} searchMs=${searchMs} matchedIds=${allIds.length} hydrated=${hydrated.length} afterAuth=${entities.length} survivors=${survivors.length}`);
 
   return { response: { results, [mapKey]: entityMap, unmatchedTopics } };
 }

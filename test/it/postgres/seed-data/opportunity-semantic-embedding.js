@@ -15,10 +15,10 @@ import { createHash } from 'crypto';
 /**
  * Immutable baseline `opportunity_semantic_embedding` rows for IT tests (Lookup Service, POST
  * .../opportunities/by-topics). Vectors are 1536-dim unit vectors, so a query equal to `e_i`
- * scores 1.0 against `e_i` rows and 0.0 against any other axis. `entity_type` uses registry values
- * (`OPPORTUNITY_SEMANTIC_ENTITY_TYPES`), as the real writer (`syncOpportunitySemantic`) only
- * indexes those; the shared opportunity fixtures keep their own types, so it differs from the
- * opportunity's.
+ * scores 1.0 against `e_i` rows and 0.0 against any other axis. Rows are topic rows
+ * (`match_type='topic'`, `match_field_type='topic'`, as the offsite writer stores them).
+ * `entity_type` is free-form; the shared opportunity fixtures keep their own types, so it differs
+ * from the opportunity's.
  *
  * - OPPTY_1 (SITE_1, indexed as cited-analysis, NEW)       <- e0  ("banking" query axis)
  * - OPPTY_2 (SITE_1, indexed as reddit-analysis, RESOLVED) <- e1  ("backlinks" query axis)
@@ -39,9 +39,9 @@ const unit = (i) => `[${Array.from({ length: DIMS }, (_, j) => (j === i ? 1 : 0)
 // pgvector literal with the given { position: value } entries (rest 0).
 const sparse = (entries) => `[${Array.from({ length: DIMS }, (_, j) => entries[j] ?? 0).join(',')}]`;
 
-// Mirror the shared writer's normalizeText + hashText (sha256 of lowercased, collapsed text).
+// Mirror the shared writer: it stores the normalized text and its sha256.
 const normalize = (t) => t.replace(/\s+/g, ' ').trim().toLowerCase();
-const sourceHash = (t) => createHash('sha256').update(normalize(t)).digest('hex');
+const textHash = (t) => createHash('sha256').update(normalize(t)).digest('hex');
 
 const row = ({
   siteId, entityId, entityType, sourceText, axis, embedding = unit(axis),
@@ -49,10 +49,10 @@ const row = ({
   site_id: siteId,
   entity_id: entityId,
   entity_type: entityType,
-  source_type: 'topic',
-  source_id: null,
-  source_hash: sourceHash(sourceText),
-  source_text: sourceText,
+  match_type: 'topic',
+  match_field_type: 'topic',
+  text: normalize(sourceText),
+  text_hash: textHash(sourceText),
   embedding,
   model: MODEL,
   dims: DIMS,

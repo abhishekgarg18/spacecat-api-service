@@ -14,7 +14,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { EmbeddingUnavailableError } from '../../src/support/lookup-by-topic.js';
+import { EmbeddingUnavailableError } from '@adobe/spacecat-shared-data-access';
 
 use(sinonChai);
 
@@ -40,7 +40,6 @@ describe('OpportunitiesController.getByTopic', function () {
       '../../src/support/lookup-by-topic.js': {
         lookupByTopic: lookupByTopicStub,
         DEFAULT_MIN_SCORE: 0.5,
-        EmbeddingUnavailableError,
       },
       '@adobe/spacecat-shared-gpt-client': {
         AzureEmbeddingClient: { createFrom: createFromStub },
@@ -114,7 +113,8 @@ describe('OpportunitiesController.getByTopic', function () {
   });
 
   it('returns 503 with a fixed message when the embedding client cannot be constructed', async () => {
-    createFromStub.throws(new Error('Missing Azure OpenAI embedding deployment name'));
+    const constructionError = new Error('Missing Azure OpenAI embedding deployment name');
+    createFromStub.throws(constructionError);
     lookupByTopicStub.callsFake(async (pg, getEmbeddingClient) => {
       getEmbeddingClient();
     });
@@ -124,6 +124,7 @@ describe('OpportunitiesController.getByTopic', function () {
     const body = await res.json();
     expect(body.message).to.equal('Topic lookup is temporarily unavailable');
     expect(log.error).to.have.been.calledWithMatch(/embedding unavailable/);
+    expect(log.error.firstCall.args[1]).to.equal(constructionError);
   });
 
   it('builds the embedding client with 0 retries by default, keeping an explicit env value', async () => {
@@ -142,15 +143,19 @@ describe('OpportunitiesController.getByTopic', function () {
 
   it('maps an embedding failure to 503 without exposing upstream details', async () => {
     const upstream = 'API call failed with status code 429 and body: {"deployment":"secret-deploy"}';
-    lookupByTopicStub.rejects(new EmbeddingUnavailableError(`Embedding call failed: ${upstream}`, {
-      cause: new Error(upstream), misses: 3,
-    }));
+    const upstreamError = new Error(upstream);
+    lookupByTopicStub.rejects(new EmbeddingUnavailableError(
+      `Embedding call failed: ${upstream}`,
+      { misses: 3 },
+      upstreamError,
+    ));
     await build();
     const res = await call();
     expect(res.status).to.equal(503);
     expect(await res.text()).to.not.include('secret-deploy');
     expect(res.headers.get('x-error') ?? '').to.not.include('secret-deploy');
     expect(log.error).to.have.been.calledWithMatch(/misses=3/);
+    expect(log.error.firstCall.args[1]).to.equal(upstreamError);
   });
 
   it('maps any other failure to a 500 with a fixed message', async () => {

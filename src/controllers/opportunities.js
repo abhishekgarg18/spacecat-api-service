@@ -25,15 +25,15 @@ import {
   arrayEquals,
   isValidUUID,
 } from '@adobe/spacecat-shared-utils';
-import { Opportunity as OpportunityModel } from '@adobe/spacecat-shared-data-access';
+import {
+  Opportunity as OpportunityModel, EmbeddingUnavailableError,
+} from '@adobe/spacecat-shared-data-access';
 import { AzureEmbeddingClient } from '@adobe/spacecat-shared-gpt-client';
 import { OpportunityDto } from '../dto/opportunity.js';
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
 import { lookupByUrl } from '../support/lookup-by-url.js';
-import {
-  lookupByTopic, DEFAULT_MIN_SCORE, EmbeddingUnavailableError,
-} from '../support/lookup-by-topic.js';
+import { lookupByTopic, DEFAULT_MIN_SCORE } from '../support/lookup-by-topic.js';
 import { requirePostgrestClient } from '../support/postgrest-availability.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import {
@@ -273,7 +273,7 @@ function OpportunitiesController(ctx) {
 
   /**
    * Looks up opportunities semantically related to any of the supplied topics. POST body:
-   * `{ topics: [...], k?, minScore?, status?, fields?, sourceTypes?, entityTypes?, locale? }`
+   * `{ topics: [...], k?, minScore?, status?, fields?, matchFieldTypes?, entityTypes?, locale? }`
    * (body-only, like `getByUrl`).
    * See the Lookup Service architecture doc ("Offsite Intelligence - Funneling"), section 4.3,
    * in the gambit-ai-toolkit knowledge base.
@@ -320,7 +320,7 @@ function OpportunitiesController(ctx) {
           },
         });
       } catch (e) {
-        throw new EmbeddingUnavailableError(`embedding client unavailable: ${e.message}`, { cause: e });
+        throw new EmbeddingUnavailableError(`embedding client unavailable: ${e.message}`, {}, e);
       }
     };
 

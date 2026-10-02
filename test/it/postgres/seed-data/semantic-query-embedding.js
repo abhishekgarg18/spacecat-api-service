@@ -33,11 +33,11 @@ const normalize = (t) => t.replace(/\s+/g, ' ').trim().toLowerCase();
 const textHash = (t) => createHash('sha256').update(normalize(t)).digest('hex');
 
 const row = (text, axis) => ({
+  text: normalize(text),
   text_hash: textHash(text),
+  embedding: unit(axis),
   model: MODEL,
   dims: DIMS,
-  normalized_text: normalize(text),
-  embedding: unit(axis),
 });
 
 export const BANKING_QUERY = 'online banking security';

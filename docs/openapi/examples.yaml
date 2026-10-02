@@ -1174,7 +1174,7 @@ opportunities-by-topics-request:
       - 'mobile app performance'
     k: 5
     minScore: 0.2
-    sourceTypes:
+    matchFieldTypes:
       - topic
     entityTypes:
       - cited-analysis
