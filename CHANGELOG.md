@@ -1,3 +1,10 @@
+# [1.837.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.836.1...v1.837.0) (2026-10-05)
+
+
+### Features
+
+* **brands:** add job-owned promptPreferences field with a brand:write PUT route ([#31](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/31)) ([40fd13c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/40fd13c71883bd1c3615b6248606bb0d696bfc0a)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.836.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.836.0...v1.836.1) (2026-10-05)
 
 
