@@ -48,16 +48,20 @@ import {
   updatePromptById,
   deletePromptById,
   bulkDeletePrompts,
+  findLivePromptIds,
   checkPromptsExist,
   getPromptStats,
   resolveBrandUuid,
   findPromptsBlockingRegionRemoval,
   deriveV2PromptOrigin,
   isServicePrincipal,
+  normalizeRemovalReason,
+  normalizeRemovalDetail,
   isValidGenerationTimestamp,
   isGenerationTimestampTooFarInFuture,
   GENERATION_TIMESTAMP_FUTURE_MESSAGE,
 } from '../support/prompts-storage.js';
+import { recordPromptRemovalFeedback, PROMPT_REMOVAL_STORES } from '../support/prompt-removal-feedback.js';
 import { canonicalizeSource } from '../support/serenity/prompt-tags.js';
 import { CAP_BRAND_WRITE, CAP_PROMPT_GENERATION_WRITE } from '../routes/capability-constants.js';
 import { assertPermittedSource } from '../support/prompt-sources.js';
@@ -1104,6 +1108,12 @@ function BrandsController(ctx, log, env) {
       if (!deleted) {
         return notFound(`Prompt not found: ${promptId}`);
       }
+
+      // NOTE: no removal-reason feedback here. This is a DELETE route, and this
+      // service's body-data middleware does not parse DELETE request bodies, so
+      // reason/note would never arrive. Removal feedback is captured on the
+      // body-carrying paths instead: the bulk POST /prompts/delete below and the
+      // Serenity bulk-delete handlers.
       return noContent();
     } catch (error) {
       log.error(`Error deleting prompt ${promptId}:`, error);
@@ -1155,6 +1165,22 @@ function BrandsController(ctx, log, env) {
         return notFound(`Brand not found: ${brandId}`);
       }
 
+      const reason = normalizeRemovalReason(body.reason);
+      const detail = normalizeRemovalDetail(body.note);
+      // Which ids are still live before the delete: only those are recorded as
+      // removed below, so repeating a delete (or sending already-deleted or
+      // duplicate ids) can't add feedback rows. Only queried when there is
+      // feedback to record; a failed lookup just skips the feedback.
+      let liveBeforeDelete = null;
+      if (reason || detail) {
+        liveBeforeDelete = await findLivePromptIds({
+          organizationId: spaceCatId, brandUuid, promptIds, postgrestClient,
+        }).catch((lookupError) => {
+          log.warn(`Removal feedback skipped for brand ${brandId}: live-prompt lookup failed: ${lookupError.message}`);
+          return null;
+        });
+      }
+
       const result = await bulkDeletePrompts({
         organizationId: spaceCatId,
         brandUuid,
@@ -1162,6 +1188,23 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         updatedBy,
       });
+
+      // Best-effort: record the optional removal reason/note for the prompts this
+      // request actually removed (live before, not failed now), once each, as one
+      // product-feedback record in the ABV learning bucket. Never fails the delete.
+      if (liveBeforeDelete) {
+        const failedIds = new Set((result.failures || []).map((f) => f.promptId));
+        await recordPromptRemovalFeedback(context, {
+          organizationId: spaceCatId,
+          brandId: brandUuid,
+          store: PROMPT_REMOVAL_STORES.POSTGRES,
+          prompts: [...new Set(promptIds)]
+            .filter((id) => liveBeforeDelete.has(id) && !failedIds.has(id))
+            .map((id) => ({ promptId: id })),
+          reason,
+          note: detail,
+        });
+      }
 
       return createResponse(result, 200);
     } catch (error) {

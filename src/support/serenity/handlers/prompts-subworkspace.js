@@ -48,6 +48,7 @@ import {
   BULK_CREATE_CONCURRENCY,
   BULK_PROMPTS_MAX_ITEMS,
   deleteProjectBatches,
+  removedTargetsForFeedback,
   publishAffectedWithinBudget,
 } from './prompts.js';
 import { ORIGIN_VALUE, PROXY_CREATE_SOURCE_VALUE } from '../prompt-tags.js';
@@ -55,7 +56,6 @@ import { resolveProject, buildSliceProjectMap, sliceKey } from '../subworkspace-
 import { redactUpstreamMessage } from '../rest-transport.js';
 import { classifyPromptIntents } from '../intent-classification.js';
 import { alertQuotaRejection } from '../quota-alerts.js';
-
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
 
 /**
@@ -761,11 +761,17 @@ export async function handleBulkDeletePromptsSubworkspace(
   });
 
   const {
-    deleted, failed: deleteFailures, projectsToPublish,
+    deleted, failed: deleteFailures, projectsToPublish, alreadyGoneProjects,
   } = await deleteProjectBatches(transport, workspaceId, byProject, log, {
     orgId, brandId, callerId,
   });
   failed.push(...deleteFailures);
+  // Targets this request actually removed, once each; used to record removal feedback below.
+  const deletedTargets = removedTargetsForFeedback(
+    byProject,
+    projectsToPublish,
+    alreadyGoneProjects,
+  );
 
   for (const pid of projectsToPublish) {
     invalidateTagCacheForProject(workspaceId, pid);
@@ -793,5 +799,12 @@ export async function handleBulkDeletePromptsSubworkspace(
     }
   });
 
-  return { deleted, failed, ...(publishPending ? { publishPending: true } : {}) };
+  // `removedTargets` (prompts this request actually removed, once each) is for
+  // the caller's removal-feedback record; the controller strips it from the response.
+  return {
+    deleted,
+    failed,
+    ...(publishPending ? { publishPending: true } : {}),
+    removedTargets: deletedTargets,
+  };
 }

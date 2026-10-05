@@ -2502,6 +2502,77 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-us-en');
   });
 
+  // The handler no longer writes feedback itself: it reports the targets it
+  // actually removed (`removedTargets`), and the controller records feedback.
+  describe('removedTargets (input for removal feedback)', () => {
+    const usProject = () => makeProject({ semrushProjectId: 'proj-us-en', geoTargetId: 2840, languageCode: 'en' });
+    const transportWith = (deletePromptsByIds) => ({
+      listProjectTags: makeListProjectTagsStub(),
+      deletePromptsByIds,
+      publishProject: sinon.stub().resolves(),
+    });
+
+    it('lists every prompt the request removed', async () => {
+      const result = await handleBulkDeletePrompts(
+        transportWith(sinon.stub().resolves()),
+        makeDataAccess([usProject()]),
+        BRAND,
+        WORKSPACE,
+        {
+          prompts: [
+            { semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'sem-2', geoTargetId: 2840, languageCode: 'en' },
+          ],
+        },
+        fakeLog(),
+        { orgId: 'org-1' },
+      );
+      expect(result.deleted).to.equal(2);
+      expect(result.removedTargets.map((t) => t.semrushPromptId)).to.deep.equal(['sem-1', 'sem-2']);
+    });
+
+    it('excludes prompts already gone upstream (404), so a repeated delete adds no feedback', async () => {
+      const result = await handleBulkDeletePrompts(
+        transportWith(sinon.stub().rejects(new SerenityTransportError(404, 'not found'))),
+        makeDataAccess([usProject()]),
+        BRAND,
+        WORKSPACE,
+        { prompts: [{ semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' }] },
+        fakeLog(),
+        { orgId: 'org-1' },
+      );
+      expect(result.deleted).to.equal(1);
+      expect(result.removedTargets).to.deep.equal([]);
+    });
+
+    it('excludes failed projects, keeps deleted ones, and lists a duplicated prompt once', async () => {
+      const de = makeProject({ semrushProjectId: 'proj-de-de', geoTargetId: 2276, languageCode: 'de' });
+      const fr = makeProject({ semrushProjectId: 'proj-fr-fr', geoTargetId: 2250, languageCode: 'fr' });
+      const result = await handleBulkDeletePrompts(
+        transportWith(sinon.stub().callsFake((ws, pid) => {
+          const status = { 'proj-de-de': 404, 'proj-fr-fr': 500 }[pid];
+          return status ? Promise.reject(new SerenityTransportError(status, 'x')) : Promise.resolve();
+        })),
+        makeDataAccess([usProject(), de, fr]),
+        BRAND,
+        WORKSPACE,
+        {
+          prompts: [
+            { semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'sem-2', geoTargetId: 2276, languageCode: 'de' },
+            { semrushPromptId: 'sem-3', geoTargetId: 2250, languageCode: 'fr' },
+          ],
+        },
+        fakeLog(),
+        { orgId: 'org-1' },
+      );
+      expect(result.removedTargets).to.deep.equal([
+        { semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' },
+      ]);
+    });
+  });
+
   // SITES-50099: every deleted prompt gets one structured, requester-attributed
   // audit log line — the only durable trail for "who deleted which prompt".
   it('logs one structured "Serenity prompt delete" line per successfully deleted prompt', async () => {

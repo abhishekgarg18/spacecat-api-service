@@ -7057,6 +7057,20 @@ V2PromptInput:
         are accepted and normalized on write.
       example: informational
 
+PromptRemovalReason:
+  type: string
+  description: >-
+    Optional structured reason a prompt was removed from the library. Recorded
+    (with the optional free-text note and the removed prompt ids) as a private
+    product-feedback record in the ABV learning-data S3 bucket, so the
+    generation loop can learn from removals. Matched
+    case-insensitively; these are the codes the UI sends (stored uppercased).
+  enum:
+    - inaccurate
+    - off_focus
+    - redundant
+    - expired
+    - other
 V2PromptGenerationInput:
   description: >-
     Prompt item of a generation envelope. Same fields as `V2PromptInput`, but
@@ -7083,6 +7097,13 @@ V2PromptBulkDeleteRequest:
       minItems: 1
       maxItems: 100
       description: Array of prompt business keys to soft-delete
+    reason:
+      $ref: '#/PromptRemovalReason'
+    note:
+      type: string
+      description: >-
+        Optional free-text note explaining the removal (any reason, not only
+        OTHER). Notes longer than 500 characters are truncated, not rejected.
 
 V2PromptBulkDeleteResponse:
   type: object
@@ -13056,6 +13077,13 @@ SerenityBulkDeletePromptsRequest:
           languageCode:
             type: string
             pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
+    reason:
+      $ref: '#/PromptRemovalReason'
+    note:
+      type: string
+      description: >-
+        Optional free-text note explaining the removal (any reason, not only
+        OTHER). Notes longer than 500 characters are truncated, not rejected.
 
 SerenityBulkDeletePromptsResponse:
   type: object

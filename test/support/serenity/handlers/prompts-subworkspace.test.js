@@ -1040,6 +1040,48 @@ describe('prompts-subworkspace handlers', () => {
       expect(transport.deletePromptsByIds).to.not.have.been.called;
     });
 
+    // The handler reports the targets it actually removed (`removedTargets`);
+    // the controller records the removal feedback.
+    describe('removedTargets (input for removal feedback)', () => {
+      it('lists every prompt the request removed', async () => {
+        const result = await handleBulkDeletePromptsSubworkspace(makeTransport(), WS, {
+          prompts: [
+            { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en' },
+          ],
+        }, log);
+        expect(result.removedTargets.map((t) => t.semrushPromptId)).to.deep.equal(['q1', 'q2']);
+      });
+
+      it('excludes prompts already gone upstream (404)', async () => {
+        const transport = makeTransport({
+          deletePromptsByIds: sinon.stub().rejects(new SerenityTransportError(404, 'gone')),
+        });
+        const result = await handleBulkDeletePromptsSubworkspace(transport, WS, {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        }, log);
+        expect(result.deleted).to.equal(1);
+        expect(result.removedTargets).to.deep.equal([]);
+      });
+
+      it('excludes a failed upstream delete and lists a duplicated prompt once', async () => {
+        const failed = await handleBulkDeletePromptsSubworkspace(makeTransport({
+          deletePromptsByIds: sinon.stub().rejects(new SerenityTransportError(500, 'boom')),
+        }), WS, {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        }, log);
+        expect(failed.removedTargets).to.deep.equal([]);
+
+        const dup = await handleBulkDeletePromptsSubworkspace(makeTransport(), WS, {
+          prompts: [
+            { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+            { semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' },
+          ],
+        }, log);
+        expect(dup.removedTargets).to.have.lengthOf(1);
+      });
+    });
+
     it('treats an upstream 404 as success', async () => {
       const transport = makeTransport({
         deletePromptsByIds: sinon.stub().rejects(new SerenityTransportError(404, 'gone')),

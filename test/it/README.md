@@ -86,6 +86,7 @@ test/it/
 | User Activities | `user-activities.js` | GET/POST /user-activities | ~6 |
 | Preflight | `preflight.js` | POST/GET /preflight/jobs | ~10 |
 | Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,daily-metrics,project-events,ai-summary,ai-insights} | ~20 |
+| Prompt removal feedback | `prompt-removal-feedback.js` | POST /v2/orgs/:id/brands/:id/prompts/delete with `reason` / `note` | ~4 |
 
 **Total**: ~170+ test cases across 17 test suites.
 

@@ -24,6 +24,7 @@ import {
   updatePromptById,
   deletePromptById,
   bulkDeletePrompts,
+  findLivePromptIds,
   checkPromptsExist,
   getPromptStats,
   normalizeIntent,
@@ -34,6 +35,9 @@ import {
   getIntentsByPromptIds,
   deriveV2PromptOrigin,
   isServicePrincipal,
+  normalizeRemovalReason,
+  normalizeRemovalDetail,
+  PROMPT_REMOVAL_REASONS,
   isGenerationTimestampTooFarInFuture,
   GENERATION_TIMESTAMP_MAX_FUTURE_SKEW_MS,
 } from '../../src/support/prompts-storage.js';
@@ -72,6 +76,45 @@ describe('prompts-storage', () => {
   }
 
   afterEach(() => sandbox.restore());
+
+  describe('normalizeRemovalReason', () => {
+    it('uppercases a valid lowercase UI code to the enum value', () => {
+      expect(normalizeRemovalReason('off_focus')).to.equal('OFF_FOCUS');
+      expect(normalizeRemovalReason('inaccurate')).to.equal('INACCURATE');
+      expect(normalizeRemovalReason('  Expired  ')).to.equal('EXPIRED');
+    });
+
+    it('returns null for unknown, empty, or non-string values', () => {
+      expect(normalizeRemovalReason('not_a_reason')).to.equal(null);
+      expect(normalizeRemovalReason('')).to.equal(null);
+      expect(normalizeRemovalReason(undefined)).to.equal(null);
+      expect(normalizeRemovalReason(null)).to.equal(null);
+      expect(normalizeRemovalReason(42)).to.equal(null);
+    });
+
+    it('accepts every code in the controlled vocabulary', () => {
+      for (const code of PROMPT_REMOVAL_REASONS) {
+        expect(normalizeRemovalReason(code.toLowerCase())).to.equal(code);
+      }
+    });
+  });
+
+  describe('normalizeRemovalDetail', () => {
+    it('trims and returns the note', () => {
+      expect(normalizeRemovalDetail('  needs work  ')).to.equal('needs work');
+    });
+
+    it('caps the note at 500 characters', () => {
+      const long = 'x'.repeat(600);
+      expect(normalizeRemovalDetail(long)).to.have.lengthOf(500);
+    });
+
+    it('returns null for empty/blank/non-string', () => {
+      expect(normalizeRemovalDetail('   ')).to.equal(null);
+      expect(normalizeRemovalDetail('')).to.equal(null);
+      expect(normalizeRemovalDetail(undefined)).to.equal(null);
+    });
+  });
 
   describe('deriveV2PromptOrigin (origin-dimension.md §3)', () => {
     // `origin` is derived from the request PRINCIPAL, never trusted from the body
@@ -3887,6 +3930,44 @@ describe('prompts-storage', () => {
         postgrestClient: client,
       });
       expect(result.prompts[0].source).to.equal('config');
+    });
+  });
+
+  describe('findLivePromptIds', () => {
+    const client = (result) => {
+      const chain = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().resolves(result),
+      };
+      return { from: sinon.stub().returns(chain), chain };
+    };
+
+    it('returns the live ids, querying each unique id once and excluding deleted', async () => {
+      const { from, chain } = client({ data: [{ prompt_id: 'p1' }], error: null });
+      const live = await findLivePromptIds({
+        organizationId: 'org', brandUuid: 'brand', promptIds: ['p1', 'p2', 'p1'], postgrestClient: { from },
+      });
+      expect([...live]).to.deep.equal(['p1']);
+      expect(chain.neq).to.have.been.calledWith('status', 'deleted');
+      expect(chain.in).to.have.been.calledOnceWith('prompt_id', ['p1', 'p2']);
+    });
+
+    it('returns an empty set without querying when there are no ids', async () => {
+      const { from } = client({ data: [], error: null });
+      const live = await findLivePromptIds({
+        organizationId: 'org', brandUuid: 'brand', promptIds: [], postgrestClient: { from },
+      });
+      expect(live.size).to.equal(0);
+      expect(from).to.not.have.been.called;
+    });
+
+    it('throws when the lookup fails', async () => {
+      const { from } = client({ data: null, error: { message: 'boom' } });
+      await expect(findLivePromptIds({
+        organizationId: 'org', brandUuid: 'brand', promptIds: ['p1'], postgrestClient: { from },
+      })).to.be.rejectedWith(/findLivePromptIds failed for brand brand \(1 ids\): boom/);
     });
   });
 

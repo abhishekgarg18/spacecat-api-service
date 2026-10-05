@@ -184,11 +184,13 @@ Bulk soft-deletes prompts. Processes each prompt independently — partial succe
 
 ```json
 {
-  "promptIds": ["uuid1", "uuid2", "uuid3"]
+  "promptIds": ["uuid1", "uuid2", "uuid3"],
+  "reason": "off_focus",
+  "note": "Not part of our strategy this quarter"
 }
 ```
 
-Max 100 IDs per request.
+Max 100 IDs per request. `reason` (`inaccurate`, `off_focus`, `redundant`, `expired`, `other`) and `note` (≤500 chars) are optional removal feedback. They don't change the delete. They're recorded best-effort as one private product-feedback record (S3, ABV learning-data bucket, under `product_feedback/prompt_library/`) listing the prompts this request actually removed (not ids that were already deleted, and each id once). An unknown `reason` is ignored, and a longer `note` is truncated.
 
 **Response:**
 

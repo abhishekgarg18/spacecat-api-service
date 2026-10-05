@@ -57,6 +57,7 @@ import {
   maybeEnqueueMarketGeneration,
 } from '../support/serenity/async-prompt-gen.js';
 import { loadJobScopedToCaller } from '../support/async-job-access.js';
+import { recordPromptRemovalFeedback, PROMPT_REMOVAL_STORES } from '../support/prompt-removal-feedback.js';
 import { claimJobForReauth } from '../support/serenity/job-lease.js';
 import { collectAliasNames } from '../support/serenity/brand-aliases.js';
 import { ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
@@ -136,7 +137,11 @@ import { marketForGeoTargetId } from '../support/serenity/locations.js';
 import { brandNeedles, classifyBrandedTag } from '../support/serenity/branded-classifier.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import AccessControlUtil from '../support/access-control-util.js';
-import { isServicePrincipal } from '../support/prompts-storage.js';
+import {
+  isServicePrincipal,
+  normalizeRemovalReason,
+  normalizeRemovalDetail,
+} from '../support/prompts-storage.js';
 import {
   getBrandAliases,
   getBrandUrlSources,
@@ -1124,7 +1129,22 @@ function SerenityController(context, log, env) {
           log,
           { orgId: ctx?.params?.spaceCatId, env: ctx.env || env, callerId },
         );
-      return createResponse(result, 200);
+      const { removedTargets = [], ...body } = result;
+      // Best-effort removal feedback (optional reason / note) for the prompts this
+      // request actually removed; never fails the delete.
+      await recordPromptRemovalFeedback(ctx, {
+        organizationId: ctx?.params?.spaceCatId,
+        brandId: auth.brandUuid,
+        store: PROMPT_REMOVAL_STORES.SERENITY,
+        prompts: removedTargets.map((t) => ({
+          promptId: t.semrushPromptId,
+          geoTargetId: t.geoTargetId,
+          languageCode: t.languageCode,
+        })),
+        reason: normalizeRemovalReason(ctx.data?.reason),
+        note: normalizeRemovalDetail(ctx.data?.note),
+      });
+      return createResponse(body, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }

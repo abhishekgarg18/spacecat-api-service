@@ -210,6 +210,7 @@ describe('SerenityController', () => {
   let tombstoneAllForBrandStub;
   let createAndEnqueueJobStub;
   let maybeEnqueueMarketGenerationStub;
+  let recordRemovalFeedbackStub;
   let readFeatureFlagStub;
   let MockTransportError;
   let SerenityController;
@@ -277,6 +278,7 @@ describe('SerenityController', () => {
     // paths override this per-test. Only this export is overridden; the rest of
     // async-prompt-gen (isAsyncPromptGenEnabled etc.) stays real via esmock merge.
     maybeEnqueueMarketGenerationStub = sinon.stub().resolves(null);
+    recordRemovalFeedbackStub = sinon.stub().resolves(false);
     readFeatureFlagStub = sinon.stub().resolves(true);
     // Alias the REAL SerenityTransportError so instances are recognised by errors.js's
     // isSemrushTransportError (which mapError now delegates to). Same (status, message, body)
@@ -421,6 +423,10 @@ describe('SerenityController', () => {
       },
       '../../src/support/serenity/async-prompt-gen.js': {
         maybeEnqueueMarketGeneration: maybeEnqueueMarketGenerationStub,
+      },
+      '../../src/support/prompt-removal-feedback.js': {
+        recordPromptRemovalFeedback: recordRemovalFeedbackStub,
+        PROMPT_REMOVAL_STORES: { SERENITY: 'serenity', POSTGRES: 'postgres' },
       },
       '../../src/support/feature-flags-storage.js': {
         readFeatureFlag: readFeatureFlagStub,
@@ -1697,6 +1703,41 @@ describe('SerenityController', () => {
       expect(options.callerId).to.equal('unknown');
     });
 
+    it('bulkDeletePrompts records removal feedback for the removed targets and keeps them out of the response', async () => {
+      handlers.handleBulkDeletePrompts.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.bulkDeletePrompts(fakeContext({
+        params: { spaceCatId: ORG },
+        data: {
+          prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+          reason: 'off_focus',
+          note: '  not our focus  ',
+        },
+      }));
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({ deleted: 1, failed: [] });
+      expect(recordRemovalFeedbackStub).to.have.been.calledOnce;
+      expect(recordRemovalFeedbackStub.firstCall.args[1]).to.deep.include({
+        organizationId: ORG,
+        brandId: BRAND,
+        store: 'serenity',
+        prompts: [{ promptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        reason: 'OFF_FOCUS',
+        note: 'not our focus',
+      });
+    });
+
+    it('bulkDeletePrompts passes no prompts to the recorder when the handler reports none removed', async () => {
+      handlers.handleBulkDeletePrompts.resolves({ deleted: 0, failed: [] });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      await controller.bulkDeletePrompts(fakeContext({ data: { prompts: [], reason: 'other' } }));
+      expect(recordRemovalFeedbackStub.firstCall.args[1].prompts).to.deep.equal([]);
+    });
+
     it('bulkTagPrompts exchanges once and forwards the rotated token and SEMRUSH pair in flat mode', async () => {
       const data = {
         geoTargetId: 2840,
@@ -2923,6 +2964,26 @@ describe('SerenityController', () => {
       await controller.bulkDeletePrompts(fakeContext({ data: { prompts: [] } }));
       const options = handlers.handleBulkDeletePromptsSubworkspace.firstCall.args[4];
       expect(options.callerId).to.equal('unknown');
+    });
+
+    it('bulkDeletePrompts records removal feedback in subworkspace mode and strips removedTargets', async () => {
+      handlers.handleBulkDeletePromptsSubworkspace.resolves({
+        deleted: 1,
+        failed: [],
+        removedTargets: [{ semrushPromptId: 'q9', geoTargetId: 2276, languageCode: 'de' }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.bulkDeletePrompts(fakeContext({
+        data: { prompts: [], reason: 'redundant' },
+      }));
+      expect(await response.json()).to.not.have.property('removedTargets');
+      expect(recordRemovalFeedbackStub.firstCall.args[1]).to.deep.include({
+        brandId: BRAND,
+        store: 'serenity',
+        prompts: [{ promptId: 'q9', geoTargetId: 2276, languageCode: 'de' }],
+        reason: 'REDUNDANT',
+        note: null,
+      });
     });
 
     it('bulkTagPrompts forwards the rotated token in subworkspace mode', async () => {

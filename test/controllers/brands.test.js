@@ -26,6 +26,7 @@ import esmock from 'esmock';
 import BrandsController from '../../src/controllers/brands.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { toPublishPendingError } from '../../src/support/serenity/errors.js';
+import * as promptRemovalFeedback from '../../src/support/prompt-removal-feedback.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -2845,6 +2846,21 @@ describe('Brands Controller', () => {
   describe('bulkDeletePromptsByBrand', () => {
     const BRAND_UUID = 'd1111111-1111-4111-b111-111111111111';
 
+    // The removal-feedback branch calls the S3 recorder (prompt-removal-feedback).
+    // We esmock the controller ONCE (esmock re-imports a heavy module tree; doing
+    // it per test times out) with the recorder delegated to a swappable stub.
+    let MockedBrandsController;
+    let recordFeedbackImpl = () => Promise.resolve(false);
+    before(async function esmockBrandsController() {
+      this.timeout(30000);
+      ({ default: MockedBrandsController } = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/prompt-removal-feedback.js': {
+          ...promptRemovalFeedback,
+          recordPromptRemovalFeedback: (...args) => recordFeedbackImpl(...args),
+        },
+      }));
+    });
+
     beforeEach(() => {
       mockDataAccess.services.postgrestClient = {
         from: sandbox.stub().callsFake((table) => {
@@ -2975,6 +2991,227 @@ describe('Brands Controller', () => {
       expect(body.metadata).to.have.property('total', 2);
       expect(body.metadata).to.have.property('success');
       expect(body).to.have.property('failures').that.is.an('array');
+    });
+
+    // The removal reason is recorded as a product-feedback record in S3 (see
+    // prompt-removal-feedback.js), NOT Postgres. Builds a
+    // postgrestClient whose batch `prompts` soft-delete
+    // (`.in('prompt_id', chunk).select('prompt_id')`) returns only
+    // successPromptIds as deleted.
+    // `liveIds` (default: every requested id) answers the pre-delete live-prompt
+    // lookup; `liveError` makes that lookup fail.
+    const buildFeedbackClient = ({ successPromptIds, liveIds = null, liveError = null }) => ({
+      from: sandbox.stub().callsFake((table) => {
+        if (table === 'prompts') {
+          let chunk = [];
+          let isUpdate = false;
+          const rows = (ids) => ids.map((id) => ({ prompt_id: id }));
+          const chain = {
+            update: sandbox.stub().callsFake(() => {
+              isUpdate = true;
+              return chain;
+            }),
+            eq: sandbox.stub().returnsThis(),
+            neq: sandbox.stub().returnsThis(),
+            in: sandbox.stub().callsFake((col, vals) => {
+              chunk = vals;
+              return chain;
+            }),
+            select: sandbox.stub().returnsThis(),
+            // Awaiting the chain resolves the batch UPDATE (only the ids that
+            // matched == succeeded) or the live-prompt SELECT.
+            then: (resolve, reject) => {
+              let result;
+              if (isUpdate) {
+                const updated = chunk.filter((id) => successPromptIds.includes(id));
+                result = { data: rows(updated), error: null };
+              } else if (liveError) {
+                result = { data: null, error: { message: liveError } };
+              } else {
+                const live = chunk.filter((id) => !liveIds || liveIds.includes(id));
+                result = { data: rows(live), error: null };
+              }
+              return Promise.resolve(result).then(resolve, reject);
+            },
+          };
+          return chain;
+        }
+        const chain = {
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          neq: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          update: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          range: sandbox.stub().resolves({ data: [], error: null, count: 0 }),
+          maybeSingle: sandbox.stub().callsFake(() => {
+            if (table === 'brands') {
+              // `id` for resolveBrandUuid.
+              return Promise.resolve({ data: { id: BRAND_UUID, site_id: SITE_ID }, error: null });
+            }
+            if (table === 'llmo_customer_config') {
+              return Promise.resolve({
+                data: { config: { customer: { brands: [] } } },
+                error: null,
+              });
+            }
+            return Promise.resolve({ data: null, error: null });
+          }),
+        };
+        return chain;
+      }),
+    });
+
+    // Controller with the S3 recorder stubbed, so we can assert what it is given.
+    const makeControllerWithRecorder = (recordStub) => {
+      recordFeedbackImpl = recordStub;
+      return MockedBrandsController(context, loggerStub, mockEnv);
+    };
+    const recordedIds = (recordStub) => recordStub.firstCall.args[1].prompts.map((p) => p.promptId);
+
+    it('records removal feedback only for successfully deleted prompts (mixed batch)', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({ successPromptIds: ['p1'] });
+      const recordStub = sandbox.stub().resolves(true);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      const response = await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1', 'p2'], reason: 'off_focus', note: 'not our focus' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(recordStub.calledOnce).to.equal(true);
+      // p2 failed the soft-delete, so only p1 is recorded.
+      expect(recordStub.firstCall.args[1]).to.deep.equal({
+        organizationId: ORGANIZATION_ID,
+        brandId: BRAND_UUID,
+        store: 'postgres',
+        prompts: [{ promptId: 'p1' }],
+        reason: 'OFF_FOCUS',
+        note: 'not our focus',
+      });
+    });
+
+    it('does not record feedback for ids that were already deleted (repeat delete)', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({
+        successPromptIds: ['p1', 'p2'], liveIds: ['p1'],
+      });
+      const recordStub = sandbox.stub().resolves(true);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      const response = await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1', 'p2'], reason: 'redundant' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(recordedIds(recordStub)).to.deep.equal(['p1']);
+    });
+
+    it('records a duplicated id once', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({ successPromptIds: ['p1'] });
+      const recordStub = sandbox.stub().resolves(true);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1', 'p1', 'p1'], reason: 'expired' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(recordedIds(recordStub)).to.deep.equal(['p1']);
+    });
+
+    it('skips feedback but still deletes when the live-prompt lookup fails', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({
+        successPromptIds: ['p1'], liveError: 'lookup down',
+      });
+      const recordStub = sandbox.stub().resolves(false);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      const response = await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1'], reason: 'inaccurate' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      expect((await response.json()).metadata).to.have.property('success', 1);
+      expect(recordStub.called).to.equal(false);
+      expect(loggerStub.warn).to.have.been.calledWithMatch(/live-prompt lookup failed: .*lookup down/);
+    });
+
+    it('passes no prompts to the recorder when no prompt was deleted', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({ successPromptIds: [] });
+      const recordStub = sandbox.stub().resolves(false);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      const response = await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1'], reason: 'other' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(recordedIds(recordStub)).to.deep.equal([]);
+    });
+
+    it('still returns the delete result when the feedback is not stored', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({ successPromptIds: ['p1'] });
+      const recordStub = sandbox.stub().resolves(false);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      const response = await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1'], reason: 'inaccurate' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.metadata).to.have.property('success', 1);
+      expect(recordStub.calledOnce).to.equal(true);
+    });
+
+    it('records a note-only removal (no reason)', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({ successPromptIds: ['p1'] });
+      const recordStub = sandbox.stub().resolves(true);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      const response = await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1'], note: '  outdated wording  ' },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(recordStub.firstCall.args[1]).to.include({ reason: null, note: 'outdated wording' });
+      expect(recordedIds(recordStub)).to.deep.equal(['p1']);
+    });
+
+    it('does not record feedback when neither reason nor note is provided', async () => {
+      mockDataAccess.services.postgrestClient = buildFeedbackClient({ successPromptIds: ['p1'] });
+      const recordStub = sandbox.stub().resolves(false);
+      const controller = await makeControllerWithRecorder(recordStub);
+
+      const response = await controller.bulkDeletePromptsByBrand({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { promptIds: ['p1'] },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(recordStub.called).to.equal(false);
     });
 
     it('returns 404 when brand not found', async () => {

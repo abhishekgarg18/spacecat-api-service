@@ -989,6 +989,35 @@ export async function publishAffected(
 }
 
 /**
+ * The targets a bulk delete actually removed, once each, for removal feedback:
+ * projects whose batch deleted, minus those already gone upstream (repeating a
+ * delete must not add feedback rows), deduped by id + slice. Shared by the flat
+ * and subworkspace bulk-delete handlers. Dedupe is per request: two concurrent
+ * deletes of the same prompt can both record it (acceptable for best-effort
+ * feedback).
+ *
+ * @param {Map<string, { targets: Array<{ semrushPromptId: string,
+ *   geoTargetId: number, languageCode: string }> }>} byProject
+ * @param {Set<string>} projectsToPublish - Projects whose batch deleted or was gone.
+ * @param {Set<string>} alreadyGoneProjects - Projects whose prompts were already gone.
+ * @returns {Array<{ semrushPromptId: string, geoTargetId: number, languageCode: string }>}
+ */
+export function removedTargetsForFeedback(byProject, projectsToPublish, alreadyGoneProjects) {
+  const seen = new Set();
+  return Array.from(projectsToPublish)
+    .filter((pid) => !alreadyGoneProjects.has(pid))
+    .flatMap((pid) => byProject.get(pid)?.targets ?? [])
+    .filter((t) => {
+      const key = `${t.semrushPromptId}|${t.geoTargetId}|${t.languageCode}`;
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+}
+
+/**
  * Deletes each project's prompt batch via `transport.deletePromptsByIds`, treating an
  * upstream 404 as idempotent success, and emits one structured, requester-attributed
  * `logPromptDeleteEvent` line per prompt (SITES-50099) — success or failure alike.
@@ -1006,7 +1035,7 @@ export async function publishAffected(
  * @param {string} auditCtx.callerId
  * @returns {Promise<{ deleted: number, failed: Array<{ semrushPromptId: string,
  *   geoTargetId: number, languageCode: string, status: number, message: string }>,
- *   projectsToPublish: Set<string> }>}
+ *   projectsToPublish: Set<string>, alreadyGoneProjects: Set<string> }>}
  */
 export async function deleteProjectBatches(
   transport,
@@ -1018,6 +1047,9 @@ export async function deleteProjectBatches(
   let deleted = 0;
   const failed = [];
   const projectsToPublish = new Set();
+  // Projects whose prompts were already gone upstream: nothing was removed by
+  // this request, so no removal feedback is recorded for them.
+  const alreadyGoneProjects = new Set();
 
   const logEvent = (t, outcome, extra = {}) => logPromptDeleteEvent(log, {
     organizationId: orgId,
@@ -1041,6 +1073,7 @@ export async function deleteProjectBatches(
       if (isUpstreamGone(e)) {
         deleted += bucket.ids.length;
         projectsToPublish.add(pid);
+        alreadyGoneProjects.add(pid);
         bucket.targets.forEach((t) => logEvent(t, 'deleted', { alreadyGone: true }));
         return;
       }
@@ -1061,7 +1094,9 @@ export async function deleteProjectBatches(
     }
   }));
 
-  return { deleted, failed, projectsToPublish };
+  return {
+    deleted, failed, projectsToPublish, alreadyGoneProjects,
+  };
 }
 
 /**
@@ -3085,11 +3120,17 @@ export async function handleBulkDeletePrompts(
   });
 
   const {
-    deleted, failed: deleteFailures, projectsToPublish,
+    deleted, failed: deleteFailures, projectsToPublish, alreadyGoneProjects,
   } = await deleteProjectBatches(transport, semrushWorkspaceId, byProject, log, {
     orgId, brandId, callerId,
   });
   failed.push(...deleteFailures);
+  // Targets this request actually removed, once each; used to record removal feedback below.
+  const deletedTargets = removedTargetsForFeedback(
+    byProject,
+    projectsToPublish,
+    alreadyGoneProjects,
+  );
 
   // Deleting prompts can remove the last carrier of a tag in the project,
   // so any project that lost prompts must drop its cached tag set on this
@@ -3127,5 +3168,12 @@ export async function handleBulkDeletePrompts(
     }
   });
 
-  return { deleted, failed, ...(publishPending ? { publishPending: true } : {}) };
+  // `removedTargets` (prompts this request actually removed, once each) is for
+  // the caller's removal-feedback record; the controller strips it from the response.
+  return {
+    deleted,
+    failed,
+    ...(publishPending ? { publishPending: true } : {}),
+    removedTargets: deletedTargets,
+  };
 }

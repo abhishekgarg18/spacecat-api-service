@@ -1771,6 +1771,41 @@ export async function deletePromptById({
 }
 
 /**
+ * Returns which of `promptIds` are currently live (not deleted) for a brand, in
+ * one round-trip per chunk. Used to record removal feedback only for prompts a
+ * delete request actually removes.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId - SpaceCat organization UUID
+ * @param {string} params.brandUuid - brands.id (uuid)
+ * @param {string[]} params.promptIds - prompt_id business keys
+ * @param {object} params.postgrestClient - PostgREST client
+ * @returns {Promise<Set<string>>}
+ */
+export async function findLivePromptIds({
+  organizationId, brandUuid, promptIds, postgrestClient,
+}) {
+  const unique = [...new Set(promptIds)];
+  if (unique.length === 0) {
+    return new Set();
+  }
+  const results = await Promise.all(
+    chunkArray(unique, PROMPT_DELETE_CHUNK_SIZE).map((chunk) => postgrestClient
+      .from('prompts')
+      .select('prompt_id')
+      .eq('organization_id', organizationId)
+      .eq('brand_id', brandUuid)
+      .neq('status', 'deleted')
+      .in('prompt_id', chunk)),
+  );
+  const firstError = results.find((r) => r.error)?.error;
+  if (firstError) {
+    throw new Error(`findLivePromptIds failed for brand ${brandUuid} (${unique.length} ids): ${firstError.message}`);
+  }
+  return new Set(results.flatMap((r) => r.data ?? []).map((row) => row.prompt_id));
+}
+
+/**
  * Bulk soft-deletes prompts by setting status to 'deleted'.
  *
  * @param {object} params
@@ -1855,6 +1890,51 @@ export async function bulkDeletePrompts({
     metadata: { total, success, failure: failures.length },
     failures,
   };
+}
+
+/**
+ * Controlled vocabulary of prompt-removal reasons, matching the elmo-ui
+ * REMOVAL_REASON_CODES (stored uppercased).
+ */
+export const PROMPT_REMOVAL_REASONS = Object.freeze([
+  'INACCURATE',
+  'OFF_FOCUS',
+  'REDUNDANT',
+  'EXPIRED',
+  'OTHER',
+]);
+
+const MAX_REMOVAL_DETAIL_LENGTH = 500;
+
+/**
+ * Normalizes a removal-reason code from the request into the stored value.
+ * The UI sends lowercase codes (`off_focus`); stored codes are uppercase. Unknown or
+ * empty values return null (the reason is optional — the user may skip it).
+ *
+ * @param {unknown} reason - Raw reason from the request body.
+ * @returns {string|null} A valid enum value, or null.
+ */
+export function normalizeRemovalReason(reason) {
+  if (!hasText(/** @type {string} */ (reason))) {
+    return null;
+  }
+  const upper = String(reason).trim().toUpperCase();
+  return PROMPT_REMOVAL_REASONS.includes(upper) ? upper : null;
+}
+
+/**
+ * Normalizes a free-text removal note: trims and caps at 500 chars (the UI's
+ * input limit; longer notes are truncated, not rejected). Empty/blank returns null.
+ *
+ * @param {unknown} note - Raw note from the request body.
+ * @returns {string|null} The trimmed, capped note, or null.
+ */
+export function normalizeRemovalDetail(note) {
+  if (!hasText(/** @type {string} */ (note))) {
+    return null;
+  }
+  const trimmed = String(note).trim();
+  return trimmed.length > 0 ? trimmed.slice(0, MAX_REMOVAL_DETAIL_LENGTH) : null;
 }
 
 export async function checkPromptsExist({ brandUuid, prompts, postgrestClient }) {
