@@ -33,7 +33,7 @@ function invalidResponse(path) {
 
 /**
  * Builds the verified one-project, one-Monday request for combined Brand Claims element
- * 55e89619. The transport owns the single external `render_data` wrapper.
+ * ba1264b1. The transport owns the single external `render_data` wrapper.
  */
 export function buildBrandClaimsResponsesPayload({
   projectId,
@@ -79,7 +79,7 @@ function stringArray(row, field, index) {
 
 function executionDate(row, index) {
   const value = requiredText(row, 'date', index);
-  // Live 55e89619 rows use UTC-midnight timestamps while the public contract and request use
+  // Combined-element rows use UTC-midnight timestamps while the public contract and request use
   // YYYY-MM-DD. Accept only those equivalent wire shapes and normalize to the requested form.
   const match = /^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.000)?Z)?$/.exec(value);
   if (!match || new Date(`${match[1]}T00:00:00Z`).toISOString().slice(0, 10) !== match[1]) {

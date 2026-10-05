@@ -44,6 +44,10 @@ describe('createElementsService#getResponseFeed', () => {
     service = createElementsService(transport);
   });
 
+  it('uses the current Semrush Brand Claims element ID', () => {
+    expect(ELEMENT_IDS.BRAND_CLAIMS_RESPONSES).to.equal('ba1264b1-7386-4f84-bed7-ab76f0f8f2b8');
+  });
+
   it('makes exactly one combined-element request for one project page', async () => {
     transport.fetchElement.resolves(page([row()], 1));
     const result = await service.getResponseFeed('workspace-1', {

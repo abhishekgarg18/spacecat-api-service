@@ -139,7 +139,7 @@ export const ELEMENT_IDS = Object.freeze({
 
   // Combined Brand Claims execution feed: one row includes prompt, response, date, model,
   // per-execution sources, response count, and tags.
-  BRAND_CLAIMS_RESPONSES: '55e89619-4b02-4319-be91-590e58da8815',
+  BRAND_CLAIMS_RESPONSES: 'ba1264b1-7386-4f84-bed7-ab76f0f8f2b8',
 
   // Prompt Details
   PROMPT_AI_ANSWERS: '45d6251f-15cd-4b33-a7f6-de97925e900e',

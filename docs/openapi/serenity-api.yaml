@@ -2369,7 +2369,7 @@ v2-serenity-brand-presence-responses:
     tags: [serenity]
     summary: One paginated market slice of Brand Claims responses
     description: |
-      Returns one page from combined Semrush element `55e89619` for exactly one
+      Returns one page from combined Semrush element `ba1264b1` for exactly one
       brand-owned market, one selected Monday, and model `search-gpt`. The service
       resolves the brand sub-workspace and Semrush project; callers cannot supply either.
       `rowCount` is the upstream corpus count and `nextOffset` is null exactly when the
