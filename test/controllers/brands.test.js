@@ -7298,6 +7298,229 @@ describe('Brands Controller', () => {
       return Mocked.default(context, loggerStub, mockEnv);
     }
 
+    describe('promptPreferences (job-owned field)', () => {
+      // AccessControlUtil is fully overridden so hasAdminAccess is deterministic (the
+      // shared top-level context is an admin). Storage is stubbed so each test asserts
+      // exactly what was — or was not — written.
+      async function buildPrefsController({
+        hasAdminAccess = () => true,
+        hasAccess = async () => true,
+        hasS2SCapability = sinon.stub().resolves({ allowed: false, reason: 'no-capability' }),
+        setBrandPromptPreferences = sinon.stub().resolves({ matched: true, changed: true }),
+        resolveBrandUuid = sinon.stub().resolves(BRAND_UUID),
+      } = {}) {
+        const updateBrand = sinon.stub().resolves({ id: BRAND_UUID });
+        const Mocked = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/access-control-util.js': {
+            default: {
+              fromContext: () => ({ hasAccess, hasAdminAccess, hasS2SCapability }),
+            },
+          },
+          '../../src/support/brands-storage.js': {
+            updateBrand,
+            setBrandPromptPreferences,
+            getBrandCompetitors: sinon.stub().resolves([]),
+          },
+          '../../src/support/prompts-storage.js': { resolveBrandUuid },
+        });
+        return {
+          controller: Mocked.default(context, loggerStub, mockEnv),
+          updateBrand,
+          setBrandPromptPreferences,
+        };
+      }
+
+      const customerAuth = { getType: () => 'ims', profile: { email: 'user@test.com' } };
+      const s2sAuth = {
+        getType: () => 'jwt',
+        isS2SConsumer: () => true,
+        isS2SAdmin: () => false,
+        profile: { email: 'drs@service' },
+      };
+
+      function prefsRequest(authInfo, data, params = {}) {
+        return {
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID, ...params },
+          data,
+          dataAccess: mockDataAccess,
+          attributes: { authInfo },
+          invocation: { id: 'req-1' },
+        };
+      }
+
+      describe('PATCH ignores it', () => {
+        it('strips promptPreferences from an admin PATCH but persists other fields', async () => {
+          const { controller, updateBrand } = await buildPrefsController();
+          const response = await controller.updateBrandForOrg(
+            prefsRequest(customerAuth, { name: 'Updated Brand', promptPreferences: { topic: {} } }),
+          );
+          expect(response.status).to.equal(200);
+          const { updates } = updateBrand.firstCall.args[0];
+          expect(updates).to.not.have.property('promptPreferences');
+          expect(updates).to.have.property('name', 'Updated Brand');
+        });
+
+        it('strips an invalid promptPreferences instead of rejecting the PATCH', async () => {
+          const { controller, updateBrand } = await buildPrefsController({
+            hasAdminAccess: () => false,
+          });
+          const response = await controller.updateBrandForOrg(
+            prefsRequest(customerAuth, { name: 'Updated Brand', promptPreferences: 'nope' }),
+          );
+          expect(response.status).to.equal(200);
+          expect(updateBrand.firstCall.args[0].updates).to.not.have.property('promptPreferences');
+        });
+      });
+
+      describe('PUT .../prompt-preferences', () => {
+        const PREFS = { avoid_themes: [{ name: 'Resale', description: 'd', examples: [] }] };
+
+        it('lets an admin set it through the RPC-backed storage call', async () => {
+          const {
+            controller, setBrandPromptPreferences, updateBrand,
+          } = await buildPrefsController();
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: PREFS }),
+          );
+          expect(response.status).to.equal(200);
+          expect(await response.json()).to.deep.equal({ promptPreferences: PREFS });
+          expect(setBrandPromptPreferences).to.have.been.calledOnce;
+          const args = setBrandPromptPreferences.firstCall.args[0];
+          expect(args).to.include({ organizationId: ORGANIZATION_ID, brandId: BRAND_UUID });
+          expect(args.promptPreferences).to.deep.equal(PREFS);
+          expect(updateBrand).to.not.have.been.called;
+        });
+
+        it('lets an S2S consumer with brand:write set it', async () => {
+          const hasS2SCapability = sinon.stub().resolves({ allowed: true, clientId: 'drs', consumerId: 'c1' });
+          const { controller, setBrandPromptPreferences } = await buildPrefsController(
+            { hasAdminAccess: () => false, hasS2SCapability },
+          );
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(s2sAuth, { promptPreferences: {} }),
+          );
+          expect(response.status).to.equal(200);
+          expect(hasS2SCapability).to.have.been.calledWith('brand:write');
+          expect(setBrandPromptPreferences).to.have.been.calledOnce;
+        });
+
+        it('returns 403 for a customer or an S2S consumer without brand:write', async () => {
+          const { controller, setBrandPromptPreferences } = await buildPrefsController(
+            { hasAdminAccess: () => false },
+          );
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(s2sAuth, { promptPreferences: PREFS }),
+          );
+          expect(response.status).to.equal(403);
+          expect(setBrandPromptPreferences).to.not.have.been.called;
+          expect(loggerStub.info).to.have.been.calledWithMatch(/\[acl\] Denied .*reason=no-capability/);
+        });
+
+        it('returns 403 when the caller has no access to the organization', async () => {
+          const { controller, setBrandPromptPreferences } = await buildPrefsController(
+            { hasAccess: async () => false },
+          );
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: PREFS }),
+          );
+          expect(response.status).to.equal(403);
+          expect(setBrandPromptPreferences).to.not.have.been.called;
+        });
+
+        [
+          ['a string', 'not an object', 'promptPreferences must be an object (send {} to clear)'],
+          ['an array', ['nope'], 'promptPreferences must be an object (send {} to clear)'],
+          ['null', null, 'promptPreferences must be an object (send {} to clear)'],
+          ['missing', undefined, 'promptPreferences must be an object (send {} to clear)'],
+          ['oversize', { blob: 'x'.repeat(100001) }, 'promptPreferences must be at most 100000 characters'],
+        ].forEach(([label, value, message]) => {
+          it(`returns 400 for ${label}`, async () => {
+            const { controller, setBrandPromptPreferences } = await buildPrefsController();
+            const response = await controller.setBrandPromptPreferencesForOrg(
+              prefsRequest(customerAuth, { promptPreferences: value }),
+            );
+            expect(response.status).to.equal(400);
+            expect((await response.json()).message).to.equal(message);
+            expect(setBrandPromptPreferences).to.not.have.been.called;
+          });
+        });
+
+        it('returns 400 for an unserializable value', async () => {
+          const circular = {};
+          circular.self = circular;
+          const { controller } = await buildPrefsController();
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: circular }),
+          );
+          expect(response.status).to.equal(400);
+          expect((await response.json()).message).to.equal('promptPreferences is not serializable');
+        });
+
+        it('returns 400 for a bad organization id or missing brand id', async () => {
+          const { controller } = await buildPrefsController();
+          const badOrg = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: {} }, { spaceCatId: 'nope' }),
+          );
+          expect(badOrg.status).to.equal(400);
+          const noBrand = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: {} }, { brandId: '' }),
+          );
+          expect(noBrand.status).to.equal(400);
+        });
+
+        it('returns 404 when the organization does not exist', async () => {
+          mockDataAccess.Organization.findById.resolves(null);
+          const { controller, setBrandPromptPreferences } = await buildPrefsController();
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: {} }),
+          );
+          expect(response.status).to.equal(404);
+          expect(setBrandPromptPreferences).to.not.have.been.called;
+        });
+
+        it('returns 503 when PostgREST is not available', async () => {
+          const { controller } = await buildPrefsController();
+          const response = await controller.setBrandPromptPreferencesForOrg({
+            ...prefsRequest(customerAuth, { promptPreferences: {} }),
+            dataAccess: { ...mockDataAccess, services: {} },
+          });
+          expect(response.status).to.equal(503);
+        });
+
+        it('returns 404 when the brand does not resolve', async () => {
+          const { controller, setBrandPromptPreferences } = await buildPrefsController(
+            { resolveBrandUuid: sinon.stub().resolves(null) },
+          );
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: {} }),
+          );
+          expect(response.status).to.equal(404);
+          expect(setBrandPromptPreferences).to.not.have.been.called;
+        });
+
+        it('returns 404 when the RPC matches no brand in the organization', async () => {
+          const { controller } = await buildPrefsController({
+            setBrandPromptPreferences: sinon.stub().resolves({ matched: false, changed: false }),
+          });
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: {} }),
+          );
+          expect(response.status).to.equal(404);
+        });
+
+        it('returns 500 when storage throws', async () => {
+          const { controller } = await buildPrefsController({
+            setBrandPromptPreferences: sinon.stub().rejects(new Error('boom')),
+          });
+          const response = await controller.setBrandPromptPreferencesForOrg(
+            prefsRequest(customerAuth, { promptPreferences: {} }),
+          );
+          expect(response.status).to.equal(500);
+        });
+      });
+    });
+
     describe('primary-site re-point (serenity-docs#349)', () => {
       const OLD_SITE = '0b4dcf79-fe5f-410b-b11f-641f0bf56da3';
       const NEW_SITE = 'b2222222-2222-4222-b222-222222222222';

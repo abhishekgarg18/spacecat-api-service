@@ -293,13 +293,27 @@ export async function startContainers() {
   // would set the same flag, and it stays set for resetSemrushMocks() thereafter.
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
-  execSync(
-    `docker compose -f "${COMPOSE_FILE}" up -d`,
-    // 240s, not 120s: a cold CI runner pulls five images here — Postgres, MinIO,
-    // the data-service, and the two GHCR Semrush mocks — and the mock pulls alone
-    // can blow a tight 2-minute budget on first run.
-    { stdio: 'inherit', timeout: 240_000 },
-  );
+  try {
+    execSync(
+      `docker compose -f "${COMPOSE_FILE}" up -d`,
+      // 240s, not 120s: a cold CI runner pulls five images here — Postgres, MinIO,
+      // the data-service, and the two GHCR Semrush mocks — and the mock pulls alone
+      // can blow a tight 2-minute budget on first run.
+      { stdio: 'inherit', timeout: 240_000 },
+    );
+  } catch (err) {
+    // `up` only reports "dependency failed to start"; show why the DB or the
+    // data-service migrations failed before rethrowing.
+    try {
+      execSync(
+        `docker compose -f "${COMPOSE_FILE}" logs db data-service --tail 200`,
+        { stdio: 'inherit', timeout: 30_000 },
+      );
+    } catch {
+      // best-effort diagnostics only
+    }
+    throw err;
+  }
 
   // Wait for PostgREST, MinIO and the Semrush mocks to become ready in parallel
   await Promise.all([

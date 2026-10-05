@@ -11,6 +11,7 @@
  */
 
 import {
+  CAP_BRAND_WRITE,
   CAP_CONFIGURATION_READ,
   CAP_CONFIGURATION_WRITE,
   CAP_ENTITLEMENT_CREATE,
@@ -327,6 +328,9 @@ const routeRequiredCapabilities = {
   'DELETE /v2/orgs/:spaceCatId/topics/:topicId': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands': 'organization:write',
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId': 'organization:write',
+  // Job-owned promptPreferences (DRS prompt-preference mining). Admin-or-S2S under a
+  // dedicated brand:write so the job does not need organization:write.
+  'PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences': CAP_BRAND_WRITE,
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId/status': 'organization:write',
   'DELETE /v2/orgs/:spaceCatId/brands/:brandId': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/activate': 'organization:write',

@@ -479,6 +479,60 @@ v2-brand-status-for-org:
       '503':
         description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
 
+v2-brand-prompt-preferences-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID or exact brand name)
+      schema:
+        type: string
+  put:
+    tags:
+      - brands
+    summary: Replace a brand's mined prompt preferences (v2)
+    description: |
+      Replaces the brand's job-owned `promptPreferences` (full replace; send `{}`
+      to clear). Admin, or an S2S consumer holding `brand:write` (the
+      prompt-preference mining job). Does not move `updatedAt` / `updatedBy`, so a
+      job write never makes a customer PATCH that sent `expectedUpdatedAt` fail with
+      `409 brand_stale_write`. `promptPreferences` sent on the general brand PATCH
+      is ignored.
+    operationId: setBrandPromptPreferencesForOrgV2
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/V2BrandPromptPreferences'
+    responses:
+      '200':
+        description: Prompt preferences replaced
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandPromptPreferences'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: Caller is not an admin or an S2S consumer with brand:write, or has no access to the organization
+      '404':
+        description: Organization or brand not found
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
 v2-brand-for-org-site:
   parameters:
     - name: spaceCatId

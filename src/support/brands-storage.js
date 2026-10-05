@@ -332,6 +332,10 @@ function mapDbBrandToV2(row) {
     description: row.description || null,
     brandContext: row.brand_context ?? null,
     mentionSentimentGuidance: row.mention_sentiment_guidance ?? null,
+    // Mined prompt-generation preferences (structure/phrasing/topic/branding/products/
+    // prompt_examples), written wholesale by the prompt-preference mining job via
+    // updateBrand() below. Defaults to '{}' at the DB layer.
+    promptPreferences: row.prompt_preferences ?? {},
     vertical: row.vertical || null,
     // Internal ops gate (LLMO-5741): opt-in flag the mystique Brand Claims
     // consumer reads back to decide whether a BP-sheet-ready event becomes a
@@ -1055,6 +1059,42 @@ export async function setBrandClaimsEnabled({
 }
 
 /**
+ * Replaces a brand's job-owned `prompt_preferences` (full replace; `{}` clears it).
+ *
+ * Goes through the `wrpc_set_brand_prompt_preferences` RPC rather than a PATCH so
+ * `brands.updated_at` / `updated_by` do not move: `updated_at` is the customer brand
+ * editor's optimistic-lock token, and a job write must not 409 an open editor.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId - SpaceCat organization UUID
+ * @param {string} params.brandId - Brand UUID
+ * @param {object} params.promptPreferences - New value (plain object)
+ * @param {object} params.postgrestClient - PostgREST client
+ * @returns {Promise<{matched: boolean, changed: boolean}>} `matched` is false when
+ *   the brand is not in the organization.
+ */
+export async function setBrandPromptPreferences({
+  organizationId,
+  brandId,
+  promptPreferences,
+  postgrestClient,
+}) {
+  if (!postgrestClient?.rpc) {
+    throw new Error('PostgREST client is required');
+  }
+  const { data, error } = await postgrestClient.rpc('wrpc_set_brand_prompt_preferences', {
+    p_organization_id: organizationId,
+    p_brand_id: brandId,
+    p_prompt_preferences: promptPreferences,
+  });
+  if (error) {
+    throw new Error(`Failed to set brand prompt preferences: ${error.message}`);
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  return { matched: row?.matched === true, changed: row?.changed === true };
+}
+
+/**
  * True when the site is a Semrush market mirror — i.e. it is linked to a brand
  * via a `brand_sites` row tagged `type='serenity'`. These rows are written ONLY
  * for Semrush-managed brands (see `ensureMarketSite`), so a hit means the site's
@@ -1581,7 +1621,6 @@ export async function updateBrand({
   if (updates.vertical !== undefined) {
     patch.vertical = updates.vertical;
   }
-
   // Fetch the persisted row once when baseSiteId or status is changing — it feeds
   // the baseSiteId mutation rules, the active->pending demotion guard, and the
   // active-without-site guard below. (Existing-fetch pattern adapted from Igor

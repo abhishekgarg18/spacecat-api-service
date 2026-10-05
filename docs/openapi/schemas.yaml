@@ -8100,6 +8100,15 @@ V2Brand:
         - 'null'
       maxLength: 4000
       description: Optional guidance for classifying brand mention sentiment. Blank values clear the stored value.
+    promptPreferences:
+      type: object
+      description: >-
+        Mined prompt-generation preferences for this brand (structure/phrasing/topic/
+        branding/products/prompt_examples), derived from suggestion accept/dismiss
+        history and written wholesale by a recurring mining job through
+        PUT /v2/orgs/{spaceCatId}/brands/{brandId}/prompt-preferences. Empty object
+        when no preferences have been mined yet.
+      default: {}
     vertical:
       type:
         - string
@@ -8313,6 +8322,42 @@ V2BrandInput:
         anchor. Sent on every create (a Serenity brand is anchored by BOTH its
         sub-workspace and this primary Site).
 
+V2BrandPromptPreferences:
+  type: object
+  required:
+    - promptPreferences
+  properties:
+    promptPreferences:
+      type: object
+      description: >-
+        Full replacement value (max 100000 serialized characters); `{}` clears it.
+        Other keys are stored as sent.
+      properties:
+        avoid_themes:
+          type: array
+          description: Meanings the brand keeps dismissing; generated prompts that match one are regenerated or dropped.
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              description:
+                type: string
+              examples:
+                type: array
+                items:
+                  type: string
+      additionalProperties: true
+  example:
+    promptPreferences:
+      avoid_themes:
+        - name: Resale pricing
+          description: Speculative resale or secondary-market price questions.
+          examples:
+            - what will this bag resell for in 5 years
+            - is this watch a good investment for resale
+            - resale value of limited edition sneakers
+
 V2BrandUpdateInput:
   type: object
   description: Request body for updating a brand. All fields are optional.
@@ -8346,6 +8391,11 @@ V2BrandUpdateInput:
         - 'null'
       maxLength: 4000
       description: Optional guidance for classifying brand mention sentiment. Omit to preserve, blank or null to clear.
+    promptPreferences:
+      type: object
+      description: >-
+        Ignored on PATCH (silently dropped for every caller; the request still succeeds).
+        Set it with PUT /v2/orgs/{spaceCatId}/brands/{brandId}/prompt-preferences.
     vertical:
       type: string
     region:

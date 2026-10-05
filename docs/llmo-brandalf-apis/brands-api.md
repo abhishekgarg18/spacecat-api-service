@@ -12,6 +12,7 @@ CRUD management for brands within an organization. Brands group one or more site
 | GET | `/v2/orgs/:spaceCatId/brands/:brandId` | Get a single brand by ID |
 | POST | `/v2/orgs/:spaceCatId/brands` | Create a new brand |
 | PATCH | `/v2/orgs/:spaceCatId/brands/:brandId` | Update a brand (partial) |
+| PUT | `/v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences` | Replace the brand's job-owned `promptPreferences` (admin or S2S `brand:write`) |
 | DELETE | `/v2/orgs/:spaceCatId/brands/:brandId` | Soft-delete a brand |
 | GET | `/v2/orgs/:spaceCatId/brands/:brandId/prompts` | List prompts for a brand |
 | POST | `/v2/orgs/:spaceCatId/brands/:brandId/prompts` | Create prompts for a brand |
@@ -41,6 +42,7 @@ All brand endpoints return and accept the same shape:
   "origin": "human",
   "description": "Adobe Inc.",
   "vertical": "Software & Technology",
+  "promptPreferences": {},
   "region": ["US", "GB", "DE"],
   "urls": [
     { "value": "https://adobe.com", "onboarded": true, "siteId": "c2473d89-e997-458d-a86d-b4096649c12b" },
@@ -83,6 +85,7 @@ All brand endpoints return and accept the same shape:
 - `brandAliases` — each entry includes `name` and `regions`; accepts plain strings or `{ name }` objects on write
 - `competitors` — each entry includes `name`, `url` (nullable), and `regions`; accepts plain strings or `{ name }` objects on write
 - `siteIds` — read-only, resolved from `urls` via the `brand_sites` join table
+- `promptPreferences` — **job/admin-only** object of mined prompt-generation preferences (structure / phrasing / topic / branding / products / prompt_examples), written wholesale by the prompt-preference mining job over S2S and consumed by prompt generation. Defaults to `{}`. Read-only on POST/PATCH (silently stripped, for every caller); set it with `PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences`.
 
 ---
 
@@ -152,6 +155,20 @@ Partially updates a brand. Only fields present in the request body are modified.
 **Request body:** Any subset of the brand fields listed in the POST section above (except `baseSiteId` which is immutable once set, and `baseUrl` which is read-only).
 
 **Response:** Updated brand object (`200`), or `404` if not found.
+
+---
+
+## PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences
+
+Replaces the brand's job-owned `promptPreferences` (full replace; send `{}` to clear). Used by the prompt-preference mining job in llmo-data-retrieval-service.
+
+**Access:** admin, or an S2S consumer holding the `brand:write` capability. Everyone else gets `403`.
+
+**Request body:** `{ "promptPreferences": { ... } }` — a plain object of at most 100000 serialized characters, otherwise `400`.
+
+**Does not move `updatedAt` / `updatedBy`.** `updatedAt` is the brand editor's optimistic-lock token (`expectedUpdatedAt` on PATCH), so a job write never makes an open editor fail with `409 brand_stale_write`. The write goes through the data-service RPC `wrpc_set_brand_prompt_preferences`.
+
+**Response:** `200` with `{ "promptPreferences": { ... } }`, or `404` if the organization or brand is not found.
 
 ---
 

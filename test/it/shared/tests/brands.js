@@ -97,6 +97,63 @@ export default function brandsTests(getHttpClient, resetData) {
     });
   });
 
+  describe('Brands v2 promptPreferences (job-owned field)', () => {
+    before(() => resetData());
+
+    it('reads promptPreferences and ignores it on PATCH', async () => {
+      const http = getHttpClient();
+
+      const createRes = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Prompt Preferences Brand',
+        region: ['US'],
+        status: 'pending',
+      });
+      expect(createRes.status).to.equal(201);
+      expect(createRes.body.promptPreferences).to.deep.equal({});
+      const { id: brandId } = createRes.body;
+
+      const patchRes = await http.admin.patch(
+        `/v2/orgs/${ORG_1_ID}/brands/${brandId}`,
+        { description: 'Updated', promptPreferences: { topic: { avoid: ['pricing'] } } },
+      );
+      expect(patchRes.status).to.equal(200);
+      expect(patchRes.body.description).to.equal('Updated');
+      expect(patchRes.body.promptPreferences).to.deep.equal({});
+
+      const listRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands`);
+      expect(listRes.status).to.equal(200);
+      const listed = listRes.body.brands.find((brand) => brand.id === brandId);
+      expect(listed.promptPreferences).to.deep.equal({});
+    });
+
+    it('rejects PUT .../prompt-preferences from a non-admin user with 403', async () => {
+      const http = getHttpClient();
+
+      const res = await http.user.put(
+        `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/prompt-preferences`,
+        { promptPreferences: { topic: {} } },
+      );
+      expect(res.status).to.equal(403);
+    });
+
+    it('rejects a non-object promptPreferences on PUT with 400 and leaves the brand unchanged', async () => {
+      const http = getHttpClient();
+      const before = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);
+      expect(before.status).to.equal(200);
+
+      const res = await http.admin.put(
+        `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/prompt-preferences`,
+        { promptPreferences: ['not', 'an', 'object'] },
+      );
+      expect(res.status).to.equal(400);
+      expect(res.body.message).to.equal('promptPreferences must be an object (send {} to clear)');
+
+      const after = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);
+      expect(after.body.promptPreferences).to.deep.equal(before.body.promptPreferences);
+      expect(after.body.updatedAt).to.equal(before.body.updatedAt);
+    });
+  });
+
   describe('Brands v2 aliases (regions) + competitors (aliases) round-trip', () => {
     before(() => resetData());
 

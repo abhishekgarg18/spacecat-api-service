@@ -34,6 +34,7 @@ import {
   setBrandStatus,
   listRegions,
   setBrandClaimsEnabled,
+  setBrandPromptPreferences,
   readSerenityFlagScopes,
   withSerenityState,
   normalizeBrandName,
@@ -282,6 +283,25 @@ describe('brands-storage', () => {
       const result = await listBrands(ORG_ID, postgrestClient);
       expect(result[0].brandContext).to.equal('');
       expect(result[0].mentionSentimentGuidance).to.equal('');
+    });
+
+    it('maps prompt_preferences to promptPreferences', async () => {
+      const dbRow = makeBrandRow({
+        prompt_preferences: { topic: { preferred_topics: ['pricing'] } },
+      });
+      const query = createChainableQuery({ data: [dbRow], error: null });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+
+      const result = await listBrands(ORG_ID, postgrestClient);
+      expect(result[0].promptPreferences).to.deep.equal({ topic: { preferred_topics: ['pricing'] } });
+    });
+
+    it('defaults promptPreferences to {} when the column is absent', async () => {
+      const query = createChainableQuery({ data: [makeBrandRow()], error: null });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+
+      const result = await listBrands(ORG_ID, postgrestClient);
+      expect(result[0].promptPreferences).to.deep.equal({});
     });
 
     it('maps brand_claims_enabled to brandClaimsEnabled', async () => {
@@ -2838,6 +2858,57 @@ describe('brands-storage', () => {
     });
   });
 
+  describe('setBrandPromptPreferences', () => {
+    const PREFS = { avoid_themes: [{ name: 'Resale', description: 'd', examples: [] }] };
+
+    it('calls the RPC and returns matched/changed', async () => {
+      const rpc = sinon.stub().resolves({ data: [{ matched: true, changed: true }], error: null });
+
+      const result = await setBrandPromptPreferences({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        promptPreferences: PREFS,
+        postgrestClient: { rpc },
+      });
+
+      expect(result).to.deep.equal({ matched: true, changed: true });
+      expect(rpc).to.have.been.calledOnceWith('wrpc_set_brand_prompt_preferences', {
+        p_organization_id: ORG_ID,
+        p_brand_id: BRAND_ID,
+        p_prompt_preferences: PREFS,
+      });
+    });
+
+    it('accepts a non-array RPC row', async () => {
+      const rpc = sinon.stub().resolves({ data: { matched: true, changed: false }, error: null });
+      const result = await setBrandPromptPreferences({
+        organizationId: ORG_ID, brandId: BRAND_ID, promptPreferences: {}, postgrestClient: { rpc },
+      });
+      expect(result).to.deep.equal({ matched: true, changed: false });
+    });
+
+    it('reports not matched when the RPC returns no row', async () => {
+      const rpc = sinon.stub().resolves({ data: [], error: null });
+      const result = await setBrandPromptPreferences({
+        organizationId: ORG_ID, brandId: BRAND_ID, promptPreferences: {}, postgrestClient: { rpc },
+      });
+      expect(result).to.deep.equal({ matched: false, changed: false });
+    });
+
+    it('throws on an RPC error', async () => {
+      const rpc = sinon.stub().resolves({ data: null, error: { message: 'boom' } });
+      await expect(setBrandPromptPreferences({
+        organizationId: ORG_ID, brandId: BRAND_ID, promptPreferences: {}, postgrestClient: { rpc },
+      })).to.be.rejectedWith('Failed to set brand prompt preferences: boom');
+    });
+
+    it('throws without a PostgREST client', async () => {
+      await expect(setBrandPromptPreferences({
+        organizationId: ORG_ID, brandId: BRAND_ID, promptPreferences: {}, postgrestClient: {},
+      })).to.be.rejectedWith('PostgREST client is required');
+    });
+  });
+
   describe('setBrandClaimsEnabled', () => {
     const SITE_ID = '55555555-5555-4555-8555-555555555555';
 
@@ -2925,6 +2996,22 @@ describe('brands-storage', () => {
         updates: { mentionSentimentGuidance: ['wrong'] },
         postgrestClient: { from: () => {} },
       })).to.be.rejectedWith('mentionSentimentGuidance must be a string or null');
+    });
+
+    it('ignores promptPreferences (written only via setBrandPromptPreferences)', async () => {
+      const client = createCapturingClient({
+        brands: { data: { id: BRAND_ID }, error: null },
+      });
+
+      await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { name: 'NewName', promptPreferences: { topic: {} } },
+        postgrestClient: client,
+      });
+
+      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpdate.row).to.not.have.property('prompt_preferences');
     });
 
     it('throws when update query fails', async () => {

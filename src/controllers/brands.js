@@ -59,7 +59,7 @@ import {
   GENERATION_TIMESTAMP_FUTURE_MESSAGE,
 } from '../support/prompts-storage.js';
 import { canonicalizeSource } from '../support/serenity/prompt-tags.js';
-import { CAP_PROMPT_GENERATION_WRITE } from '../routes/capability-constants.js';
+import { CAP_BRAND_WRITE, CAP_PROMPT_GENERATION_WRITE } from '../routes/capability-constants.js';
 import { assertPermittedSource } from '../support/prompt-sources.js';
 import {
   listBrands,
@@ -72,6 +72,7 @@ import {
   getBrandCompetitors,
   getBrandAliases,
   readSerenityFlagScopes,
+  setBrandPromptPreferences,
   withSerenityState,
 } from '../support/brands-storage.js';
 import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
@@ -441,6 +442,28 @@ function BrandsController(ctx, log, env) {
           return badRequest(`${field} must be at most ${BRAND_GUIDANCE_MAX_LENGTH} characters`);
         }
       }
+    }
+    return null;
+  }
+
+  // ~100 KB; far above what the prompt-preference mining job emits. A plain-object
+  // guard plus a serialized-size cap keeps a malformed or oversized value out of the
+  // job-owned prompt_preferences column.
+  const PROMPT_PREFERENCES_MAX_CHARS = 100000;
+  function validatePromptPreferences(value) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return badRequest('promptPreferences must be an object (send {} to clear)');
+    }
+    let serializedLength;
+    try {
+      serializedLength = JSON.stringify(value).length;
+    } catch {
+      // A circular or pathologically deep body throws (e.g. RangeError) — reject it
+      // as unserializable rather than letting it bubble to a 500.
+      return badRequest('promptPreferences is not serializable');
+    }
+    if (serializedLength > PROMPT_PREFERENCES_MAX_CHARS) {
+      return badRequest(`promptPreferences must be at most ${PROMPT_PREFERENCES_MAX_CHARS} characters`);
     }
     return null;
   }
@@ -2315,6 +2338,15 @@ function BrandsController(ctx, log, env) {
       // client-supplied value, so no PATCH can (re)populate the column on any brand.
       delete updates.pendingSemrushProvisioning;
 
+      // promptPreferences is job-owned and written only via
+      // PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences, which does not move
+      // updated_at (the editor's optimistic-lock token). Strip it here (like baseUrl) so a
+      // customer GET-then-PATCH round-trip of other fields still works.
+      if (updates.promptPreferences !== undefined) {
+        log.info(`brands: ignored promptPreferences on PATCH (set it via PUT .../prompt-preferences) spaceCatId=${spaceCatId} brandId=${brandId}`);
+        delete updates.promptPreferences;
+      }
+
       // Capture the competitor list BEFORE the update so the Semrush re-sync can
       // compute which competitors were removed (old − new) — the only ones it
       // deletes upstream (Semrush-auto-generated ones are never in our list).
@@ -2864,6 +2896,80 @@ function BrandsController(ctx, log, env) {
     }
   };
 
+  /**
+   * PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences
+   * Replaces the brand's job-owned promptPreferences (full replace; `{}` clears it).
+   * Admin or an S2S consumer with brand:write (the DRS prompt-preference job). Writes
+   * through an RPC that leaves updated_at/updatedBy untouched, so a job write never
+   * 409s a customer editor holding the previous updated_at.
+   */
+  const setBrandPromptPreferencesForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+    const requestId = context?.invocation?.id || 'unknown';
+    const route = 'PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences';
+
+    try {
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!hasText(brandId)) {
+        return badRequest('Brand ID required');
+      }
+
+      const isAdmin = accessControlUtil.hasAdminAccess();
+      /** @type {{ allowed: boolean, reason?: string, clientId?: string, consumerId?: string }} */
+      const s2sResult = isAdmin
+        ? { allowed: false, reason: 'admin-bypass' }
+        : await accessControlUtil.hasS2SCapability(CAP_BRAND_WRITE);
+      if (!isAdmin && !s2sResult.allowed) {
+        log.info(`[acl] Denied ${route} - reason=${s2sResult.reason} clientId=${s2sResult.clientId || 'n/a'} consumerId=${s2sResult.consumerId || 'n/a'} requestId=${requestId}`);
+        return forbidden('Only admins or S2S consumers with brand:write can set promptPreferences');
+      }
+      if (s2sResult.allowed) {
+        log.info(`[s2s] ${route} granted clientId=${s2sResult.clientId || 'n/a'} consumerId=${s2sResult.consumerId || 'n/a'} capability=${CAP_BRAND_WRITE} requestId=${requestId}`);
+      }
+
+      const { promptPreferences } = context.data || {};
+      const invalid = validatePromptPreferences(promptPreferences);
+      if (invalid) {
+        return invalid;
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+      const { postgrestClient } = context.dataAccess.services;
+
+      const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+      if (!brandUuid) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+
+      const { matched } = await setBrandPromptPreferences({
+        organizationId: spaceCatId,
+        brandId: brandUuid,
+        promptPreferences,
+        postgrestClient,
+      });
+      if (!matched) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+      return ok(/** @type {any} */ ({ promptPreferences }));
+    } catch (error) {
+      log.error(`Error setting prompt preferences for brand ${brandId} in organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
   const deleteBrandForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
 
@@ -3360,6 +3466,7 @@ function BrandsController(ctx, log, env) {
     deleteTopicForOrg,
     createBrandForOrg,
     updateBrandForOrg,
+    setBrandPromptPreferencesForOrg,
     deleteBrandForOrg,
     activateBrandForOrg,
     transitionBrandStatusForOrg,
