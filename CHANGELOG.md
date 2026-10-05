@@ -1,3 +1,10 @@
+## [1.837.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.837.0...v1.837.1) (2026-10-05)
+
+
+### Bug Fixes
+
+* **sites-resolve:** remove WAITING_FOR_IP_ALLOWLISTING gate (SITES-53053) ([#95](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/95)) ([baf2c6f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/baf2c6fe4f3cba5766b2a977c7de9a7a62da9b02))
+
 # [1.837.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.836.1...v1.837.0) (2026-10-05)
 
 
