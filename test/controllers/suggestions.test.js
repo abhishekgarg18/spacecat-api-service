@@ -168,6 +168,8 @@ describe('Suggestions Controller', () => {
     'createSuggestions',
     'createBackofficeReview',
     'getByUrl',
+    'getByTopic',
+    'getByClaim',
     'getAllForOpportunity',
     'getAllForOpportunityPaged',
     'deploySuggestionToEdge',

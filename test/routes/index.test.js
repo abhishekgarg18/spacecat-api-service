@@ -1201,6 +1201,8 @@ describe('getRouteHandlers', () => {
       'POST /sites/:siteId/opportunities/by-urls',
       'POST /sites/:siteId/opportunities/by-topics',
       'POST /sites/:siteId/suggestions/by-urls',
+      'POST /sites/:siteId/suggestions/by-topics',
+      'POST /sites/:siteId/suggestions/by-claims',
       'POST /sites/:siteId/page-relationships/search',
       'POST /sites/:siteId/opportunities',
       'PATCH /sites/:siteId/opportunities/:opportunityId',

@@ -403,6 +403,10 @@ paths:
     $ref: './site-opportunities.yaml#/site-opportunities-by-topics'
   /sites/{siteId}/suggestions/by-urls:
     $ref: './site-opportunities.yaml#/site-suggestions-by-urls'
+  /sites/{siteId}/suggestions/by-topics:
+    $ref: './site-opportunities.yaml#/site-suggestions-by-topics'
+  /sites/{siteId}/suggestions/by-claims:
+    $ref: './site-opportunities.yaml#/site-suggestions-by-claims'
   /sites/{siteId}/opportunities/by-status/{status}:
     $ref: './site-opportunities.yaml#/site-opportunities-by-status'
   /sites/{siteId}/opportunities/{opportunityId}:

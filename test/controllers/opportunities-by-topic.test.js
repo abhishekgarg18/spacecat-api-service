@@ -14,21 +14,20 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { EmbeddingUnavailableError } from '@adobe/spacecat-shared-data-access';
 
 use(sinonChai);
 
 const SITE_ID = '9a8b7c6d-5e4f-4a3b-2c1d-0e9f8a7b6c5d';
 
-// Engine + embedding client are stubbed (engine behavior is covered in
+// Engine, response mapping and embedding-client factory are stubbed (covered in
 // test/support/lookup-by-topic.test.js); this covers only the controller's own responsibilities.
 describe('OpportunitiesController.getByTopic', function () {
   this.timeout(20000); // esmock cold-start on the first load of the controller graph
   const sandbox = sinon.createSandbox();
   let controller;
   let lookupByTopicStub;
-  let createFromStub;
-  let embeddingClient;
+  let factoryStub;
+  let getClientStub;
   let hasAccessStub;
   let siteFindByIdStub;
   let batchGetByKeysStub;
@@ -38,11 +37,9 @@ describe('OpportunitiesController.getByTopic', function () {
   const build = async () => {
     const OpportunitiesController = await esmock('../../src/controllers/opportunities.js', {
       '../../src/support/lookup-by-topic.js': {
-        lookupByTopic: lookupByTopicStub,
+        lookupByTopicResponse: lookupByTopicStub,
+        lookupEmbeddingClientFactory: factoryStub,
         DEFAULT_MIN_SCORE: 0.5,
-      },
-      '@adobe/spacecat-shared-gpt-client': {
-        AzureEmbeddingClient: { createFrom: createFromStub },
       },
       '../../src/support/access-control-util.js': {
         default: { fromContext: () => ({ hasAccess: hasAccessStub }) },
@@ -60,9 +57,9 @@ describe('OpportunitiesController.getByTopic', function () {
   });
 
   beforeEach(() => {
-    lookupByTopicStub = sandbox.stub().resolves({ response: { results: [], opportunities: {} } });
-    embeddingClient = { createEmbeddings: sandbox.stub() };
-    createFromStub = sandbox.stub().returns(embeddingClient);
+    lookupByTopicStub = sandbox.stub().resolves({ status: 200 });
+    getClientStub = sandbox.stub();
+    factoryStub = sandbox.stub().returns(getClientStub);
     hasAccessStub = sandbox.stub().resolves(true);
     siteFindByIdStub = sandbox.stub().resolves({ getId: () => SITE_ID });
     batchGetByKeysStub = sandbox.stub().resolves({ data: [] });
@@ -112,61 +109,13 @@ describe('OpportunitiesController.getByTopic', function () {
     expect(lookupByTopicStub).to.not.have.been.called;
   });
 
-  it('returns 503 with a fixed message when the embedding client cannot be constructed', async () => {
-    const constructionError = new Error('Missing Azure OpenAI embedding deployment name');
-    createFromStub.throws(constructionError);
-    lookupByTopicStub.callsFake(async (pg, getEmbeddingClient) => {
-      getEmbeddingClient();
-    });
-    await build();
-    const res = await call();
-    expect(res.status).to.equal(503);
-    const body = await res.json();
-    expect(body.message).to.equal('Topic lookup is temporarily unavailable');
-    expect(log.error).to.have.been.calledWithMatch(/embedding unavailable/);
-    expect(log.error.firstCall.args[1]).to.equal(constructionError);
-  });
-
-  it('builds the embedding client with 0 retries by default, keeping an explicit env value', async () => {
+  it('passes the request context\'s embedding-client factory to the engine', async () => {
     await build();
     await call({ env: { AZURE_EMBEDDING_DEPLOYMENT: 'd' } });
-    const getEmbeddingClient = lookupByTopicStub.firstCall.args[1];
-    expect(getEmbeddingClient()).to.equal(embeddingClient);
-    expect(createFromStub.firstCall.args[0].env).to.include({
-      AZURE_EMBEDDING_DEPLOYMENT: 'd', AZURE_EMBEDDING_MAX_RETRIES: '0',
-    });
-
-    await call({ env: { AZURE_EMBEDDING_MAX_RETRIES: '2' } });
-    lookupByTopicStub.secondCall.args[1]();
-    expect(createFromStub.secondCall.args[0].env.AZURE_EMBEDDING_MAX_RETRIES).to.equal('2');
-  });
-
-  it('maps an embedding failure to 503 without exposing upstream details', async () => {
-    const upstream = 'API call failed with status code 429 and body: {"deployment":"secret-deploy"}';
-    const upstreamError = new Error(upstream);
-    lookupByTopicStub.rejects(new EmbeddingUnavailableError(
-      `Embedding call failed: ${upstream}`,
-      { misses: 3 },
-      upstreamError,
-    ));
-    await build();
-    const res = await call();
-    expect(res.status).to.equal(503);
-    expect(await res.text()).to.not.include('secret-deploy');
-    expect(res.headers.get('x-error') ?? '').to.not.include('secret-deploy');
-    expect(log.error).to.have.been.calledWithMatch(/misses=3/);
-    expect(log.error.firstCall.args[1]).to.equal(upstreamError);
-  });
-
-  it('maps any other failure to a 500 with a fixed message', async () => {
-    lookupByTopicStub.rejects(new Error('Failed semantic search: relation secret_table missing'));
-    await build();
-    const res = await call();
-    expect(res.status).to.equal(500);
-    const text = await res.text();
-    expect(text).to.include('Error looking up opportunities by topic');
-    expect(text).to.not.include('secret_table');
-    expect(res.headers.get('x-error') ?? '').to.not.include('secret_table');
+    expect(factoryStub).to.have.been.calledOnce;
+    expect(factoryStub.firstCall.args[0].env).to.deep.equal({ AZURE_EMBEDDING_DEPLOYMENT: 'd' });
+    expect(lookupByTopicStub.firstCall.args[1]).to.equal(getClientStub);
+    expect(getClientStub).to.not.have.been.called; // built lazily, by the engine
   });
 
   describe('visible entity types', () => {
@@ -202,7 +151,7 @@ describe('OpportunitiesController.getByTopic', function () {
       await build();
       await call(PLG_HEADERS);
       expect(lookupByTopicStub.firstCall.args[2].allowedEntityTypes)
-        .to.deep.equal(['broken-backlinks', 'cwv', 'alt-text']);
+        .to.deep.equal(['cwv', 'alt-text', 'broken-backlinks']);
       await call({ ...PLG_HEADERS, attributes: { facsComposite: { values: ['cwv', 'cited-analysis'] } } });
       expect(lookupByTopicStub.secondCall.args[2].allowedEntityTypes).to.deep.equal(['cwv']);
     });
@@ -239,16 +188,16 @@ describe('OpportunitiesController.getByTopic', function () {
 
   it('delegates to the engine with the embedding client, topics, and env-derived minScore', async () => {
     await build();
-    const res = await call({ env: { LOOKUP_TOPIC_MIN_SCORE: '0.35' }, data: { topics: ['pricing', 'support'] } });
+    const res = await call({ env: { LOOKUP_SEMANTIC_MIN_SCORE: '0.35' }, data: { topics: ['pricing', 'support'] } });
 
     expect(res.status).to.equal(200);
-    expect(createFromStub).to.not.have.been.called; // built lazily, by the engine
     expect(lookupByTopicStub).to.have.been.calledOnce;
     const [pgArg, embArg, cfg] = lookupByTopicStub.firstCall.args;
     expect(pgArg).to.equal(dataAccess.services.postgrestClient);
-    expect(embArg()).to.equal(embeddingClient);
+    expect(embArg).to.equal(getClientStub);
+    expect(cfg).to.include({ endpoint: 'opportunities.getByTopic', inputKey: 'topics', label: 'Topic' });
     expect(cfg.siteId).to.equal(SITE_ID);
-    expect(cfg.rawTopics).to.deep.equal(['pricing', 'support']);
+    expect(cfg.rawInputs).to.deep.equal(['pricing', 'support']);
     expect(cfg.defaultMinScore).to.equal(0.35);
     expect(cfg.log).to.equal(log);
     expect(cfg.mapKey).to.equal('opportunities');
@@ -256,23 +205,23 @@ describe('OpportunitiesController.getByTopic', function () {
 
   it('falls back to DEFAULT_MIN_SCORE and warns when the env value is out of range', async () => {
     await build();
-    await call({ env: { LOOKUP_TOPIC_MIN_SCORE: '5' } });
+    await call({ env: { LOOKUP_SEMANTIC_MIN_SCORE: '5' } });
     expect(lookupByTopicStub.firstCall.args[2].defaultMinScore).to.equal(0.5);
-    expect(log.warn).to.have.been.calledWithMatch(/invalid LOOKUP_TOPIC_MIN_SCORE="5"/);
+    expect(log.warn).to.have.been.calledWithMatch(/invalid LOOKUP_SEMANTIC_MIN_SCORE="5"/);
   });
 
   it('does not warn when the env value is absent', async () => {
     await build();
     await call({ env: {} });
     expect(lookupByTopicStub.firstCall.args[2].defaultMinScore).to.equal(0.5);
-    expect(log.warn).to.not.have.been.calledWithMatch(/invalid LOOKUP_TOPIC_MIN_SCORE/);
+    expect(log.warn).to.not.have.been.calledWithMatch(/invalid LOOKUP_SEMANTIC_MIN_SCORE/);
   });
 
   it('treats a blank/whitespace env value as absent (default floor, no warn)', async () => {
     await build();
-    await call({ env: { LOOKUP_TOPIC_MIN_SCORE: '  ' } });
+    await call({ env: { LOOKUP_SEMANTIC_MIN_SCORE: '  ' } });
     expect(lookupByTopicStub.firstCall.args[2].defaultMinScore).to.equal(0.5);
-    expect(log.warn).to.not.have.been.calledWithMatch(/invalid LOOKUP_TOPIC_MIN_SCORE/);
+    expect(log.warn).to.not.have.been.calledWithMatch(/invalid LOOKUP_SEMANTIC_MIN_SCORE/);
   });
 
   it('site-ownership filterEntities drops opportunities whose siteId mismatches and warns', async () => {
@@ -331,13 +280,6 @@ describe('OpportunitiesController.getByTopic', function () {
     const res = await call({ data: undefined });
     expect(res.status).to.equal(200);
     expect(lookupByTopicStub.firstCall.args[2].params).to.deep.equal({});
-    expect(lookupByTopicStub.firstCall.args[2].rawTopics).to.equal(undefined);
-  });
-
-  it('returns 400 when the engine reports a validation error', async () => {
-    lookupByTopicStub.resolves({ error: 'topics must be an array' });
-    await build();
-    const res = await call();
-    expect(res.status).to.equal(400);
+    expect(lookupByTopicStub.firstCall.args[2].rawInputs).to.equal(undefined);
   });
 });

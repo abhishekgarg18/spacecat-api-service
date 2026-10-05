@@ -21,6 +21,7 @@ import { createHash } from 'crypto';
  * - "online banking security" -> e0 (matches OPPTY_1 + the OPPTY_3 drift row)
  * - "broken backlinks"        -> e1 (matches OPPTY_2)
  * - "status probe"            -> e2 (OPPTY_2 at 1.0, OPPTY_4 at 0.8; the status-before-k probe)
+ * - "SecurBank login is secure" -> e4 (SUGG_1's claim title, suggestion-semantic-embedding.js)
  *
  * Format: snake_case (v3 / PostgreSQL / PostgREST)
  */
@@ -28,14 +29,15 @@ import { createHash } from 'crypto';
 const DIMS = 1536;
 const MODEL = 'azure/text-embedding-3-small';
 
-const unit = (i) => `[${Array.from({ length: DIMS }, (_, j) => (j === i ? 1 : 0)).join(',')}]`;
+const sparse = (entries) => `[${Array.from({ length: DIMS }, (_, j) => entries[j] ?? 0).join(',')}]`;
+const unit = (i) => sparse({ [i]: 1 });
 const normalize = (t) => t.replace(/\s+/g, ' ').trim().toLowerCase();
 const textHash = (t) => createHash('sha256').update(normalize(t)).digest('hex');
 
-const row = (text, axis) => ({
+const row = (text, axis, embedding = unit(axis)) => ({
   text: normalize(text),
   text_hash: textHash(text),
-  embedding: unit(axis),
+  embedding,
   model: MODEL,
   dims: DIMS,
 });
@@ -43,9 +45,14 @@ const row = (text, axis) => ({
 export const BANKING_QUERY = 'online banking security';
 export const BACKLINKS_QUERY = 'broken backlinks';
 export const STATUS_PROBE_QUERY = 'status probe';
+export const LOGIN_CLAIM_QUERY = 'SecurBank login is secure';
+// 0.6*e0 + 0.8*e4: near both of SUGG_1's claim rows (0.6 topic, 0.8 title).
+export const BANKING_LOGIN_CLAIM_QUERY = 'secure online banking login';
 
 export const semanticQueryEmbedding = [
   row(BANKING_QUERY, 0),
   row(BACKLINKS_QUERY, 1),
   row(STATUS_PROBE_QUERY, 2),
+  row(LOGIN_CLAIM_QUERY, 4),
+  row(BANKING_LOGIN_CLAIM_QUERY, null, sparse({ 0: 0.6, 4: 0.8 })),
 ];

@@ -134,4 +134,30 @@ describe('OpportunityDto', () => {
       });
     });
   });
+
+  describe('toLookupJSON', () => {
+    const fields = {
+      id: 'oppty-id-123', type: 'youtube-analysis', status: 'NEW', updatedAt: '2025-01-02T00:00:00.000Z',
+    };
+
+    it('returns only the five lookup fields', () => {
+      expect(OpportunityDto.toLookupJSON(createMockOppty())).to.deep.equal({
+        ...fields, title: 'English title',
+      });
+    });
+
+    it('localizes the title like toJSON', () => {
+      const oppty = createMockOppty({ i18n: { fr_fr: { title: 'Titre' }, de_de: { description: 'x' } } });
+      expect(OpportunityDto.toLookupJSON(oppty, 'fr_fr').title).to.equal('Titre');
+      expect(OpportunityDto.toLookupJSON(oppty, 'de_de').title).to.equal('English title');
+      expect(OpportunityDto.toLookupJSON(oppty, 'ja_jp').title).to.equal('English title');
+    });
+
+    it('falls back to the stored title when data is null', () => {
+      const oppty = { ...createMockOppty(), getData: () => null };
+      expect(OpportunityDto.toLookupJSON(oppty, 'fr_fr')).to.deep.equal({
+        ...fields, title: 'English title',
+      });
+    });
+  });
 });

@@ -102,7 +102,7 @@ function permittedValues(bindings, capability) {
  * `…/edge-deployed-urls`, and `…/deployed-opportunities`
  * (getDeployedOpportunitiesForSite) — plus the POST-for-read URL lookups
  * (`POST …/opportunities/by-urls`, `POST …/opportunities/by-topics`, and
- * `POST …/suggestions/by-urls`), which return
+ * `POST …/suggestions/by-urls|by-topics|by-claims`), which return
  * opportunity-derived data across ALL types in one call. None has a single
  * opportunity to type-scope against;
  * each is result-filtered by its controller (D4) via
@@ -121,7 +121,7 @@ function permittedValues(bindings, capability) {
 export function isOpportunityDerivedCollectionRoute(routePattern) {
   return typeof routePattern === 'string'
     && (/^GET\s.*\/(opportunities(\/by-status\/[^/]+|\/top-paid)?|fixes|edge-deployed-urls|deployed-opportunities)$/.test(routePattern)
-      || /^POST\s.*\/(opportunities\/(by-urls|by-topics)|suggestions\/by-urls)$/.test(routePattern));
+      || /^POST\s.*\/(opportunities\/(by-urls|by-topics)|suggestions\/(by-urls|by-topics|by-claims))$/.test(routePattern));
 }
 
 /**

@@ -25,15 +25,17 @@ import {
   arrayEquals,
   isValidUUID,
 } from '@adobe/spacecat-shared-utils';
-import {
-  Opportunity as OpportunityModel, EmbeddingUnavailableError,
-} from '@adobe/spacecat-shared-data-access';
-import { AzureEmbeddingClient } from '@adobe/spacecat-shared-gpt-client';
+import { Opportunity as OpportunityModel } from '@adobe/spacecat-shared-data-access';
 import { OpportunityDto } from '../dto/opportunity.js';
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
 import { lookupByUrl } from '../support/lookup-by-url.js';
-import { lookupByTopic, DEFAULT_MIN_SCORE } from '../support/lookup-by-topic.js';
+import {
+  lookupByTopicResponse,
+  lookupEmbeddingClientFactory,
+  resolveDefaultMinScore,
+  OPPORTUNITY_TOPIC_LOOKUP,
+} from '../support/lookup-by-topic.js';
 import { requirePostgrestClient } from '../support/postgrest-availability.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import {
@@ -46,9 +48,9 @@ import {
   revokeGrantsForOpportunity,
 } from '../support/grant-suggestions-handler.js';
 import { getIsSummitPlgEnabled } from '../support/utils.js';
+import { PLG_OPPORTUNITY_TYPES } from './plg/plg-onboarding/displacement.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
-const SUMMIT_PLG_ALLOWED_TYPES = ['broken-backlinks', 'cwv', 'alt-text'];
 
 // Lightweight default projection for the by-url lookup (omits the heavy `data` blob;
 // callers opt in via `fields=...,data`).
@@ -86,7 +88,7 @@ function OpportunitiesController(ctx) {
   async function filterForSummitPlg(site, opportunities, requestContext) {
     if (await getIsSummitPlgEnabled(site, ctx, requestContext, accessControlUtil)) {
       return opportunities.filter(
-        (oppty) => SUMMIT_PLG_ALLOWED_TYPES.includes(oppty.getType()),
+        (oppty) => PLG_OPPORTUNITY_TYPES.includes(oppty.getType()),
       );
     }
     return opportunities;
@@ -308,89 +310,50 @@ function OpportunitiesController(ctx) {
       return guard;
     }
 
-    // Built only once the request is valid and has topics. Retries default to 0 on this
-    // synchronous route (a Retry-After wait can outlast the gateway); the env var still overrides.
-    const getEmbeddingClient = () => {
-      try {
-        return AzureEmbeddingClient.createFrom({
-          ...context,
-          env: {
-            ...context.env,
-            AZURE_EMBEDDING_MAX_RETRIES: context.env?.AZURE_EMBEDDING_MAX_RETRIES ?? '0',
-          },
-        });
-      } catch (e) {
-        throw new EmbeddingUnavailableError(`embedding client unavailable: ${e.message}`, {}, e);
-      }
-    };
-
-    const rawMinScore = `${context.env?.LOOKUP_TOPIC_MIN_SCORE ?? ''}`.trim();
-    const parsedMinScore = Number(rawMinScore);
-    const minScoreValid = rawMinScore !== '' && Number.isFinite(parsedMinScore)
-      && parsedMinScore >= 0 && parsedMinScore <= 1;
-    if (rawMinScore !== '' && !minScoreValid) {
-      ctx.log?.warn?.(`[opportunities.getByTopic] invalid LOOKUP_TOPIC_MIN_SCORE="${rawMinScore}"; falling back to ${DEFAULT_MIN_SCORE}`);
-    }
-    const defaultMinScore = minScoreValid ? parsedMinScore : DEFAULT_MIN_SCORE;
+    const defaultMinScore = resolveDefaultMinScore(context.env, ctx.log, `[${OPPORTUNITY_TOPIC_LOOKUP.endpoint}]`);
 
     // The opportunity types this caller may see (D4 FACS composite, narrowed by Summit-PLG). The
     // engine searches only these, so hidden types can't take a topic's top-k slots.
     const plgEnabled = await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil);
     const facsTypes = permittedOpportunityTypesByFacsComposite(context);
     const allowedEntityTypes = plgEnabled
-      ? SUMMIT_PLG_ALLOWED_TYPES.filter((type) => facsTypes === null || facsTypes.includes(type))
+      ? PLG_OPPORTUNITY_TYPES.filter((type) => facsTypes === null || facsTypes.includes(type))
       : facsTypes;
 
-    let result;
-    try {
-      result = await lookupByTopic(postgrestClient, getEmbeddingClient, {
-        siteId,
-        rawTopics: context.data?.topics,
-        params: context.data ?? {},
-        defaultMinScore,
-        allowedEntityTypes,
-        log: ctx.log,
-        validStatuses: Object.values(OpportunityModel.STATUSES),
-        defaultExcludedStatuses: [OpportunityModel.STATUSES.IGNORED],
-        fetchEntities: async (ids) => {
-          const { data } = await Opportunity.batchGetByKeys(
-            ids.map((id) => ({ opportunityId: id })),
-          );
-          return data ?? [];
-        },
-        // Final check on the hydrated matches: site ownership (the index is derived data, never a
-        // tenancy authority), then Summit-PLG + D4 FACS composite.
-        filterEntities: async (opptys) => {
-          const owned = opptys.filter((o) => o.getSiteId() === siteId);
-          if (owned.length !== opptys.length) {
-            ctx.log?.warn?.(`[opportunities.getByTopic] dropped ${opptys.length - owned.length} opportunity(ies) `
-              + `whose siteId did not match the requested site ${siteId} - the opportunity_semantic_embedding index may be stale`);
-          }
-          const permitted = plgEnabled
-            ? owned.filter((o) => SUMMIT_PLG_ALLOWED_TYPES.includes(o.getType()))
-            : owned;
-          return filterOpportunitiesByFacsComposite(context, permitted);
-        },
-        getId: (oppty) => oppty.getId(),
-        getStatus: (oppty) => oppty.getStatus(),
-        toFullDto: (oppty) => OpportunityDto.toJSON(oppty, locale),
-        lightweightFields: OPPORTUNITY_BY_URL_LIGHTWEIGHT_FIELDS,
-        mapKey: 'opportunities',
-      });
-    } catch (e) {
-      // Upstream error text can carry deployment names / request ids: log it, never return it.
-      if (e instanceof EmbeddingUnavailableError) {
-        ctx.log?.error?.(`[opportunities.getByTopic] embedding unavailable for site ${siteId} (misses=${e.misses ?? 'n/a'}): ${e.message}`, e.cause);
-        return createResponse({ message: 'Topic lookup is temporarily unavailable' }, 503);
-      }
-      ctx.log?.error?.(`[opportunities.getByTopic] lookup failed for site ${siteId}: ${e.message}`, e);
-      return createResponse({ message: 'Error looking up opportunities by topic' }, 500);
-    }
-    const { response, error } = result;
-    if (error) {
-      return badRequest(error);
-    }
-    return ok(response);
+    return lookupByTopicResponse(postgrestClient, lookupEmbeddingClientFactory(context), {
+      ...OPPORTUNITY_TOPIC_LOOKUP,
+      siteId,
+      rawInputs: context.data?.topics,
+      params: context.data ?? {},
+      defaultMinScore,
+      allowedEntityTypes,
+      log: ctx.log,
+      validStatuses: Object.values(OpportunityModel.STATUSES),
+      defaultExcludedStatuses: [OpportunityModel.STATUSES.IGNORED],
+      fetchEntities: async (ids) => {
+        const { data } = await Opportunity.batchGetByKeys(
+          ids.map((id) => ({ opportunityId: id })),
+        );
+        return data ?? [];
+      },
+      // Final check on the hydrated matches: site ownership (the index is derived data, never a
+      // tenancy authority), then Summit-PLG + D4 FACS composite.
+      filterEntities: async (opptys) => {
+        const owned = opptys.filter((o) => o.getSiteId() === siteId);
+        if (owned.length !== opptys.length) {
+          ctx.log?.warn?.(`[opportunities.getByTopic] dropped ${opptys.length - owned.length} opportunity(ies) `
+            + `whose siteId did not match the requested site ${siteId} - the opportunity_semantic_embedding index may be stale`);
+        }
+        const permitted = plgEnabled
+          ? owned.filter((o) => PLG_OPPORTUNITY_TYPES.includes(o.getType()))
+          : owned;
+        return filterOpportunitiesByFacsComposite(context, permitted);
+      },
+      getId: (oppty) => oppty.getId(),
+      getStatus: (oppty) => oppty.getStatus(),
+      toFullDto: (oppty) => OpportunityDto.toJSON(oppty, locale),
+      lightweightFields: OPPORTUNITY_BY_URL_LIGHTWEIGHT_FIELDS,
+    });
   };
 
   /**

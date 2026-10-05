@@ -16609,6 +16609,240 @@ SuggestionsByUrlResponse:
     pagination:
       $ref: '#/LookupPagination'
 
+SuggestionsByTopicRequest:
+  type: object
+  additionalProperties: false
+  required:
+    - topics
+  properties:
+    topics:
+      type: array
+      description: >
+        Topic strings to match semantically, up to 100 entries (each at most 2048 characters).
+        Each topic is embedded and compared by cosine similarity against the site's stored
+        suggestion vectors. Non-string, empty, or oversized entries are dropped; an empty
+        array, or a list where every entry is dropped, returns an empty result set, not a 400.
+        The number of valid topics times `k` must be at most 1000, otherwise the request is a 400.
+      items:
+        type: string
+      maxItems: 100
+    k:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 10
+      description: >
+        Max suggestions returned per topic (best-first by similarity). The number of valid
+        topics times `k` must be at most 1000.
+    minScore:
+      type: number
+      minimum: 0
+      maximum: 1
+      description: >
+        Cosine-similarity floor; matches scoring below it are dropped. When omitted, the
+        deployment-configured floor applies (0.5 by default).
+    fields:
+      type: string
+      description: >
+        Optional comma-separated sparse-fieldset projection (e.g. `id,status,data`). Omitted → a
+        lightweight default projection that omits the heavy `data` blob. `id` and
+        `opportunityId` are always included. A non-string value is a 400. When it names any
+        field outside the lightweight default (e.g. `data`), the number of valid inputs times
+        `k` must be at most 100.
+    status:
+      type: string
+      description: >
+        Optional suggestion status filter - a single value, or multiple as a comma-separated
+        string. Omitted → `SKIPPED`, `REJECTED` and `OUTDATED` suggestions are hidden. Suggestions
+        of `IGNORED` opportunities are always hidden. A non-string value is a 400.
+    matchFieldTypes:
+      type: [array, 'null']
+      maxItems: 100
+      description: >
+        Optional indexed fields to narrow the search to (free-form identifiers set by each
+        writer, e.g. `topic` for the offsite types). Omitted, `null`, or an empty array searches
+        every field any writer indexes, so results can change when a new writer starts indexing;
+        pass this filter for stable results. Duplicates are ignored. A non-array, more than 100
+        values, or a value that is not a 1-64 character string is a 400.
+      items:
+        type: string
+        minLength: 1
+        maxLength: 64
+    entityTypes:
+      type: [array, 'null']
+      maxItems: 100
+      description: >
+        Optional parent opportunity types to narrow the search to (free-form, e.g.
+        `cited-analysis`). Omitted, `null`, or an empty array searches every type the caller may
+        see that any writer indexes. Duplicates are ignored. A non-array, more than 100 values,
+        or a value that is not a 1-255 character string is a 400.
+      items:
+        type: string
+        minLength: 1
+        maxLength: 255
+    locale:
+      type: string
+      description: Optional locale for the returned DTOs, same as the sibling read endpoints.
+    includeOpportunities:
+      type: [boolean, 'null']
+      default: false
+      description: >
+        When `true`, the response also carries `opportunities`: the parent opportunity of every
+        returned suggestion, with the fixed fields `id`, `type`, `status`, `title` and
+        `updatedAt` (`title` honors `locale`). The fields are not configurable. `null` is the
+        same as `false`; any other non-boolean value is a 400. An S2S consumer also needs the
+        `opportunity:read` capability for `true`, otherwise the request is a 403.
+
+SuggestionsByClaimRequest:
+  type: object
+  additionalProperties: false
+  required:
+    - claims
+  properties:
+    claims:
+      type: array
+      description: >
+        Claim strings to match semantically, up to 100 entries (each at most 2048 characters).
+        Each claim is embedded and compared by cosine similarity against the site's stored
+        suggestion claim vectors. Non-string, empty, or oversized entries are dropped; an empty
+        array, or a list where every entry is dropped, returns an empty result set, not a 400.
+        The number of valid claims times `k` must be at most 1000, otherwise the request is a 400.
+      items:
+        type: string
+      maxItems: 100
+    k:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 10
+      description: >
+        Max suggestions returned per claim (best-first by similarity). The number of valid
+        claims times `k` must be at most 1000.
+    minScore:
+      $ref: '#/SuggestionsByTopicRequest/properties/minScore'
+    fields:
+      $ref: '#/SuggestionsByTopicRequest/properties/fields'
+    status:
+      $ref: '#/SuggestionsByTopicRequest/properties/status'
+    matchFieldTypes:
+      type: [array, 'null']
+      maxItems: 100
+      description: >
+        Optional claim fields to narrow the search to (free-form identifiers set by each writer;
+        the offsite types index `title`, the suggestion title, and `topic`, its topics). Omitted,
+        `null`, or an empty array searches every field. Duplicates are ignored. A non-array, more
+        than 100 values, or a value that is not a 1-64 character string is a 400.
+      items:
+        type: string
+        minLength: 1
+        maxLength: 64
+    entityTypes:
+      $ref: '#/SuggestionsByTopicRequest/properties/entityTypes'
+    locale:
+      $ref: '#/SuggestionsByTopicRequest/properties/locale'
+    includeOpportunities:
+      $ref: '#/SuggestionsByTopicRequest/properties/includeOpportunities'
+
+SuggestionLookupOpportunity:
+  type: object
+  description: A suggestion's parent opportunity, as returned with `includeOpportunities`.
+  required: [id, type, status, title, updatedAt]
+  properties:
+    id:
+      $ref: '#/Id'
+    type:
+      type: string
+      description: Opportunity type (e.g. `cited-analysis`).
+    status:
+      $ref: '#/OpportunityStatus'
+    title:
+      type: string
+      description: Opportunity title, localized when `locale` is set and a translation exists.
+    updatedAt:
+      $ref: '#/DateTime'
+
+SuggestionSemanticMatch:
+  type: object
+  properties:
+    suggestionId:
+      type: string
+    opportunityId:
+      type: string
+    score:
+      type: number
+      description: Cosine similarity in [0, 1]; higher is closer.
+
+SuggestionsByTopicResponse:
+  type: object
+  properties:
+    results:
+      type: array
+      description: >
+        One entry per requested topic with at least one match (input order; includes
+        duplicates). `matches` is ranked best-first by cosine similarity (ties by opportunity,
+        then rank), restricted to suggestions the caller may see and passing the status filters.
+      items:
+        type: object
+        properties:
+          topic:
+            type: string
+          matches:
+            type: array
+            items:
+              $ref: '#/SuggestionSemanticMatch'
+    suggestions:
+      type: object
+      description: >
+        Map keyed by suggestion id; each distinct matched suggestion appears once, projected to
+        `fields` or the lightweight default. Each value force-includes `opportunityId`.
+      additionalProperties:
+        $ref: '#/Suggestion'
+    unmatchedTopics:
+      type: array
+      description: >
+        Requested topics matching zero suggestions the caller may see (input order,
+        de-duplicated). Invalid topics appear in neither list.
+      items:
+        type: string
+    opportunities:
+      type: object
+      description: >
+        Only with `includeOpportunities: true` (`{}` when nothing matched). Map keyed by
+        opportunity id; one entry per parent of a returned suggestion, projected to `id`, `type`,
+        `status`, `title` and `updatedAt`.
+      additionalProperties:
+        $ref: '#/SuggestionLookupOpportunity'
+
+SuggestionsByClaimResponse:
+  type: object
+  properties:
+    results:
+      type: array
+      description: >
+        One entry per requested claim with at least one match (input order; includes
+        duplicates). `matches` is ranked best-first by cosine similarity (ties by opportunity,
+        then rank), restricted to suggestions the caller may see and passing the status filters.
+      items:
+        type: object
+        properties:
+          claim:
+            type: string
+          matches:
+            type: array
+            items:
+              $ref: '#/SuggestionSemanticMatch'
+    suggestions:
+      $ref: '#/SuggestionsByTopicResponse/properties/suggestions'
+    unmatchedClaims:
+      type: array
+      description: >
+        Requested claims matching zero suggestions the caller may see (input order,
+        de-duplicated). Invalid claims appear in neither list.
+      items:
+        type: string
+    opportunities:
+      $ref: '#/SuggestionsByTopicResponse/properties/opportunities'
+
 # ── Source Analysis (LLMO-7736) ─────────────────────────────────────────────
 # SpaceCat owns Semrush auth, transport, workspace/project resolution, and these
 # normalized response contracts for the four curated GET routes under

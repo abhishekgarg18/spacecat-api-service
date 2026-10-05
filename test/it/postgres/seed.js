@@ -32,6 +32,7 @@ import { opportunities } from './seed-data/opportunities.js';
 import { opportunityUrls } from './seed-data/opportunity-urls.js';
 import { opportunitySemanticEmbedding } from './seed-data/opportunity-semantic-embedding.js';
 import { semanticQueryEmbedding } from './seed-data/semantic-query-embedding.js';
+import { suggestionSemanticEmbedding } from './seed-data/suggestion-semantic-embedding.js';
 import { suggestions } from './seed-data/suggestions.js';
 import { suggestionUrls } from './seed-data/suggestion-urls.js';
 import { fixes, fixEntitySuggestions } from './seed-data/fixes.js';
@@ -314,6 +315,7 @@ async function seed() {
     insertRows('ticket_suggestions', ticketSuggestions),
     insertRows('oae_validations', oaeValidations),
     insertRows('suggestion_urls', suggestionUrls),
+    insertRows('suggestion_semantic_embedding', suggestionSemanticEmbedding),
   ]);
 }
 

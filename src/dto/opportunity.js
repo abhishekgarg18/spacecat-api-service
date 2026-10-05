@@ -13,6 +13,15 @@
 /**
  * Data transfer object for Site.
  */
+// `title` / `description` in `locale` when `data.i18n` has them, else the stored values.
+const localizedText = (oppty, i18n, locale) => {
+  const localized = locale ? i18n?.[locale] : undefined;
+  return {
+    title: localized?.title ?? oppty.getTitle(),
+    description: localized?.description ?? oppty.getDescription(),
+  };
+};
+
 export const OpportunityDto = {
 
   /**
@@ -54,18 +63,7 @@ export const OpportunityDto = {
     const { i18n, ...strippedData } = rawData ?? {};
     const data = rawData != null ? strippedData : rawData;
 
-    let title = oppty.getTitle();
-    let description = oppty.getDescription();
-
-    if (locale && i18n?.[locale]) {
-      const localized = i18n[locale];
-      if (localized.title != null) {
-        title = localized.title;
-      }
-      if (localized.description != null) {
-        description = localized.description;
-      }
-    }
+    const { title, description } = localizedText(oppty, i18n, locale);
 
     return {
       id: oppty.getId(),
@@ -86,4 +84,19 @@ export const OpportunityDto = {
       lastAuditedAt: oppty.getLastAuditedAt(),
     };
   },
+
+  /**
+   * The fixed parent-opportunity shape the suggestion semantic lookups return with
+   * `includeOpportunities`. `title` is localized as in `toJSON`; `data` is never read beyond i18n.
+   * @param {Readonly<Opportunity>} oppty - Opportunity object.
+   * @param {string|null} [locale] - Optional locale code (e.g. 'fr_fr').
+   * @returns {{ id: string, type: string, status: string, title: string, updatedAt: string }}
+   */
+  toLookupJSON: (oppty, locale = null) => ({
+    id: oppty.getId(),
+    type: oppty.getType(),
+    status: oppty.getStatus(),
+    title: localizedText(oppty, oppty.getData()?.i18n, locale).title,
+    updatedAt: oppty.getUpdatedAt(),
+  }),
 };

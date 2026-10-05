@@ -461,6 +461,8 @@ export default function getRouteHandlers(
     'POST /sites/:siteId/opportunities/by-urls': opportunitiesController.getByUrl,
     'POST /sites/:siteId/opportunities/by-topics': opportunitiesController.getByTopic,
     'POST /sites/:siteId/suggestions/by-urls': suggestionsController.getByUrl,
+    'POST /sites/:siteId/suggestions/by-topics': suggestionsController.getByTopic,
+    'POST /sites/:siteId/suggestions/by-claims': suggestionsController.getByClaim,
     'GET /sites/:siteId/opportunities/:opportunityId': opportunitiesController.getByID,
     'POST /sites/:siteId/page-relationships/search': pageRelationshipsController.search,
     'POST /sites/:siteId/opportunities': opportunitiesController.createOpportunity,

@@ -609,6 +609,8 @@ const routeRequiredCapabilities = {
   'POST /sites/:siteId/opportunities/by-urls': 'opportunity:read',
   'POST /sites/:siteId/opportunities/by-topics': 'opportunity:read',
   'POST /sites/:siteId/suggestions/by-urls': CAP_SUGGESTION_READ,
+  'POST /sites/:siteId/suggestions/by-topics': CAP_SUGGESTION_READ,
+  'POST /sites/:siteId/suggestions/by-claims': CAP_SUGGESTION_READ,
   'POST /sites/:siteId/opportunities': 'opportunity:write',
   'PATCH /sites/:siteId/opportunities/:opportunityId': 'opportunity:write',
   'DELETE /sites/:siteId/opportunities/:opportunityId': 'opportunity:write',

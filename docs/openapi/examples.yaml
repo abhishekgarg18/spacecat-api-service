@@ -1223,6 +1223,84 @@ suggestions-by-urls-response:
       limit: 100
       cursor: null
       hasMore: false
+suggestions-by-topics-request:
+  description: Look up cited suggestions related to two topics, k=5 per topic
+  value:
+    topics:
+      - 'online banking security'
+      - 'mobile app performance'
+    k: 5
+    minScore: 0.2
+    matchFieldTypes:
+      - topic
+    entityTypes:
+      - cited-analysis
+
+suggestions-by-topics-response:
+  description: Ranked matches for one topic, one unmatched topic, and the matched suggestion
+  value:
+    results:
+      - topic: 'online banking security'
+        matches:
+          - suggestionId: '213e4567-f543-12d3-a456-426614174000'
+            opportunityId: '123e4567-e89b-12d3-a456-426614174000'
+            score: 0.84
+    suggestions:
+      '213e4567-f543-12d3-a456-426614174000':
+        id: '213e4567-f543-12d3-a456-426614174000'
+        opportunityId: '123e4567-e89b-12d3-a456-426614174000'
+        type: 'CONTENT_UPDATE'
+        status: 'NEW'
+        rank: 1
+        updatedAt: '2026-01-15T10:30:00.000Z'
+    unmatchedTopics:
+      - 'mobile app performance'
+
+suggestions-by-claims-request:
+  description: >
+    Look up cited suggestions related to two claims, k=5 per claim, with their parent
+    opportunities
+  value:
+    claims:
+      - 'SecurBank offers the lowest mortgage rates'
+      - 'SecurBank has branches on Mars'
+    k: 5
+    minScore: 0.2
+    matchFieldTypes:
+      - title
+    entityTypes:
+      - cited-analysis
+    includeOpportunities: true
+
+suggestions-by-claims-response:
+  description: >
+    Ranked matches for one claim, one unmatched claim, the matched suggestion and its parent
+    opportunity
+  value:
+    results:
+      - claim: 'SecurBank offers the lowest mortgage rates'
+        matches:
+          - suggestionId: '213e4567-f543-12d3-a456-426614174000'
+            opportunityId: '123e4567-e89b-12d3-a456-426614174000'
+            score: 0.84
+    suggestions:
+      '213e4567-f543-12d3-a456-426614174000':
+        id: '213e4567-f543-12d3-a456-426614174000'
+        opportunityId: '123e4567-e89b-12d3-a456-426614174000'
+        type: 'CONTENT_UPDATE'
+        status: 'NEW'
+        rank: 1
+        updatedAt: '2026-01-15T10:30:00.000Z'
+    unmatchedClaims:
+      - 'SecurBank has branches on Mars'
+    opportunities:
+      '123e4567-e89b-12d3-a456-426614174000':
+        id: '123e4567-e89b-12d3-a456-426614174000'
+        type: 'cited-analysis'
+        status: 'NEW'
+        title: 'Get cited for mortgage rate comparisons'
+        updatedAt: '2026-01-14T08:00:00.000Z'
+
 geo-experiment-cancel-response:
   description: Example for a successful geo experiment cancellation with a partially rolled back deployment
   value:

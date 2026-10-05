@@ -34,6 +34,7 @@ import {
 
 import {
   Audit,
+  Opportunity as OpportunityModel,
   Suggestion as SuggestionModel,
   GeoExperiment as GeoExperimentModel,
   Site as SiteModel,
@@ -53,6 +54,14 @@ import { SuggestionDto, SUGGESTION_VIEWS, SUGGESTION_SKIP_REASONS } from '../dto
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
 import { lookupByUrl } from '../support/lookup-by-url.js';
+import { OpportunityDto } from '../dto/opportunity.js';
+import {
+  lookupByTopicResponse,
+  lookupEmbeddingClientFactory,
+  resolveDefaultMinScore,
+  SUGGESTION_TOPIC_LOOKUP,
+  SUGGESTION_CLAIM_LOOKUP,
+} from '../support/lookup-by-topic.js';
 import { requirePostgrestClient } from '../support/postgrest-availability.js';
 import {
   getScheduleParams,
@@ -79,8 +88,13 @@ import {
 } from '../support/utils.js';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../support/access-control-util.js';
 import { redactFeedbackContent } from '../support/feedback-redaction.js';
-import { filterOpportunitiesByFacsComposite } from '../support/facs-composite-resolvers.js';
-import { CAP_FIX_ENTITY_CREATE, CAP_SUGGESTION_WRITE } from '../routes/capability-constants.js';
+import {
+  filterOpportunitiesByFacsComposite,
+  permittedOpportunityTypesByFacsComposite,
+} from '../support/facs-composite-resolvers.js';
+import {
+  CAP_FIX_ENTITY_CREATE, CAP_OPPORTUNITY_READ, CAP_SUGGESTION_WRITE,
+} from '../routes/capability-constants.js';
 import {
   grantSuggestionsForOpportunity,
   revokeGrantsForSuggestions,
@@ -520,8 +534,12 @@ function SuggestionsController(ctx, sqs, env) {
    *   every opportunity matched in that one call.
    * @returns {Promise<Array>} Filtered suggestion entities.
    */
-  const filterByGrantStatus = async (site, suggestions, context, { failClosed = false } = {}) => {
-    if (!await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil)) {
+  const filterByGrantStatus = async (site, suggestions, context, {
+    failClosed = false, plgEnabled,
+  } = {}) => {
+    const enabled = plgEnabled
+      ?? await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil);
+    if (!enabled) {
       return suggestions;
     }
     try {
@@ -4092,9 +4110,161 @@ function SuggestionsController(ctx, sqs, env) {
     return ok(response);
   };
 
+  // Shared body of getByTopic / getByClaim: getByUrl's gates, semantic search instead of URLs.
+  const lookupSuggestionsSemantic = async (context, lookup) => {
+    const siteId = context.params?.siteId;
+    const locale = context.data?.locale ?? null;
+
+    if (!isValidLocale(locale)) {
+      return badRequest('Invalid locale format');
+    }
+
+    if (!isValidUUID(siteId)) {
+      return badRequest('Site ID required');
+    }
+
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+    if (!await accessControlUtil.hasAccess(site)) {
+      return forbidden('User does not belong to the organization');
+    }
+
+    const postgrestClient = dataAccess.services?.postgrestClient;
+    const guard = requirePostgrestClient(postgrestClient, {
+      errorMessage: `${lookup.label} lookup requires Postgres (DATA_SERVICE_PROVIDER=postgres)`,
+    });
+    if (guard) {
+      return guard;
+    }
+
+    const includeOpportunities = context.data?.includeOpportunities ?? false;
+    if (typeof includeOpportunities !== 'boolean') {
+      return badRequest('includeOpportunities must be a boolean');
+    }
+    // Opportunity fields need opportunity:read too; the route itself only requires suggestion:read.
+    if (includeOpportunities && AccessControlUtil.isS2SConsumer(context)
+      && !accessControlUtil.hasAdminAccess()) {
+      const s2s = await accessControlUtil.hasS2SCapability(CAP_OPPORTUNITY_READ);
+      if (!s2s.allowed) {
+        ctx.log?.info?.(`[acl] Denied includeOpportunities on ${lookup.endpoint} - reason=${s2s.reason} `
+          + `clientId=${s2s.clientId || 'n/a'} consumerId=${s2s.consumerId || 'n/a'}`);
+        return forbidden('includeOpportunities requires opportunity:read');
+      }
+    }
+
+    const defaultMinScore = resolveDefaultMinScore(context.env, ctx.log, `[${lookup.endpoint}]`);
+
+    // Parent opportunity types this caller may see, so hidden types can't take top-k slots.
+    const plgEnabled = await getIsSummitPlgEnabled(site, ctx, context, accessControlUtil);
+    const facsTypes = permittedOpportunityTypesByFacsComposite(context);
+    const allowedEntityTypes = plgEnabled
+      ? PLG_OPPORTUNITY_TYPES.filter((type) => facsTypes === null || facsTypes.includes(type))
+      : facsTypes;
+    // Suggestions of IGNORED opportunities are hidden, filtered in the search before k.
+    const visibleOpportunityStatuses = Object.values(OpportunityModel.STATUSES)
+      .filter((s) => s !== OpportunityModel.STATUSES.IGNORED);
+    // Parents that passed filterEntities' checks, reused for `includeOpportunities`.
+    const permittedOpptysById = new Map();
+
+    return lookupByTopicResponse(postgrestClient, lookupEmbeddingClientFactory(context), {
+      ...lookup,
+      siteId,
+      rawInputs: context.data?.[lookup.inputKey],
+      params: context.data ?? {},
+      defaultMinScore,
+      allowedEntityTypes,
+      searchParams: { opportunityStatuses: visibleOpportunityStatuses },
+      log: ctx.log,
+      validStatuses: Object.values(SuggestionModel.STATUSES),
+      defaultExcludedStatuses: [
+        SuggestionModel.STATUSES.SKIPPED,
+        SuggestionModel.STATUSES.REJECTED,
+        SuggestionModel.STATUSES.OUTDATED,
+      ],
+      fetchEntities: async (ids) => {
+        const { data } = await Suggestion.batchGetByKeys(ids.map((id) => ({ suggestionId: id })));
+        return data ?? [];
+      },
+      // getByUrl's chain (site ownership, FACS composite, PLG grants, fail closed), plus a
+      // parent-status re-check since the index can lag.
+      filterEntities: async (suggestions) => {
+        const opptyIds = [...new Set(suggestions.map((s) => s.getOpportunityId()))];
+        const { data: candidateOpptys } = await Opportunity.batchGetByKeys(
+          opptyIds.map((id) => ({ opportunityId: id })),
+        );
+        const candidates = candidateOpptys ?? [];
+        const owned = candidates.filter((o) => o.getSiteId() === siteId);
+        if (owned.length !== candidates.length) {
+          ctx.log?.warn?.(`[${lookup.endpoint}] dropped ${candidates.length - owned.length} `
+            + `opportunity(ies) whose siteId did not match the requested site ${siteId} - the suggestion_semantic_embedding index may be stale`);
+        }
+        const visible = owned.filter((o) => visibleOpportunityStatuses.includes(o.getStatus()));
+        if (visible.length !== owned.length) {
+          ctx.log?.warn?.(`[${lookup.endpoint}] dropped ${owned.length - visible.length} `
+            + `opportunity(ies) with a hidden status for site ${siteId} - the search status filter may not be applied`);
+        }
+        const typed = plgEnabled
+          ? visible.filter((o) => PLG_OPPORTUNITY_TYPES.includes(o.getType()))
+          : visible;
+        const permitted = filterOpportunitiesByFacsComposite(context, typed);
+        permitted.forEach((o) => permittedOpptysById.set(o.getId(), o));
+        const scoped = suggestions.filter((s) => permittedOpptysById.has(s.getOpportunityId()));
+        return filterByGrantStatus(site, scoped, context, { failClosed: true, plgEnabled });
+      },
+      getId: (sugg) => sugg.getId(),
+      getStatus: (sugg) => sugg.getStatus(),
+      getMatchExtras: (sugg) => ({ opportunityId: sugg.getOpportunityId() }),
+      compareTies: (a, b) => a.getOpportunityId().localeCompare(b.getOpportunityId())
+        || (a.getRank() ?? 0) - (b.getRank() ?? 0)
+        || a.getId().localeCompare(b.getId()),
+      toFullDto: (sugg) => SuggestionDto.toJSON(sugg, 'full', null, locale),
+      // The full DTO's own getters for SUGGESTION_BY_URL_LIGHTWEIGHT_FIELDS, minus the data work.
+      toLightweightDto: (sugg) => ({
+        id: sugg.getId(),
+        opportunityId: sugg.getOpportunityId(),
+        type: sugg.getType(),
+        status: sugg.getStatus(),
+        rank: sugg.getRank(),
+        updatedAt: sugg.getUpdatedAt(),
+      }),
+      lightweightFields: SUGGESTION_BY_URL_LIGHTWEIGHT_FIELDS,
+      forceFields: ['id', 'opportunityId'],
+      ...(includeOpportunities && {
+        buildExtras: (survivors) => ({
+          opportunities: Object.fromEntries(
+            [...new Set(survivors.map((sugg) => sugg.getOpportunityId()))].map((id) => [
+              id, OpportunityDto.toLookupJSON(permittedOpptysById.get(id), locale),
+            ]),
+          ),
+        }),
+      }),
+    });
+  };
+
+  /**
+   * Suggestions semantically matching each topic. POST body: `{ topics: [...], k?, minScore?,
+   * status?, fields?, matchFieldTypes?, entityTypes?, locale? }`; `entityTypes` are parent
+   * opportunity types.
+   * @param {Object} context of the request
+   * @returns {Promise<Response>} results + suggestions map + unmatchedTopics.
+   */
+  const getByTopic = (context) => lookupSuggestionsSemantic(context, SUGGESTION_TOPIC_LOOKUP);
+
+  /**
+   * Suggestions semantically matching each claim. POST body as `getByTopic`, with `claims`
+   * instead of `topics`; `matchFieldTypes` narrows to `title` and/or `topic`.
+   * @param {Object} context of the request
+   * @returns {Promise<Response>} results + suggestions map + unmatchedClaims.
+   */
+  const getByClaim = (context) => lookupSuggestionsSemantic(context, SUGGESTION_CLAIM_LOOKUP);
+
   return {
     createBackofficeReview,
     getByUrl,
+    getByTopic,
+    getByClaim,
     autofixSuggestions,
     createSuggestions,
     deploySuggestionToEdge,
