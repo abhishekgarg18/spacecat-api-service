@@ -71,7 +71,7 @@ import { isSemrushTransportError, unwrapTransportCause } from '../support/sereni
 import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
 import { requirePostgrestForFacsMappings } from '../support/postgrest-availability.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
-import { ASO_PRODUCT_CODE, STATUSES as PLG_STATUSES } from './plg/plg-onboarding/constants.js';
+import { ASO_PRODUCT_CODE } from './plg/plg-onboarding/constants.js';
 import { guardProvisioningLlmoFields } from '../support/llmo-config-guards.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
@@ -444,7 +444,7 @@ function SitesController(ctx, log, env) {
   }
 
   const {
-    Audit, Organization, PlgOnboarding, Site,
+    Audit, Organization, Site,
   } = dataAccess;
 
   const accessControlUtil = AccessControlUtil.fromContext(ctx);
@@ -2222,52 +2222,6 @@ function SitesController(ctx, log, env) {
         : getAsoTier(orgId, context)
     );
 
-    const isOrgWaitingForIpAllowlisting = async (org) => {
-      if (productCode !== ASO_PRODUCT_CODE) {
-        return false;
-      }
-      try {
-        const records = await PlgOnboarding.allByImsOrgId(org.getImsOrgId());
-        const waitingStatus = PLG_STATUSES.WAITING_FOR_IP_ALLOWLISTING;
-        return Array.isArray(records) && records.some((r) => r.getStatus() === waitingStatus);
-      } catch (e) {
-        log.warn('[resolveSite] PlgOnboarding lookup failed, treating as not waiting', e);
-        return false;
-      }
-    };
-
-    // Site-scoped variant of the waiting-IP check, for the siteId path. Only treats the
-    // *requested* site as waiting when a WAITING_FOR_IP_ALLOWLISTING onboarding record
-    // actually belongs to it (matched by siteId, or baseURL when the record predates its
-    // siteId backfill). A stuck onboarding for a *different* domain in the same IMS org
-    // must not suppress resolution of this site (SITES-52047).
-    const isSiteWaitingForIpAllowlisting = async (site, org) => {
-      if (productCode !== ASO_PRODUCT_CODE) {
-        return false;
-      }
-      try {
-        const records = await PlgOnboarding.allByImsOrgId(org.getImsOrgId());
-        if (!Array.isArray(records)) {
-          return false;
-        }
-        const waitingStatus = PLG_STATUSES.WAITING_FOR_IP_ALLOWLISTING;
-        const siteBaseURL = normalizeHostCase(site.getBaseURL());
-        return records.some((r) => {
-          if (r.getStatus?.() !== waitingStatus) {
-            return false;
-          }
-          if (r.getSiteId?.() === site.getId()) {
-            return true;
-          }
-          const recBaseURL = r.getBaseURL?.();
-          return hasText(recBaseURL) && normalizeHostCase(recBaseURL) === siteBaseURL;
-        });
-      } catch (e) {
-        log.warn('[resolveSite] PlgOnboarding lookup failed, treating as not waiting', e);
-        return false;
-      }
-    };
-
     // callerImsOrg identifies the *caller* (the org their AEC shell is currently in),
     // independent of which org's data is being requested via organizationId/imsOrg.
     // We translate it to a Spacecat UUID once, up front, so the per-path remap can
@@ -2392,22 +2346,6 @@ function SitesController(ctx, log, env) {
       const tierClient = TierClient.createForOrg(context, org, productCode);
       const { entitlement, site: enrolledSite } = await tierClient.getFirstEnrollment();
 
-      // Internal caller viewing a customer with no customer-visible entitlement
-      // (none yet, or PRE_ONBOARD) who is mid-PLG-onboarding (WAITING_FOR_IP_ALLOWLISTING):
-      // preserve no_entitlement_for_product so PlgAppGate shows the IP allowlist dialog.
-      const hasCustomerVisibleEntitlement = entitlement
-        && CUSTOMER_VISIBLE_TIERS.includes(entitlement.getTier());
-      if (callerIsInternal && !hasCustomerVisibleEntitlement
-        && await isOrgWaitingForIpAllowlisting(org)) {
-        log.info(`[resolveSite] Internal caller (callerImsOrg=${callerImsOrg}): WAITING_FOR_IP_ALLOWLISTING detected, preserving no_entitlement_for_product for org=${org.getId()}`);
-        return resolveFailure(
-          'No site found for the provided parameters',
-          'no_entitlement_for_product',
-          failureDetails,
-          await resolveAsoTier(org.getId(), entitlement),
-        );
-      }
-
       if (!entitlement) {
         const resolveStatus = callerIsInternal ? 'site_not_enrolled' : 'no_entitlement_for_product';
         return resolveFailure(
@@ -2473,26 +2411,11 @@ function SitesController(ctx, log, env) {
               const failureDetails = { productCode, siteId, organizationId: orgId };
 
               // For internal/demo orgs (ASO_PLG_EXCLUDED_ORGS):
-              // - No customer-visible entitlement (none, or PRE_ONBOARD) + WAITING:
-              //   return no_entitlement_for_product so PlgAppGate shows the IP allowlist dialog.
-              // - No entitlement + not WAITING: return site_not_enrolled
-              // - Non-customer tier + not WAITING: skip tier check, let enrollment decide
+              // - No entitlement: return site_not_enrolled (login fails anyway, no PLG wizard)
+              // - Non-customer tier (e.g. PRE_ONBOARD): skip tier check, let enrollment decide
               //   (enrolled → 200 dashboard, not enrolled → site_not_enrolled)
               // - Customer tiers (FREE_TRIAL/PAID/PLG): unchanged — pass through to enrollment
               // Customer callers are completely unaffected by this block.
-              const hasCustomerVisibleEntitlement = entitlement
-                && CUSTOMER_VISIBLE_TIERS.includes(entitlement.getTier());
-              if (callerIsInternal && !hasCustomerVisibleEntitlement
-                && await isSiteWaitingForIpAllowlisting(site, organization)) {
-                log.info(`[resolveSite] Internal caller (callerImsOrg=${callerImsOrg}): WAITING_FOR_IP_ALLOWLISTING detected for this site, preserving no_entitlement_for_product for siteId=${siteId}`);
-                return resolveFailure(
-                  'No site found for the provided parameters',
-                  'no_entitlement_for_product',
-                  failureDetails,
-                  await resolveAsoTier(orgId, entitlement),
-                );
-              }
-
               if (!entitlement) {
                 const resolveStatus = callerIsInternal ? 'site_not_enrolled' : 'no_entitlement_for_product';
                 if (callerIsInternal) {
