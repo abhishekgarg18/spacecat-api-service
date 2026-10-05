@@ -1361,6 +1361,8 @@ deployed-opportunities-timeline:
               summary: 'Question C?'
               after: 'Answer C.'
           changeDetails:
+            file: '/blocks/schema/schema.js'
+            diff: '+schema'
             source: 'edge'
             target:
               changeType: 'faq'
@@ -1374,6 +1376,27 @@ deployed-opportunities-timeline:
                 - targetPath: 'https://example.com/c'
                   property: 'CONTENT_UPDATE'
                   intendedValue: 'Answer C.'
+ProductFeedbackRequest:
+  summary: Text-only product feedback
+  value:
+    eventId: 11111111-1111-4111-8111-111111111111
+    brandSelection: selected
+    message: The export button on Prompt Library is hard to find.
+    pagePath: /org/33333333-3333-4333-8333-333333333333/prompt-library
+
+ProductFeedbackWithScreenshotRequest:
+  summary: Product feedback with a screenshot
+  value:
+    eventId: 44444444-4444-4444-8444-444444444444
+    brandSelection: fallback
+    message: This chart shows no data for last week.
+    pagePath: /org/33333333-3333-4333-8333-333333333333/insights/referral-traffic
+    page: referral-traffic
+    pageTitle: Referral Traffic
+    pageTabs:
+      - traffic-insights
+    screenshot: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+
 BrandClaimsReportFeedbackRequest:
   summary: Overall Brand Claims report feedback
   value:

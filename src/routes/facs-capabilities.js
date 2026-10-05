@@ -300,6 +300,7 @@ const routeFacsCapabilities = {
       'PATCH /sites/:siteId/llmo/config': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/request': 'llmo/can_configure',
       'POST /sites/:siteId/llmo/brand-claims/feedback': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': 'llmo/can_view',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals': 'llmo/can_view',
       // Site-level scraper config — a site write surfaced through the

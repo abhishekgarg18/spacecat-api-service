@@ -340,6 +340,7 @@ describe('getRouteHandlers', () => {
     getBrandClaimsWeeks: () => null,
     requestBrandClaims: () => null,
     submitBrandClaimsFeedback: () => null,
+    submitProductFeedback: () => null,
     submitOverviewRecommendationFeedback: () => null,
     getOverviewRecommendationDismissals: () => null,
     createOrUpdateEdgeConfig: () => null,
@@ -1374,6 +1375,7 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/llmo/brand-claims/weeks',
       'POST /sites/:siteId/llmo/brand-claims/request',
       'POST /sites/:siteId/llmo/brand-claims/feedback',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals',
       'GET /sites/:siteId/llmo/strategy/demo/brand-presence',
@@ -1810,6 +1812,8 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /sites/:siteId/llmo/brand-claims/weeks'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].handler).to.equal(mockLlmoController.submitBrandClaimsFeedback);
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].paramNames).to.deep.equal(['siteId']);
+    expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'].handler).to.equal(mockLlmoController.submitProductFeedback);
+    expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback'].handler).to.equal(mockLlmoController.submitOverviewRecommendationFeedback);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals'].handler).to.equal(mockLlmoController.getOverviewRecommendationDismissals);

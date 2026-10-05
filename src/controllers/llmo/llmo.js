@@ -99,6 +99,7 @@ import {
   handleBrandClaimsWeeks,
   handleRequestBrandClaims,
 } from './brand-claims.js';
+import { handleProductFeedback } from './product-feedback.js';
 import {
   handleOverviewRecommendationDismissals,
   handleOverviewRecommendationFeedback,
@@ -1506,7 +1507,12 @@ function LlmoController(ctx) {
     }
   };
 
-  const resolveOverviewRecommendationContext = async (context) => {
+  // Brand-scoped feedback routes (`/v2/orgs/:spaceCatId/brands/:brandId/...`):
+  // the path brand is the authorized resource; its primary site is derived and
+  // access-checked here and recorded as provenance.
+  const resolveBrandPrimarySiteContext = async (context, {
+    logLabel, lookupUnavailableLog, unavailableMessage,
+  }) => {
     const {
       log,
       params: { spaceCatId, brandId },
@@ -1516,8 +1522,8 @@ function LlmoController(ctx) {
     }
     const postgrestClient = context.dataAccess?.services?.postgrestClient;
     if (!postgrestClient?.from) {
-      log.error('Overview recommendations require PostgREST brand lookup');
-      return { error: internalServerError('Overview recommendations are temporarily unavailable') };
+      log.error(lookupUnavailableLog);
+      return { error: internalServerError(unavailableMessage) };
     }
 
     const brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
@@ -1530,13 +1536,44 @@ function LlmoController(ctx) {
 
     const site = await context.dataAccess.Site.findById(brand.baseSiteId);
     if (!site || site.getOrganizationId() !== spaceCatId) {
-      log.error(`Overview brand ${brandId} references an invalid primary site ${brand.baseSiteId}`);
+      log.error(`${logLabel} brand ${brandId} references an invalid primary site ${brand.baseSiteId}`);
       return { error: notFound(`Brand primary site not found: ${brandId}`) };
     }
     if (!await accessControlUtil.hasAccess(site)) {
       return { error: forbidden('Only users belonging to the organization can view its sites') };
     }
     return { site, brand };
+  };
+
+  const resolveOverviewRecommendationContext = (context) => resolveBrandPrimarySiteContext(
+    context,
+    {
+      logLabel: 'Overview',
+      lookupUnavailableLog: 'Overview recommendations require PostgREST brand lookup',
+      unavailableMessage: 'Overview recommendations are temporarily unavailable',
+    },
+  );
+
+  // POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback: general "Send
+  // feedback" from the top-bar button (optional screenshot). Brand-scoped like
+  // Overview feedback; storage lives in product-feedback.js.
+  const submitProductFeedback = async (context) => {
+    const { log } = context;
+    const { spaceCatId, brandId } = context.params;
+    try {
+      const resolved = await resolveBrandPrimarySiteContext(context, {
+        logLabel: 'Product feedback',
+        lookupUnavailableLog: 'Product feedback requires PostgREST brand lookup',
+        unavailableMessage: 'Feedback is temporarily unavailable',
+      });
+      if (resolved.error) {
+        return resolved.error;
+      }
+      return await handleProductFeedback(context, resolved.site, resolved.brand);
+    } catch (error) {
+      log.error(`Error submitting product feedback for org ${spaceCatId} brand ${brandId}: ${error.message}`);
+      return internalServerError('Unable to submit feedback');
+    }
   };
 
   const submitOverviewRecommendationFeedback = async (context) => {
@@ -2437,6 +2474,7 @@ function LlmoController(ctx) {
     getBrandClaimsWeeks,
     requestBrandClaims,
     submitBrandClaimsFeedback,
+    submitProductFeedback,
     submitOverviewRecommendationFeedback,
     getOverviewRecommendationDismissals,
     getDemoBrandPresence,

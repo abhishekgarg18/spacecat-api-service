@@ -2200,6 +2200,89 @@ llmo-brand-claims-request:
     security:
       - api_key: [ ]
 
+llmo-product-feedback:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization ID.
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: >-
+        Brand the feedback is filed under: the brand selected in the UI, or a
+        fallback brand on org-level pages (see `brandSelection`).
+      schema:
+        type: string
+        format: uuid
+  post:
+    tags:
+      - llmo
+    summary: Submit general product feedback ("Send feedback to ABV")
+    description: |
+      Stores an authenticated user's free-text feedback about the product, sent
+      from the top-bar feedback button, as one private, append-only
+      product-feedback record (`surface: general`) in the ABV learning-data S3
+      bucket, like Brand Claims and Overview feedback. Records are filed under
+      `product_feedback/general/pages/<page>/<tier>/<date>/`.
+      An optional screenshot (PNG or JPEG data URL, at most 2 MB decoded) of the
+      area the user selected is stored as its own private object under
+      `product_feedback/general/screenshots/<page>/` and referenced from the
+      record by its key; it is written only after the record, so a rejected
+      request never leaves an image behind. Each record is classified by `page`
+      (stable route key), `pageTitle` and `pageTabs` (selected in-page tabs), so
+      feedback can be filtered per page. The message, `pageTitle` and `pagePath`
+      are secret-scrubbed, and so is `pageTabs`. A client-supplied `page` the
+      scrubber would change is filed under the unclassified page (`other`), since
+      a key names an S3 folder and record-level redaction never reaches it. Nothing is published.
+
+      The path brand is the authorized resource (`llmo/can_view` on that brand;
+      `brand:read` for S2S). Its primary site is derived and access-checked by
+      the service and recorded as provenance; a brand without a primary site
+      returns 404. Organization, entitlement tier, and pseudonymous user context
+      are derived by the service. The client-supplied `eventId` is the
+      record id and names the screenshot object; a retry with the same `eventId`
+      is stored once.
+    operationId: submitProductFeedback
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/ProductFeedbackRequest'
+          examples:
+            text-only:
+              $ref: './examples.yaml#/ProductFeedbackRequest'
+            with-screenshot:
+              $ref: './examples.yaml#/ProductFeedbackWithScreenshotRequest'
+    responses:
+      '202':
+        description: Feedback accepted and stored
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandClaimsFeedbackResponse'
+            examples:
+              accepted:
+                $ref: './examples.yaml#/BrandClaimsFeedbackResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '413':
+        description: The message or the screenshot exceeds the supported size
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - session_token: [ ]
+
 llmo-brand-claims-feedback:
   parameters:
     - $ref: './parameters.yaml#/siteId'

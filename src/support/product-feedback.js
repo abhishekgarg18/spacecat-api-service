@@ -24,7 +24,7 @@ import { resolveCallerImsUserId } from './utils.js';
 export const PRODUCT_FEEDBACK_UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-const isPreconditionFailed = (error) => error?.name === 'PreconditionFailed'
+export const isPreconditionFailed = (error) => error?.name === 'PreconditionFailed'
   || error?.$metadata?.httpStatusCode === 412;
 
 export function validateProductFeedbackStorage(context, logName, unavailableMessage) {

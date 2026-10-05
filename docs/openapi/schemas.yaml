@@ -13778,6 +13778,63 @@ BrandClaimsFeedbackRequest:
       report: '#/BrandClaimsReportFeedbackRequest'
       claim_cluster: '#/BrandClaimsClaimFeedbackRequest'
 
+ProductFeedbackRequest:
+  type: object
+  additionalProperties: false
+  required: [eventId, message]
+  properties:
+    eventId:
+      type: string
+      format: uuid
+      description: Client-generated UUIDv4 identifying this submission (the record id; names the screenshot object).
+    brandSelection:
+      type: string
+      enum: [selected, fallback]
+      description: >-
+        Whether the path brand was selected by the user (`selected`), or the UI
+        fell back to another of the user's brands because none was selected
+        (`fallback`, e.g. org-level pages). Stored on the record so a fallback
+        brand isn't read as the user's choice.
+    message:
+      type: string
+      minLength: 1
+      maxLength: 4000
+      description: What prompted the feedback and what should change or be fixed.
+    pagePath:
+      type: string
+      maxLength: 300
+      pattern: '^/[\w\-./~%=+]*$'
+      description: >-
+        App route path the feedback was sent from (no query or fragment). `=` and `+`
+        are allowed for base64 permalink segments.
+    page:
+      type: string
+      maxLength: 64
+      pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+      description: >-
+        Stable key of the page the feedback was sent from (e.g. `prompt-strategy`,
+        `brand-presence`). Stored as the record's `page` field and names the screenshot's
+        folder. Derived from `pagePath` when omitted. A secret-shaped key is filed under
+        the unclassified page (`other`).
+    pageTitle:
+      type: string
+      maxLength: 120
+      description: The page heading the user saw.
+    pageTabs:
+      type: array
+      maxItems: 5
+      items:
+        type: string
+        pattern: '^[A-Za-z0-9][\w-]{0,63}$'
+      description: >-
+        Key of the selected tab in each tab group on the page, in page order.
+    screenshot:
+      type: string
+      description: >-
+        Optional screenshot of the area the user selected, as a
+        `data:image/png;base64,...` or `data:image/jpeg;base64,...` URL.
+        At most 2 MB decoded.
+
 BrandClaimsReportFeedbackRequest:
   type: object
   additionalProperties: false

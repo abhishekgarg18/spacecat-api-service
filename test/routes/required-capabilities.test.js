@@ -140,6 +140,7 @@ describe('routeRequiredCapabilities', () => {
         const overviewRoutes = [
           'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback',
           'GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals',
+          'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback',
         ];
         overviewRoutes.forEach((route) => {
           expect(routeRequiredCapabilities[route], `${route} must map to brand:read`)

@@ -220,7 +220,7 @@ RUM_DOMAIN_KEY=global domain key for the rum api
 SLACK_BOT_TOKEN=slack bot's token,
 ```
 
-Brand Claims product feedback requires:
+Product feedback (Brand Claims, Overview, and general "Send feedback") requires:
 
 ```plaintext
 ABV_LEARNING_DATA_BUCKET=shared ABV learning-data S3 bucket
@@ -231,6 +231,11 @@ Report-level records are stored under `product_feedback/brand_claims/{rating}/{t
 Claim-cluster records use the separate
 `product_feedback/brand_claims/claim_cluster/{rating}/{tier}/...` prefix and include a
 snapshot of the visible cluster identifier and claim text.
+
+The general "Send feedback" endpoint (`POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback`) uses the
+same two variables. Its records are stored under
+`product_feedback/general/pages/{page}/{tier}/...`, and an optional screenshot under
+`product_feedback/general/screenshots/{page}/{eventId}.{png|jpg}`.
 
 Fulfillment worker requires the following env variable:
 
