@@ -1,3 +1,10 @@
+## [1.836.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.836.0...v1.836.1) (2026-10-05)
+
+
+### Bug Fixes
+
+* **serenity:** confirm tag publications ([#85](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/85)) ([31af41b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/31af41be0f9a2e10813ecb631a5c9e0758d483a7))
+
 # [1.836.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.835.0...v1.836.0) (2026-10-02)
 
 
