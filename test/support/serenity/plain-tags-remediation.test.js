@@ -53,6 +53,19 @@ use(sinonChai);
 const WS = 'workspace-1';
 const PROJECT = 'project-1';
 const BRAND = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+function confirmedPublishStatusStub() {
+  const getPublishStatus = sinon.stub();
+  getPublishStatus.onFirstCall().resolves({
+    status: 'done',
+    started_at: '2026-10-02T00:00:00.000Z',
+  });
+  getPublishStatus.onSecondCall().resolves({
+    status: 'done',
+    started_at: '2026-10-02T00:00:01.000Z',
+  });
+  return getPublishStatus;
+}
 const ROTATED_PROMISE_TOKEN = {
   promise_token: 'rotated-bulk-tags-token',
   expires_in: 14399,
@@ -181,6 +194,7 @@ function impactFixture() {
     }),
     deleteProjectTags: sinon.stub().resolves(),
     publishProject: sinon.stub().resolves(),
+    getPublishStatus: confirmedPublishStatusStub(),
   };
   return { levels, transport };
 }
@@ -754,6 +768,7 @@ describe('remaining plain-tags regression coverage', () => {
           });
         }),
         publishProject: sinon.stub().resolves(),
+        getPublishStatus: confirmedPublishStatusStub(),
       };
       return { transport, deepParent };
     }

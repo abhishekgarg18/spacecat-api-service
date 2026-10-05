@@ -717,9 +717,9 @@ function requireServerOwnedRootId(roots, dimension) {
 }
 
 /**
- * Locates every id in `tagIds` in the project's draft tag tree, in ONE walk, and
- * reports where each sits: the DIMENSION it belongs to (the name of its root
- * ancestor) and the ids of its ancestors, root-first.
+ * Locates every id in `tagIds` in the project's draft tag tree (or live tree when
+ * requested), in ONE walk, and reports its dimension (the name of its root ancestor)
+ * and ancestor ids, root-first.
  *
  * There is no upstream "get tag by id", so this walks the tree a level at a time:
  * the roots first, then the children of every node that has any. Resolving a set
@@ -738,14 +738,17 @@ function requireServerOwnedRootId(roots, dimension) {
  * @param {string} projectId
  * @param {string[]} tagIds - the upstream ids to locate.
  * @param {object} [log] - logger.
+ * @param {{draft?: boolean}} [options] - Draft by default; false reads the published tree.
  * @returns {Promise<Map<string, TagPosition>>} one entry per DISTINCT requested
  *   id; an id absent from the tree maps to a `kind: 'unknown'` position.
  */
-export async function findTagsInTree(transport, semrushWorkspaceId, projectId, tagIds, log) {
+// eslint-disable-next-line max-len
+export async function findTagsInTree(transport, semrushWorkspaceId, projectId, tagIds, log, options = {}) {
   const wanted = new Set(tagIds);
   /** @type {Map<string, TagPosition>} */
   const found = new Map();
-  const roots = await listProjectTagTree(transport, semrushWorkspaceId, projectId, '', log);
+  // eslint-disable-next-line max-len
+  const roots = await listProjectTagTree(transport, semrushWorkspaceId, projectId, '', log, undefined, options);
   for (const root of roots.items) {
     if (wanted.has(root.id)) {
       found.set(root.id, {
@@ -778,6 +781,8 @@ export async function findTagsInTree(transport, semrushWorkspaceId, projectId, t
           projectId,
           node.id,
           log,
+          undefined,
+          options,
         );
         for (const child of children.items) {
           if (wanted.has(child.id)) {

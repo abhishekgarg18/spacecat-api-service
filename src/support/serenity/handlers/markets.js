@@ -873,6 +873,7 @@ export async function listTagsForProject(transport, semrushWorkspaceId, projectI
  *   explicit?: boolean,
  *   onBeforePage?: () => void,
  *   signal?: AbortSignal,
+ *   draft?: boolean,
  *   maxPages?: number,
  * }} [paging] - explicit upstream pagination for the nested tree endpoint.
  *   `onBeforePage`, when supplied, is invoked synchronously immediately before
@@ -901,7 +902,7 @@ export async function listProjectTagTree(
   stopWhen = undefined,
   paging = {},
 ) {
-  const { onBeforePage, signal } = paging;
+  const { onBeforePage, signal, draft = true } = paging;
   const requestedPage = typeof paging.page === 'number'
     && Number.isInteger(paging.page) && paging.page > 0 ? paging.page : 1;
   const requestedLimit = typeof paging.limit === 'number'
@@ -914,7 +915,7 @@ export async function listProjectTagTree(
       parentId,
       page: requestedPage,
       limit: requestedLimit,
-      draft: true,
+      ...(draft ? { draft: true } : {}),
       ...(signal ? { signal } : {}),
     });
     const batch = Array.isArray(resp?.items) ? resp.items : [];
@@ -962,7 +963,11 @@ export async function listProjectTagTree(
     onBeforePage?.();
     // eslint-disable-next-line no-await-in-loop
     const resp = await transport.listProjectTags(semrushWorkspaceId, projectId, {
-      parentId, page, limit: LIMIT, draft: true, ...(signal ? { signal } : {}),
+      parentId,
+      page,
+      limit: LIMIT,
+      ...(draft ? { draft: true } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (!resp || !Array.isArray(resp.items)) {
       failIncomplete('malformedPage');

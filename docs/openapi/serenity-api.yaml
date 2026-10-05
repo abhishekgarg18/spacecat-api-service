@@ -1041,6 +1041,15 @@ v2-serenity-tags:
       affects authoring only; existing deeper tags remain readable, searchable,
       assignable, and preserved when the flag is off. A deeper create while
       disabled returns `400 invalidRequest`.
+
+      A resolved existing value that is already published remains a no-op.
+      If it is present in draft but absent live, a fresh publish recovers the
+      staged write. A new or staged write succeeds only when its own AIO publish
+      reaches `done`. A conflicting, still-running, or indistinguishable publish
+      returns 409 `publishPending` (including an unreadable pre-start status
+      baseline); `failed` and `timed_out` return 502 `serenityUpstreamError`.
+      Entirely unreadable post-start status is 502 with a known baseline, but
+      409 pending with an unknown baseline. The draft write remains staged on error.
     operationId: createSerenityTag
     security:
       - session_token: []
@@ -1141,7 +1150,7 @@ v2-serenity-tags:
                 compatibility:
                   $ref: './schemas.yaml#/SerenityTagCompatibility'
       '409':
-        description: Multiple existing siblings normalize to the requested canonical name.
+        description: Multiple canonical-equivalent siblings, or a conflicting/unconfirmed publish (`publishPending`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1150,8 +1159,9 @@ v2-serenity-tags:
         description: Organization, brand, or the (geoTargetId, languageCode) market not found.
       '502':
         description: |
-          Upstream returned a non-2xx response, or accepted a customer-authored
-          create but did not persist the exact canonical requested name.
+          Upstream returned a non-2xx response, accepted a customer-authored
+          create but did not persist the canonical name, or publication failed,
+          timed out, or could not be confirmed (`serenityUpstreamError`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1347,6 +1357,11 @@ v2-serenity-tag-by-id:
       `true` (the same flag that enables `GET /serenity/tags/search`). Disabling
       the flag does not hide or remove existing deeper tags; an
       unsupported-depth mutation returns `400 invalidRequest`.
+
+      A successful update is returned only after this mutation's AIO publish
+      reaches `done`. A conflicting or still-running publish returns 409
+      `publishPending`; terminal failure or unreadable status returns 502
+      `serenityUpstreamError`. The draft edit remains staged on publish error.
     operationId: updateSerenityTag
     security:
       - session_token: []
@@ -1421,7 +1436,7 @@ v2-serenity-tag-by-id:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: Another tag under the requested parent has the same canonical name.
+        description: Canonical-name collision or a conflicting/unconfirmed publish (`publishPending`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1433,8 +1448,9 @@ v2-serenity-tag-by-id:
           tag's current parent there is no request body that preserves it.
       '502':
         description: |
-          Upstream returned a non-2xx response, or the post-update response and
-          fresh tag-tree reread did not confirm the exact canonical requested name.
+          Upstream returned a non-2xx response, the persisted tag did not
+          match the requested name, or publication failed, timed out, or could
+          not be confirmed (`serenityUpstreamError`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1466,13 +1482,18 @@ v2-serenity-tag-by-id:
       it would take its whole vocabulary with it — and neither can a value of a
       server-owned dimension (`intent`, `origin`, `type`, `source`; 400), since
       those vocabularies are authored by the server, never client-mutated. An
-      id absent from the project's draft tag tree answers 404 `tagNotFound`,
-      including a `tagId` that a previous call already deleted — a repeat
-      delete is a clean no-op, not an error.
+      id absent from both the draft and live tag trees answers 404 `tagNotFound`
+      (including an ID from another market). If the ID is absent from draft but
+      still present live, a previous deletion is staged; retry publication
+      without sending another delete before returning 204. Recreating a deleted
+      same-named value mints a new ID; saved links to the old ID remain invalid.
 
-      This is not undoable: recreating a same-named customer-owned value mints a
-      new tag id, and anything holding the old one (a saved filter, a deep link)
-      resolves to the same 404-refresh semantics.
+      A 204 is returned only after this deletion's AIO publish reaches `done`.
+      A conflicting, running, or indistinguishable publish returns 409
+      `publishPending` (including an unreadable pre-start status). Terminal
+      failure or entirely unreadable post-start status with a known baseline
+      returns 502 `serenityUpstreamError`; if both baseline and all polls are
+      unreadable, the response remains 409 pending. The draft deletion remains staged.
     operationId: deleteSerenityTag
     security:
       - session_token: []
@@ -1498,7 +1519,7 @@ v2-serenity-tag-by-id:
         description: Quoted revision returned by the impact endpoint.
     responses:
       '204':
-        description: Tag and its whole subtree deleted (every carrying prompt preserved).
+        description: Tag and its whole subtree deleted and publication confirmed (every carrying prompt preserved).
       '400':
         description: |
           Malformed `geoTargetId`/`languageCode`, or a delete targeting a
@@ -1507,17 +1528,19 @@ v2-serenity-tag-by-id:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '404':
-        description: |
-          Organization, brand, the (geoTargetId, languageCode) market, or the
-          `tagId` itself — an id absent from the project's tag tree answers
-          `tagNotFound` (a clean, idempotent outcome on a repeat delete).
+        description: Organization, brand, market, or tag absent from both draft and live trees (`tagNotFound`).
+      '409':
+        description: A conflicting or unconfirmed publish (`publishPending`); the draft deletion remains staged.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '412':
         description: The supplied impact revision is stale.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream request failed or publication failed, timed out, or could not be confirmed (`serenityUpstreamError`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

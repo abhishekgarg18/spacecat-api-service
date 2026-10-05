@@ -538,8 +538,19 @@ also remains pending because another publisher may have won the retry race.
 A 409 can mean an in-flight publish or a paused project. Neither it nor a 202 proves completion.
 Synchronous prompt create/edit/delete, model-sync, and market-create responses expose
 `publishPending` after either an accepted or conflicting start because those clients reconcile live
-state explicitly. Tag, alias, competitor, brand-URL, and site-URL edit paths retain their existing
-contract: an accepted start completes the edit response, while a conflict is surfaced as pending.
+state explicitly. Direct custom-tag and category/subcategory writes wait for their own async
+publish to reach `done` before returning 200/201/204. A create resolving an existing ID compares
+the draft and published tag trees: if already live it remains a no-op; if present only in draft,
+it starts and confirms a fresh publish without recreating the tag. A delete whose ID is absent
+in draft publishes only when it is still present live (a staged deletion); absent in both trees
+remains 404 `tagNotFound`. An unreadable pre-POST status cannot suppress a necessary publish start;
+without attempt identity, completion remains 409 `publishPending`. `failed` and `timed_out` return 502
+`serenityUpstreamError`; entirely unreadable post-start status is 502 with a known baseline,
+but 409 pending if the baseline was also unreadable. A conflict, running attempt (including
+a later read error), or indistinguishable stale completion returns 409 `publishPending`.
+Draft changes are not rolled back.
+Alias, competitor, brand-URL, and site-URL edit paths retain their existing start-only contract:
+an accepted start completes the edit response, while a conflict is surfaced as pending.
 Multi-market edits finish staging every market before reporting one aggregate conflict. Brand edits
 with an already committed DB row surface that state through the Serenity UI or return
 `semrushSyncPending: true` for the non-UI path. Site URL updates and primary-site switches persist

@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
-import { ERROR_CODES } from '../errors.js';
+import { ERROR_CODES, toPublishPendingError } from '../errors.js';
 import {
   normalizeGeoTargetId, normalizeLanguageCode, MAX_TAG_ID_LEN, isValidTagIdFormat,
 } from '../validation.js';
@@ -40,9 +40,95 @@ import {
   incompatibleTaxonomyError,
 } from '../tag-tree.js';
 import { republish } from '../brand-urls.js';
-import { invalidateTagCacheForProject } from './markets.js';
+import { invalidateTagCacheForProject, listProjectTagTree } from './markets.js';
+import {
+  PUBLISH_OUTCOME, pollProjectPublished, publishAttemptBaseline,
+} from './publish-status.js';
 
 /** @typedef {import('../rest-transport.js').SerenityTransport} SerenityTransport */
+
+// Direct tag mutations return their existing success payload only after their own publish
+// completes. Unlike prompt finalize or durable workers, there is no follow-up job for this path.
+const TAG_PUBLISH_POLL_ATTEMPTS = 4;
+const TAG_PUBLISH_POLL_INTERVAL_MS = 250;
+
+/**
+ * Start a fresh publish even if the previous status cannot be read: the draft write is already
+ * staged. Without a trustworthy baseline, confirmation must remain pending rather than accept
+ * an indistinguishable completion from an older attempt.
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {object} log
+ */
+async function publishTagMutation(transport, workspaceId, projectId, log) {
+  let baselineStatus;
+  let baselineFinishedAt;
+  let baselineStartedAt;
+  try {
+    baselineStartedAt = await publishAttemptBaseline(
+      transport,
+      workspaceId,
+      projectId,
+      log,
+      (response) => {
+        baselineStatus = response.status;
+        baselineFinishedAt = response.finished_at;
+      },
+    );
+  } catch (error) {
+    // A baseline read (including a permanent 4xx) cannot abort a staged mutation.
+    // The publish start itself still determines whether the mutation can progress.
+    log?.warn?.('publishTagMutation: baseline status unavailable', {
+      projectId, status: error?.status,
+    });
+  }
+
+  await republish(transport, workspaceId, projectId, log, {
+    onSettledConflict: (startedAt, settled) => {
+      baselineStartedAt = startedAt;
+      baselineStatus = settled.status;
+      baselineFinishedAt = settled.finished_at;
+      return startedAt !== undefined;
+    },
+  });
+  const confirmed = await pollProjectPublished(transport, workspaceId, projectId, {
+    attempts: TAG_PUBLISH_POLL_ATTEMPTS,
+    intervalMs: TAG_PUBLISH_POLL_INTERVAL_MS,
+    log,
+    baselineStartedAt,
+    baselineStatus,
+    baselineFinishedAt,
+    requireFreshAttempt: true,
+  });
+  log?.info?.('publishTagMutation: publication confirmation', {
+    projectId,
+    outcome: confirmed.outcome,
+    status: confirmed.status,
+    attempts: confirmed.attempts,
+    baselineKnown: baselineStartedAt !== undefined,
+    ...(confirmed.error ? { error: confirmed.error } : {}),
+  });
+  if (confirmed.outcome === PUBLISH_OUTCOME.PUBLISHED) {
+    return;
+  }
+  if (confirmed.outcome === PUBLISH_OUTCOME.PENDING
+    && (baselineStartedAt === undefined || confirmed.status !== null || !confirmed.error)) {
+    throw toPublishPendingError(projectId);
+  }
+  const error = new ErrorWithStatusCode('Project publication failed or could not be confirmed', 502);
+  error.code = ERROR_CODES.SERENITY_UPSTREAM_ERROR;
+  throw error;
+}
+
+/** A resolved draft tag needs publication only if absent under its live parent. */
+async function publishStagedTagIfNeeded(transport, workspaceId, projectId, tagId, parentId, log) {
+  // eslint-disable-next-line max-len
+  const liveSiblings = await listProjectTagTree(transport, workspaceId, projectId, parentId, log, undefined, { draft: false });
+  if (!liveSiblings.items.some((item) => item.id === tagId)) {
+    await publishTagMutation(transport, workspaceId, projectId, log);
+  }
+}
 
 /**
  * POST /serenity/tags — create a prompt TAG on a single market.
@@ -529,12 +615,11 @@ export async function handleCreateTag(
     log?.info?.('handleCreateTag: resolved server-owned-dimension value', {
       brandId, geoTargetId, languageCode, type, created,
     });
-    // A create leaves the project in `live_with_unpublished_updates`; publish so
-    // the new value is live (only when we actually seeded one).
-    // Errors (including a real quota rejection) propagate, matching the brand-URL
-    // / alias / benchmark write paths (SITES-49206 — see brand-urls.js `republish`).
+    // A previously staged value is absent in the live tree until publication succeeds.
     if (created) {
-      await republish(transport, semrushWorkspaceId, projectId, log);
+      await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
+    } else {
+      await publishStagedTagIfNeeded(transport, semrushWorkspaceId, projectId, id, rootId, log);
     }
     const tag = await readTagDto(
       transport,
@@ -608,9 +693,11 @@ export async function handleCreateTag(
     log,
     !wasCreated,
   );
-  // Publish only after the draft tree proves the new name and placement.
   if (wasCreated) {
-    await republish(transport, semrushWorkspaceId, projectId, log);
+    await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
+  } else {
+    // eslint-disable-next-line max-len
+    await publishStagedTagIfNeeded(transport, semrushWorkspaceId, projectId, persisted.id, persisted.parentId, log);
   }
   const tag = {
     id: persisted.id,
@@ -673,9 +760,10 @@ export async function handleCreateTagSubworkspace(
     log?.info?.('handleCreateTagSubworkspace: resolved server-owned-dimension value', {
       geoTargetId, languageCode, type, created,
     });
-    // Publish the seeded value so it is live. See handleCreateTag.
     if (created) {
-      await republish(transport, workspaceId, projectId, log);
+      await publishTagMutation(transport, workspaceId, projectId, log);
+    } else {
+      await publishStagedTagIfNeeded(transport, workspaceId, projectId, id, rootId, log);
     }
     const tag = await readTagDto(
       transport,
@@ -742,9 +830,11 @@ export async function handleCreateTagSubworkspace(
     log,
     !wasCreated,
   );
-  // Publish only after the draft tree proves the new name and placement.
   if (wasCreated) {
-    await republish(transport, workspaceId, projectId, log);
+    await publishTagMutation(transport, workspaceId, projectId, log);
+  } else {
+    // eslint-disable-next-line max-len
+    await publishStagedTagIfNeeded(transport, workspaceId, projectId, persisted.id, persisted.parentId, log);
   }
   const tag = {
     id: persisted.id,
@@ -1123,7 +1213,7 @@ export async function handleUpdateTag(
     brandId, geoTargetId, languageCode, tagId: id, parentId: parentIdToSend,
   });
   // Publish so the rename / re-parent is live rather than a draft.
-  await republish(transport, semrushWorkspaceId, projectId, log);
+  await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
   return {
     status: 200,
     body: {
@@ -1242,7 +1332,7 @@ export async function handleUpdateTagSubworkspace(
     geoTargetId, languageCode, tagId: id, parentId: parentIdToSend,
   });
   // Publish so the rename / re-parent is live rather than a draft.
-  await republish(transport, workspaceId, projectId, log);
+  await publishTagMutation(transport, workspaceId, projectId, log);
   return {
     status: 200,
     body: {
@@ -1411,10 +1501,10 @@ export async function buildTagImpact(transport, semrushWorkspaceId, projectId, t
 
 /**
  * Deletes a tag and its whole subtree in one upstream batch call. It refuses
- * dimension roots, server-owned values, and unknown tags before collecting the
- * descendant ids, then publishes the resulting draft mutation. When supplied,
- * `ifMatch` must match a complete impact snapshot to prevent deleting a
- * subtree that changed after the caller inspected it.
+ * dimension roots and server-owned values before collecting descendants.
+ * An ID absent in draft but present live skips deletion and republishes the staged
+ * removal; an ID absent in both remains `tagNotFound`. When supplied for an existing
+ * tag, `ifMatch` must match a complete impact snapshot before deletion.
  *
  * @param {SerenityTransport} transport
  * @param {string} semrushWorkspaceId
@@ -1438,9 +1528,16 @@ async function deleteResolvedTag(
   const found = await findTagsInTree(transport, semrushWorkspaceId, projectId, [tagId], log);
   const target = found.get(tagId);
   if (!target || target.kind === 'unknown') {
-    const err = new ErrorWithStatusCode('No tag with this id on this market', 404);
-    err.code = ERROR_CODES.TAG_NOT_FOUND;
-    throw err;
+    // eslint-disable-next-line max-len
+    const live = await findTagsInTree(transport, semrushWorkspaceId, projectId, [tagId], log, { draft: false });
+    if (live.get(tagId)?.kind === 'unknown') {
+      const error = new ErrorWithStatusCode('No tag with this id on this market', 404);
+      error.code = ERROR_CODES.TAG_NOT_FOUND;
+      throw error;
+    }
+    // A prior DELETE staged the removal but publication failed; retry it without deleting twice.
+    await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
+    return { deletedIds: [] };
   }
   if (target.kind === 'root') {
     throw new ErrorWithStatusCode(
@@ -1480,7 +1577,7 @@ async function deleteResolvedTag(
   }
   await transport.deleteProjectTags(semrushWorkspaceId, projectId, deletedIds);
   invalidateTagCacheForProject(semrushWorkspaceId, projectId);
-  await republish(transport, semrushWorkspaceId, projectId, log);
+  await publishTagMutation(transport, semrushWorkspaceId, projectId, log);
   return { deletedIds };
 }
 

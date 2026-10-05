@@ -112,12 +112,36 @@ function makeTransport(overrides = {}) {
     deleteProjectTags: sinon.stub().resolves(null),
     listProjectTags,
     publishProject: sinon.stub().resolves({}),
+    getPublishStatus: sinon.stub()
+      .resolves({ status: 'done', started_at: '2026-10-02T00:00:01Z' })
+      .onFirstCall().rejects(new SerenityTransportError(404, 'no prior publication')),
     ...Object.fromEntries(
       Object.entries(overrides).filter(([key]) => ![
         'createProjectTags', 'listProjectTags',
       ].includes(key)),
     ),
   };
+}
+
+function acceptedPublishStatus(finalStatus = 'done') {
+  const getPublishStatus = sinon.stub().resolves({
+    status: finalStatus, started_at: '2026-10-02T00:00:01Z',
+  });
+  getPublishStatus.onFirstCall().rejects(new SerenityTransportError(404, 'no prior publication'));
+  getPublishStatus.onSecondCall().resolves({
+    status: 'running', started_at: '2026-10-02T00:00:01Z',
+  });
+  return getPublishStatus;
+}
+
+function makeLayeredTagTree(draft = dimensionTreeLevels(), live = dimensionTreeLevels()) {
+  const listProjectTags = sinon.stub().callsFake((_workspaceId, _projectId, options = {}) => {
+    const levels = options.draft ? draft : live;
+    const items = levels[options.parentId ?? ''] ?? [];
+    return Promise.resolve({ items, page: 1, total: items.length });
+  });
+  listProjectTags.levels = draft;
+  return listProjectTags;
 }
 
 // A transport over a project that has NO tags at all — the shape of a project
@@ -267,7 +291,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(registration.args[1]).to.not.have.property('name');
     });
 
-    it('normalizes to an existing sibling without creating or publishing', async () => {
+    it('normalizes to an existing live sibling without creating or publishing', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const res = await handler.handleCreateTag(
@@ -291,6 +315,44 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       });
       expect(transport.createProjectTags).to.not.have.been.called;
       expect(transport.publishProject).to.not.have.been.called;
+    });
+
+    it('recovers a staged create on retry without minting a second tag', async () => {
+      const publishProject = sinon.stub();
+      publishProject.onFirstCall().rejects(new SerenityTransportError(500, 'publish unavailable'));
+      publishProject.onSecondCall().resolves({});
+      const getPublishStatus = acceptedPublishStatus();
+      getPublishStatus.onSecondCall().rejects(new SerenityTransportError(404, 'no prior publication'));
+      getPublishStatus.onThirdCall().resolves({
+        status: 'running', started_at: '2026-10-02T00:00:01Z',
+      });
+      const transport = makeTransport({
+        publishProject,
+        getPublishStatus,
+        listProjectTags: makeLayeredTagTree(),
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      await expect(handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      )).to.be.rejectedWith('publish unavailable');
+      const recovered = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      );
+      expect(recovered.status).to.equal(200);
+      expect(recovered.body.created).to.equal(false);
+      expect(transport.createProjectTags).to.have.been.calledOnce;
+      expect(publishProject).to.have.been.calledTwice;
+      expect(getPublishStatus.callCount).to.equal(4);
     });
 
     it('reuses a legacy sibling whose stored name canonicalizes to the request', async () => {
@@ -464,6 +526,114 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.createProjectTags.firstCall.args[2]).to.deep.equal(['Campaign Q1']);
     });
 
+    it('returns 201 only after the accepted publish runs and completes', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus() });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const response = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      );
+      expect(response.status).to.equal(201);
+      expect(transport.getPublishStatus).to.have.been.calledThrice;
+      expect(transport.getPublishStatus).to.have.always.been.calledWithExactly(WORKSPACE, 'proj-1');
+      expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1');
+    });
+
+    it('surfaces a terminal failed publish after creating the draft', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus('failed') });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 502, code: ERROR_CODES.SERENITY_UPSTREAM_ERROR });
+      expect(transport.createProjectTags).to.have.been.calledOnce;
+      expect(transport.getPublishStatus).to.have.been.calledThrice;
+    });
+
+    it('does not accept a stale previous done as this mutation\'s publication', async () => {
+      const getPublishStatus = sinon.stub().resolves({
+        status: 'done',
+        started_at: '2026-10-01T00:00:00Z',
+        finished_at: '2026-10-01T00:00:01Z',
+      });
+      const transport = makeTransport({ getPublishStatus });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(getPublishStatus.callCount).to.equal(5);
+    });
+
+    it('accepts a newer completed attempt after a previously published baseline', async () => {
+      const getPublishStatus = acceptedPublishStatus();
+      getPublishStatus.onFirstCall().resolves({
+        status: 'done', started_at: '2026-10-01T00:00:01Z',
+      });
+      const transport = makeTransport({ getPublishStatus });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const response = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      );
+      expect(response.status).to.equal(201);
+      expect(getPublishStatus).to.have.been.calledThrice;
+    });
+
+    it('starts publish despite an unreadable baseline and fails closed as pending', async () => {
+      const getPublishStatus = sinon.stub().resolves({
+        status: 'done', started_at: '2026-10-02T00:00:01Z',
+      });
+      getPublishStatus.onFirstCall().rejects(new SerenityTransportError(403, 'baseline denied'));
+      const transport = makeTransport({ getPublishStatus });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1');
+      expect(getPublishStatus.callCount).to.equal(5);
+    });
+
+    it('does not expose a raw baseline 4xx when publish start also fails', async () => {
+      const getPublishStatus = sinon.stub().rejects(new SerenityTransportError(403, 'baseline denied'));
+      const publishProject = sinon.stub().rejects(new SerenityTransportError(500, 'start failed'));
+      const transport = makeTransport({ getPublishStatus, publishProject });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      await expect(handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      )).to.be.rejectedWith('start failed');
+      expect(publishProject).to.have.been.calledOnce;
+    });
+
     it('maps the post-create async publish 429 to quotaExceeded 409', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(
@@ -488,7 +658,9 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
     it('retains an inserted tag and signals a pending publish conflict', async () => {
       const transport = makeTransport({
         publishProject: sinon.stub().rejects(new SerenityTransportError(409, 'running')),
-        getPublishStatus: sinon.stub().resolves({ status: 'running' }),
+        getPublishStatus: sinon.stub()
+          .resolves({ status: 'running', started_at: '2026-10-02T00:00:01Z' })
+          .onFirstCall().rejects(new SerenityTransportError(404, 'no prior publication')),
       });
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       const error = await handler.handleCreateTag(
@@ -502,6 +674,31 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
       expect(transport.createProjectTags).to.have.been.calledOnce;
       expect(transport.publishProject).to.have.been.calledOnce;
+      expect(transport.getPublishStatus).to.have.been.calledTwice;
+    });
+
+    it('does not claim the settled conflicting attempt as the retry\'s publication', async () => {
+      const settled = { status: 'done', started_at: '2026-10-02T00:00:01Z' };
+      const getPublishStatus = sinon.stub().resolves(settled);
+      getPublishStatus.onFirstCall().resolves({
+        status: 'done',
+        started_at: '2026-10-01T00:00:01Z',
+      });
+      const publishProject = sinon.stub().resolves({});
+      publishProject.onFirstCall().rejects(new SerenityTransportError(409, 'running'));
+      const transport = makeTransport({ getPublishStatus, publishProject });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleCreateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        validBody,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(publishProject).to.have.been.calledTwice;
+      expect(getPublishStatus.callCount).to.equal(6);
     });
 
     it('propagates a non-405 republish failure (create hard-fails)', async () => {
@@ -940,6 +1137,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         created: false,
       });
       expect(transport.createProjectTags).to.not.have.been.called;
+      expect(transport.publishProject).to.not.have.been.called;
     });
 
     it('mints a NEW source value on demand — open, so any bare name resolves-or-creates (created:true)', async () => {
@@ -1670,6 +1868,63 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       const update = log.info.getCalls()
         .find((call) => call.args[0] === 'handleUpdateTag: updated tag');
       expect(update.args[1]).to.not.have.property('name');
+    });
+
+    it('confirms running to done before returning the updated category', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus() });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const response = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TARGET,
+        updateBody,
+        fakeLog(),
+      );
+      expect(response.status).to.equal(200);
+      expect(transport.getPublishStatus).to.have.been.calledThrice;
+      expect(transport.getPublishStatus).to.have.always.been.calledWithExactly(WORKSPACE, 'proj-1');
+    });
+
+    it('surfaces a timed-out publication after updating the draft', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus('timed_out') });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TARGET,
+        updateBody,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 502, code: ERROR_CODES.SERENITY_UPSTREAM_ERROR });
+      expect(transport.updateProjectTag).to.have.been.calledOnce;
+      expect(transport.getPublishStatus).to.have.been.calledThrice;
+    });
+
+    it('keeps a running publish pending when later status reads fail', async () => {
+      const getPublishStatus = sinon.stub().rejects(
+        new SerenityTransportError(503, 'status unavailable'),
+      );
+      getPublishStatus.onFirstCall().rejects(new SerenityTransportError(404, 'no prior publication'));
+      getPublishStatus.onSecondCall().resolves({
+        status: 'running', started_at: '2026-10-02T00:00:01Z',
+      });
+      const transport = makeTransport({ getPublishStatus });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleUpdateTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TARGET,
+        updateBody,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 409, code: ERROR_CODES.PUBLISH_PENDING });
+      expect(getPublishStatus.callCount).to.equal(5);
     });
 
     // The load-bearing guard: an upstream PATCH that omits `parent_id` PROMOTES
@@ -3058,6 +3313,110 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1');
     });
 
+    it('returns 204 after the deleted subcategory is published', async () => {
+      const transport = makeTransport({ getPublishStatus: acceptedPublishStatus() });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const response = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      );
+      expect(response.status).to.equal(204);
+      expect(transport.getPublishStatus).to.have.been.calledThrice;
+      expect(transport.getPublishStatus).to.have.always.been.calledWithExactly(WORKSPACE, 'proj-1');
+    });
+
+    it('confirms publication for an already-absent tag without repeating delete', async () => {
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const transport = makeTransport({
+        getPublishStatus: acceptedPublishStatus(),
+        listProjectTags: makeLayeredTagTree(
+          dimensionTreeLevels({ [TAG_IDS.categoryRunningShoes]: [] }),
+          dimensionTreeLevels(),
+        ),
+      });
+      const response = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      );
+      expect(response.status).to.equal(204);
+      expect(response.deletedIds).to.deep.equal([]);
+      expect(transport.deleteProjectTags).to.not.have.been.called;
+      expect(transport.publishProject).to.have.been.calledOnceWithExactly(WORKSPACE, 'proj-1');
+      expect(transport.getPublishStatus).to.have.been.calledThrice;
+    });
+
+    it('republishes a prior staged deletion on retry without deleting twice', async () => {
+      const levels = dimensionTreeLevels();
+      const listProjectTags = makeLayeredTagTree(levels, dimensionTreeLevels());
+      const deleteProjectTags = sinon.stub().callsFake(async () => {
+        levels[TAG_IDS.categoryRunningShoes] = [];
+      });
+      const publishProject = sinon.stub();
+      publishProject.onFirstCall().rejects(new SerenityTransportError(500, 'publish unavailable'));
+      publishProject.onSecondCall().resolves({});
+      const getPublishStatus = acceptedPublishStatus();
+      getPublishStatus.onSecondCall().rejects(new SerenityTransportError(404, 'no prior publication'));
+      getPublishStatus.onThirdCall().resolves({
+        status: 'running', started_at: '2026-10-02T00:00:01Z',
+      });
+      const transport = makeTransport({
+        listProjectTags, deleteProjectTags, publishProject, getPublishStatus,
+      });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      await expect(handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      )).to.be.rejectedWith('publish unavailable');
+      const recovered = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      );
+      expect(recovered.status).to.equal(204);
+      expect(recovered.deletedIds).to.deep.equal([]);
+      expect(deleteProjectTags).to.have.been.calledOnce;
+      expect(publishProject).to.have.been.calledTwice;
+      expect(getPublishStatus.callCount).to.equal(4);
+    });
+
+    it('surfaces persistent status-read errors after deleting the draft', async () => {
+      const getPublishStatus = sinon.stub().rejects(new SerenityTransportError(503, 'status unavailable'));
+      getPublishStatus.onFirstCall().rejects(new SerenityTransportError(404, 'no prior publication'));
+      const transport = makeTransport({ getPublishStatus });
+      const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
+      const error = await handler.handleDeleteTag(
+        transport,
+        dataAccess,
+        BRAND,
+        WORKSPACE,
+        TAG_IDS.subCategoryHuman,
+        query,
+        fakeLog(),
+      ).catch((e) => e);
+      expect(error).to.include({ status: 502, code: ERROR_CODES.SERENITY_UPSTREAM_ERROR });
+      expect(transport.deleteProjectTags).to.have.been.calledOnce;
+      expect(getPublishStatus.callCount).to.equal(5);
+    });
+
     // The whole subtree is composed and deleted in ONE upstream batch call —
     // never left to whatever upstream does with a parent-with-children delete.
     it('deletes a parent category and its whole subtree in one batch call', async () => {
@@ -3115,7 +3474,7 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       expect(transport.deleteProjectTags).to.not.have.been.called;
     });
 
-    it('404s tagNotFound for an id absent from the tree, without calling upstream', async () => {
+    it('404s tagNotFound for an id absent in draft and live', async () => {
       const transport = makeTransport();
       const dataAccess = makeDataAccess({ getSemrushProjectId: () => 'proj-1' });
       await expect(handler.handleDeleteTag(
@@ -3128,9 +3487,10 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
         fakeLog(),
       )).to.be.rejected.then((err) => {
         expect(err.status).to.equal(404);
-        expect(err.code).to.equal('tagNotFound');
+        expect(err.code).to.equal(ERROR_CODES.TAG_NOT_FOUND);
       });
       expect(transport.deleteProjectTags).to.not.have.been.called;
+      expect(transport.publishProject).to.not.have.been.called;
     });
 
     it('404s (marketNotFound) when no project backs the slice', async () => {
@@ -3279,13 +3639,20 @@ describe('serenity tags handler (POST /serenity/tags)', () => {
       });
     });
 
-    it('404s tagNotFound for an id absent from the tree', async () => {
+    it('404s tagNotFound for an id absent in both subworkspace layers', async () => {
       const handler = await loadHandler(sinon.stub().resolves({ id: 'proj-sub-1' }));
       const transport = makeTransport();
-      await expect(handler.handleDeleteTagSubworkspace(transport, WORKSPACE, 'ghost', query, fakeLog())).to.be.rejected.then((err) => {
+      await expect(handler.handleDeleteTagSubworkspace(
+        transport,
+        WORKSPACE,
+        'ghost',
+        query,
+        fakeLog(),
+      )).to.be.rejected.then((err) => {
         expect(err.status).to.equal(404);
-        expect(err.code).to.equal('tagNotFound');
+        expect(err.code).to.equal(ERROR_CODES.TAG_NOT_FOUND);
       });
+      expect(transport.publishProject).to.not.have.been.called;
     });
   });
 });

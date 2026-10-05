@@ -671,10 +671,16 @@ export async function attachBrandUrlsToProject(
 
 // Republish after an edit-time change. A conflicting publish may omit these staged writes;
 // throw a static publishPending conflict so edit callers cannot claim conflict completion.
-/** @param {SerenityTransport} transport */
-export async function republish(transport, workspaceId, projectId, log) {
+/**
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId
+ * @param {string} projectId
+ * @param {object} log
+ * @param {Parameters<typeof startProjectPublish>[4]} [options]
+ */
+export async function republish(transport, workspaceId, projectId, log, options) {
   try {
-    const start = await startProjectPublish(transport, workspaceId, projectId, log);
+    const start = await startProjectPublish(transport, workspaceId, projectId, log, options);
     if (start === 'pending') {
       log?.warn?.('republish: staged changes pending after publish conflict', {
         workspaceId, projectId,
