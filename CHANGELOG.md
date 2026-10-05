@@ -1,3 +1,17 @@
+# [1.838.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.837.1...v1.838.0) (2026-10-05)
+
+
+### Bug Fixes
+
+* replace Semrush Brand Claims responses element ID ([#94](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/94)) ([463f2d9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/463f2d91240a55fdd542bceacadfb87b5ae59a0e))
+
+
+### Features
+
+* **llmo:** general "Send feedback to ABV" endpoint stored in S3 ([#59](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/59)) ([5396395](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/53963950d53e9874d2fca648ed8bbb4a608ea091)), closes [Adobe-AEM-Sites/project-elmo-ui#42](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/42) [#80](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/80) [adobe/spacecat-infrastructure#815](https://github.com/adobe/spacecat-infrastructure/issues/815) [adobe/spacecat-infrastructure#815](https://github.com/adobe/spacecat-infrastructure/issues/815) [#42](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/42) [Adobe-AEM-Sites/project-elmo-ui#42](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/42) [#57](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/57)
+* **prompts:** record prompt-removal reason feedback in S3 (ABV learning bucket) ([#57](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/57)) ([65b0f17](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/65b0f17862583e7d36a1946c854dbf48417a3260)), closes [Adobe-AEM-Sites/project-elmo-ui#40](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/40) [adobe/project-elmo-ui#3254](https://github.com/adobe/project-elmo-ui/issues/3254) [adobe/spacecat-api-service#3327](https://github.com/adobe/spacecat-api-service/issues/3327) [Adobe-AEM-Sites/project-elmo-ui#40](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/40) [#59](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/59) [adobe/spacecat-infrastructure#815](https://github.com/adobe/spacecat-infrastructure/issues/815) [adobe/spacecat-api-service#3327](https://github.com/adobe/spacecat-api-service/issues/3327) [Adobe-AEM-Sites/project-elmo-ui#40](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/40) [adobe/project-elmo-ui#3254](https://github.com/adobe/project-elmo-ui/issues/3254) [adobe/project-elmo-ui#3224](https://github.com/adobe/project-elmo-ui/issues/3224) [adobe/project-elmo-ui#3108](https://github.com/adobe/project-elmo-ui/issues/3108)
+* **suggestions:** semantic lookup by topics and claims (LLMO-7445) ([#86](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/86)) ([2d25a0f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2d25a0f2c8efe9a8f53d8e32f6bd6981daeb5085)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.837.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.837.0...v1.837.1) (2026-10-05)
 
 
