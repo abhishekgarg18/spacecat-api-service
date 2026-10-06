@@ -1,3 +1,10 @@
+# [1.839.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.838.2...v1.839.0) (2026-10-06)
+
+
+### Features
+
+* **llmo:** record Prompt Strategy card dismissals in the ABV learning bucket ([#113](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/113)) ([0bbfcc8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0bbfcc81a9d4b085909f66d091a7d2e15ee6e5aa)), closes [#57](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/57) [#59](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/59) [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.838.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.838.1...v1.838.2) (2026-10-06)
 
 
