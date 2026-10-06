@@ -4920,6 +4920,62 @@ describe('LlmoController', () => {
     });
   });
 
+  describe('submitPromptStrategyFeedback', () => {
+    let reqCtx;
+
+    beforeEach(() => {
+      reqCtx = {
+        ...mockContext,
+        params: { spaceCatId: TEST_ORG_ID, brandId: TEST_BRAND_ID },
+        data: { eventId: 'invalid', action: 'dismiss', source: 'semrush' },
+      };
+    });
+
+    it('resolves the path brand primary site before handling feedback', async () => {
+      const result = await controller.submitPromptStrategyFeedback(reqCtx);
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('eventId must be a valid UUID');
+      expect(mockDataAccess.Site.findById).to.have.been.calledWith(TEST_SITE_ID);
+    });
+
+    it('returns 400 when the path brand is not a UUID', async () => {
+      reqCtx.params.brandId = 'all';
+      const result = await controller.submitPromptStrategyFeedback(reqCtx);
+      expect(result.status).to.equal(400);
+      expect(mockDataAccess.Site.findById).not.to.have.been.called;
+    });
+
+    it('returns 403 when site access validation fails', async () => {
+      const controllerDenied = controllerWithAccessDenied(mockContext);
+      const result = await controllerDenied.submitPromptStrategyFeedback(reqCtx);
+      expect(result.status).to.equal(403);
+    });
+
+    it('returns 404 when the brand has no primary site', async () => {
+      mockDataAccess.services.postgrestClient.from().maybeSingle.resolves({
+        data: { id: TEST_BRAND_ID, name: 'Sample Brand', site_id: null },
+        error: null,
+      });
+      const result = await controller.submitPromptStrategyFeedback(reqCtx);
+      expect(result.status).to.equal(404);
+    });
+
+    it('fails closed with its own message when PostgREST brand lookup is unavailable', async () => {
+      mockDataAccess.services.postgrestClient = undefined;
+      const result = await controller.submitPromptStrategyFeedback(reqCtx);
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message).to.equal('Feedback is temporarily unavailable');
+      expect(reqCtx.log.error).to.have.been.calledWith('Prompt Strategy feedback requires PostgREST brand lookup');
+    });
+
+    it('returns 500 when the site lookup throws', async () => {
+      mockDataAccess.Site.findById.rejects(new Error('db down'));
+      const result = await controller.submitPromptStrategyFeedback(reqCtx);
+      expect(result.status).to.equal(500);
+      expect(reqCtx.log.error).to.have.been.calledWithMatch('Error submitting Prompt Strategy feedback');
+    });
+  });
+
   describe('getDemoBrandPresence', () => {
     let demoContext;
     let mockGetSignedUrl;

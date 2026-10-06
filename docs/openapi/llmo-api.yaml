@@ -2341,6 +2341,80 @@ llmo-brand-claims-feedback:
     security:
       - session_token: [ ]
 
+llmo-prompt-strategy-recommendation-feedback:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization ID.
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand whose Prompt Strategy recommendation card was dismissed.
+      schema:
+        type: string
+        format: uuid
+  post:
+    tags:
+      - llmo
+    summary: Record a Prompt Strategy recommendation card dismissal
+    description: |
+      Stores an authenticated user's dismissal of one recommendation card on the
+      Prompt Strategy page, with optional structured feedback, as one private,
+      append-only product-feedback record (`surface: prompt_strategy`) in the ABV
+      learning-data S3 bucket, like the other product-feedback surfaces. Records
+      are filed under `product_feedback/prompt_strategy/<source>/<tier>/<date>/`.
+      One record per dismissed card, not per prompt. The note and the card fields
+      are secret-scrubbed. Nothing is published.
+
+      This is an event mirror only: the SR/GSC sheets stay the source of truth
+      for hiding the dismissed card, so a failed write here must not fail the
+      dismissal, and this record carries no operational dismissal state.
+
+      The path brand is the authorized resource (`llmo/can_view` on that brand;
+      `brand:read` for S2S). Its primary site is derived and access-checked by
+      the service and recorded as provenance; a brand without a primary site
+      returns 404. Organization, entitlement tier, and pseudonymous user context
+      are derived by the service. The client-supplied `eventId` is the record
+      id; a retry with the same `eventId` is stored once.
+    operationId: submitPromptStrategyFeedback
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/PromptStrategyFeedbackRequest'
+          examples:
+            dismiss:
+              $ref: './examples.yaml#/PromptStrategyFeedbackRequest'
+    responses:
+      '202':
+        description: Feedback accepted and stored
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandClaimsFeedbackResponse'
+            examples:
+              accepted:
+                $ref: './examples.yaml#/BrandClaimsFeedbackResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '413':
+        description: The note, cardTitle or group exceeds the supported length
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - session_token: [ ]
+
 llmo-overview-recommendation-feedback:
   parameters:
     - name: spaceCatId

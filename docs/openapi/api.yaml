@@ -818,6 +818,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-brand-claims-feedback'
   /v2/orgs/{spaceCatId}/brands/{brandId}/product-feedback:
     $ref: './llmo-api.yaml#/llmo-product-feedback'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/prompt-strategy/recommendations/feedback:
+    $ref: './llmo-api.yaml#/llmo-prompt-strategy-recommendation-feedback'
   /v2/orgs/{spaceCatId}/brands/{brandId}/overview/recommendations/feedback:
     $ref: './llmo-api.yaml#/llmo-overview-recommendation-feedback'
   /v2/orgs/{spaceCatId}/brands/{brandId}/overview/recommendations/dismissals:

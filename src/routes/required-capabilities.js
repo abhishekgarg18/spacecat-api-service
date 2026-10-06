@@ -801,6 +801,7 @@ const routeRequiredCapabilities = {
   'POST /sites/:siteId/llmo/brand-claims/request': 'site:write',
   'POST /sites/:siteId/llmo/brand-claims/feedback': 'site:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback': 'brand:read',
+  'POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals': 'brand:read',
   'GET /sites/:siteId/llmo/strategy/demo/brand-presence': 'site:read',

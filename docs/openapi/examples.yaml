@@ -1439,6 +1439,20 @@ BrandClaimsFeedbackResponse:
   value:
     id: 33333333-3333-4333-8333-333333333333
 
+PromptStrategyFeedbackRequest:
+  summary: Dismiss a Prompt Strategy recommendation card
+  value:
+    eventId: 66666666-6666-4666-8666-666666666666
+    action: dismiss
+    source: semrush
+    cardId: aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
+    promptCount: 12
+    reason: already_covered
+    note: We already track these topics in our library.
+    cardTitle: Own the trail-running conversation
+    priority: 0
+    group: Trail running topics
+
 OverviewRecommendationFeedbackRequest:
   summary: Dismiss an Overview focus recommendation
   value:

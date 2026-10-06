@@ -189,6 +189,8 @@ describe('routeFacsCapabilities', () => {
         .to.equal('llmo/can_view');
       expect(llmoRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'])
         .to.equal('llmo/can_view');
+      expect(llmoRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback'])
+        .to.equal('llmo/can_view');
       expect(llmoRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback'])
         .to.equal('llmo/can_view');
       expect(llmoRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals'])

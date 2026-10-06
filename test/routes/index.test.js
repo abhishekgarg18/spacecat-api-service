@@ -341,6 +341,7 @@ describe('getRouteHandlers', () => {
     requestBrandClaims: () => null,
     submitBrandClaimsFeedback: () => null,
     submitProductFeedback: () => null,
+    submitPromptStrategyFeedback: () => null,
     submitOverviewRecommendationFeedback: () => null,
     getOverviewRecommendationDismissals: () => null,
     createOrUpdateEdgeConfig: () => null,
@@ -1376,6 +1377,7 @@ describe('getRouteHandlers', () => {
       'POST /sites/:siteId/llmo/brand-claims/request',
       'POST /sites/:siteId/llmo/brand-claims/feedback',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals',
       'GET /sites/:siteId/llmo/strategy/demo/brand-presence',
@@ -1814,6 +1816,8 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['POST /sites/:siteId/llmo/brand-claims/feedback'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'].handler).to.equal(mockLlmoController.submitProductFeedback);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback'].handler).to.equal(mockLlmoController.submitPromptStrategyFeedback);
+    expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback'].handler).to.equal(mockLlmoController.submitOverviewRecommendationFeedback);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/feedback'].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/overview/recommendations/dismissals'].handler).to.equal(mockLlmoController.getOverviewRecommendationDismissals);

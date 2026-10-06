@@ -13924,6 +13924,64 @@ BrandClaimsFeedbackResponse:
       format: uuid
       description: Accepted feedback event id.
 
+PromptStrategyFeedbackRequest:
+  type: object
+  additionalProperties: false
+  required: [eventId, action, source, cardId, promptCount]
+  properties:
+    eventId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+      description: Client-generated UUIDv4 idempotency key for this dismissal.
+    action:
+      type: string
+      enum: [dismiss]
+      description: Action taken on the recommendation card.
+    source:
+      type: string
+      enum: [semrush, synthetic_personas, citation_attempt, gsc]
+      description: Recommendation pipeline that supplied the card.
+    cardId:
+      type: string
+      minLength: 1
+      maxLength: 256
+      pattern: '\S'
+      description: |
+        Deterministic card identity assigned by the UI
+        (uuidv5 of the source and its grouping key; `gsc-<intent>` for GSC).
+        Stable across sessions for the same card content. Whitespace is
+        trimmed before validation and storage.
+    promptCount:
+      type: integer
+      minimum: 1
+      maximum: 10000
+      description: Number of prompts the dismissed card carried.
+    reason:
+      type: string
+      enum: [inaccurate, not_priority, already_covered, too_generic, other]
+      description: Optional structured reason picked in the dismiss dialog.
+    note:
+      type: string
+      maxLength: 500
+      description: Optional free-text feedback.
+    cardTitle:
+      type: string
+      maxLength: 1000
+      description: Optional card heading as displayed.
+    priority:
+      type: integer
+      minimum: 0
+      maximum: 100000
+      description: Optional queue position of the card (lower = higher priority).
+    group:
+      type: string
+      maxLength: 2048
+      description: |
+        Optional grouping key the card was built around: strategy name
+        (semrush), persona (synthetic_personas), cited URL
+        (citation_attempt) or intent (gsc).
+
 OverviewRecommendationFeedbackRequest:
   type: object
   additionalProperties: false

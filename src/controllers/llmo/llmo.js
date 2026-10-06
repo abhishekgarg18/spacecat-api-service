@@ -100,6 +100,7 @@ import {
   handleRequestBrandClaims,
 } from './brand-claims.js';
 import { handleProductFeedback } from './product-feedback.js';
+import { handlePromptStrategyFeedback } from './prompt-strategy-feedback.js';
 import {
   handleOverviewRecommendationDismissals,
   handleOverviewRecommendationFeedback,
@@ -1576,6 +1577,29 @@ function LlmoController(ctx) {
     }
   };
 
+  // POST /v2/orgs/:spaceCatId/brands/:brandId/prompt-strategy/recommendations/feedback:
+  // Prompt Strategy card dismissal mirror ("Not useful" reason + note). The
+  // sheets stay the source of truth for hiding cards; this only stores the
+  // learning event. Brand-scoped like the other feedback routes.
+  const submitPromptStrategyFeedback = async (context) => {
+    const { log } = context;
+    const { spaceCatId, brandId } = context.params;
+    try {
+      const resolved = await resolveBrandPrimarySiteContext(context, {
+        logLabel: 'Prompt Strategy feedback',
+        lookupUnavailableLog: 'Prompt Strategy feedback requires PostgREST brand lookup',
+        unavailableMessage: 'Feedback is temporarily unavailable',
+      });
+      if (resolved.error) {
+        return resolved.error;
+      }
+      return await handlePromptStrategyFeedback(context, resolved.site, resolved.brand);
+    } catch (error) {
+      log.error(`Error submitting Prompt Strategy feedback for org ${spaceCatId} brand ${brandId}: ${error.message}`);
+      return internalServerError('Unable to submit feedback');
+    }
+  };
+
   const submitOverviewRecommendationFeedback = async (context) => {
     const { log } = context;
     const { spaceCatId, brandId } = context.params;
@@ -2475,6 +2499,7 @@ function LlmoController(ctx) {
     requestBrandClaims,
     submitBrandClaimsFeedback,
     submitProductFeedback,
+    submitPromptStrategyFeedback,
     submitOverviewRecommendationFeedback,
     getOverviewRecommendationDismissals,
     getDemoBrandPresence,
