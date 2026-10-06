@@ -4089,7 +4089,9 @@ function SuggestionsController(ctx, sqs, env) {
           ctx.log?.warn?.(`[suggestions.getByUrl] dropped ${(candidateOpptys ?? []).length - owned.length} `
             + `opportunity(ies) whose siteId did not match the requested site ${siteId} - the suggestion_urls index may be stale`);
         }
-        const permitted = filterOpportunitiesByFacsComposite(context, owned);
+        // IGNORED parents (incl. offsite snapshots) are hidden, like the semantic lookups.
+        const visible = owned.filter((o) => o.getStatus() !== OpportunityModel.STATUSES.IGNORED);
+        const permitted = filterOpportunitiesByFacsComposite(context, visible);
         const permittedOpptyIds = new Set(permitted.map((o) => o.getId()));
         const scoped = suggestions.filter((s) => permittedOpptyIds.has(s.getOpportunityId()));
         return filterByGrantStatus(site, scoped, context, { failClosed: true });

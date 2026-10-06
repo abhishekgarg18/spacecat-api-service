@@ -16445,7 +16445,10 @@ describe('Suggestions Controller', () => {
           ...mockOpportunity,
           batchGetByKeys: sandbox.stub().resolves({
             data: [{
-              getId: () => OPPORTUNITY_ID, getSiteId: () => SITE_ID, getType: () => 'wikipedia-analysis',
+              getId: () => OPPORTUNITY_ID,
+              getSiteId: () => SITE_ID,
+              getType: () => 'wikipedia-analysis',
+              getStatus: () => 'NEW',
             }],
           }),
         },
@@ -16571,6 +16574,68 @@ describe('Suggestions Controller', () => {
       expect(body.unmatchedUrls).to.deep.equal([inputUrl]);
       expect(logStub.warn).to.have.been.calledOnce;
       expect(logStub.warn.firstCall.args[0]).to.match(/siteId did not match/);
+    });
+
+    it('hides a suggestion whose parent opportunity is IGNORED, even with an explicit status', async () => {
+      daWithPg.Opportunity.batchGetByKeys.resolves({
+        data: [{
+          getId: () => OPPORTUNITY_ID,
+          getSiteId: () => SITE_ID,
+          getType: () => 'wikipedia-analysis',
+          getStatus: () => 'IGNORED',
+        }],
+      });
+      const res = await controllerWithPg.getByUrl({
+        params: { siteId: SITE_ID },
+        data: { urls: [inputUrl], status: 'NEW' },
+      });
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.results).to.deep.equal([]);
+      expect(body.suggestions).to.deep.equal({});
+      expect(body.unmatchedUrls).to.deep.equal([inputUrl]);
+    });
+
+    it('returns the suggestion of a visible opportunity but not its IGNORED snapshot on the same url', async () => {
+      const SNAPSHOT_OPP_ID = '22222222-2222-4222-8222-222222222222';
+      const SNAPSHOT_SUG_ID = '33333333-3333-4333-8333-333333333333';
+      const suggestionOf = (id, opportunityId) => mockSuggestionEntity({
+        id,
+        opportunityId,
+        type: 'CONTENT_UPDATE',
+        status: 'NEW',
+        rank: 1,
+        data: { url: inputUrl },
+        updatedAt: '2026-01-01',
+      }, sandbox.stub());
+      batchStub.resolves({
+        data: [suggestionOf(SUG_ID, OPPORTUNITY_ID), suggestionOf(SNAPSHOT_SUG_ID, SNAPSHOT_OPP_ID)],
+      });
+      const pgResult = {
+        data: [SUG_ID, SNAPSHOT_SUG_ID].map((id) => ({
+          entity_id: id, entity_type: 'wikipedia-analysis', url: canonicalizeUrl(inputUrl),
+        })),
+        error: null,
+      };
+      const pgBuilder = new Proxy({}, {
+        get: (_t, p) => (p === 'then' ? (resolve) => resolve(pgResult) : () => pgBuilder),
+      });
+      daWithPg.services.postgrestClient = { from: () => pgBuilder };
+      const opportunityOf = (id, status) => ({
+        getId: () => id,
+        getSiteId: () => SITE_ID,
+        getType: () => 'wikipedia-analysis',
+        getStatus: () => status,
+      });
+      daWithPg.Opportunity.batchGetByKeys.resolves({
+        data: [opportunityOf(OPPORTUNITY_ID, 'NEW'), opportunityOf(SNAPSHOT_OPP_ID, 'IGNORED')],
+      });
+      const res = await controllerWithPg.getByUrl({ params: { siteId: SITE_ID }, data: { urls: [inputUrl] } });
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.results).to.deep.equal([{ url: inputUrl, suggestionIds: [SUG_ID] }]);
+      expect(Object.keys(body.suggestions)).to.deep.equal([SUG_ID]);
+      expect(body.unmatchedUrls).to.deep.equal([]);
     });
 
     it('returns a suggestion whose opportunity type is in the caller\'s permitted set (D4 composite)', async () => {

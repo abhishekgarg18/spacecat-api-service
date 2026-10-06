@@ -124,5 +124,28 @@ export default function suggestionsByUrlsTests(getHttpClient, resetData) {
       });
       expect(res.status).to.equal(400);
     });
+
+    // Last: it leaves OPPTY_1 IGNORED.
+    it('user: hides suggestions of an IGNORED opportunity, even with an explicit status', async () => {
+      const http = getHttpClient();
+      const patch = await http.admin.patch(
+        `/sites/${SITE_1_ID}/opportunities/${OPPTY_1_ID}`,
+        { status: 'IGNORED' },
+      );
+      expect(patch.status).to.equal(200);
+
+      const urls = [`https://${HERO_IMAGE_URL}`, `https://${REDIRECT_URL}`];
+      const res = await http.user.post(`/sites/${SITE_1_ID}/suggestions/by-urls`, { urls });
+      expect(res.status).to.equal(200);
+      expect(res.body.results).to.deep.equal([]);
+      expect(res.body.suggestions).to.deep.equal({});
+      expect(res.body.unmatchedUrls).to.deep.equal(urls);
+
+      const explicit = await http.user.post(`/sites/${SITE_1_ID}/suggestions/by-urls`, {
+        urls, status: 'NEW',
+      });
+      expect(explicit.status).to.equal(200);
+      expect(explicit.body.results).to.deep.equal([]);
+    });
   });
 }

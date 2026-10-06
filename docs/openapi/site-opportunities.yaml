@@ -2404,7 +2404,9 @@ site-suggestions-by-urls:
       immutable `(opportunityId, id)`. This is a POST used for reading: all parameters
       (including `locale`) travel in the JSON body - this endpoint accepts no query
       parameters. Each returned suggestion carries its `opportunityId`. `unmatchedUrls`
-      (first page only) is the definitive list of URLs backing no suggestion. On a
+      (first page only) is the definitive list of URLs backing no suggestion. Suggestions
+      whose parent opportunity is `IGNORED` are never returned; the `status` filter applies to
+      the suggestion itself and can't override this. On a
       Summit-PLG-enabled site, an ungranted suggestion is excluded from the response exactly
       like every other suggestion read endpoint, and (like a FACS-filtered-out suggestion) is
       indistinguishable from a genuine no-match. Returns `503` when this deployment has no
