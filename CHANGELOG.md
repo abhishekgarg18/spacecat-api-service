@@ -1,3 +1,10 @@
+## [1.838.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.838.1...v1.838.2) (2026-10-06)
+
+
+### Bug Fixes
+
+* **suggestions:** hide suggestions of IGNORED opportunities in suggestions/by-urls ([#105](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/105)) ([5d8b781](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5d8b78180514f1f88d3df37515679d8373772785)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.838.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.838.0...v1.838.1) (2026-10-06)
 
 
