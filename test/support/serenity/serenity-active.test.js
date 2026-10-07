@@ -274,6 +274,33 @@ describe('isSerenityActiveForBrand', () => {
     expect(log.warn).to.have.been.calledOnce;
   });
 
+  it('throws with failClosed when the flag read fails', async () => {
+    readScopesStub.rejects(new Error('boom'));
+    const error = await isSerenityActiveForBrand(
+      fakeCtx(),
+      ORG,
+      BRAND,
+      fakeLog(),
+      { failClosed: true },
+    ).then(() => null, (e) => e);
+    expect(error).to.be.an('error');
+    expect(error.message).to.equal(`could not read the serenity flag for org ${ORG}`);
+  });
+
+  it('throws with failClosed when the PostgREST client is unavailable', async () => {
+    const ctx = { dataAccess: { services: {} } };
+    const error = await isSerenityActiveForBrand(ctx, ORG, BRAND, fakeLog(), { failClosed: true })
+      .then(() => null, (e) => e);
+    expect(error).to.be.an('error');
+    expect(error.message).to.match(/could not read/);
+  });
+
+  it('resolves normally with failClosed when the flag is readable', async () => {
+    readScopesStub.resolves(scopes({ org: false, brands: { [BRAND]: true } }));
+    expect(await isSerenityActiveForBrand(fakeCtx(), ORG, BRAND, fakeLog(), { failClosed: true }))
+      .to.equal(true);
+  });
+
   it('serves every brand in an org, and the org itself, from ONE read', async () => {
     // The whole point of caching both scopes together: a request that asks about
     // the org and about several brands cannot see the two views disagree, and

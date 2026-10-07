@@ -789,6 +789,19 @@ create). If the sub-workspace is ensured upstream but the `active` flip fails to
 persist, the brand stays `pending` and returns **502 `serenityActivationIncomplete`**
 (idempotent to retry — the sub-workspace 409s on the next attempt).
 
+This route is the only route that promotes an existing pending brand to `active`
+while serenity is active for it. The legacy promotion routes —
+`POST /v2/orgs/:spaceCatId/brands/:brandId/activate`,
+`PATCH /v2/orgs/:spaceCatId/brands/:brandId/status` with `status: active`, and
+`PATCH /v2/orgs/:spaceCatId/brands/:brandId` with `status: active` — do not
+provision a sub-workspace, so they refuse such a brand with **409
+`serenityActivationRequired`** and leave it `pending`. LLMO onboarding skips its
+initial-brand write when the same-name brand is such a pending brand, so onboarding a
+site does not promote it either. The two differ when the serenity flag cannot be
+read: the legacy routes do not refuse the brand, while onboarding skips its brand
+write. Serenity-off brands keep activating through these
+paths unchanged.
+
 **Already-active brand → body-driven market provisioning (reactivation / onboarding
 API).** For a brand that is already `active`, the body's markets are provisioned:
 

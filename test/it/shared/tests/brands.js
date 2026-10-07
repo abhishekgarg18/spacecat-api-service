@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
 import {
   ORG_1_ID,
   BRAND_1_ID,
@@ -466,6 +467,12 @@ export default function brandsTests(getHttpClient, resetData) {
   // provision a real Semrush workspace via the vendor mock, which is a materially
   // different, unverified path this change does not attempt to cover.
   //
+  // The block turns ORG_1's serenity flag off first: a pending brand of a
+  // serenity-active org is promoted only through /serenity/activate, so the status
+  // transition and activate endpoints refuse it with 409 serenityActivationRequired
+  // before the duplicate-name guard runs. The flag cache is in-process, so it is
+  // cleared on the way in and out, and the next block's resetData() reseeds the flag.
+  //
   // The colliding brand is created at RUNTIME (not static seed data): a static seed
   // row permanently changes ORG_1's total site/brand counts, which broke this file's
   // OWN and sites.js's fixed-count assertions the first time this was tried (every
@@ -482,6 +489,9 @@ export default function brandsTests(getHttpClient, resetData) {
     before(async () => {
       await resetData();
       const http = getHttpClient();
+      const serenityOff = await http.admin.delete(`/organizations/${ORG_1_ID}/feature-flags/llmo/serenity`);
+      expect(serenityOff.status).to.equal(200);
+      clearSerenityFlagCache();
       const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
         name: 'test  brand', region: ['US'], status: 'pending',
       });
@@ -492,6 +502,8 @@ export default function brandsTests(getHttpClient, resetData) {
       });
       expect(anchor.status).to.equal(200);
     });
+
+    after(() => clearSerenityFlagCache());
 
     it('PATCH /brands/:id/status refuses to promote a normalized-twin name to active', async () => {
       const http = getHttpClient();

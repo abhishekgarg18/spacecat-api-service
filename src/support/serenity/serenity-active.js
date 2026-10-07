@@ -223,11 +223,19 @@ export async function isSerenityActiveForOrg(ctx, spaceCatId, log) {
  *   `resolveBrandUuid`), not a caller-supplied brand identifier.
  * @param {object} [log] - Optional logger (used to surface a missing client /
  *   a read error without throwing on this hot path).
+ * @param {object} [options] - Optional behaviour switches.
+ * @param {boolean} [options.failClosed=false] - Throw instead of resolving
+ *   `false` when the flag cannot be read. For a caller whose safe default is to
+ *   skip a write rather than proceed with it.
  * @returns {Promise<boolean>} `true` only when serenity resolves on for that brand.
+ * @throws {Error} When `options.failClosed` is set and the flag cannot be read.
  */
-export async function isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log) {
+export async function isSerenityActiveForBrand(ctx, spaceCatId, brandUuid, log, options = {}) {
   const scopes = await readCachedFlagScopes(ctx, spaceCatId, SERENITY_FEATURE_FLAG_NAME, log);
   if (!scopes) {
+    if (options.failClosed) {
+      throw new Error(`could not read the ${SERENITY_FEATURE_FLAG_NAME} flag for org ${spaceCatId}`);
+    }
     return false;
   }
   return resolveFlagRowForBrand(scopes, brandUuid)?.flag_value === true;

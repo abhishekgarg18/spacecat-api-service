@@ -39,6 +39,7 @@ import {
 import { upsertFeatureFlag } from '../../support/feature-flags-storage.js';
 import { detectCdnForDomain } from '../../support/cdn-detection.js';
 import { upsertBrand } from '../../support/brands-storage.js';
+import { isSerenityActiveForBrand } from '../../support/serenity/serenity-active.js';
 import { assertSiteOrgReassignmentSafe } from '../../support/site-org-reassignment.js';
 import {
   PROMPT_SUGGESTION_PIPELINES,
@@ -1453,9 +1454,10 @@ export async function activateBrandAndGeneratePrompts({
     // initial-brand write — the brand already exists so DRS sync still resolves
     // it; a human then decides whether the new site is a sub-brand or a URL.
     try {
+      let flagError;
       const { data: existingBrand, error: lookupError } = await postgrestClient
         .from('brands')
-        .select('id, site_id')
+        .select('id, site_id, status')
         .eq('organization_id', organization.getId())
         .eq('name', brandName.trim())
         .maybeSingle();
@@ -1467,15 +1469,43 @@ export async function activateBrandAndGeneratePrompts({
         // existing brand's primary site. Skip the write as a precaution.
         log.warn(`Skipping initial brand write: failed to look up existing brand "${brandName.trim()}" `
           + `(org ${organization.getId()}): ${lookupError.message}`);
+        say(':warning: Initial brand write skipped: the existing-brand lookup failed. Check the onboarding logs.');
       } else if (existingBrand?.site_id && existingBrand.site_id !== site.getId()) {
         log.warn(`Skipping initial brand write: brand "${brandName.trim()}" `
           + `(org ${organization.getId()}) already exists with a different primary site `
           + `(existing=${existingBrand.site_id}, onboarding=${site.getId()}). `
           + `Add ${baseURL} as a brand URL or onboard under a distinct brand name.`);
+      } else if (existingBrand?.status === 'pending'
+        && await isSerenityActiveForBrand(
+          context,
+          organization.getId(),
+          existingBrand.id,
+          log,
+          { failClosed: true },
+        ).catch((error) => {
+          // An unreadable flag skips the write rather than promoting a brand
+          // that may be a pending Serenity brand.
+          flagError = error;
+          return true;
+        })) {
+        if (flagError) {
+          log.warn('Skipping initial brand write: could not read the serenity flag for pending brand '
+            + `"${brandName.trim()}" (org ${organization.getId()}): ${flagError.message}`);
+          say(`:warning: Initial brand write skipped: the serenity flag could not be read for pending brand ${existingBrand.id}. Check the onboarding logs.`);
+        } else {
+          // The anchored upsert below would promote this pending Serenity brand
+          // to active without provisioning its Semrush sub-workspace. Such a
+          // brand is activated only by the serenity activation route.
+          const activatePath = `POST /v2/orgs/${organization.getId()}/brands/${existingBrand.id}/serenity/activate`;
+          log.warn(`Skipping initial brand write: brand "${brandName.trim()}" `
+            + `(org ${organization.getId()}) is a pending Serenity brand; activate it via ${activatePath}.`);
+          say(`:warning: Brand ${existingBrand.id} is a pending Serenity brand and stays pending; activate it via ${activatePath}`);
+        }
       } else {
-        // No collision: proceed with upsert (new brand, existing brand with a
-        // null primary site, or a re-onboard of the same site). upsertBrand's
-        // own guard keeps an already-set site_id immutable on the last case.
+        // Proceed with upsert: a new brand, an existing brand with a null
+        // primary site, a re-onboard of the same site, or a pending brand for
+        // which serenity is off. upsertBrand's own guard keeps an already-set
+        // site_id immutable on a re-onboard.
         // LLMO-5645: seed operator market when supplied; else the
         // DEFAULT_BRAND_REGION placeholder (consistent with the V2 config +
         // brandAliases, both overwritten by Brandalf's async result).
@@ -1497,7 +1527,8 @@ export async function activateBrandAndGeneratePrompts({
         log.info(`Created initial brand "${brandName}" in normalized table for site ${site.getId()}`);
       }
     } catch (brandError) {
-      log.warn(`Failed to create initial brand in normalized table: ${brandError.message}`);
+      log.warn(`Initial brand write failed: ${brandError.message}`);
+      say(':warning: Initial brand write failed; the brand may be unchanged or partially written. Check the onboarding logs.');
     }
 
     // One DRS client, shared by the Brandalf trigger and the recurring

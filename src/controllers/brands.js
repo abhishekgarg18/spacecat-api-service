@@ -346,6 +346,42 @@ function BrandsController(ctx, log, env) {
   }
 
   /**
+   * 409 for promoting a pending brand for which serenity is active through a
+   * route that does not provision its Semrush sub-workspace. Such a brand is
+   * activated only by the serenity activation route.
+   * @param {string} spaceCatId - Organization ID
+   * @param {string} brandUuid - Brand UUID
+   * @returns {Response} 409 response
+   */
+  function serenityActivationRequired(spaceCatId, brandUuid) {
+    const message = `Pending Serenity brands must be activated via POST /v2/orgs/${spaceCatId}/brands/${brandUuid}/serenity/activate`;
+    return createResponse({
+      brandId: brandUuid,
+      status: 'pending',
+      error: 'serenityActivationRequired',
+      message,
+    }, 409, { [HEADER_ERROR]: cleanupHeaderValue(message) });
+  }
+
+  /**
+   * Guards a write that sets `status: active`: a pending brand for which serenity
+   * is active is refused, so it can be activated only after its sub-workspace is
+   * provisioned. The brand row is read only when serenity is active for the brand.
+   * @param {object} context - Request context
+   * @param {string} spaceCatId - Organization ID
+   * @param {string} brandUuid - Brand UUID
+   * @param {object} postgrestClient - PostgREST client
+   * @returns {Promise<Response|null>} 409 response, or null when the write may proceed
+   */
+  async function rejectPendingSerenityPromotion(context, spaceCatId, brandUuid, postgrestClient) {
+    if (!await isSerenityActiveForBrand(context, spaceCatId, brandUuid, log)) {
+      return null;
+    }
+    const current = await getBrandById(spaceCatId, brandUuid, postgrestClient);
+    return current?.status === 'pending' ? serenityActivationRequired(spaceCatId, brandUuid) : null;
+  }
+
+  /**
    * Get query parameters from context
    * @param {object} context - The request context
    * @returns {object} Parsed query parameters
@@ -2372,6 +2408,20 @@ function BrandsController(ctx, log, env) {
         return notFound(`Brand not found: ${brandId}`);
       }
 
+      // A pending serenity brand is activated only through /serenity/activate,
+      // which provisions its Semrush sub-workspace first.
+      if (updates.status === 'active') {
+        const refused = await rejectPendingSerenityPromotion(
+          context,
+          spaceCatId,
+          brandUuid,
+          postgrestClient,
+        );
+        if (refused) {
+          return refused;
+        }
+      }
+
       // baseUrl is read-only (resolved from baseSiteId) — strip from updates.
       delete updates.baseUrl;
 
@@ -3158,6 +3208,12 @@ function BrandsController(ctx, log, env) {
         return badRequest(`Cannot activate a brand in status '${brand.status}'`);
       }
 
+      // A serenity brand is born pending and activated only through
+      // /serenity/activate, which provisions its Semrush sub-workspace first.
+      if (await isSerenityActiveForBrand(context, spaceCatId, brandUuid, log)) {
+        return serenityActivationRequired(spaceCatId, brandUuid);
+      }
+
       // 1) Resolve the brand's onboarded primary site — the prompt-gen base URL and
       // the baseSiteId to anchor on. An already-sited brand carries baseSiteId (and
       // usually baseUrl); a pending brand resolves from its stashed Semrush primary URL.
@@ -3468,6 +3524,20 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+
+      // A pending serenity brand is activated only through /serenity/activate,
+      // which provisions its Semrush sub-workspace first.
+      if (status === 'active') {
+        const refused = await rejectPendingSerenityPromotion(
+          context,
+          spaceCatId,
+          brandUuid,
+          postgrestClient,
+        );
+        if (refused) {
+          return refused;
+        }
       }
 
       // Resolved before the write, so a failure reading the rollout flag cannot

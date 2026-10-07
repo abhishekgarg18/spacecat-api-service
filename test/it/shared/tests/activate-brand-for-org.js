@@ -12,6 +12,8 @@
 
 import { expect } from 'chai';
 
+import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
+
 import {
   ORG_1_ID, // has a FREE_TRIAL LLMO entitlement
   ORG_2_ID, // has no entitlements
@@ -41,14 +43,15 @@ import {
  * @param {() => Promise<void>} resetData - Truncates all data and re-seeds baseline
  */
 export default function activateBrandForOrgTests(getHttpClient, resetData) {
+  const activatePath = (orgId, brandId) => `/v2/orgs/${orgId}/brands/${brandId}/activate`;
+  const validBody = { generatePrompts: false };
+
   describe('POST /v2/orgs/:spaceCatId/brands/:brandId/activate (brand activation)', () => {
     before(() => resetData());
 
     // A syntactically valid UUID that matches no seeded brand — passes the
     // upstream UUID guard but resolves to null in getBrandById.
     const MISSING_BRAND_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-    const activatePath = (orgId, brandId) => `/v2/orgs/${orgId}/brands/${brandId}/activate`;
-    const validBody = { generatePrompts: false };
 
     it('returns 400 when generatePrompts is missing (validation runs before the auth gate)', async () => {
       const http = getHttpClient();
@@ -136,6 +139,63 @@ export default function activateBrandForOrgTests(getHttpClient, resetData) {
         { generatePrompts: false },
       );
       expect(res.status).to.equal(409);
+    });
+  });
+
+  // ORG_1 is serenity-active (seed-data/feature-flags.js). A pending brand there is
+  // activated only through /serenity/activate, which provisions its Semrush
+  // sub-workspace; the legacy promotion routes refuse it and leave it pending.
+  describe('legacy promotion routes for a pending serenity brand', () => {
+    let pendingBrandId;
+
+    before(async () => {
+      await resetData();
+      // The flag cache is in-process and outlives resetData(), so drop any entry an
+      // earlier block left for ORG_1.
+      clearSerenityFlagCache();
+      const http = getHttpClient();
+      const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Serenity Pending Brand', region: ['US'], status: 'pending',
+      });
+      expect(create.status).to.equal(201);
+      pendingBrandId = create.body.id;
+    });
+
+    const expectStillPending = async (http) => {
+      const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${pendingBrandId}`);
+      expect(getRes.status).to.equal(200);
+      expect(getRes.body.status).to.equal('pending');
+    };
+
+    it('POST /activate returns 409 serenityActivationRequired', async () => {
+      const http = getHttpClient();
+      const res = await http.admin.post(activatePath(ORG_1_ID, pendingBrandId), validBody);
+      expect(res.status).to.equal(409);
+      expect(res.body.error).to.equal('serenityActivationRequired');
+      expect(res.body.message).to.equal(
+        `Pending Serenity brands must be activated via POST /v2/orgs/${ORG_1_ID}/brands/${pendingBrandId}/serenity/activate`,
+      );
+      await expectStillPending(http);
+    });
+
+    it('PATCH /status to active returns 409 serenityActivationRequired', async () => {
+      const http = getHttpClient();
+      const res = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${pendingBrandId}/status`, {
+        status: 'active',
+      });
+      expect(res.status).to.equal(409);
+      expect(res.body.error).to.equal('serenityActivationRequired');
+      await expectStillPending(http);
+    });
+
+    it('PATCH /brands/:id with status active returns 409 serenityActivationRequired', async () => {
+      const http = getHttpClient();
+      const res = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${pendingBrandId}`, {
+        status: 'active',
+      });
+      expect(res.status).to.equal(409);
+      expect(res.body.error).to.equal('serenityActivationRequired');
+      await expectStillPending(http);
     });
   });
 }

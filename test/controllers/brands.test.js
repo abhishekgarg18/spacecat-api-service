@@ -8163,6 +8163,91 @@ describe('Brands Controller', () => {
       expect(createTransportStub.called).to.equal(false);
     });
 
+    describe('status: active on a serenity brand', () => {
+      const patchStatus = (controller, data = { status: 'active' }) => controller
+        .updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data,
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+
+      it('returns 409 serenityActivationRequired for a pending brand and writes nothing', async () => {
+        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, status: 'active' });
+        const serenityActiveStub = sinon.stub().resolves(true);
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          getBrandById: sinon.stub().resolves({ id: BRAND_UUID, status: 'pending' }),
+          isSerenityActiveForBrand: serenityActiveStub,
+        });
+
+        const response = await patchStatus(controller);
+
+        expect(response.status).to.equal(409);
+        expect(response.headers.get('x-error')).to.equal(
+          `Pending Serenity brands must be activated via POST /v2/orgs/${ORGANIZATION_ID}/brands/${BRAND_UUID}/serenity/activate`,
+        );
+        const body = await response.json();
+        expect(body).to.deep.equal({
+          brandId: BRAND_UUID,
+          status: 'pending',
+          error: 'serenityActivationRequired',
+          message: `Pending Serenity brands must be activated via POST /v2/orgs/${ORGANIZATION_ID}/brands/${BRAND_UUID}/serenity/activate`,
+        });
+        expect(updateBrandStub.called).to.equal(false);
+        expect(serenityActiveStub).to.have.been.calledWith(
+          sinon.match.any,
+          ORGANIZATION_ID,
+          BRAND_UUID,
+          sinon.match.any,
+        );
+      });
+
+      it('lets an already-active brand keep status: active', async () => {
+        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, status: 'active' });
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          getBrandById: sinon.stub().resolves({ id: BRAND_UUID, status: 'active' }),
+        });
+
+        const response = await patchStatus(controller);
+
+        expect(response.status).to.equal(200);
+        expect(updateBrandStub).to.have.been.calledOnce;
+      });
+
+      it('lets a pending brand activate when serenity is off for it', async () => {
+        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, status: 'active' });
+        const getBrandByIdStub = sinon.stub().resolves({ id: BRAND_UUID, status: 'pending' });
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          getBrandById: getBrandByIdStub,
+          isSerenityActiveForBrand: sinon.stub().resolves(false),
+        });
+
+        const response = await patchStatus(controller);
+
+        expect(response.status).to.equal(200);
+        expect(updateBrandStub).to.have.been.calledOnce;
+        expect(getBrandByIdStub).to.not.have.been.called;
+      });
+
+      it('does not read the flag for an edit that does not set status: active', async () => {
+        const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, name: 'Renamed' });
+        const serenityActiveStub = sinon.stub().resolves(true);
+        const controller = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          isSerenityActiveForBrand: serenityActiveStub,
+        });
+
+        const response = await patchStatus(controller, { name: 'Renamed' });
+
+        expect(response.status).to.equal(200);
+        expect(serenityActiveStub).to.not.have.been.called;
+      });
+    });
+
     it('forwards baseSiteId: null to storage so a pending brand can unset its primary URL (LLMO-5870)', async () => {
       const updateBrandStub = sinon.stub().resolves({ id: BRAND_UUID, name: 'Updated Brand' });
       const controller = await buildUpdateController({ updateBrand: updateBrandStub });
@@ -8342,6 +8427,7 @@ describe('Brands Controller', () => {
     it('strips pendingSemrushProvisioning when a PATCH would flip a pending brand to active', async () => {
       // Going active is the serenity activate endpoint's job, not PATCH's: a
       // PATCH that sets status:'active' must not also carry a staging stash.
+      // Serenity is off here: for a serenity brand the PATCH is refused with 409.
       mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake(() => ({
         select: sandbox.stub().returnsThis(),
         eq: sandbox.stub().returnsThis(),
@@ -8353,6 +8439,7 @@ describe('Brands Controller', () => {
         updateBrand: updateBrandStub,
         syncBrandUrlsAcrossMarkets: sinon.stub().resolves({}),
         createSerenityTransport: sinon.stub(),
+        isSerenityActiveForBrand: sinon.stub().resolves(false),
       });
 
       const response = await controller.updateBrandForOrg({
@@ -9959,6 +10046,8 @@ describe('Brands Controller', () => {
       // Default: returns null (as if the brand-profile agent isn't configured / autorun off),
       // so existing exact-body assertions are unaffected; wiring tests override this.
       triggerBrandProfileAgentStub = sinon.stub().resolves(null),
+      // Serenity off by default: the legacy activation path.
+      isSerenityActiveForBrandStub = sinon.stub().resolves(false),
     } = {}) {
       const getBrandByIdStub = typeof getBrandByIdResult === 'function'
         ? getBrandByIdResult
@@ -10019,6 +10108,9 @@ describe('Brands Controller', () => {
         '../../src/support/brand-profile-trigger.js': {
           triggerBrandProfileAgent: triggerBrandProfileAgentStub,
         },
+        '../../src/support/serenity/serenity-active.js': {
+          isSerenityActiveForBrand: isSerenityActiveForBrandStub,
+        },
       });
 
       return {
@@ -10032,6 +10124,7 @@ describe('Brands Controller', () => {
         isPayingLlmoSiteStub,
         ensurePromptSuggestionSchedulesStub,
         triggerBrandProfileAgentStub,
+        isSerenityActiveForBrandStub,
       };
     }
 
@@ -10196,6 +10289,114 @@ describe('Brands Controller', () => {
       const body = await response.json();
       expect(body.message).to.equal("Cannot activate a brand in status 'suspended'");
       expect(updateBrandStub).to.not.have.been.called;
+    });
+
+    describe('serenity brands', () => {
+      it('returns 409 serenityActivationRequired for a pending brand with serenity active, with no side effects', async () => {
+        const isSerenityActiveForBrandStub = sinon.stub().resolves(true);
+        const siteFindByIdCalls = mockDataAccess.Site.findById.callCount;
+        const {
+          controller,
+          updateBrandStub,
+          fakeDrsClient,
+          postLlmoAlertStub,
+          ensurePromptSuggestionSchedulesStub,
+          triggerBrandProfileAgentStub,
+        } = await buildActivateController({ isSerenityActiveForBrandStub });
+
+        const req = buildActivateRequest();
+        const response = await controller.activateBrandForOrg(req);
+
+        expect(response.status).to.equal(409);
+        expect(await response.json()).to.deep.equal({
+          brandId: BRAND_UUID,
+          status: 'pending',
+          error: 'serenityActivationRequired',
+          message: `Pending Serenity brands must be activated via POST /v2/orgs/${ORGANIZATION_ID}/brands/${BRAND_UUID}/serenity/activate`,
+        });
+        expect(isSerenityActiveForBrandStub).to.have.been.calledOnceWith(
+          req,
+          ORGANIZATION_ID,
+          BRAND_UUID,
+        );
+        expect(updateBrandStub).to.not.have.been.called;
+        expect(mockDataAccess.Site.findById.callCount).to.equal(siteFindByIdCalls);
+        expect(fakeDrsClient.submitPromptGenerationJob).to.not.have.been.called;
+        expect(fakeDrsClient.createBrandPresenceSchedule).to.not.have.been.called;
+        expect(ensurePromptSuggestionSchedulesStub).to.not.have.been.called;
+        expect(triggerBrandProfileAgentStub).to.not.have.been.called;
+        expect(postLlmoAlertStub).to.not.have.been.called;
+      });
+
+      it('returns 409, not the site-resolution 400, for a pending serenity brand without a primary site', async () => {
+        const { controller, updateBrandStub } = await buildActivateController({
+          isSerenityActiveForBrandStub: sinon.stub().resolves(true),
+          getBrandByIdResult: {
+            id: BRAND_UUID,
+            name: 'Acme',
+            region: ['us'],
+            status: 'pending',
+            urls: [],
+          },
+        });
+        const response = await controller.activateBrandForOrg(buildActivateRequest());
+        expect(response.status).to.equal(409);
+        expect((await response.json()).error).to.equal('serenityActivationRequired');
+        expect(updateBrandStub).to.not.have.been.called;
+      });
+
+      it('keeps the 200 no-op for an already-active brand with serenity active', async () => {
+        const isSerenityActiveForBrandStub = sinon.stub().resolves(true);
+        const { controller, updateBrandStub } = await buildActivateController({
+          isSerenityActiveForBrandStub,
+          getBrandByIdResult: {
+            id: BRAND_UUID,
+            name: 'Acme',
+            baseSiteId: SITE_ID,
+            baseUrl: 'https://site1.com',
+            region: ['us'],
+            status: 'active',
+            urls: [],
+          },
+        });
+        const response = await controller.activateBrandForOrg(buildActivateRequest());
+        expect(response.status).to.equal(200);
+        expect(updateBrandStub).to.not.have.been.called;
+        expect(isSerenityActiveForBrandStub).to.not.have.been.called;
+      });
+
+      it('keeps the 404 for a missing brand with serenity active', async () => {
+        const isSerenityActiveForBrandStub = sinon.stub().resolves(true);
+        const { controller } = await buildActivateController({
+          isSerenityActiveForBrandStub,
+          getBrandByIdResult: null,
+        });
+        const response = await controller.activateBrandForOrg(buildActivateRequest());
+        expect(response.status).to.equal(404);
+        expect(isSerenityActiveForBrandStub).to.not.have.been.called;
+      });
+
+      it('keeps the 403 for a caller without access with serenity active', async () => {
+        const isSerenityActiveForBrandStub = sinon.stub().resolves(true);
+        const { controller } = await buildActivateController({
+          isSerenityActiveForBrandStub,
+          hasAccess: async () => false,
+        });
+        const response = await controller.activateBrandForOrg(buildActivateRequest());
+        expect(response.status).to.equal(403);
+        expect(isSerenityActiveForBrandStub).to.not.have.been.called;
+      });
+
+      it('activates through the legacy path when serenity is off for the brand', async () => {
+        const isSerenityActiveForBrandStub = sinon.stub().resolves(false);
+        const { controller, updateBrandStub } = await buildActivateController({
+          isSerenityActiveForBrandStub,
+        });
+        const response = await controller.activateBrandForOrg(buildActivateRequest());
+        expect(response.status).to.equal(200);
+        expect(isSerenityActiveForBrandStub).to.have.been.calledOnce;
+        expect(updateBrandStub).to.have.been.calledOnce;
+      });
     });
 
     // -------------------------------------------------------------------------
@@ -11451,6 +11652,104 @@ describe('Brands Controller', () => {
         dataAccess: mockDataAccess,
       });
       expect(response.status).to.equal(500);
+    });
+
+    describe('serenity brands', () => {
+      let isSerenityActiveForBrandStub;
+      let getBrandByIdStub;
+      let setBrandStatusStub;
+      let resolveBrandUuidStub;
+
+      async function buildStatusController() {
+        const Mocked = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/prompts-storage.js': { resolveBrandUuid: resolveBrandUuidStub },
+          '../../src/support/brands-storage.js': {
+            getBrandById: getBrandByIdStub,
+            setBrandStatus: setBrandStatusStub,
+            readSerenityFlagScopes: sandbox.stub().resolves({ orgRow: null, brandRows: new Map() }),
+          },
+          '../../src/support/serenity/serenity-active.js': { isSerenityActiveForBrand: isSerenityActiveForBrandStub },
+        });
+        return Mocked.default(context, loggerStub, mockEnv);
+      }
+
+      function buildStatusRequest(status) {
+        return {
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { status },
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { profile: { email: 'user@test.com' } } },
+        };
+      }
+
+      beforeEach(() => {
+        isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
+        getBrandByIdStub = sandbox.stub().resolves({ id: BRAND_UUID, status: 'pending' });
+        resolveBrandUuidStub = sandbox.stub().resolves(BRAND_UUID);
+        setBrandStatusStub = sandbox.stub()
+          .callsFake(async ({ status }) => ({ id: BRAND_UUID, status }));
+      });
+
+      it('returns 409 serenityActivationRequired when promoting a pending brand with serenity active, without writing', async () => {
+        const controller = await buildStatusController();
+        const req = buildStatusRequest('active');
+        const response = await controller.transitionBrandStatusForOrg(req);
+
+        expect(response.status).to.equal(409);
+        expect(await response.json()).to.deep.equal({
+          brandId: BRAND_UUID,
+          status: 'pending',
+          error: 'serenityActivationRequired',
+          message: `Pending Serenity brands must be activated via POST /v2/orgs/${ORGANIZATION_ID}/brands/${BRAND_UUID}/serenity/activate`,
+        });
+        expect(isSerenityActiveForBrandStub)
+          .to.have.been.calledOnceWith(req, ORGANIZATION_ID, BRAND_UUID);
+        expect(getBrandByIdStub).to.have.been.calledOnceWith(ORGANIZATION_ID, BRAND_UUID);
+        expect(setBrandStatusStub).to.not.have.been.called;
+      });
+
+      it('keeps the 200 for an already-active brand with serenity active', async () => {
+        getBrandByIdStub.resolves({ id: BRAND_UUID, status: 'active' });
+        const controller = await buildStatusController();
+        const response = await controller.transitionBrandStatusForOrg(buildStatusRequest('active'));
+        expect(response.status).to.equal(200);
+        expect(setBrandStatusStub).to.have.been.calledOnce;
+      });
+
+      it('keeps the 404 for a brand that disappears before the status read', async () => {
+        getBrandByIdStub.resolves(null);
+        setBrandStatusStub.resolves(null);
+        const controller = await buildStatusController();
+        const response = await controller.transitionBrandStatusForOrg(buildStatusRequest('active'));
+        expect(response.status).to.equal(404);
+      });
+
+      it('keeps the 404 for an unresolvable brand without reading the flag', async () => {
+        resolveBrandUuidStub.resolves(null);
+        const controller = await buildStatusController();
+        const response = await controller.transitionBrandStatusForOrg(buildStatusRequest('active'));
+        expect(response.status).to.equal(404);
+        expect(isSerenityActiveForBrandStub).to.not.have.been.called;
+      });
+
+      it('allows demoting a brand to pending with serenity active, without the status read', async () => {
+        const controller = await buildStatusController();
+        const response = await controller.transitionBrandStatusForOrg(buildStatusRequest('pending'));
+        expect(response.status).to.equal(200);
+        expect(isSerenityActiveForBrandStub).to.not.have.been.called;
+        expect(getBrandByIdStub).to.not.have.been.called;
+        expect(setBrandStatusStub).to.have.been.calledOnce;
+      });
+
+      it('promotes a pending brand through the legacy path when serenity is off, without the status read', async () => {
+        isSerenityActiveForBrandStub.resolves(false);
+        const controller = await buildStatusController();
+        const response = await controller.transitionBrandStatusForOrg(buildStatusRequest('active'));
+        expect(response.status).to.equal(200);
+        expect(getBrandByIdStub).to.not.have.been.called;
+        expect(setBrandStatusStub).to.have.been.calledOnce;
+      });
     });
   });
 });

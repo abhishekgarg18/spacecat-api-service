@@ -237,6 +237,12 @@ v2-brand-for-org:
             would produce a second active brand with the same normalized name
             (case- and whitespace-insensitive) in this organization
             (`code: brand_duplicate_active_name`).
+          - The PATCH sets `status: active` on a `pending` brand whose Serenity
+            rollout is active (`error: serenityActivationRequired`). Such a brand
+            is activated only via
+            `POST /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/activate`,
+            which provisions its Semrush sub-workspace; the brand stays `pending`
+            and nothing is written.
         headers:
           X-Error:
             $ref: './headers.yaml#/xError'
@@ -405,6 +411,11 @@ v2-brand-for-org-activate:
             active brand with the same normalized name (case- and
             whitespace-insensitive) in this organization
             (`code: brand_duplicate_active_name`).
+          - Serenity is active for a `pending` brand
+            (`error: serenityActivationRequired`). Such a brand is activated
+            only via `POST /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/activate`,
+            which provisions its Semrush sub-workspace; the brand stays `pending`.
+            This check runs before the primary-site resolution.
       '500':
         $ref: './responses.yaml#/500'
       '503':
@@ -471,9 +482,16 @@ v2-brand-status-for-org:
         description: Organization or brand not found
       '409':
         description: |
-          A status transition to `active` would produce a second active brand
-          with the same normalized name (case- and whitespace-insensitive) in
-          this organization (`code: brand_duplicate_active_name`).
+          Conflict. One of (disambiguated by the `code` or `error` field in the
+          response body):
+          - A status transition to `active` would produce a second active brand
+            with the same normalized name (case- and whitespace-insensitive) in
+            this organization (`code: brand_duplicate_active_name`).
+          - Serenity is active for a `pending` brand being transitioned to
+            `active` (`error: serenityActivationRequired`). Such a brand is
+            activated only via
+            `POST /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/activate`,
+            which provisions its Semrush sub-workspace; the brand stays `pending`.
       '500':
         $ref: './responses.yaml#/500'
       '503':

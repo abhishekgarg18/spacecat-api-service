@@ -307,6 +307,12 @@ describe('LLMO Onboarding Functions', () => {
       upsertBrand: options.mockUpsertBrand || sinon.stub().resolves({ id: 'brand-123', name: 'Test Brand' }),
     };
 
+    if (options.mockIsSerenityActiveForBrand) {
+      deps['../../../src/support/serenity/serenity-active.js'] = {
+        isSerenityActiveForBrand: options.mockIsSerenityActiveForBrand,
+      };
+    }
+
     deps['../../../src/support/cdn-detection.js'] = {
       detectCdnForDomain: options.mockDetectCdnForDomain || sinon.stub().resolves(null),
     };
@@ -2182,6 +2188,7 @@ describe('LLMO Onboarding Functions', () => {
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
+      const say = sinon.stub();
       let result;
       try {
         const pending = onboardWithMocks(
@@ -2191,6 +2198,7 @@ describe('LLMO Onboarding Functions', () => {
             brandName: 'Test Brand',
           },
           context,
+          say,
         );
         await clock.tickAsync(60000);
         result = await pending;
@@ -2204,9 +2212,9 @@ describe('LLMO Onboarding Functions', () => {
       expect(result.message).to.equal('LLMO onboarding completed successfully');
       expect(result.brandActivation?.requiredWorkFailed).to.be.false;
       expect(failingUpsertBrand).to.have.been.calledOnce;
-      expect(mockLog.warn).to.have.been.calledWith(
-        'Failed to create initial brand in normalized table: '
-        + 'PostgREST unavailable',
+      expect(mockLog.warn).to.have.been.calledWith('Initial brand write failed: PostgREST unavailable');
+      expect(say).to.have.been.calledWith(
+        ':warning: Initial brand write failed; the brand may be unchanged or partially written. Check the onboarding logs.',
       );
       // Brandalf job should still be submitted
       expect(mockDrsClient.createFrom().submitJob)
@@ -2430,11 +2438,13 @@ describe('LLMO Onboarding Functions', () => {
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
+      const say = sinon.stub();
       let result;
       try {
         const pending = onboardWithMocks(
           { domain: 'example.com', imsOrgId: 'ABC123@AdobeOrg', brandName: 'Test Brand' },
           context,
+          say,
         );
         await clock.tickAsync(60000);
         result = await pending;
@@ -2450,6 +2460,9 @@ describe('LLMO Onboarding Functions', () => {
       expect(mockUpsertBrand).to.not.have.been.called;
       expect(mockLog.warn).to.have.been.calledWithMatch(
         'failed to look up existing brand',
+      );
+      expect(say).to.have.been.calledWith(
+        ':warning: Initial brand write skipped: the existing-brand lookup failed. Check the onboarding logs.',
       );
     });
 
@@ -2569,6 +2582,200 @@ describe('LLMO Onboarding Functions', () => {
       expect(result.brandActivation?.requiredWorkFailed).to.be.false;
       expect(mockUpsertBrand).to.have.been.calledOnce;
       expect(mockLog.info).to.have.been.calledWith('Created initial brand "Test Brand" in normalized table for site site123');
+    });
+
+    // Onboards 'Test Brand' for site123 in org123 while the same-name brand
+    // already exists as `existingBrand`; the caller supplies the Serenity stub.
+    const onboardOverExistingBrand = async ({
+      existingBrand, mockIsSerenityActiveForBrand, say = sinon.stub(),
+    }) => {
+      const mockOrganization = {
+        getId: sinon.stub().returns('org123'),
+        getImsOrgId: sinon.stub().returns('ABC123@AdobeOrg'),
+      };
+      const mockSite = {
+        getId: sinon.stub().returns('site123'),
+        getConfig: sinon.stub().returns({
+          updateLlmoBrand: sinon.stub(),
+          updateLlmoDataFolder: sinon.stub(),
+          getImports: sinon.stub().returns([]),
+          enableImport: sinon.stub(),
+          getFetchConfig: sinon.stub().returns({}),
+          updateFetchConfig: sinon.stub(),
+          getBrandProfile: sinon.stub().returns(null),
+        }),
+        setConfig: sinon.stub(),
+        save: sinon.stub().resolves(),
+      };
+      const mockConfiguration = {
+        enableHandlerForSite: sinon.stub(),
+        disableHandlerForSite: sinon.stub(),
+        isHandlerEnabledForSite: sinon.stub().returns(false),
+        getEnabledSiteIdsForHandler: sinon.stub().returns([]),
+        save: sinon.stub().resolves(),
+        getQueues: sinon.stub().returns({ audits: 'audit-queue' }),
+      };
+
+      mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
+      mockDataAccess.Site.findByBaseURL.resolves(null);
+      mockDataAccess.Site.create.resolves(mockSite);
+      mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
+
+      const eqFlag = sinon.stub().resolves({ data: [], error: null });
+      const eqProduct = sinon.stub().returns({ eq: eqFlag });
+      const eqOrg = sinon.stub().returns({ eq: eqProduct });
+      const selectRead = sinon.stub().returns({ eq: eqOrg });
+      const upsertSingle = sinon.stub().resolves({ data: { flag_value: true }, error: null });
+      const upsertSelect = sinon.stub().returns({ single: upsertSingle });
+      const upsertStub = sinon.stub().returns({ select: upsertSelect });
+      mockDataAccess.services.postgrestClient.from.withArgs('feature_flags').returns({
+        select: selectRead,
+        insert: upsertStub,
+      });
+
+      const brandsMaybeSingle = sinon.stub().resolves({ data: existingBrand, error: null });
+      const brandsEq2 = sinon.stub().returns({ maybeSingle: brandsMaybeSingle });
+      const brandsEq1 = sinon.stub().returns({ eq: brandsEq2 });
+      const brandsSelect = sinon.stub().returns({ eq: brandsEq1 });
+      mockDataAccess.services.postgrestClient.from.withArgs('brands').returns({
+        select: brandsSelect,
+      });
+
+      const mockUpsertBrand = sinon.stub().resolves({ id: 'brand-123', name: 'Test Brand' });
+      const mockConfig = createMockConfig();
+      const mockTierClient = createMockTierClient();
+      const mockTracingFetch = createMockTracingFetch();
+      // Real (fake) timers, not mockSetTimeoutImmediate: the latter fires settleWithin's
+      // timeout branch synchronously, forcing a false schedule-registration timeout that
+      // flips requiredWorkFailed — a fixture artifact unrelated to the brand-write branch
+      // under test. tickAsync fast-forwards the real caps once the fast stubs resolve.
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const mockComposeBaseURL = createMockComposeBaseURL();
+      const { mockClient: sharePointClient } = createMockSharePointClient(
+        sinon,
+        { folderExists: false },
+      );
+      const mockOctokit = createMockOctokit();
+      const mockDrsClient = createMockDrsClient();
+      const mockCustomerConfigV2Storage = createMockCustomerConfigV2Storage();
+
+      const { performLlmoOnboarding: onboardWithMocks } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockTierClient,
+          mockTracingFetch,
+          mockConfig,
+          mockComposeBaseURL,
+          mockSharePointClient: sharePointClient,
+          mockOctokit,
+          mockDrsClient,
+          mockCustomerConfigV2Storage,
+          mockUpsertBrand,
+          mockIsSerenityActiveForBrand,
+        }),
+      );
+
+      const context = {
+        dataAccess: mockDataAccess,
+        log: mockLog,
+        env: mockEnv,
+        sqs: { sendMessage: sinon.stub().resolves() },
+      };
+
+      let result;
+      try {
+        const pending = onboardWithMocks(
+          { domain: 'example.com', imsOrgId: 'ABC123@AdobeOrg', brandName: 'Test Brand' },
+          context,
+          say,
+        );
+        await clock.tickAsync(60000);
+        result = await pending;
+      } finally {
+        clock.restore();
+      }
+
+      return {
+        result, context, mockUpsertBrand, mockDrsClient,
+      };
+    };
+
+    it('skips the initial brand write when the existing same-name brand is a pending Serenity brand', async () => {
+      const mockIsSerenityActiveForBrand = sinon.stub().resolves(true);
+      const say = sinon.stub();
+      const { result, context, mockUpsertBrand } = await onboardOverExistingBrand({
+        existingBrand: { id: 'existing-brand-1', site_id: null, status: 'pending' },
+        mockIsSerenityActiveForBrand,
+        say,
+      });
+
+      expect(result.message).to.equal('LLMO onboarding completed successfully');
+      expect(result.brandActivation.requiredWorkFailed).to.equal(false);
+      expect(result.brandActivation.brandalfTriggered).to.equal(true);
+      expect(mockIsSerenityActiveForBrand).to.have.been.calledOnceWith(
+        context,
+        'org123',
+        'existing-brand-1',
+        mockLog,
+        { failClosed: true },
+      );
+      expect(mockUpsertBrand).to.not.have.been.called;
+      expect(mockLog.warn).to.have.been.calledWithMatch('is a pending Serenity brand');
+      expect(say).to.have.been.calledWith(
+        ':warning: Brand existing-brand-1 is a pending Serenity brand and stays pending; '
+        + 'activate it via POST /v2/orgs/org123/brands/existing-brand-1/serenity/activate',
+      );
+    });
+
+    it('skips the initial brand write when the Serenity flag for a pending brand cannot be read', async () => {
+      const mockIsSerenityActiveForBrand = sinon.stub().rejects(new Error('could not read the serenity flag for org org123'));
+      const say = sinon.stub();
+      const { result, mockUpsertBrand } = await onboardOverExistingBrand({
+        existingBrand: { id: 'existing-brand-1', site_id: null, status: 'pending' },
+        mockIsSerenityActiveForBrand,
+        say,
+      });
+
+      expect(result.message).to.equal('LLMO onboarding completed successfully');
+      expect(mockUpsertBrand).to.not.have.been.called;
+      expect(mockLog.warn).to.have.been.calledWithMatch(
+        'Skipping initial brand write: could not read the serenity flag for pending brand '
+        + '"Test Brand" (org org123): could not read the serenity flag for org org123',
+      );
+      expect(mockLog.warn).to.not.have.been.calledWithMatch('Initial brand write failed');
+      expect(say).to.not.have.been.calledWithMatch('Initial brand write failed');
+      expect(say).to.have.been.calledWith(
+        ':warning: Initial brand write skipped: the serenity flag could not be read for pending brand existing-brand-1. Check the onboarding logs.',
+      );
+    });
+
+    it('skips a pending same-name brand of a different site without consulting Serenity', async () => {
+      const mockIsSerenityActiveForBrand = sinon.stub().resolves(true);
+      const { result, mockUpsertBrand } = await onboardOverExistingBrand({
+        existingBrand: { id: 'existing-brand-1', site_id: 'other-site', status: 'pending' },
+        mockIsSerenityActiveForBrand,
+      });
+
+      expect(result.message).to.equal('LLMO onboarding completed successfully');
+      expect(mockIsSerenityActiveForBrand).to.not.have.been.called;
+      expect(mockUpsertBrand).to.not.have.been.called;
+    });
+
+    it('writes the initial brand over a pending same-name brand when Serenity is not active for it', async () => {
+      const mockIsSerenityActiveForBrand = sinon.stub().resolves(false);
+      const { result, context, mockUpsertBrand } = await onboardOverExistingBrand({
+        existingBrand: { id: 'existing-brand-1', site_id: null, status: 'pending' },
+        mockIsSerenityActiveForBrand,
+      });
+
+      expect(result.message).to.equal('LLMO onboarding completed successfully');
+      expect(mockIsSerenityActiveForBrand).to.have.been.calledOnceWith(
+        context,
+        'org123',
+        'existing-brand-1',
+        mockLog,
+        { failClosed: true },
+      );
+      expect(mockUpsertBrand).to.have.been.calledOnce;
     });
 
     it('writes the initial brand on a same-site re-onboard (existing brand points at this site)', async () => {
