@@ -6239,6 +6239,100 @@ llmo-referral-traffic-by-url:
       - session_token: []
       - scoped_api_key: []
 
+site-traffic-by-url:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  get:
+    tags:
+      - llmo
+    summary: Site-wide (unfiltered) per-URL traffic performance
+    description: |
+      Queries `rpc_site_traffic_by_url` and `rpc_site_traffic_coverage` against
+      `site_traffic_adobe_analytics`.
+
+      Unlike the `referral-traffic` endpoints, these rows cover **all** traffic
+      to the site, not only traffic that arrived via an LLM citation. Use this
+      as the denominator for referral share.
+
+      Rows are aggregated per `(host, urlPath)` over the date window and ranked
+      by pageviews.
+
+      Access control: the caller must send an `x-product` header of `ASO` or
+      `LLMO`. The endpoint authorizes against that product — org membership (or
+      an active delegated `SiteImsOrgAccess` grant for it), a customer-visible
+      entitlement tier, and an enrollment for this site. A missing or
+      unsupported `x-product` returns `400`; failing any of the access checks
+      returns `403`.
+
+      Date range guardrail: `startDate` and `endDate` must be supplied together —
+      providing only one returns `400`. The requested span may not exceed
+      62 days; a wider span returns `400`. Omitting both applies the default
+      window: the 28 complete days ending yesterday (UTC). Imports cover the
+      previous day, so today never has rows.
+
+      `bounceRate` is derived by the RPC as `SUM(bounces)/SUM(entries)` and is
+      `null` when entries are zero. `sumOfDailyVisitors` is a sum of per-day
+      figures and therefore overstates range-level unique visitors, which Adobe
+      deduplicates across the report range.
+    operationId: getSiteTrafficByUrl
+    parameters:
+      - name: x-product
+        in: header
+        description: 'Product the caller is acting as. Must be `ASO` or `LLMO`; any other value, or a missing header, returns `400`.'
+        required: true
+        schema:
+          type: string
+          enum: [ASO, LLMO]
+      - name: startDate
+        in: query
+        description: Range start (`YYYY-MM-DD`). Required if `endDate` is set; span with `endDate` must be <= 62 days.
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        description: Range end (`YYYY-MM-DD`). Required if `startDate` is set; span with `startDate` must be <= 62 days.
+        schema: { type: string, format: date }
+      - name: start_date
+        in: query
+        description: Alias of `startDate`.
+        schema: { type: string, format: date }
+      - name: end_date
+        in: query
+        description: Alias of `endDate`.
+        schema: { type: string, format: date }
+      - name: pageSize
+        in: query
+        description: 'Returns the top N rows by page views (default 100, max 1000). There is no offset or paging cursor — a larger `pageSize` is the only way to see further down the ranking. Aliases: page_size, limit'
+        schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+    responses:
+      '200':
+        description: Site-wide per-URL performance rows
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/SiteTrafficByUrl'
+      '400':
+        description: |
+          Invalid request: missing or unsupported `x-product` header (must be `ASO` or `LLMO`),
+          only one of `startDate`/`endDate` supplied, or a span wider than 62 days.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '401': { $ref: './responses.yaml#/401' }
+      '403':
+        description: |
+          The caller is not a member of the site's organization (and holds no active
+          delegated grant for the requested product), or the organization lacks a
+          customer-visible entitlement or a site enrollment for that product.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '404': { $ref: './responses.yaml#/404' }
+      '500': { $ref: './responses.yaml#/500' }
+    security:
+      - api_key: []
+      - session_token: []
+      - scoped_api_key: []
+
 llmo-referral-traffic-by-url-trend:
   parameters:
     - $ref: './parameters.yaml#/siteId'

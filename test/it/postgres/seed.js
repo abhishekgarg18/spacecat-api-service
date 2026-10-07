@@ -189,6 +189,37 @@ export function seedReferralPresence(siteId, sources = []) {
 }
 
 /**
+ * Seeds `site_traffic_adobe_analytics` rows for the site-traffic IT.
+ *
+ * Clears the table, then inserts the given rows. Rows go into an on-demand
+ * far-future (2099) partition, like seedReferralPresence, so they cannot
+ * collide with the image's real monthly partitions. Runs as the `postgres`
+ * superuser via psql: the table is written only by the import RPC in
+ * production, and that RPC needs S3.
+ *
+ * Keep inputs trusted constants only (canonical seed UUIDs and fixed test
+ * paths), never request-derived values: they are interpolated into SQL.
+ *
+ * @param {Array<{ siteId: string, date: string, host?: string, urlPath: string,
+ *   pageviews: number, entries?: number, bounces?: number, visitors?: number }>} rows
+ *   Rows to insert; pass [] to clear the table (test cleanup).
+ */
+export function seedSiteTraffic(rows = []) {
+  const statements = [
+    'DELETE FROM site_traffic_adobe_analytics;',
+    "CREATE TABLE IF NOT EXISTS site_traffic_adobe_analytics_itseed PARTITION OF site_traffic_adobe_analytics FOR VALUES FROM ('2099-01-01') TO ('2099-02-01');",
+    ...rows.map((r) => 'INSERT INTO site_traffic_adobe_analytics '
+      + '(site_id, traffic_date, host, url_path, pageviews, entries, bounces, visitors) '
+      + `VALUES ('${r.siteId}', '${r.date}', '${r.host ?? ''}', '${r.urlPath}', `
+      + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0}, ${r.visitors ?? 0});`),
+  ];
+  execSync(
+    `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${statements.join(' ')}"`,
+    { stdio: 'pipe', timeout: 10_000 },
+  );
+}
+
+/**
  * Seeds page_inventory rows for `siteId` via the real
  * `wrpc_upsert_page_inventory_discovery_batch` RPC (the production write path -
  * writer JWT - same call mysticat-data-service's own test_audit_scope_pages.py

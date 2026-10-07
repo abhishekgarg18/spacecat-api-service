@@ -309,6 +309,7 @@ describe('getRouteHandlers', () => {
     getReferralTrafficWeeks: () => null,
     exportAgenticTrafficUrls: () => null,
     getAgenticTrafficUrlsExportStatus: () => null,
+    getSiteTrafficByUrl: () => null,
   };
 
   const mockLlmoOpportunitiesController = {
@@ -1529,6 +1530,7 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/referral-traffic/by-url-trend',
       'GET /sites/:siteId/referral-traffic/business-impact',
       'GET /sites/:siteId/referral-traffic/weeks',
+      'GET /sites/:siteId/site-traffic/by-url',
       'GET /admin/users/:userId',
       'GET /sites/:siteId/agentic-categories',
       'POST /sites/:siteId/agentic-categories',

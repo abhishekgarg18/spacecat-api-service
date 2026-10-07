@@ -73,6 +73,7 @@ import {
   createReferralTrafficByDeviceHandler,
   createReferralTrafficHasDataHandler,
 } from './llmo-referral-traffic.js';
+import { createSiteTrafficByUrlHandler } from './llmo-site-traffic.js';
 
 /**
  * Controller for LLMO + Mysticat (mysticat-data-service / PostgreSQL) endpoints.
@@ -237,6 +238,13 @@ function LlmoMysticatController(ctx) {
     getSiteAndValidateAccess,
   );
 
+  // Takes no access resolver: it authorizes against the caller's own product,
+  // calling hasAccess(site, '', product) with product from the allow-listed
+  // x-product header (ASO or LLMO). That runs the entitlement, enrollment and
+  // delegated-access checks for that product, so ASO clients can read it
+  // without the LLMO hardcode in getSiteAndValidateAccess. See llmo-site-traffic.js.
+  const getSiteTrafficByUrl = createSiteTrafficByUrlHandler();
+
   const getReferralTrafficFilterDimensions = createReferralTrafficFilterDimensionsHandler(
     getSiteAndValidateAccess,
   );
@@ -316,6 +324,7 @@ function LlmoMysticatController(ctx) {
     getReferralTrafficWeeks,
     getReferralTrafficByDevice,
     getReferralTrafficHasData,
+    getSiteTrafficByUrl,
   };
 }
 

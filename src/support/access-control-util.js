@@ -21,6 +21,7 @@ import TierClient from '@adobe/spacecat-shared-tier-client';
 import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
 import { resolveRouteCapability } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
 import { UnauthorizedProductError } from './errors.js';
+import { EntitlementDenialError } from './entitlement-denial-error.js';
 import { CUSTOMER_VISIBLE_TIERS } from './utils.js';
 import { listBrandIdsForSite } from './brands-storage.js';
 import {
@@ -381,11 +382,11 @@ export default class AccessControlUtil {
     const { entitlement, siteEnrollment } = await tierClient.checkValidEntitlement();
 
     if (!entitlement) {
-      throw new Error('Missing entitlement for organization');
+      throw new EntitlementDenialError('Missing entitlement for organization');
     }
 
     if (!hasText(entitlement.getTier())) {
-      throw new Error(`[Error] Entitlement tier is not set for ${productCode}`);
+      throw new EntitlementDenialError(`[Error] Entitlement tier is not set for ${productCode}`);
     }
 
     // PLG tier is internal-only; block customer-facing product access
@@ -394,7 +395,7 @@ export default class AccessControlUtil {
     }
 
     if (site && !siteEnrollment) {
-      throw new Error('Missing enrollment for site');
+      throw new EntitlementDenialError('Missing enrollment for site');
     }
 
     if (entitlement.getTier() === EntitlementModel.TIERS.FREE_TRIAL) {

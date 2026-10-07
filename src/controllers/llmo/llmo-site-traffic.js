@@ -1,0 +1,238 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+/**
+ * Site-wide traffic endpoints.
+ *
+ * Reads `site_traffic_adobe_analytics` — Adobe Analytics page metrics for ALL
+ * traffic on a site, unfiltered by referrer.
+ *
+ * Deliberately NOT part of `llmo-referral-traffic.js`, for one reason that is
+ * easy to miss: every referral handler runs through `getSiteAndValidateAccess`,
+ * which hardcodes `hasAccess(organization, '', 'LLMO')`. This data is meant to
+ * be readable from ASO as well, so the product is not hardcoded: it is taken
+ * from the caller's `x-product` header (`ASO` or `LLMO`) and passed to
+ * `hasAccess(site, '', product)`. That keeps the full entitlement chain —
+ * entitlement tier, the internal-only PLG tier block, site enrollment, trial
+ * checks — and keeps delegated agency access working, which
+ * `access-control-util` only enables when a productCode is supplied.
+ *
+ * A missing or unrecognised `x-product` is a 400: without it there is no
+ * product to authorize against, and silently defaulting would re-introduce the
+ * unchecked-entitlement hole.
+ */
+
+import {
+  ok, badRequest, forbidden, notFound, internalServerError,
+} from '@adobe/spacecat-shared-http-utils';
+import AccessControlUtil, { X_PRODUCT_HEADER } from '../../support/access-control-util.js';
+import { UnauthorizedProductError } from '../../support/errors.js';
+import { EntitlementDenialError } from '../../support/entitlement-denial-error.js';
+import { checkDateRange } from './traffic-date-range.js';
+
+// The only products this endpoint authorizes against. Both map to a FACS
+// `can_view` capability (see routes/facs-capabilities.js).
+const ALLOWED_PRODUCTS = ['ASO', 'LLMO'];
+
+// Matches the top-100 cap the ASO Performance Overview already applies. The
+// RPC clamps to [1, 1000] itself; this keeps the default aligned and rejects
+// obvious junk before a round trip.
+const DEFAULT_LIMIT = 100;
+const MAX_LIMIT = 1000;
+
+// Default window: the 28 most recent complete days. Jobs import the previous
+// day, so today never has rows; ending yesterday keeps a partly imported day
+// from understating the totals.
+const DEFAULT_WINDOW_DAYS = 28;
+
+// `validateEntitlement` (access-control-util) throws these types when the caller
+// is simply not entitled. Everything else out of `hasAccess` is infrastructure.
+function isEntitlementDenial(error) {
+  return error instanceof UnauthorizedProductError
+    || error instanceof EntitlementDenialError;
+}
+
+// UTC throughout: setDate/getDate work in local time, which skews the window
+// across a DST change on a non-UTC host.
+function defaultDateRange() {
+  const end = new Date();
+  end.setUTCDate(end.getUTCDate() - 1);
+  const start = new Date(end);
+  start.setUTCDate(start.getUTCDate() - (DEFAULT_WINDOW_DAYS - 1));
+  return {
+    startDate: start.toISOString().slice(0, 10),
+    endDate: end.toISOString().slice(0, 10),
+  };
+}
+
+// The header value is caller-controlled; keep what reaches the log short and
+// free of anything but word characters and hyphens.
+function sanitizeForLog(value) {
+  return value == null ? 'missing' : String(value).slice(0, 32).replace(/[^\w-]/g, '?');
+}
+
+function parseLimit(raw) {
+  if (raw == null) {
+    return DEFAULT_LIMIT;
+  }
+  const parsed = Number.parseInt(String(raw), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return DEFAULT_LIMIT;
+  }
+  return Math.min(parsed, MAX_LIMIT);
+}
+
+/**
+ * Numeric columns arrive from PostgREST as strings for BIGINT/NUMERIC. Convert
+ * once here so consumers never have to guess which fields need coercing.
+ */
+function toNumber(value) {
+  return value != null ? Number(value) : null;
+}
+
+/**
+ * GET /sites/:siteId/site-traffic/by-url
+ *
+ * Site-wide page metrics aggregated per (host, url_path) over a date window,
+ * ranked by pageviews.
+ */
+export function createSiteTrafficByUrlHandler() {
+  return async function getSiteTrafficByUrl(context) {
+    const { log, dataAccess } = context;
+    const { Site } = dataAccess;
+
+    if (!Site?.postgrestService) {
+      // Server misconfiguration, not a caller error: 500 so it alarms.
+      log.error('Site traffic APIs require PostgREST (DATA_SERVICE_PROVIDER=postgres)');
+      return internalServerError('Site traffic data is not available. PostgreSQL data service is required.');
+    }
+
+    const rangeError = checkDateRange(context.data);
+    if (rangeError) {
+      log.info(`Site traffic by-url rejected (date range guardrail): ${rangeError}`);
+      return badRequest(rangeError);
+    }
+
+    const product = context.pathInfo?.headers?.[X_PRODUCT_HEADER];
+    if (!ALLOWED_PRODUCTS.includes(product)) {
+      log.info(`Site traffic by-url rejected (${X_PRODUCT_HEADER}: ${sanitizeForLog(product)})`);
+      return badRequest(`Product code required in ${X_PRODUCT_HEADER} header (one of: ${ALLOWED_PRODUCTS.join(', ')})`);
+    }
+
+    const { siteId } = context.params;
+    const site = await Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    // Authorize against the caller's own product, so the entitlement, site
+    // enrollment and delegated-access checks in access-control-util all run.
+    const accessControlUtil = AccessControlUtil.fromContext(context);
+    let allowed;
+    try {
+      allowed = await accessControlUtil.hasAccess(site, '', product);
+    } catch (e) {
+      if (!isEntitlementDenial(e)) {
+        // TierClient / data-access failures ("Missing organization for site",
+        // connection errors) are infrastructure problems, not authorization
+        // decisions: surface them as 500 so they alarm.
+        log.error(`Site traffic by-url access error for site ${siteId}, product ${product}: ${e.message}`);
+        return internalServerError('Access validation failed');
+      }
+      log.info(`Site traffic by-url denied for site ${siteId}, product ${product}: ${e.message}`);
+      allowed = false;
+    }
+    if (!allowed) {
+      return forbidden(`Access denied: a valid ${product} entitlement for this site is required to view site traffic data`);
+    }
+
+    const q = context.data || {};
+    const defaults = defaultDateRange();
+    const startDate = q.startDate || q.start_date || defaults.startDate;
+    const endDate = q.endDate || q.end_date || defaults.endDate;
+    const limit = parseLimit(q.pageSize ?? q.page_size ?? q.limit);
+
+    const rpcParams = {
+      p_site_id: siteId,
+      p_start_date: startDate,
+      p_end_date: endDate,
+    };
+    // Both read the same partitions for the same window, so run them together.
+    // by_url sums days away; coverage is the only way a caller can tell that a
+    // missed import day is understating the totals. PostgREST reports query
+    // errors in `error`; a thrown rejection (network, client bug) is caught
+    // here so it is logged with the site rather than escaping the handler.
+    let byUrl;
+    let coverageResult;
+    try {
+      [byUrl, coverageResult] = await Promise.all([
+        Site.postgrestService.rpc('rpc_site_traffic_by_url', { ...rpcParams, p_limit: limit }),
+        Site.postgrestService.rpc('rpc_site_traffic_coverage', rpcParams),
+      ]);
+    } catch (e) {
+      log.error(`Site traffic by-url request failed for site ${siteId}: ${e.message}`);
+      return internalServerError('Failed to fetch site traffic by URL');
+    }
+    const { data, error } = byUrl;
+
+    if (error) {
+      log.error(`Site traffic by-url PostgREST error for site ${siteId}: ${error.message}`);
+      return internalServerError('Failed to fetch site traffic by URL');
+    }
+    if (coverageResult.error) {
+      log.error(`Site traffic coverage PostgREST error for site ${siteId}: ${coverageResult.error.message}`);
+      return internalServerError('Failed to fetch site traffic by URL');
+    }
+
+    /* c8 ignore next — PostgREST guarantees non-null data when error is null */
+    const rows = data ?? [];
+    // The RPC always returns exactly one row; fall back to "no data" defensively.
+    const coverageRow = coverageResult.data?.[0] ?? {};
+
+    return ok({
+      startDate,
+      endDate,
+      // Per site, not per row: a quiet page legitimately has no row on some
+      // days, but one import writes every page of the site for a day.
+      coverage: {
+        daysWithData: toNumber(coverageRow.days_with_data) ?? 0,
+        firstDate: coverageRow.first_date ?? null,
+        lastDate: coverageRow.last_date ?? null,
+      },
+      rows: rows.map((row) => ({
+        host: row.host ?? '',
+        urlPath: row.url_path,
+        pageviews: toNumber(row.pageviews),
+        visits: toNumber(row.visits),
+        // Named to match the RPC: this is a sum of per-day figures, so it
+        // overstates range-level uniques, which Adobe deduplicates.
+        sumOfDailyVisitors: toNumber(row.sum_of_daily_visitors),
+        entries: toNumber(row.entries),
+        exits: toNumber(row.exits),
+        bounces: toNumber(row.bounces),
+        singlePageVisits: toNumber(row.single_page_visits),
+        timeSpent: toNumber(row.time_spent),
+        // Derived by the RPC as SUM(bounces)/SUM(entries); null when entries
+        // are zero. Never recompute it by averaging daily rates.
+        bounceRate: toNumber(row.bounce_rate),
+        carts: toNumber(row.carts),
+        cartAdditions: toNumber(row.cart_additions),
+        cartRemovals: toNumber(row.cart_removals),
+        cartViews: toNumber(row.cart_views),
+        checkouts: toNumber(row.checkouts),
+        orders: toNumber(row.orders),
+        revenue: toNumber(row.revenue),
+        units: toNumber(row.units),
+      })),
+    });
+  };
+}

@@ -780,6 +780,9 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/referral-traffic/business-impact': llmoMysticatController.getReferralTrafficBusinessImpact,
     'GET /sites/:siteId/referral-traffic/weeks': llmoMysticatController.getReferralTrafficWeeks,
 
+    // Site-wide (unfiltered) Adobe Analytics page metrics — readable by ASO.
+    'GET /sites/:siteId/site-traffic/by-url': llmoMysticatController.getSiteTrafficByUrl,
+
     // Brand Presence filter dimensions (PostgREST/mysticat-data-service)
     // spaceCatId = organization_id. brandId = 'all' for all brands, or UUID for single brand.
     'GET /org/:spaceCatId/brands/:brandId/fanout-report': fanoutReportController.getFanoutReport,

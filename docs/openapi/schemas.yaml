@@ -16146,6 +16146,138 @@ ReferralTrafficByUrl:
     - totalCount
     - rows
 
+SiteTrafficByUrlRow:
+  type: object
+  description: Site-wide metrics for one (host, urlPath) pair over the window
+  properties:
+    host:
+      type: string
+      description: Hostname; empty string when the report suite stores bare paths
+      example: www.example.com
+    urlPath:
+      type: string
+      example: /store/checkout.html
+    pageviews:
+      type: number
+      example: 5120
+    visits:
+      type: number
+      example: 4100
+    sumOfDailyVisitors:
+      type: number
+      description: >-
+        Sum of per-day visitor counts. NOT Adobe Unique Visitors: it overstates
+        the range-level figure, which Adobe deduplicates across the report range.
+      example: 3800
+    entries:
+      type: number
+      example: 3900
+    exits:
+      type: number
+      example: 3700
+    bounces:
+      type: number
+      example: 1560
+    singlePageVisits:
+      type: number
+      example: 900
+    timeSpent:
+      type: number
+      description: Total seconds spent (Adobe metrics/timespent), summed over the window
+      example: 72000
+    bounceRate:
+      type: [number, 'null']
+      description: >-
+        Derived as SUM(bounces)/SUM(entries) over the window. Null when entries
+        are zero. Do not recompute by averaging daily rates — that gives a
+        different, wrong answer.
+      example: 0.4
+    carts:
+      type: number
+      example: 210
+    cartAdditions:
+      type: number
+      example: 340
+    cartRemovals:
+      type: number
+      example: 45
+    cartViews:
+      type: number
+      example: 180
+    checkouts:
+      type: number
+      example: 120
+    orders:
+      type: number
+      example: 95
+    revenue:
+      type: number
+      example: 18450.75
+    units:
+      type: number
+      example: 140
+  required:
+    - host
+    - urlPath
+    - pageviews
+
+SiteTrafficByUrl:
+  type: object
+  description: Site-wide (unfiltered) per-URL traffic performance
+  properties:
+    startDate:
+      type: string
+      format: date
+      description: Resolved window start (echoes the request, or the 28-day default)
+      example: '2026-01-01'
+    endDate:
+      type: string
+      format: date
+      example: '2026-01-28'
+    coverage:
+      $ref: '#/SiteTrafficCoverage'
+    rows:
+      type: array
+      items:
+        $ref: '#/SiteTrafficByUrlRow'
+      description: URLs ranked by pageviews, capped at the requested page size
+  required:
+    - startDate
+    - endDate
+    - coverage
+    - rows
+
+SiteTrafficCoverage:
+  type: object
+  description: |
+    Which days of the window have imported data for this site. `rows` sums
+    every day, so a missed import day silently understates multi-day totals.
+    Compare `daysWithData` with the window's importable days, from `startDate`
+    to the earlier of `endDate` and yesterday (UTC): imports cover the previous
+    day, so a window ending today never has rows for today. Fewer days than
+    that means at least one is missing; `lastDate` shows how fresh the data is. Coverage is per site,
+    not per row: a quiet page legitimately has no data on some days.
+  properties:
+    daysWithData:
+      type: integer
+      minimum: 0
+      description: Distinct days in the window with any imported row for the site
+      example: 26
+    firstDate:
+      type: [string, 'null']
+      format: date
+      description: Earliest day with data in the window; null when there is none
+      example: '2026-01-01'
+    lastDate:
+      type: [string, 'null']
+      format: date
+      description: Latest day with data in the window; null when there is none
+      example: '2026-01-27'
+  required:
+    - daysWithData
+    - firstDate
+    - lastDate
+
 ReferralTrafficUrlTrendRow:
   type: object
   properties:

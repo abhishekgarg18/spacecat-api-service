@@ -332,11 +332,27 @@ describe('Index Tests', () => {
     expect(resp.status).to.equal(204);
     expect(resp.headers.plain()).to.eql({
       'access-control-allow-methods': 'GET, HEAD, PATCH, POST, OPTIONS, DELETE',
-      'access-control-allow-headers': 'x-api-key, authorization, origin, x-requested-with, content-type, accept, x-import-api-key, x-client-type, x-trigger-audits, x-view-as-trial, x-view-full-experience, x-promise-token, x-promise-audience, if-match, idempotency-key',
+      'access-control-allow-headers': 'x-api-key, authorization, origin, x-requested-with, content-type, accept, x-import-api-key, x-client-type, x-trigger-audits, x-view-as-trial, x-view-full-experience, x-promise-token, x-promise-audience, x-product, if-match, idempotency-key',
       'access-control-max-age': '86400',
       'access-control-allow-origin': '*',
       'content-type': 'application/json; charset=utf-8',
     });
+  });
+
+  it('allows x-product through the preflight', async () => {
+    // The site-traffic routes require this header. If it is not allowed here the
+    // browser blocks the request before it reaches the Lambda, surfacing as a
+    // network-level "Failed to fetch" with no status to diagnose from.
+    context.pathInfo.suffix = '/test';
+
+    request = new Request(baseUrl, { method: 'OPTIONS', headers: { 'x-api-key': apiKey } });
+
+    const resp = await main(request, context);
+
+    const allowed = resp.headers.plain()['access-control-allow-headers']
+      .split(',')
+      .map((h) => h.trim());
+    expect(allowed).to.include('x-product');
   });
 
   it('returns 404 when unknown route', async () => {
