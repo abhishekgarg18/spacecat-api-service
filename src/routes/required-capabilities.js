@@ -756,6 +756,7 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId': 'fixEntity:read',
   'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId/suggestions': CAP_SUGGESTION_READ,
   'POST /sites/:siteId/opportunities/:opportunityId/fixes': 'fixEntity:write',
+  'POST /sites/:siteId/opportunities/:opportunityId/fixes/revert': CAP_FIX_ENTITY_CREATE,
   'PATCH /sites/:siteId/opportunities/:opportunityId/status': 'opportunity:write',
   'PATCH /sites/:siteId/opportunities/:opportunityId/fixes/:fixId': 'fixEntity:write',
   'POST /sites/:siteId/opportunities/:opportunityId/fixes/:fixId/actions/rolled_back': 'fixEntity:write',

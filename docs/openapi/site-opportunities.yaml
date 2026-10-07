@@ -2080,6 +2080,83 @@ site-opportunity-fixes-by-status:
     security:
       - session_token: [ ]
 
+site-opportunity-fixes-revert:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - $ref: './parameters.yaml#/opportunityId'
+  post:
+    operationId: revertSiteOpportunityFixes
+    summary: |
+      Queue dispatcher redirect rollback for one or more fixes
+    description: |
+      Queues a single asynchronous dispatcher redirect rollback job for one or more fix entities.
+      This endpoint is supported only for `broken-backlinks` opportunities on AEM Cloud Service
+      sites. Each requested fix must be DEPLOYED or PUBLISHED and must use the dispatcher
+      discriminator `changeDetails.schemaVersion === 2` and
+      `changeDetails.target.changeType === "dispatcher-redirect"`.
+
+      All linked suggestions must be FIXED (IN_PROGRESS returns 409, any other status returns a
+      per-fix 400). Accepted fixes have their linked suggestions moved to IN_PROGRESS before the
+      worker job is queued. If the queue operation fails, the API returns 500 and attempts (up to
+      three times) to restore the linked suggestions to their previous statuses. If restoration
+      also fails, the suggestions remain IN_PROGRESS (later requests return 409) and the failure
+      is logged; they must be reset to FIXED manually. Concurrent requests for the same fix are
+      not serialized and may queue duplicate jobs; the worker processes reverts idempotently.
+
+      Non-S2S callers must send `x-product: ASO` (requires the `auto_fix` scope) or
+      `x-product: LLMO` (requires the site LLMO capability); any other or missing value returns 403.
+    tags:
+      - opportunity-fixes
+    parameters:
+      - name: x-product
+        in: header
+        description: |
+          Product context for the revert. Required for non-S2S callers (missing or unknown values
+          return 403); ignored for S2S callers with the fix-entity create capability.
+        required: false
+        schema:
+          type: string
+          enum:
+            - ASO
+            - LLMO
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/FixRevertRequest'
+          examples:
+            fix-revert-request:
+              $ref: './examples.yaml#/fix-revert-request'
+    responses:
+      '207':
+        description: |
+          Per-fix status for queued dispatcher rollback requests. Successful entries use
+          statusCode 202; failed entries include a 400, 404, or 409 statusCode and message.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/FixRevertListResponse'
+            examples:
+              fix-revert-response:
+                $ref: './examples.yaml#/fix-revert-response'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '429':
+        $ref: './responses.yaml#/429'
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        $ref: './responses.yaml#/503'
+    security:
+      - session_token: [ ]
+
 site-opportunity-fix:
   parameters:
     - $ref: './parameters.yaml#/siteId'

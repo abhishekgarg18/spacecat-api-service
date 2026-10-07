@@ -635,6 +635,7 @@ export default function getRouteHandlers(
     'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId': (c) => fixesController.getByID(c),
     'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId/suggestions': (c) => fixesController.getAllSuggestionsForFix(c),
     'POST /sites/:siteId/opportunities/:opportunityId/fixes': (c) => fixesController.createFixes(c),
+    'POST /sites/:siteId/opportunities/:opportunityId/fixes/revert': (c) => fixesController.revertFixes(c),
     'POST /sites/:siteId/opportunities/:opportunityId/fixes/:fixId/actions/rolled_back': (c) => fixesController.rollbackFailedFix(c),
     'PATCH /sites/:siteId/opportunities/:opportunityId/status': (c) => fixesController.patchFixesStatus(c),
     'PATCH /sites/:siteId/opportunities/:opportunityId/fixes/:fixId': (c) => fixesController.patchFix(c),

@@ -25,7 +25,7 @@ import * as crypto from 'crypto';
 
 import { FixEntity, Suggestion } from '@adobe/spacecat-shared-data-access';
 import AccessControlUtil from '../../src/support/access-control-util.js';
-import { FixesController } from '../../src/controllers/fixes.js';
+import { DISPATCHER_REDIRECT_CHANGE_TYPE, FixesController } from '../../src/controllers/fixes.js';
 import { FixDto } from '../../src/dto/fix.js';
 import { SuggestionDto } from '../../src/dto/suggestion.js';
 
@@ -60,6 +60,7 @@ describe('Fixes Controller', () => {
   let suggestionCollection;
   /** @type {RequestContext} */
   let requestContext;
+  let sqs;
   let opportunityGetStub;
   /**
    * @type {import('@adobe/spacecat-shared-data-access').SiteCollection
@@ -114,7 +115,14 @@ describe('Fixes Controller', () => {
 
     accessControlUtil = sandbox.createStubInstance(AccessControlUtil);
     accessControlUtil.hasAccess.resolves(true);
-    fixesController = new FixesController({ dataAccess, log }, accessControlUtil);
+    accessControlUtil.hasS2SCapability.resolves({ allowed: false, reason: 'not-s2s' });
+    sqs = { sendMessage: sandbox.stub().resolves() };
+    fixesController = new FixesController({
+      dataAccess,
+      log,
+      sqs,
+      env: { AUTOFIX_JOBS_QUEUE: 'autofix-jobs-queue' },
+    }, accessControlUtil);
     requestContext = {
       params: { siteId, opportunityId },
     };
@@ -3791,6 +3799,395 @@ describe('Fixes Controller', () => {
       expect(await response.json()).deep.equals({
         message: 'Error removing fix: Failed to remove entity fixEntity with ID a4a6055c-de4b-4552-bc0c-01fdb45b98d5',
       });
+    });
+  });
+
+  describe('revertFixes', () => {
+    const fixId1 = 'a4a6055c-de4b-4552-bc0c-01fdb45b98d5';
+    const fixId2 = 'b4a6055c-de4b-4552-bc0c-01fdb45b98d5';
+    const fixId3 = 'c4a6055c-de4b-4552-bc0c-01fdb45b98d5';
+    const fixId4 = 'd4a6055c-de4b-4552-bc0c-01fdb45b98d5';
+    const otherOpportunityId = 'f3d2f1e9-5f4c-4e6b-8c7d-0c7b5a2f1a2f';
+
+    function setSiteDeliveryType(deliveryType = 'aem_cs') {
+      dataAccess.Site.entity.get.returns({
+        go: async () => ({ data: { siteId, deliveryType } }),
+      });
+    }
+
+    function setOpportunityType(type = 'broken-backlinks') {
+      opportunityGetStub.withArgs({ opportunityId }).callsFake((data) => ({
+        go: async () => ({ data: { ...data, siteId, type } }),
+      }));
+    }
+
+    function dispatcherChangeDetails(changeType = DISPATCHER_REDIRECT_CHANGE_TYPE) {
+      return {
+        schemaVersion: 2,
+        surface: 'ASO',
+        target: {
+          system: 'aem_cs',
+          siteId,
+          changeType,
+          changes: [{
+            targetPath: '/old',
+            property: 'redirect',
+            intendedValue: '/new',
+          }],
+        },
+      };
+    }
+
+    async function createFix({
+      fixEntityId,
+      status = FixEntity.STATUSES.DEPLOYED,
+      opportunity = opportunityId,
+      changeDetails = dispatcherChangeDetails(),
+    }) {
+      const fix = await fixEntityCollection.create({
+        fixEntityId,
+        type: Suggestion.TYPES.REDIRECT_UPDATE,
+        opportunityId: opportunity,
+        status,
+        changeDetails,
+      });
+      fixEntityCollection.findById.withArgs(fixEntityId).resolves(fix);
+      return fix;
+    }
+
+    async function createSuggestion(status = 'FIXED') {
+      return suggestionCollection.create({
+        opportunityId,
+        type: Suggestion.TYPES.REDIRECT_UPDATE,
+        status,
+      });
+    }
+
+    beforeEach(() => {
+      setSiteDeliveryType();
+      setOpportunityType();
+      requestContext.data = { fixIds: [fixId1] };
+      requestContext.log = { error: sandbox.stub() };
+      requestContext.attributes = {
+        authInfo: {
+          getProfile: () => ({ email: testExternalUserId, name: 'Test User' }),
+        },
+      };
+      requestContext.pathInfo = { headers: { 'x-product': 'ASO' } };
+      suggestionCollection.bulkUpdateStatus.resolves([]);
+    });
+
+    it('returns 403 when the caller lacks S2S capability and auto_fix access', async () => {
+      accessControlUtil.hasS2SCapability.resolves({ allowed: false, reason: 'not-s2s' });
+      accessControlUtil.hasAccess.resolves(false);
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 403 });
+      expect(await response.json()).deep.equals({
+        message: 'User does not belong to the organization or does not have sufficient permissions',
+      });
+      expect(accessControlUtil.hasAccess).to.have.been.calledWith(sinon.match.any, 'auto_fix');
+    });
+
+    [undefined, 'ACO', ''].forEach((xProduct) => {
+      it(`rejects non-S2S callers with x-product ${JSON.stringify(xProduct)} before the org check`, async () => {
+        accessControlUtil.hasS2SCapability.resolves({ allowed: false, reason: 'not-s2s' });
+        accessControlUtil.hasAccess.resolves(true);
+        requestContext.pathInfo = { headers: xProduct === undefined ? {} : { 'x-product': xProduct } };
+
+        const response = await fixesController.revertFixes(requestContext);
+
+        expect(response).includes({ status: 403 });
+        expect(await response.json()).to.deep.equal({
+          message: 'Fix revert requires the x-product header to be ASO or LLMO',
+        });
+        expect(accessControlUtil.hasAccess).to.not.have.been.called;
+        expect(sqs.sendMessage).to.not.have.been.called;
+      });
+    });
+
+    it('rejects non-S2S callers without pathInfo headers', async () => {
+      accessControlUtil.hasS2SCapability.resolves({ allowed: false, reason: 'not-s2s' });
+      requestContext.pathInfo = undefined;
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 403 });
+      expect(sqs.sendMessage).to.not.have.been.called;
+    });
+
+    it('allows S2S callers with CAP_FIX_ENTITY_CREATE without org access', async () => {
+      accessControlUtil.hasS2SCapability.resolves({
+        allowed: true,
+        clientId: 'client-1',
+        consumerId: 'consumer-1',
+      });
+      accessControlUtil.hasAccess.resolves(false);
+      await createFix({ fixEntityId: fixId1 });
+      const suggestion = await createSuggestion('FIXED');
+      fixEntityCollection.getSuggestionsByFixEntityId.withArgs(fixId1).resolves([suggestion]);
+      suggestionCollection.bulkUpdateStatus.resolves([suggestion]);
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 207 });
+      const body = await response.json();
+      expect(body.metadata).to.deep.equal({ total: 1, success: 1, failed: 0 });
+      expect(sqs.sendMessage).to.have.been.calledOnce;
+      expect(accessControlUtil.hasAccess).to.not.have.been.called;
+    });
+
+    it('allows LLMO product requests when the caller has the site LLMO capability', async () => {
+      requestContext.pathInfo = { headers: { 'x-product': 'LLMO' } };
+      accessControlUtil.hasLlmoCapabilityForSite.resolves(true);
+      await createFix({ fixEntityId: fixId1 });
+      const suggestion = await createSuggestion('FIXED');
+      fixEntityCollection.getSuggestionsByFixEntityId.withArgs(fixId1).resolves([suggestion]);
+      suggestionCollection.bulkUpdateStatus.resolves([suggestion]);
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 207 });
+      expect(accessControlUtil.hasAccess).to.have.been.calledWith(sinon.match.object, '');
+      expect(accessControlUtil.hasLlmoCapabilityForSite).to.have.been.calledOnce;
+      expect(sqs.sendMessage).to.have.been.calledOnce;
+    });
+
+    it('rejects LLMO product requests without the site LLMO capability before queueing', async () => {
+      requestContext.pathInfo = { headers: { 'x-product': 'LLMO' } };
+      accessControlUtil.hasLlmoCapabilityForSite.resolves(false);
+      accessControlUtil.llmoForbiddenMessage.callsFake((msg) => msg);
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 403 });
+      expect(await response.json()).to.deep.equal({ message: 'Only LLMO administrators can revert fixes' });
+      expect(sqs.sendMessage).to.not.have.been.called;
+    });
+
+    it('validates request params and body shape', async () => {
+      requestContext.params.siteId = 'not-a-uuid';
+      let response = await fixesController.revertFixes(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).to.deep.equal({ message: 'Site ID required' });
+
+      requestContext.params.siteId = siteId;
+      requestContext.data = undefined;
+      response = await fixesController.revertFixes(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).to.deep.equal({ message: 'Request body must contain fixIds' });
+
+      requestContext.data = { fixIds: [] };
+      response = await fixesController.revertFixes(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).to.deep.equal({ message: 'fixIds must not be empty' });
+
+      requestContext.data = { fixIds: ['not-a-uuid'] };
+      response = await fixesController.revertFixes(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).to.deep.equal({ message: 'Each fixId must be a valid UUID' });
+
+      requestContext.data = { fixIds: Array.from({ length: 101 }, () => fixId1) };
+      response = await fixesController.revertFixes(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).to.deep.equal({ message: 'fixIds must contain at most 100 items' });
+    });
+
+    it('rejects unsupported opportunity type and non-AEM CS delivery type', async () => {
+      setOpportunityType('cwv');
+      let response = await fixesController.revertFixes(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).to.deep.equal({
+        message: 'Revert is only supported for broken-backlinks opportunities',
+      });
+
+      setOpportunityType('broken-backlinks');
+      setSiteDeliveryType('aem_edge');
+      response = await fixesController.revertFixes(requestContext);
+      expect(response).includes({ status: 400 });
+      expect(await response.json()).to.deep.equal({
+        message: 'Revert is only supported for AEM CS sites',
+      });
+    });
+
+    it('returns per-fix 404, 400, 409, and 202 statuses sorted by request index', async () => {
+      requestContext.data = { fixIds: [fixId1, fixId2, fixId3, fixId4] };
+      fixEntityCollection.findById.withArgs(fixId1).resolves(null);
+      await createFix({ fixEntityId: fixId2, opportunity: otherOpportunityId });
+      await createFix({
+        fixEntityId: fixId3,
+        status: FixEntity.STATUSES.PENDING,
+      });
+      await createFix({ fixEntityId: fixId4 });
+      const inProgressSuggestion = await createSuggestion(Suggestion.STATUSES.IN_PROGRESS);
+      fixEntityCollection.getSuggestionsByFixEntityId
+        .withArgs(fixId4)
+        .resolves([inProgressSuggestion]);
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 207 });
+      const body = await response.json();
+      expect(body.metadata).to.deep.equal({ total: 4, success: 0, failed: 4 });
+      expect(body.fixes.map(({ uuid, statusCode, message }) => ({ uuid, statusCode, message })))
+        .to.deep.equal([
+          { uuid: fixId1, statusCode: 404, message: 'Fix not found' },
+          { uuid: fixId2, statusCode: 404, message: 'Fix not found' },
+          { uuid: fixId3, statusCode: 400, message: 'Fix is not revertible' },
+          { uuid: fixId4, statusCode: 409, message: 'Revert already in progress' },
+        ]);
+      expect(sqs.sendMessage).to.not.have.been.called;
+    });
+
+    it('dedupes fixIds, updates linked suggestions, and sends the contract SQS message', async () => {
+      requestContext.data = { fixIds: [fixId2, fixId1, fixId1] };
+      await createFix({ fixEntityId: fixId1 });
+      await createFix({ fixEntityId: fixId2, status: FixEntity.STATUSES.PUBLISHED });
+      const suggestion1 = await createSuggestion('FIXED');
+      const suggestion2 = await createSuggestion('FIXED');
+      fixEntityCollection.getSuggestionsByFixEntityId.withArgs(fixId1).resolves([suggestion1]);
+      fixEntityCollection.getSuggestionsByFixEntityId
+        .withArgs(fixId2)
+        .resolves([suggestion2, suggestion1]);
+      suggestionCollection.bulkUpdateStatus.resolves([suggestion2, suggestion1]);
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 207 });
+      const body = await response.json();
+      expect(body.metadata).to.deep.equal({ total: 2, success: 2, failed: 0 });
+      expect(body.fixes.map((fix) => ({
+        uuid: fix.uuid,
+        index: fix.index,
+        statusCode: fix.statusCode,
+      })))
+        .to.deep.equal([
+          { uuid: fixId2, index: 0, statusCode: 202 },
+          { uuid: fixId1, index: 1, statusCode: 202 },
+        ]);
+      expect(suggestionCollection.bulkUpdateStatus).to.have.been.calledOnceWith(
+        [suggestion2, suggestion1],
+        Suggestion.STATUSES.IN_PROGRESS,
+      );
+      expect(sqs.sendMessage).to.have.been.calledOnceWith(
+        'autofix-jobs-queue',
+        {
+          siteId,
+          opportunityId,
+          action: 'revert',
+          fixIds: [fixId2, fixId1],
+          suggestionIds: [suggestion2.getId(), suggestion1.getId()],
+          triggeredBy: testExternalUserId,
+        },
+      );
+    });
+
+    it('restores previous suggestion statuses and returns 500 when SQS send fails', async () => {
+      await createFix({ fixEntityId: fixId1 });
+      const suggestion1 = await createSuggestion('FIXED');
+      const suggestion2 = await createSuggestion('FIXED');
+      fixEntityCollection.getSuggestionsByFixEntityId
+        .withArgs(fixId1)
+        .resolves([suggestion1, suggestion2]);
+      suggestionCollection.bulkUpdateStatus.onFirstCall().resolves([suggestion1, suggestion2]);
+      suggestionCollection.bulkUpdateStatus.onSecondCall().resolves([suggestion1, suggestion2]);
+      sqs.sendMessage.rejects(new Error('SQS unavailable'));
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 500 });
+      expect(await response.json()).to.deep.equal({ message: 'Error queueing fix revert' });
+      expect(suggestionCollection.bulkUpdateStatus.firstCall.args).to.deep.equal([
+        [suggestion1, suggestion2],
+        Suggestion.STATUSES.IN_PROGRESS,
+      ]);
+      expect(suggestionCollection.bulkUpdateStatus.secondCall.args).to.deep.equal([
+        [suggestion1, suggestion2],
+        'FIXED',
+      ]);
+      expect(suggestionCollection.bulkUpdateStatus).to.have.been.calledTwice;
+    });
+
+    ['NEW', 'SKIPPED', 'OUTDATED', 'REJECTED'].forEach((status) => {
+      it(`rejects a fix whose linked suggestions include ${status} without changing statuses`, async () => {
+        await createFix({ fixEntityId: fixId1 });
+        const fixed = await createSuggestion('FIXED');
+        const other = await createSuggestion(status);
+        fixEntityCollection.getSuggestionsByFixEntityId
+          .withArgs(fixId1)
+          .resolves([fixed, other]);
+
+        const response = await fixesController.revertFixes(requestContext);
+
+        expect(response).includes({ status: 207 });
+        const body = await response.json();
+        expect(body.metadata).to.deep.equal({ total: 1, success: 0, failed: 1 });
+        expect(body.fixes[0]).to.include({
+          uuid: fixId1,
+          statusCode: 400,
+          message: 'Fix suggestions are not in FIXED status',
+        });
+        expect(suggestionCollection.bulkUpdateStatus).to.not.have.been.called;
+        expect(sqs.sendMessage).to.not.have.been.called;
+      });
+    });
+
+    it('retries restoring suggestion statuses after a queue failure and suppresses restore errors on success', async () => {
+      await createFix({ fixEntityId: fixId1 });
+      const suggestion = await createSuggestion('FIXED');
+      fixEntityCollection.getSuggestionsByFixEntityId
+        .withArgs(fixId1)
+        .resolves([suggestion]);
+      suggestionCollection.bulkUpdateStatus.onFirstCall().resolves([suggestion]);
+      suggestionCollection.bulkUpdateStatus.onSecondCall().rejects(new Error('temporary restore failure'));
+      suggestionCollection.bulkUpdateStatus.onThirdCall().resolves([suggestion]);
+      sqs.sendMessage.rejects(new Error('SQS unavailable'));
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 500 });
+      expect(await response.json()).to.deep.equal({ message: 'Error queueing fix revert' });
+      expect(suggestionCollection.bulkUpdateStatus).to.have.callCount(3);
+      expect(suggestionCollection.bulkUpdateStatus.thirdCall.args).to.deep.equal([
+        [suggestion],
+        'FIXED',
+      ]);
+      expect(requestContext.log.error).to.not.have.been.calledWithMatch(
+        'Fix revert: suggestions left IN_PROGRESS after queue failure; restore failed',
+      );
+    });
+
+    it('logs a dedicated restore failure after bounded retries while preserving the queue error response', async () => {
+      await createFix({ fixEntityId: fixId1 });
+      const suggestion = await createSuggestion('FIXED');
+      fixEntityCollection.getSuggestionsByFixEntityId
+        .withArgs(fixId1)
+        .resolves([suggestion]);
+      suggestionCollection.bulkUpdateStatus.onFirstCall().resolves([suggestion]);
+      suggestionCollection.bulkUpdateStatus.onSecondCall().rejects(new Error('restore failure 1'));
+      suggestionCollection.bulkUpdateStatus.onThirdCall().rejects(new Error('restore failure 2'));
+      suggestionCollection.bulkUpdateStatus.onCall(3).rejects(new Error('restore failure 3'));
+      sqs.sendMessage.rejects(new Error('SQS unavailable'));
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 500 });
+      expect(await response.json()).to.deep.equal({ message: 'Error queueing fix revert' });
+      expect(suggestionCollection.bulkUpdateStatus).to.have.callCount(4);
+      expect(requestContext.log.error).to.have.been.calledWithMatch(
+        'Fix revert: suggestions left IN_PROGRESS after queue failure; restore failed',
+        {
+          status: 'FIXED',
+          suggestionIds: [suggestion.getId()],
+          attempts: 3,
+          error: 'restore failure 3',
+        },
+      );
+      expect(requestContext.log.error).to.have.been.calledWithMatch(
+        'Failed to queue fix revert',
+        sinon.match.has('error', 'SQS unavailable'),
+      );
     });
   });
 

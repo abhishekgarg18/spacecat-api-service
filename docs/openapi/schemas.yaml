@@ -4531,6 +4531,28 @@ FixOperationSuccess:
     - statusCode
     - fix
 
+FixRevertSuccess:
+  type: object
+  description: Per-fix success response for dispatcher revert queueing.
+  properties:
+    uuid:
+      description: UUID of the requested fix.
+      $ref: '#/Id'
+    index:
+      description: Index of this fix in the request body before deduplication.
+      type: integer
+      minimum: 0
+    statusCode:
+      description: HTTP status code indicating the fix was accepted for revert.
+      type: integer
+    fix:
+      $ref: '#/Fix'
+  required:
+    - uuid
+    - index
+    - statusCode
+    - fix
+
 FixUpdateFailure:
   type: object
   description: Fix update failure response
@@ -4595,6 +4617,76 @@ FixCreateListResponse:
         - total
         - success
         - failure
+  required:
+    - fixes
+    - metadata
+
+FixRevertRequest:
+  type: object
+  description: Request body for queueing dispatcher redirect fix reverts.
+  required:
+    - fixIds
+  properties:
+    fixIds:
+      type: array
+      description: Unique fix entity IDs to revert. Duplicate IDs are deduplicated by the API.
+      minItems: 1
+      maxItems: 100
+      items:
+        $ref: '#/Id'
+      example:
+        - '123e4567-e89b-42d3-a456-426614174001'
+        - '123e4567-e89b-42d3-a456-426614174002'
+
+FixRevertFailure:
+  type: object
+  description: Per-fix failure response for dispatcher revert queueing.
+  properties:
+    uuid:
+      description: UUID of the requested fix.
+      $ref: '#/Id'
+    index:
+      description: Index of this fix in the request body before deduplication.
+      type: integer
+      minimum: 0
+    statusCode:
+      description: Per-fix status code (404 not found, 400 not revertible or linked suggestions not FIXED, 409 already in progress).
+      type: integer
+    message:
+      description: Error message describing why this fix was not queued.
+      type: string
+  required:
+    - uuid
+    - index
+    - statusCode
+    - message
+
+FixRevertListResponse:
+  type: object
+  description: Dispatcher revert queueing multi-status response.
+  properties:
+    fixes:
+      type: array
+      items:
+        oneOf:
+          - $ref: '#/FixRevertSuccess'
+          - $ref: '#/FixRevertFailure'
+    metadata:
+      type: object
+      properties:
+        total:
+          description: Total number of unique fixes in the response.
+          type: integer
+        success:
+          description: Number of fixes queued for revert.
+          type: integer
+        failed:
+          description: Number of fixes that failed validation.
+          type: integer
+      required:
+        - total
+        - success
+        - failed
   required:
     - fixes
     - metadata

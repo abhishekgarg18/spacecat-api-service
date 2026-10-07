@@ -14,12 +14,14 @@ import { expect } from 'chai';
 import { expectISOTimestamp, expectBatch207, sortById } from '../helpers/assertions.js';
 import {
   SITE_1_ID,
+  SITE_2_ID,
   SITE_3_ID,
   OPPTY_1_ID,
   OPPTY_2_ID,
   OPPTY_3_ID,
   OPPTY_4_ID,
   OPPTY_5_ID,
+  OPPTY_6_ID,
   FIX_1_ID,
   FIX_2_ID,
   FIX_3_ID,
@@ -547,6 +549,49 @@ export default function fixTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.user.post(BASE, { type: 'CODE_CHANGE' });
         expect(res.status).to.equal(400);
+      });
+    });
+
+    describe('POST .../fixes/revert', () => {
+      before(() => resetData());
+
+      it('llmoAdmin: validates fixIds body on seeded AEM CS broken-backlinks dispatcher opportunity', async () => {
+        const http = getHttpClient();
+        const res = await http.llmoAdmin.post(
+          `/sites/${SITE_2_ID}/opportunities/${OPPTY_6_ID}/fixes/revert`,
+          { fixIds: [] },
+        );
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.equal('fixIds must not be empty');
+      });
+
+      it('llmoAdmin: rejects broken-backlinks revert for non-AEM CS sites before queueing', async () => {
+        const http = getHttpClient();
+        const res = await http.llmoAdmin.post(
+          `/sites/${SITE_1_ID}/opportunities/${OPPTY_2_ID}/fixes/revert`,
+          { fixIds: [FIX_2_ID] },
+        );
+        expect(res.status).to.equal(400);
+        expect(res.body.message).to.equal('Revert is only supported for AEM CS sites');
+      });
+
+      it('user: returns 403 under LLMO without the LLMO capability (same gate as auto-fix)', async () => {
+        const http = getHttpClient();
+        const res = await http.user.post(
+          `/sites/${SITE_2_ID}/opportunities/${OPPTY_6_ID}/fixes/revert`,
+          { fixIds: [] },
+        );
+        expect(res.status).to.equal(403);
+      });
+
+      it('user: returns 403 under ASO without the auto_fix scope (same gate as auto-fix)', async () => {
+        const http = getHttpClient();
+        const res = await http.user.post(
+          `/sites/${SITE_2_ID}/opportunities/${OPPTY_6_ID}/fixes/revert`,
+          { fixIds: [] },
+          { 'x-product': 'ASO' },
+        );
+        expect(res.status).to.equal(403);
       });
     });
 

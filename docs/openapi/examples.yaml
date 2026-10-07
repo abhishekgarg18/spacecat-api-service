@@ -815,6 +815,45 @@ fix-create-list-response:
       total: 2
       success: 2
       failed: 0
+fix-revert-request:
+  summary: Example dispatcher revert request
+  value:
+    fixIds:
+      - '123e4567-e89b-42d3-a456-426614174001'
+      - '123e4567-e89b-42d3-a456-426614174002'
+fix-revert-response:
+  summary: Example dispatcher revert response
+  value:
+    fixes:
+      - uuid: '123e4567-e89b-42d3-a456-426614174001'
+        index: 0
+        statusCode: 202
+        fix:
+          id: '123e4567-e89b-42d3-a456-426614174001'
+          type: 'REDIRECT_UPDATE'
+          opportunityId: '789e1234-e89b-42d3-a456-426614174000'
+          changeDetails:
+            schemaVersion: 2
+            surface: 'ASO'
+            target:
+              system: 'aem_cs'
+              siteId: '456e7890-e89b-42d3-a456-426614174000'
+              changeType: 'dispatcher-redirect'
+              changes:
+                - targetPath: '/old'
+                  property: 'redirect'
+                  intendedValue: '/new'
+          status: 'DEPLOYED'
+          createdAt: '2026-10-01T14:20:30Z'
+          updatedAt: '2026-10-01T14:20:30Z'
+      - uuid: '123e4567-e89b-42d3-a456-426614174002'
+        index: 1
+        statusCode: 400
+        message: 'Fix is not revertible'
+    metadata:
+      total: 2
+      success: 1
+      failed: 1
 CustomerConfigAdobe:
   summary: Adobe customer configuration example
   description: Complete customer configuration for Adobe with multiple brands

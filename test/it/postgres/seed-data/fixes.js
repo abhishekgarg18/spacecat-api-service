@@ -22,6 +22,8 @@
  *   deployed_at (2026-08-15) and published_at (2026-09-10) for timeline tests
  * - FIX_4: CODE_CHANGE, FAILED — under OPPTY_4 (also SITE_1), for site-wide
  *   aggregation tests that need fixes spread across more than one opportunity
+ * - FIX_5: REDIRECT_UPDATE, DEPLOYED — under OPPTY_6 (SITE_2 AEM CS) and marked
+ *   with the dispatcher redirect discriminator for revert coverage
  *
  * Format: snake_case (v3 / PostgreSQL / PostgREST)
  */
@@ -64,11 +66,43 @@ export const fixes = [
     change_details: { file: '/blocks/structured-data/schema.js', diff: '+schema fix' },
     origin: 'spacecat',
   },
+  {
+    id: 'cc555555-5555-4555-9555-555555555555',
+    opportunity_id: 'aa666666-6666-4666-a666-666666666666',
+    type: 'REDIRECT_UPDATE',
+    status: 'DEPLOYED',
+    change_details: {
+      schemaVersion: 2,
+      surface: 'ASO',
+      target: {
+        system: 'aem_cs',
+        siteId: '44444444-4444-4444-a444-444444444444',
+        changeType: 'dispatcher-redirect',
+        changes: [{
+          targetPath: '/old',
+          property: 'redirect',
+          intendedValue: '/new',
+        }],
+      },
+      result: {
+        callStatus: 'SUCCESS',
+        applied: 'ALL',
+        changeResults: [{
+          targetPath: '/old',
+          property: 'redirect',
+          appliedValue: '/new',
+          status: 'APPLIED',
+        }],
+      },
+    },
+    origin: 'spacecat',
+    deployed_at: '2026-09-01T10:00:00.000Z',
+  },
 ];
 
 /**
  * Junction table: fix_entity_suggestions
- * Links FIX_1 → SUGG_1, FIX_2 → SUGG_2
+ * Links FIX_1 → SUGG_1, FIX_2 → SUGG_2, FIX_5 → SUGG_9
  */
 export const fixEntitySuggestions = [
   {
@@ -82,5 +116,11 @@ export const fixEntitySuggestions = [
     suggestion_id: 'bb222222-2222-4222-a222-222222222222',
     opportunity_id: 'aa111111-1111-4111-b111-111111111111',
     fix_entity_created_at: '2025-02-15T10:00:00.000Z',
+  },
+  {
+    fix_entity_id: 'cc555555-5555-4555-9555-555555555555',
+    suggestion_id: 'bb999999-9999-4999-b999-999999999999',
+    opportunity_id: 'aa666666-6666-4666-a666-666666666666',
+    fix_entity_created_at: '2026-09-01T10:00:00.000Z',
   },
 ];

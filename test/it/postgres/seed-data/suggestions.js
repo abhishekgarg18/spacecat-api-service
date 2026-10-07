@@ -19,6 +19,8 @@
  * - SUGG_3: CODE_CHANGE, NEW — extra for list count assertions
  * - SUGG_4: under OPPTY_3 (SITE_3, denied to the `user` persona) — used by the
  *   OAE validation IT to assert cross-tenant job reads 404 (no existence disclosure).
+ * - SUGG_5..SUGG_8: under OPPTY_5, content suggestions for edge deployment timeline.
+ * - SUGG_9: under OPPTY_6 (SITE_2, AEM CS), linked to dispatcher revert fix.
  *
  * Format: snake_case (v3 / PostgreSQL / PostgREST)
  */
@@ -83,4 +85,12 @@ export const suggestions = [
       },
     },
   })),
+  {
+    id: 'bb999999-9999-4999-b999-999999999999',
+    opportunity_id: 'aa666666-6666-4666-a666-666666666666',
+    type: 'REDIRECT_UPDATE',
+    rank: 1,
+    status: 'FIXED',
+    data: { title: 'Fix dispatcher redirect', from: '/old', to: '/new' },
+  },
 ];

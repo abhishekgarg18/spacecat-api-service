@@ -18,6 +18,8 @@
  * - OPPTY_3: SITE_3 (denied), code-suggestions, NEW — for 403 tests
  * - OPPTY_4: SITE_1, structured-data, IN_PROGRESS — second oppty with a fix,
  *   for site-wide aggregation
+ * - OPPTY_5: SITE_1, faq, NEW — isElmo edge deployment timeline
+ * - OPPTY_6: SITE_2, broken-backlinks, RESOLVED — AEM CS dispatcher revert coverage
  *
  * Format: snake_case (v3 / PostgreSQL / PostgREST)
  */
@@ -78,5 +80,16 @@ export const opportunities = [
     status: 'NEW',
     data: {},
     tags: ['isElmo', 'content-optimization'],
+  },
+  {
+    id: 'aa666666-6666-4666-a666-666666666666',
+    site_id: '44444444-4444-4444-a444-444444444444',
+    type: 'broken-backlinks',
+    origin: 'AUTOMATION',
+    title: 'Fix AEM CS broken backlinks',
+    description: 'Resolve broken backlinks deployed through dispatcher redirects',
+    status: 'RESOLVED',
+    data: { brokenLinks: 1 },
+    tags: ['seo', 'backlinks', 'dispatcher'],
   },
 ];

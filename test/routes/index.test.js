@@ -263,9 +263,11 @@ describe('getRouteHandlers', () => {
     getByID: () => null,
     getAllSuggestionsForFix: () => null,
     createFixes: () => null,
+    revertFixes: () => null,
     patchFixesStatus: () => null,
     patchFix: () => null,
     removeFix: () => null,
+    rollbackFailedFix: () => null,
   };
 
   const mockTopPaidOpportunitiesController = {
@@ -1346,6 +1348,7 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId',
       'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId/suggestions',
       'POST /sites/:siteId/opportunities/:opportunityId/fixes',
+      'POST /sites/:siteId/opportunities/:opportunityId/fixes/revert',
       'POST /sites/:siteId/opportunities/:opportunityId/fixes/:fixId/actions/rolled_back',
       'PATCH /sites/:siteId/opportunities/:opportunityId/status',
       'PATCH /sites/:siteId/opportunities/:opportunityId/fixes/:fixId',

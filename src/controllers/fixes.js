@@ -25,6 +25,7 @@ import {
   badRequest,
   createResponse,
   forbidden,
+  internalServerError,
   noContent,
   notFound,
   ok,
@@ -34,8 +35,12 @@ import { ContentClient } from '@adobe/spacecat-shared-content-client';
 import {
   hasText, isArray, isIsoDate, isNonEmptyObject, isValidUUID,
 } from '@adobe/spacecat-shared-utils';
-import { FixEntity as FixEntityModel } from '@adobe/spacecat-shared-data-access';
-import AccessControlUtil from '../support/access-control-util.js';
+import {
+  FixEntity as FixEntityModel,
+  Site as SiteModel,
+  Suggestion as SuggestionModel,
+} from '@adobe/spacecat-shared-data-access';
+import AccessControlUtil, { X_PRODUCT_HEADER } from '../support/access-control-util.js';
 import { FixDto } from '../dto/fix.js';
 import { SuggestionDto } from '../dto/suggestion.js';
 import { isValidLocale } from '../utils/validations.js';
@@ -43,7 +48,7 @@ import { isYmdDate } from '../utils/date-utils.js';
 import { resolveDocumentPath } from '../support/document-path-resolver.js';
 import { filterOpportunitiesByFacsComposite } from '../support/facs-composite-resolvers.js';
 import { buildEdgeDeploymentEvents } from '../support/edge-deployment-events.js';
-import { CAP_SUGGESTION_READ } from '../routes/capability-constants.js';
+import { CAP_FIX_ENTITY_CREATE, CAP_SUGGESTION_READ } from '../routes/capability-constants.js';
 import { getIMSPromiseToken, exchangePromiseToken } from '../support/utils.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
@@ -60,6 +65,9 @@ const IMS_ID_RE = /^[A-Za-z0-9]+@(AdobeID|AdobeOrg|Email|AdobeServices|[0-9a-fA-
 const IMS_ENRICH_BATCH_SIZE = 5;
 const DEFAULT_SITE_FIXES_LIMIT = 200;
 const MAX_SITE_FIXES_LIMIT = 1000;
+const MAX_REVERT_FIXES = 100;
+const RESTORE_SUGGESTION_STATUS_ATTEMPTS = 3;
+export const DISPATCHER_REDIRECT_CHANGE_TYPE = 'dispatcher-redirect';
 
 // Fix statuses that count as an already-live deployment (used for dedupe and by the
 // deployed-opportunities timeline).
@@ -885,6 +893,177 @@ export class FixesController {
     }, 207);
   }
 
+  /**
+   * Queues a Dispatcher redirect revert for one or more deployed fixes.
+   *
+   * @param {RequestContext} context - request context
+   * @returns {Promise<Response>} multi-status response for requested fixes
+   */
+  async revertFixes(context) {
+    const { siteId, opportunityId } = context.params;
+
+    const paramsError = checkRequestParams(siteId, opportunityId);
+    if (paramsError) {
+      return paramsError;
+    }
+
+    const site = await this.#Site.findById(siteId);
+    if (!site) {
+      return notFound('Site not found');
+    }
+
+    const accessError = await this.#checkAutoFixAccess(context, site);
+    if (accessError) {
+      return accessError;
+    }
+
+    const opportunity = await this.#Opportunity.findById(opportunityId);
+    if (!opportunity || opportunity.getSiteId() !== siteId) {
+      return notFound('Opportunity not found');
+    }
+    if (opportunity.getType() !== 'broken-backlinks') {
+      return badRequest('Revert is only supported for broken-backlinks opportunities');
+    }
+    if (site.getDeliveryType() !== SiteModel.DELIVERY_TYPES.AEM_CS) {
+      return badRequest('Revert is only supported for AEM CS sites');
+    }
+
+    const bodyValidation = validateRevertBody(context.data);
+    if (bodyValidation.error) {
+      return badRequest(bodyValidation.error);
+    }
+    const { fixRequests } = bodyValidation;
+
+    const processedFixes = await Promise.all(fixRequests.map(async ({ uuid, index }) => {
+      const fix = await this.#FixEntity.findById(uuid);
+      if (!fix || fix.getOpportunityId() !== opportunityId) {
+        return {
+          result: {
+            uuid,
+            index,
+            message: 'Fix not found',
+            statusCode: 404,
+          },
+        };
+      }
+
+      if (!isRevertibleDispatcherFix(fix)) {
+        return {
+          result: {
+            uuid,
+            index,
+            message: 'Fix is not revertible',
+            statusCode: 400,
+          },
+        };
+      }
+
+      const suggestions = await this.#FixEntity.getSuggestionsByFixEntityId(uuid);
+      if (suggestions.some(
+        (suggestion) => suggestion.getStatus() === SuggestionModel.STATUSES.IN_PROGRESS,
+      )) {
+        return {
+          result: {
+            uuid,
+            index,
+            message: 'Revert already in progress',
+            statusCode: 409,
+          },
+        };
+      }
+
+      if (suggestions.some(
+        (suggestion) => suggestion.getStatus() !== SuggestionModel.STATUSES.FIXED,
+      )) {
+        return {
+          result: {
+            uuid,
+            index,
+            message: 'Fix suggestions are not in FIXED status',
+            statusCode: 400,
+          },
+        };
+      }
+
+      return {
+        accepted: {
+          fix,
+          uuid,
+          index,
+          suggestions,
+        },
+        result: {
+          uuid,
+          index,
+          fix: FixDto.toJSON(fix),
+          statusCode: 202,
+        },
+      };
+    }));
+
+    const accepted = [];
+    const suggestionById = new Map();
+    const previousSuggestionStatuses = new Map();
+    const fixes = processedFixes.map(({ result }) => result);
+    processedFixes.forEach(({ accepted: acceptedFix }) => {
+      if (!acceptedFix) {
+        return;
+      }
+      const { suggestions } = acceptedFix;
+      suggestions.forEach((suggestion) => {
+        const suggestionId = suggestion.getId();
+        if (!suggestionById.has(suggestionId)) {
+          suggestionById.set(suggestionId, suggestion);
+          previousSuggestionStatuses.set(suggestionId, suggestion.getStatus());
+        }
+      });
+      accepted.push(acceptedFix);
+    });
+
+    if (accepted.length > 0) {
+      const suggestionsToUpdate = [...suggestionById.values()];
+      try {
+        if (suggestionsToUpdate.length > 0) {
+          await this.#Suggestion.bulkUpdateStatus(
+            suggestionsToUpdate,
+            SuggestionModel.STATUSES.IN_PROGRESS,
+          );
+        }
+
+        const { AUTOFIX_JOBS_QUEUE: queueUrl } = this.#ctx.env ?? {};
+        await this.#ctx.sqs.sendMessage(queueUrl, {
+          siteId,
+          opportunityId,
+          action: 'revert',
+          fixIds: accepted.map(({ uuid }) => uuid),
+          suggestionIds: suggestionsToUpdate.map((suggestion) => suggestion.getId()),
+          ...getTriggeredBy(context),
+        });
+      } catch (e) {
+        await restoreSuggestionStatuses(
+          this.#Suggestion,
+          suggestionsToUpdate,
+          previousSuggestionStatuses,
+          context.log ?? this.#ctx.log,
+        );
+        (context.log ?? this.#ctx.log)?.error?.('Failed to queue fix revert', {
+          siteId,
+          opportunityId,
+          fixIds: accepted.map(({ uuid }) => uuid),
+          error: e?.message,
+        });
+        return internalServerError('Error queueing fix revert');
+      }
+    }
+
+    fixes.sort((a, b) => a.index - b.index);
+    const succeeded = countSucceeded(fixes);
+    return createResponse({
+      fixes,
+      metadata: { total: fixes.length, success: succeeded, failed: fixes.length - succeeded },
+    }, 207);
+  }
+
   async #patchFixStatus(uuid, status, index, opportunityId, siteId) {
     if (!hasText(uuid)) {
       return {
@@ -1255,6 +1434,41 @@ export class FixesController {
       ? null
       : forbidden('Only users belonging to the organization may access fix entities.');
   }
+
+  /**
+   * Checks deploy-style access for auto-fix and dispatcher revert operations.
+   * @param {RequestContext} context
+   * @param {import('@adobe/spacecat-shared-data-access').Site} site
+   * @returns {Promise<Response | null>}
+   */
+  async #checkAutoFixAccess(context, site) {
+    const s2sResult = await this.#accessControl.hasS2SCapability(CAP_FIX_ENTITY_CREATE);
+    if (s2sResult.allowed) {
+      this.#ctx.log?.info?.(`[acl] S2S fix revert granted - clientId=${s2sResult.clientId} consumerId=${s2sResult.consumerId}`);
+      return null;
+    }
+
+    const xProduct = context.pathInfo?.headers?.[X_PRODUCT_HEADER];
+    // Without a known product neither the ASO auto_fix scope nor the LLMO capability
+    // check would apply, so plain org membership must not be enough to revert.
+    if (xProduct !== 'ASO' && xProduct !== 'LLMO') {
+      return forbidden('Fix revert requires the x-product header to be ASO or LLMO');
+    }
+    const autoFixSubService = xProduct === 'ASO' ? 'auto_fix' : '';
+    if (await this.#accessControl.hasAccess(site, autoFixSubService)) {
+      // Mirrors PATCH auto-fix: LLMO logins only prove org membership above,
+      // so also require the LLMO capability for this site.
+      if (xProduct === 'LLMO' && !await this.#accessControl.hasLlmoCapabilityForSite(site)) {
+        return forbidden(this.#accessControl.llmoForbiddenMessage('Only LLMO administrators can revert fixes'));
+      }
+      return null;
+    }
+
+    if (s2sResult.reason !== 'not-s2s') {
+      this.#ctx.log?.info?.(`[acl] Denied POST fixes/revert - reason=${s2sResult.reason} clientId=${s2sResult.clientId || 'n/a'} consumerId=${s2sResult.consumerId || 'n/a'}`);
+    }
+    return forbidden('User does not belong to the organization or does not have sufficient permissions');
+  }
 }
 
 /**
@@ -1308,4 +1522,105 @@ async function checkOwnership(fix, opportunityId, siteId, opportunities) {
  */
 function countSucceeded(items) {
   return items.reduce((succ, item) => succ + (item.statusCode < 400), 0);
+}
+
+/**
+ * @param {object} [body]
+ * @returns {{error: string} | {fixRequests: Array<{uuid: string, index: number}>}}
+ */
+function validateRevertBody(body) {
+  if (!isNonEmptyObject(body)) {
+    return { error: 'Request body must contain fixIds' };
+  }
+  const { fixIds } = body;
+  if (!Array.isArray(fixIds)) {
+    return { error: 'fixIds must be an array' };
+  }
+  if (fixIds.length === 0) {
+    return { error: 'fixIds must not be empty' };
+  }
+  if (fixIds.length > MAX_REVERT_FIXES) {
+    return { error: `fixIds must contain at most ${MAX_REVERT_FIXES} items` };
+  }
+
+  const seen = new Set();
+  const fixRequests = [];
+  for (const [index, uuid] of fixIds.entries()) {
+    if (!isValidUUID(uuid)) {
+      return { error: 'Each fixId must be a valid UUID' };
+    }
+    if (!seen.has(uuid)) {
+      seen.add(uuid);
+      fixRequests.push({ uuid, index });
+    }
+  }
+  return { fixRequests };
+}
+
+/**
+ * @param {FixEntity} fix
+ * @returns {boolean}
+ */
+function isRevertibleDispatcherFix(fix) {
+  const changeDetails = fix.getChangeDetails();
+  return ACTIVE_FIX_STATUSES.includes(fix.getStatus())
+    && changeDetails?.schemaVersion === 2
+    && changeDetails?.target?.changeType === DISPATCHER_REDIRECT_CHANGE_TYPE;
+}
+
+/**
+ * @param {RequestContext} context
+ * @returns {{triggeredBy: string} | {}}
+ */
+function getTriggeredBy(context) {
+  const profile = context.attributes?.authInfo?.getProfile?.()
+    ?? context.attributes?.authInfo?.profile;
+  const triggeredBy = profile?.email || profile?.user_id || profile?.name;
+  return hasText(triggeredBy) ? { triggeredBy } : {};
+}
+
+/**
+ * @param {SuggestionCollection} suggestionsCollection
+ * @param {Array<import('@adobe/spacecat-shared-data-access').Suggestion>} suggestions
+ * @param {Map<string, string>} previousStatuses
+ * @param {Console} [log]
+ * @returns {Promise<void>}
+ */
+async function restoreSuggestionStatuses(
+  suggestionsCollection,
+  suggestions,
+  previousStatuses,
+  log,
+) {
+  const byStatus = suggestions.reduce((acc, suggestion) => {
+    const status = previousStatuses.get(suggestion.getId());
+    if (!status) {
+      return acc;
+    }
+    if (!acc.has(status)) {
+      acc.set(status, []);
+    }
+    acc.get(status).push(suggestion);
+    return acc;
+  }, new Map());
+
+  await Promise.all([...byStatus.entries()].map(async ([status, statusSuggestions]) => {
+    let lastError;
+    for (let attempt = 1; attempt <= RESTORE_SUGGESTION_STATUS_ATTEMPTS; attempt += 1) {
+      try {
+        // eslint-disable-next-line no-await-in-loop -- bounded retry of a compensating write
+        await suggestionsCollection.bulkUpdateStatus(statusSuggestions, status);
+        return;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    log?.error?.('Fix revert: suggestions left IN_PROGRESS after queue failure; restore failed', {
+      status,
+      suggestionIds: statusSuggestions.map((suggestion) => suggestion.getId()),
+      attempts: RESTORE_SUGGESTION_STATUS_ATTEMPTS,
+      error: lastError?.message,
+    });
+  }));
 }

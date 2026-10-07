@@ -130,6 +130,7 @@ export const OPPTY_2_ID = 'aa222222-2222-4222-a222-222222222222'; // SITE_1, bro
 export const OPPTY_3_ID = 'aa333333-3333-4333-b333-333333333333'; // SITE_3 (denied), code-suggestions, NEW
 export const OPPTY_4_ID = 'aa444444-4444-4444-a444-444444444444'; // SITE_1, structured-data, IN_PROGRESS — second oppty with a fix, for site-wide aggregation
 export const OPPTY_5_ID = 'aa555555-5555-4555-9555-555555555555'; // SITE_1, faq, NEW — isElmo edge deployment timeline
+export const OPPTY_6_ID = 'aa666666-6666-4666-a666-666666666666'; // SITE_2, broken-backlinks, RESOLVED — AEM CS dispatcher revert IT
 
 // ── Suggestions (all under OPPTY_1, unless noted) ──
 
@@ -141,6 +142,7 @@ export const SUGG_5_ID = 'bb555555-5555-4555-9555-555555555555'; // OPPTY_5 edge
 export const SUGG_6_ID = 'bb666666-6666-4666-a666-666666666666'; // OPPTY_5 edge deployment
 export const SUGG_7_ID = 'bb777777-7777-4777-b777-777777777777'; // OPPTY_5 edge deployment
 export const SUGG_8_ID = 'bb888888-8888-4888-8888-888888888888'; // OPPTY_5 edge deployment
+export const SUGG_9_ID = 'bb999999-9999-4999-b999-999999999999'; // under OPPTY_6 (SITE_2, AEM CS), REDIRECT_UPDATE, FIXED
 
 // ── FixEntities (all under OPPTY_1) ──
 
@@ -150,6 +152,7 @@ export const FIX_1_CREATED_DATE = '2025-01-20'; // fixEntityCreatedDate derived 
 export const FIX_2_ID = 'cc222222-2222-4222-a222-222222222222'; // CODE_CHANGE, DEPLOYED
 export const FIX_3_ID = 'cc333333-3333-4333-b333-333333333333'; // CODE_CHANGE, DEPLOYED — no junction entry
 export const FIX_4_ID = 'cc444444-4444-4444-a444-444444444444'; // under OPPTY_4, CODE_CHANGE, FAILED
+export const FIX_5_ID = 'cc555555-5555-4555-9555-555555555555'; // under OPPTY_6, dispatcher REDIRECT_UPDATE, DEPLOYED
 
 // ── Experiments (under SITE_1) ──
 

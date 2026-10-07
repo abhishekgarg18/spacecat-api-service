@@ -647,6 +647,8 @@ paths:
     $ref: './site-opportunities.yaml#/site-deployed-opportunities'
   /sites/{siteId}/opportunities/{opportunityId}/fixes:
     $ref: './site-opportunities.yaml#/site-opportunity-fixes'
+  /sites/{siteId}/opportunities/{opportunityId}/fixes/revert:
+    $ref: './site-opportunities.yaml#/site-opportunity-fixes-revert'
   /sites/{siteId}/opportunities/{opportunityId}/fixes/by-status/{status}:
     $ref: './site-opportunities.yaml#/site-opportunity-fixes-by-status'
   /sites/{siteId}/opportunities/{opportunityId}/fixes/{fixId}:

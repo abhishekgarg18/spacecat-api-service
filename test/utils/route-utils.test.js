@@ -65,6 +65,28 @@ describe('matchPath', () => {
       .to.deep.equal({ handler: 'getByVersionHandler', params: { version: 'abc123' } });
   });
 
+  it('resolves fixes/revert to the revert handler instead of treating revert as a fixId', () => {
+    const defs = {
+      staticRoutes: {},
+      dynamicRoutes: {
+        'POST /sites/:siteId/opportunities/:opportunityId/fixes/revert': {
+          handler: 'revertFixesHandler',
+          paramNames: ['siteId', 'opportunityId'],
+        },
+        'POST /sites/:siteId/opportunities/:opportunityId/fixes/:fixId': {
+          handler: 'fixByIdHandler',
+          paramNames: ['siteId', 'opportunityId', 'fixId'],
+        },
+      },
+    };
+
+    expect(matchPath('POST', '/sites/site-1/opportunities/oppty-1/fixes/revert', defs))
+      .to.deep.equal({
+        handler: 'revertFixesHandler',
+        params: { siteId: 'site-1', opportunityId: 'oppty-1' },
+      });
+  });
+
   it('matches dynamic routes correctly', () => {
     expect(matchPath('GET', '/users/123', routeDefinitions)).to.deep.equal({ handler: 'userHandler', params: { userId: '123' } });
     expect(matchPath('GET', '/products/456/details', routeDefinitions)).to.deep.equal({ handler: 'productDetailsHandler', params: { productId: '456' } });

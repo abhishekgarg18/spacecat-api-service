@@ -22,6 +22,8 @@ import { expectedJob1Result } from '../fixtures/jobs.js';
 
 const log = console;
 
+export { makeSpacecatRequest } from './spacecat-utils.js';
+
 export async function createAndValidateNewImportJob({
   bundledImportJsPath,
   expectedJobResult = expectedJob1Result,
