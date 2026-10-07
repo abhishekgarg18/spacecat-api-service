@@ -1,3 +1,10 @@
+# [1.843.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.842.0...v1.843.0) (2026-10-07)
+
+
+### Features
+
+* exclude chatgpt paid from geo-experiment schedules for non-paying llmo sites ([#117](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/117)) ([0435378](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0435378256a5e99e7a0c96fbc207a182e6443254)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.842.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.841.0...v1.842.0) (2026-10-07)
 
 
