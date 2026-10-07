@@ -1,3 +1,15 @@
+# [1.841.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.840.0...v1.841.0) (2026-10-07)
+
+
+### Bug Fixes
+
+* require serenity activation for pending serenity brands ([#107](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/107)) ([ac9126a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ac9126a4a391a7884b54ef10c1b4e21660e2a231)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* preserve Brand Claims metadata with compatible Semrush fields ([#108](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/108)) ([1f1c62f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1f1c62fe71bac631a8bc4ce5203ea7bc9a0ee311)), closes [#104](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/104) [#104](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/104)
+
 # [1.840.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.839.0...v1.840.0) (2026-10-07)
 
 
