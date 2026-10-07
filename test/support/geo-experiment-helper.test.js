@@ -260,6 +260,59 @@ describe('geo-experiment-helper', () => {
       buildExperimentMetadata(scheduleContext({}), base, ONSITE, OPP_TYPE);
       expect(base).to.not.have.key(METADATA_KEYS.SCHEDULE_CONFIG);
     });
+
+    describe('ChatGPT Paid', () => {
+      const phase = {
+        cronExpression: '0 * * * *',
+        expiryMs: 3600000,
+        platforms: ['chatgpt_free', 'perplexity'],
+        providerIds: ['brightdata', 'openai_web_search'],
+      };
+      const env = {
+        [SCHEDULE_CONFIG_ENV_VAR]: JSON.stringify({
+          [ONSITE]: { default: { pre: phase, post: phase } },
+        }),
+      };
+
+      it('keeps openai_web_search by default', () => {
+        const result = buildExperimentMetadata(scheduleContext(env), {}, ONSITE, OPP_TYPE);
+        expect(result[METADATA_KEYS.SCHEDULE_CONFIG].pre).to.deep.equal(phase);
+        expect(result[METADATA_KEYS.SCHEDULE_CONFIG].post).to.deep.equal(phase);
+      });
+
+      it('drops openai_web_search from both phases when excluded and leaves platforms alone', () => {
+        const result = buildExperimentMetadata(
+          scheduleContext(env),
+          {},
+          ONSITE,
+          OPP_TYPE,
+          { includeChatgptPaid: false },
+        );
+        for (const key of ['pre', 'post']) {
+          const params = result[METADATA_KEYS.SCHEDULE_CONFIG][key];
+          expect(params.platforms).to.deep.equal(['chatgpt_free', 'perplexity']);
+          expect(params.providerIds).to.deep.equal(['brightdata']);
+          expect(params.cronExpression).to.equal('0 * * * *');
+        }
+      });
+
+      it('leaves phases without a provider list unchanged when excluded', () => {
+        const cronOnly = { cronExpression: '0 * * * *' };
+        const result = buildExperimentMetadata(
+          scheduleContext({
+            [SCHEDULE_CONFIG_ENV_VAR]: JSON.stringify({
+              [ONSITE]: { default: { pre: cronOnly, post: cronOnly } },
+            }),
+          }),
+          {},
+          ONSITE,
+          OPP_TYPE,
+          { includeChatgptPaid: false },
+        );
+        expect(result[METADATA_KEYS.SCHEDULE_CONFIG])
+          .to.deep.equal({ pre: cronOnly, post: cronOnly });
+      });
+    });
   });
 
   describe('isImpactMeasurementEligible', () => {

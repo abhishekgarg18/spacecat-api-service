@@ -15,6 +15,9 @@ import { hasText, isNonEmptyObject } from '@adobe/spacecat-shared-utils';
 
 const { STATUSES, PHASES } = GeoExperiment;
 
+// DRS provider that executes ChatGPT Paid prompts; it serves no other experiment platform.
+export const CHATGPT_PAID_PROVIDER_ID = 'openai_web_search';
+
 // Measurement windows: 0 = baseline (pre-deployment), 1 = the first post-analysis, ≥ 2 =
 // extension runs of the post-analysis. Mirrors GeoExperiment.INSIGHTS_TYPES in spacecat-shared;
 // duplicated here so this service handles both storage shapes before that release is picked up.
@@ -365,6 +368,15 @@ export function getScheduleParams(context, strategyType, opportunityType, phase)
   return { ...defaultOverrides, ...oppTypeOverrides };
 }
 
+function withoutChatgptPaid(phaseParams) {
+  const { PROVIDER_IDS } = GeoExperiment.SCHEDULE_CONFIG_KEYS;
+  const result = { ...phaseParams };
+  if (Array.isArray(result[PROVIDER_IDS])) {
+    result[PROVIDER_IDS] = result[PROVIDER_IDS].filter((id) => id !== CHATGPT_PAID_PROVIDER_ID);
+  }
+  return result;
+}
+
 /**
  * Returns a metadata object for a new GeoExperiment.
  * Merges provided base fields with the fully resolved schedule config (pre + post)
@@ -375,14 +387,26 @@ export function getScheduleParams(context, strategyType, opportunityType, phase)
  * @param {object} base - Caller-supplied metadata fields (e.g. { urls })
  * @param {string} strategyType
  * @param {string} opportunityType
+ * @param {object} [options]
+ * @param {boolean} [options.includeChatgptPaid=true] - false drops ChatGPT Paid from both phases
  * @returns {object}
  */
-export function buildExperimentMetadata(context, base, strategyType, opportunityType) {
+export function buildExperimentMetadata(
+  context,
+  base,
+  strategyType,
+  opportunityType,
+  { includeChatgptPaid = true } = {},
+) {
+  const resolvePhase = (phase) => {
+    const params = getScheduleParams(context, strategyType, opportunityType, phase);
+    return includeChatgptPaid ? params : withoutChatgptPaid(params);
+  };
   return {
     ...base,
     [GeoExperiment.METADATA_KEYS.SCHEDULE_CONFIG]: {
-      pre: getScheduleParams(context, strategyType, opportunityType, 'pre'),
-      post: getScheduleParams(context, strategyType, opportunityType, 'post'),
+      pre: resolvePhase('pre'),
+      post: resolvePhase('post'),
     },
   };
 }

@@ -8540,6 +8540,71 @@ describe('Suggestions Controller', () => {
         expect(createArg.metadata.oaeValidationJobs.routing).to.have.lengthOf(1);
       });
 
+      describe('ChatGPT Paid schedule config', () => {
+        const chatgptPaidEnv = {
+          ...asyncExperimentEnv,
+          EXPERIMENT_SCHEDULE_CONFIG: JSON.stringify({
+            onsite_opportunity_deployment: {
+              default: {
+                pre: {
+                  cronExpression: '0 9 * * *',
+                  expiryMs: 604800000,
+                  platforms: ['chatgpt_free', 'perplexity'],
+                  providerIds: ['brightdata', 'openai_web_search'],
+                },
+                post: {
+                  cronExpression: '0 10 * * *',
+                  expiryMs: 604800000,
+                  platforms: ['chatgpt_free', 'perplexity'],
+                  providerIds: ['brightdata', 'openai_web_search'],
+                },
+              },
+            },
+          }),
+        };
+
+        const deployWith = async (includeChatgptPaid) => {
+          const isChatgptPaidEligible = sandbox.stub().resolves(includeChatgptPaid);
+          const Controller = await esmock('../../src/controllers/suggestions.js', {
+            '../../src/support/chatgpt-paid-eligibility.js': { isChatgptPaidEligible },
+          });
+          const controller = Controller({
+            dataAccess: mockSuggestionDataAccess,
+            pathInfo: { headers: { 'x-product': 'llmo' } },
+            ...authContext,
+          }, mockSqs, {
+            AUTOFIX_JOBS_QUEUE: 'https://autofix-jobs-queue',
+            LLMO_EXPERIMENTATION_ENGINE_QUEUE_URL: 'https://llmo-experimentation-engine-queue',
+          });
+          const response = await controller.deploySuggestionToEdge({
+            ...context,
+            params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+            data: { suggestionIds: [SUGGESTION_IDS[0], SUGGESTION_IDS[1]] },
+            env: chatgptPaidEnv,
+          });
+          expect(response.status).to.equal(207);
+          expect(isChatgptPaidEligible).to.have.been.calledOnce;
+          return mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0]
+            .metadata.scheduleConfig;
+        };
+
+        it('drops openai_web_search when the site should not run ChatGPT Paid', async () => {
+          const scheduleConfig = await deployWith(false);
+          for (const phase of ['pre', 'post']) {
+            expect(scheduleConfig[phase].platforms).to.deep.equal(['chatgpt_free', 'perplexity']);
+            expect(scheduleConfig[phase].providerIds).to.deep.equal(['brightdata']);
+          }
+        });
+
+        it('keeps openai_web_search when the site should run ChatGPT Paid', async () => {
+          const scheduleConfig = await deployWith(true);
+          for (const phase of ['pre', 'post']) {
+            expect(scheduleConfig[phase].platforms).to.deep.equal(['chatgpt_free', 'perplexity']);
+            expect(scheduleConfig[phase].providerIds).to.deep.equal(['brightdata', 'openai_web_search']);
+          }
+        });
+      });
+
       it('does not block the deploy when queuing the routing-validation job fails', async () => {
         mockConfiguration.findLatest.rejects(new Error('configuration lookup failed'));
 

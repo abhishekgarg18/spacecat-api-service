@@ -63,6 +63,7 @@ import {
   SUGGESTION_CLAIM_LOOKUP,
 } from '../support/lookup-by-topic.js';
 import { requirePostgrestClient } from '../support/postgrest-availability.js';
+import { isChatgptPaidEligible } from '../support/chatgpt-paid-eligibility.js';
 import {
   getScheduleParams,
   buildExperimentMetadata,
@@ -2598,6 +2599,7 @@ function SuggestionsController(ctx, sqs, env) {
         }
 
         const experimentName = context.data?.name || getExperimentName(opportunity.getType());
+        const includeChatgptPaid = await isChatgptPaidEligible(site, context);
 
         geoExperiment = await GeoExperiment.create({
           geoExperimentId,
@@ -2613,6 +2615,7 @@ function SuggestionsController(ctx, sqs, env) {
             metadataBase,
             GeoExperimentModel.TYPES.ONSITE_OPPORTUNITY_DEPLOYMENT,
             opportunity.getType(),
+            { includeChatgptPaid },
           ),
           updatedBy: profile?.email || 'geo-experiment',
         });
