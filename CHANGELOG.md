@@ -1,3 +1,10 @@
+# [1.840.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.839.0...v1.840.0) (2026-10-07)
+
+
+### Features
+
+* add HEAD availability probe for Brand Claims responses ([#104](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/104)) ([3c0bd80](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3c0bd80cd78042593b2a864c674ddbe51c09cd55))
+
 # [1.839.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.838.2...v1.839.0) (2026-10-06)
 
 
