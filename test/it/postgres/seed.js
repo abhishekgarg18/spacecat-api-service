@@ -20,8 +20,11 @@ import {
   ABV_CONSUMER_CLIENT_ID,
   ABV_CONSUMER_TECHNICAL_ACCOUNT_ID,
   ABV_CONSUMER_IMS_ORG_ID,
+  BRAND_CLAIMS_EMPTY_BRAND_ID,
+  BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
   FLAT_MODE_BRAND_ID,
   ORG_1_ID,
+  SITE_2_ID,
 } from '../shared/seed-ids.js';
 import { organizations } from './seed-data/organizations.js';
 import { facsAccessMappingAuditEvents } from './seed-data/facs-access-mapping-audit-events.js';
@@ -59,6 +62,7 @@ import { prompts } from './seed-data/prompts.js';
 import { brandPresenceExecutions } from './seed-data/brand-presence-executions.js';
 import {
   brandSemrushProjects,
+  brandClaimsEmptyProject,
   sentimentAnalysisBrandSemrushProject,
 } from './seed-data/brand-semrush-projects.js';
 import { taskManagementConnections } from './seed-data/task-management-connections.js';
@@ -342,6 +346,22 @@ export async function seedBrandMarketsFixture() {
   // brand_to_semrush_projects does not grant INSERT to postgrest_anon, so seed
   // with the writer JWT (same as feature_flags above).
   await insertRows('brand_to_semrush_projects', brandSemrushProjects, { asWriter: true });
+}
+
+export async function seedBrandClaimsHeadFixture() {
+  await seedBrandMarketsFixture();
+  await insertRows('brands', [{
+    id: BRAND_CLAIMS_EMPTY_BRAND_ID,
+    organization_id: ORG_1_ID,
+    name: 'Empty Claims IT Brand',
+    site_id: SITE_2_ID,
+    semrush_sub_workspace_id: BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
+    status: 'active',
+    origin: 'human',
+    regions: ['us'],
+    updated_by: 'seed',
+  }]);
+  await insertRows('brand_to_semrush_projects', [brandClaimsEmptyProject], { asWriter: true });
 }
 
 export async function seedSentimentAnalysisProjectFixture() {

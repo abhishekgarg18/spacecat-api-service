@@ -43,7 +43,7 @@ const FORWARD_DECLARED_ROUTE_PARAMS = new Set([]);
  */
 function loadAllDeclaredRoutes() {
   const source = readFileSync(join(projectRoot, 'src/routes/index.js'), 'utf8');
-  const re = /'((?:GET|POST|PATCH|PUT|DELETE) \/[^']*)'/g;
+  const re = /'((?:GET|HEAD|POST|PATCH|PUT|DELETE) \/[^']*)'/g;
   const out = new Set();
   for (const m of source.matchAll(re)) {
     out.add(m[1]);
@@ -77,7 +77,7 @@ function loadAllDeclaredRoutes() {
  * product maps. The invariant applies once for the union, not per product.
  */
 describe('routeFacsCapabilities', () => {
-  const METHOD_PATH_RE = /^(GET|POST|PATCH|PUT|DELETE) \/.+$/;
+  const METHOD_PATH_RE = /^(GET|HEAD|POST|PATCH|PUT|DELETE) \/.+$/;
   const CAPABILITY_RE = /^[a-z][a-z0-9_-]*\/[a-z][a-z0-9_-]*$/;
 
   let allDeclaredRoutes;

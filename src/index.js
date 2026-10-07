@@ -37,6 +37,7 @@ import {
 import { hasText, isValidUUID, logWrapper } from '@adobe/spacecat-shared-utils';
 import { traceIdResponseWrapper } from './support/trace-id-response-wrapper.js';
 import { ensureFetchResponseWrapper } from './support/ensure-fetch-response-wrapper.js';
+import { brandClaimsHeadResponseWrapper } from './support/brand-claims-head-response-wrapper.js';
 
 import dataAccess from './support/data-access.js';
 import sqs from './support/sqs.js';
@@ -167,7 +168,7 @@ function localCORSWrapper(fn) {
         response.headers.set('Access-Control-Allow-Credentials', 'true');
       }
 
-      response.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      response.headers.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
       response.headers.set(
         'Access-Control-Allow-Headers',
         'Content-Type, Authorization, x-api-key, x-ims-org-id, x-client-type, x-import-api-key, '
@@ -550,6 +551,8 @@ export const main = wrappedMain
   .with(vaultSecrets)
   .with(compressResponse)
   .with(helixStatus)
+  // Normalize this HEAD route even when an auth/FACS wrapper returns before its controller.
+  .with(brandClaimsHeadResponseWrapper)
   // OUTERMOST wrapper (runs LAST on the response path, just before helix-universal's
   // AWS Lambda adapter serializes the response). Guarantees the response reaching
   // `aws-adapter.js:254` — `splitHeaders(response.headers.raw(), ...)` — is an

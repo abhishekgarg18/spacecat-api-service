@@ -65,6 +65,8 @@ export const BP_PROMPT_1_INTENT = 'informational';
 // with a model (gpt-4o), a prompt, and a benchmark/market.
 export const SERENITY_MOCK_WORKSPACE_ID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 export const SERENITY_MOCK_PROJECT_ID = 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e';
+export const BRAND_CLAIMS_EMPTY_BRAND_ID = 'bc111111-1111-4111-b111-111111111111';
+export const BRAND_CLAIMS_EMPTY_WORKSPACE_ID = 'bc222222-2222-4222-b222-222222222222';
 
 // Org-level parent workspace for ORG_1, so a subworkspace brand resolves a non-null
 // `parentWorkspaceId` — required on the sub-workspace create/bind path by

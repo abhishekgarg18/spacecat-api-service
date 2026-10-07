@@ -625,6 +625,8 @@ describe('getRouteHandlers', () => {
 
   const mockElementsController = {
     listUrlInspectorFilterDimensions: sinon.stub(),
+    listResponseFeed: sinon.stub(),
+    headResponseFeed: sinon.stub(),
   };
 
   const mockAgenticCategoriesController = {
@@ -1072,6 +1074,7 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompts',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/cited-domains',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses',
+      'HEAD /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/sentiment-overview',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/subreddits',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/reddit-threads',
@@ -1541,6 +1544,10 @@ describe('getRouteHandlers', () => {
     ];
     expect(Object.keys(dynamicRoutes)).to.have.members(expectedDynamicRouteKeys);
 
+    const feedPath = '/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses';
+    expect(dynamicRoutes[`GET ${feedPath}`].handler).to.equal(mockElementsController.listResponseFeed);
+    expect(dynamicRoutes[`HEAD ${feedPath}`].handler).to.equal(mockElementsController.headResponseFeed);
+    expect(dynamicRoutes[`HEAD ${feedPath}`].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     expect(dynamicRoutes['GET /audits/latest/:auditType'].handler).to.equal(mockAuditsController.getAllLatest);
     expect(dynamicRoutes['GET /audits/latest/:auditType'].paramNames).to.deep.equal(['auditType']);
     expect(dynamicRoutes['GET /configurations/:version'].handler).to.equal(mockConfigurationController.getByVersion);

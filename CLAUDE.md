@@ -106,6 +106,14 @@ Request → AWS Lambda → Middleware Stack → Route Matcher → Controller →
 14. `helixStatus` - Health checks
 15. `facsWrapper` - FACS/ReBAC customer-authorization enforcement for FACS-governed routes (innermost wrapper — attached first in the `wrap(...).with(...)` chain, so it runs last, immediately before the controller; configured with `routeFacsCapabilities` + `secondaryResolvers`; see Access Control → FACS-native authorization)
 
+The response path also runs `brandClaimsHeadResponseWrapper` outside the authentication,
+FACS, compression, and status wrappers. It makes returned Brand Claims HEAD responses
+bodyless and non-cacheable even when an inner wrapper returns a rejection. Exceptions
+thrown past this wrapper can instead be handled by the transport adapter. The outermost
+`ensureFetchResponseWrapper` then adapts the response for the Lambda adapter.
+The HTTP adapter may still add representation headers such as `Content-Type` on the
+wire; HEAD's contract is the empty body, no-store, and a count only on 200.
+
 All dependencies are injected into `context` and available throughout the request lifecycle.
 
 ### Routing Architecture

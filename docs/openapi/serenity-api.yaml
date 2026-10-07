@@ -2365,6 +2365,21 @@ v2-serenity-brand-presence-responses:
       required: true
       description: Brand ID (UUID-only on the /serenity/* surface)
       schema: { type: string, format: uuid }
+    - name: geoTargetId
+      in: query
+      required: true
+      description: Geo target of one market owned by the brand.
+      schema: { type: integer, minimum: 1 }
+    - name: languageCode
+      in: query
+      required: true
+      description: Language code paired with geoTargetId in the brand market mapping.
+      schema: { type: string, minLength: 1 }
+    - name: date
+      in: query
+      required: true
+      description: Exact selected Monday.
+      schema: { type: string, format: date }
   get:
     tags: [serenity]
     summary: One paginated market slice of Brand Claims responses
@@ -2376,28 +2391,13 @@ v2-serenity-brand-presence-responses:
       returned page reaches it. Source order is preserved exactly because current Claims
       numeric citations resolve by source-array index.
     operationId: listSerenityBrandPresenceResponses
-    security:
+    security: &responseFeedSecurity
       - session_token: []
     parameters:
-      - name: geoTargetId
-        in: query
-        required: true
-        description: Geo target of one market owned by the brand.
-        schema: { type: integer, minimum: 1 }
-      - name: languageCode
-        in: query
-        required: true
-        description: Language code paired with geoTargetId in the brand market mapping.
-        schema: { type: string, minLength: 1 }
-      - name: date
-        in: query
-        required: true
-        description: Exact selected Monday.
-        schema: { type: string, format: date }
       - name: offset
         in: query
         required: false
-        schema: { type: integer, minimum: 0, default: 0 }
+        schema: &responseFeedOffsetSchema { type: integer, minimum: 0, default: 0 }
       - name: pageSize
         in: query
         required: false
@@ -2409,7 +2409,7 @@ v2-serenity-brand-presence-responses:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityBrandPresenceResponseFeed' }
       '400': { $ref: './responses.yaml#/400' }
-      '403':
+      '403': &responseFeedForbidden
         description: Caller lacks access to the organization or brand.
       '404':
         description: Organization, brand, sub-workspace, or owned market was not found.
@@ -2426,6 +2426,62 @@ v2-serenity-brand-presence-responses:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
+
+  head:
+    tags: [serenity]
+    summary: Check whether a Brand Claims market slice contains responses
+    description: |
+      Applies the GET operation's organization, brand, sub-workspace, and owned-market
+      checks. Queries the same production Semrush element using offset 0 and pageSize 1;
+      this is not a native upstream HEAD request. Application-returned responses
+      have no body, including on errors, and use Cache-Control: no-store.
+      Adapter-generated errors and gateway/CDN-generated responses may differ;
+      callers must require a valid count header on a 200 response.
+
+      HTTP 200 alone does not indicate data availability: read X-Response-Row-Count.
+      Zero means the selected market/Monday corpus is empty; a positive count means
+      responses are available. Error responses omit this header and must not be
+      interpreted as an empty successful feed.
+      Optional offset/pageSize parameters are validated as for GET but do not change
+      the one-row availability probe.
+    operationId: headSerenityBrandPresenceResponses
+    security: *responseFeedSecurity
+    parameters:
+      - name: offset
+        in: query
+        required: false
+        description: Validated for GET compatibility; the probe always uses offset 0.
+        schema: *responseFeedOffsetSchema
+      - name: pageSize
+        in: query
+        required: false
+        description: Validated for GET compatibility; the probe always requests one row.
+        schema: { type: integer, minimum: 1, maximum: 500 }
+    responses:
+      '200':
+        description: Slice checked; inspect the count header to determine availability.
+        headers:
+          X-Response-Row-Count:
+            description: Total responses in the selected market/Monday slice.
+            required: true
+            schema: { type: integer, minimum: 0 }
+          Cache-Control:
+            schema: { type: string, enum: [no-store] }
+      '400':
+        description: Invalid identifiers or query parameters.
+      '401':
+        description: Missing or invalid authentication.
+      '403': *responseFeedForbidden
+      '404':
+        description: Organization, brand, active Serenity, sub-workspace, or owned market not found.
+      '409':
+        description: Ambiguous market mapping or misconfigured sub-workspace.
+      '502':
+        description: Upstream request, timeout, or response validation failed.
+      '503':
+        description: Required data access or upstream credential configuration unavailable.
+      '500':
+        description: Internal error.
 
 v2-serenity-brand-presence-subreddits:
   parameters:

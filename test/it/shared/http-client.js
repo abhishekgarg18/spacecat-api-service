@@ -128,6 +128,7 @@ export function createHttpClient(baseUrl, tokens) {
   function makeMethods(token) {
     return {
       get: (path, extraHeaders) => request('GET', path, null, token, extraHeaders),
+      head: (path, extraHeaders) => request('HEAD', path, null, token, extraHeaders),
       // Fetch defaults to following redirects, which makes 3xx responses
       // unobservable. Use this to assert on a Location header/302 status.
       getNoRedirect: (path, extraHeaders) => request('GET', path, null, token, extraHeaders, { redirect: 'manual' }),

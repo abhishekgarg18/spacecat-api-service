@@ -61,12 +61,30 @@ https://:8443 {
 	}
 	rewrite @elements_user /__it_elements/{re.elements_user.1}
 
+	@elements_empty_claims {
+		method POST
+		path /apis/v4-raw/external-api/v1/workspaces/bc222222-2222-4222-b222-222222222222/products/ai/elements/ba1264b1-7386-4f84-bed7-ab76f0f8f2b8
+		header Authorization "Apikey *"
+	}
+	rewrite @elements_empty_claims /__it_elements/empty-claims
+
 	@elements_s2s {
 		method POST
 		path_regexp elements_s2s ^/apis/v4-raw/external-api/v1/workspaces/[^/]+/products/ai/elements/([^/]+)$
 		header Authorization "Apikey *"
 	}
 	rewrite @elements_s2s /__it_elements/{re.elements_s2s.1}
+
+	handle /__it_elements/empty-claims {
+		header Content-Type application/json
+		respond `{"blocks":{"data":[],"data_statistics":[{"rowCount":0}]}}` 200
+	}
+
+	# Brand Claims combined response element: one live execution in the owned India market.
+	handle /__it_elements/ba1264b1-7386-4f84-bed7-ab76f0f8f2b8 {
+		header Content-Type application/json
+		respond `{"blocks":{"data":[{"project_id":"it-brand-markets-live-in","prompt":"best running shoes","response":"A sample answer","date":"2026-09-07","model":"search-gpt","responses":1,"sources":[],"tags":[]}],"data_statistics":[{"rowCount":1}]}}` 200
+	}
 
 	# BRAND_URLS
 	handle /__it_elements/c8bea9ec-dca4-4121-9353-4189c0edd4b5 {

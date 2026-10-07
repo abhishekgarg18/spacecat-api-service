@@ -3521,7 +3521,8 @@ export default function ElementsController(context, log, env) {
    * The caller selects a market by geo/language; project and workspace identifiers remain
    * server-side. Model is fixed to search-gpt and date must be an exact Monday.
    */
-  const listResponseFeed = async (ctx) => {
+  const responseFeed = async (ctx, { method = 'GET' } = {}) => {
+    const isHead = method === 'HEAD';
     try {
       const auth = await authorizeBrandSubWorkspace(ctx, log);
       if (auth.error) {
@@ -3597,10 +3598,15 @@ export default function ElementsController(context, log, env) {
       const result = await service.getResponseFeed(workspaceId, {
         projectId: project.semrushProjectId,
         date,
-        offset,
-        pageSize,
+        offset: isHead ? 0 : offset,
+        pageSize: isHead ? 1 : pageSize,
         maxUpstreamBytes,
       });
+      if (isHead) {
+        return ok('', {
+          'X-Response-Row-Count': String(result.page.rowCount),
+        });
+      }
       const envelope = ResponseFeedDto.toEnvelopeJSON({
         ...result,
         slice: {
@@ -3634,6 +3640,22 @@ export default function ElementsController(context, log, env) {
       }
       return mapError(e, log, brandClaimsReqCtx(ctx));
     }
+  };
+
+  const listResponseFeed = (ctx) => responseFeed(ctx);
+
+  const headResponseFeed = async (ctx) => {
+    const response = await responseFeed(ctx, { method: 'HEAD' });
+    const headers = { 'Cache-Control': 'no-store' };
+    if (response.status === 200) {
+      headers['X-Response-Row-Count'] = response.headers.get('X-Response-Row-Count');
+    }
+    for (const name of ['x-error', 'retry-after']) {
+      if (response.headers.has(name)) {
+        headers[name] = response.headers.get(name);
+      }
+    }
+    return createResponse('', response.status, headers);
   };
 
   /**
@@ -4145,6 +4167,7 @@ export default function ElementsController(context, log, env) {
     listPrompts,
     listCitedDomains,
     listResponseFeed,
+    headResponseFeed,
     listSubreddits,
     listRedditThreads,
     listYoutubeVideos,

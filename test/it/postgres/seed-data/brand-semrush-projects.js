@@ -12,6 +12,7 @@
 
 import {
   BRAND_1_ID,
+  BRAND_CLAIMS_EMPTY_BRAND_ID,
   SERENITY_MOCK_PROJECT_ID,
 } from '../../shared/seed-ids.js';
 
@@ -60,6 +61,15 @@ export const brandSemrushProjects = [
 export const sentimentAnalysisBrandSemrushProject = {
   brand_id: BRAND_1_ID,
   semrush_project_id: SERENITY_MOCK_PROJECT_ID,
+  semrush_location_id: 2840,
+  language: 'en',
+  deleted_at: null,
+  updated_by: 'seed',
+};
+
+export const brandClaimsEmptyProject = {
+  brand_id: BRAND_CLAIMS_EMPTY_BRAND_ID,
+  semrush_project_id: 'it-brand-claims-empty',
   semrush_location_id: 2840,
   language: 'en',
   deleted_at: null,

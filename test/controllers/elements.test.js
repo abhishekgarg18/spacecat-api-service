@@ -3177,6 +3177,152 @@ describe('ElementsController', () => {
       });
     });
 
+    it('HEAD probes one row at offset zero and returns the total count without a body', async () => {
+      serviceStub.getResponseFeed.resolves({
+        ...FEED_RESULT,
+        page: {
+          ...FEED_RESULT.page, pageSize: 1, rowCount: 46, nextOffset: 1,
+        },
+      });
+      const ctx = validContext({
+        url: feedUrl('?geoTargetId=2840&languageCode=en&date=2026-09-07&offset=500&pageSize=250'),
+      });
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect(await res.text()).to.equal('');
+      expect(res.headers.get('x-response-row-count')).to.equal('46');
+      expect(res.headers.get('cache-control')).to.equal('no-store');
+      expect(serviceStub.getResponseFeed).to.have.been.calledOnceWith(SUB_WORKSPACE_ID, {
+        projectId: PROJECT_ID_A,
+        date: '2026-09-07',
+        offset: 0,
+        pageSize: 1,
+        maxUpstreamBytes: 8 * 1024 * 1024,
+      });
+    });
+
+    it('HEAD distinguishes an empty corpus from available responses', async () => {
+      serviceStub.getResponseFeed.resolves({
+        data: [],
+        page: {
+          offset: 0, pageSize: 1, returned: 0, rowCount: 0, nextOffset: null,
+        },
+      });
+      const ctx = validContext();
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect(res.headers.get('x-response-row-count')).to.equal('0');
+      expect(await res.text()).to.equal('');
+    });
+
+    it('HEAD does not apply the outbound JSON body ceiling to a bodyless response', async () => {
+      const ctx = validContext();
+      const res = await ElementsController(ctx, fakeLog(), {
+        ...ENV,
+        BRAND_CLAIMS_MAX_OUTBOUND_BYTES: '1',
+      }).headResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      expect(res.headers.get('x-response-row-count')).to.equal('1');
+      expect(await res.text()).to.equal('');
+    });
+
+    [
+      {
+        name: 'an existing organization with a nonexistent brand',
+        configure: () => getBrandIdentityStub.resolves(null),
+        status: 404,
+      },
+      {
+        name: 'a nonexistent organization and brand',
+        configure: (ctx) => ctx.dataAccess.Organization.findById.resolves(null),
+        status: 404,
+      },
+      {
+        name: 'denied organization access',
+        configure: () => accessControlHasAccessStub.resolves(false),
+        status: 403,
+      },
+      {
+        name: 'inactive Serenity',
+        configure: () => isSerenityActiveForBrandStub.resolves(false),
+        status: 404,
+      },
+      {
+        name: 'missing brand sub-workspace',
+        configure: () => resolveBrandWorkspaceStub.resolves({
+          mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+        }),
+        status: 404,
+      },
+      {
+        name: 'missing owned market',
+        configure: (ctx) => ctx.dataAccess.BrandSemrushProject.allByBrandId.resolves([]),
+        status: 404,
+      },
+      {
+        name: 'ambiguous market',
+        configure: (ctx) => ctx.dataAccess.BrandSemrushProject.allByBrandId.resolves([
+          marketProject(), marketProject(),
+        ]),
+        status: 409,
+      },
+      {
+        name: 'unavailable data access',
+        configure: (ctx) => { ctx.dataAccess.services.postgrestClient = undefined; },
+        status: 503,
+      },
+    ].forEach(({ name, configure, status }) => {
+      it(`HEAD preserves the error status and suppresses the body for ${name}`, async () => {
+        const ctx = validContext();
+        configure(ctx);
+        const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+        expect(res.status).to.equal(status);
+        expect(await res.text()).to.equal('');
+        expect(res.headers.get('x-response-row-count')).to.equal(null);
+        expect(serviceStub.getResponseFeed).to.not.have.been.called;
+      });
+    });
+
+    [429, 500, 504].forEach((upstreamStatus) => {
+      it(`HEAD preserves failure semantics for upstream status ${upstreamStatus}`, async () => {
+        serviceStub.getResponseFeed.rejects(
+          new MockElementsTransportError(upstreamStatus, 'upstream failed'),
+        );
+        const log = fakeLog();
+        const ctx = validContext({ log });
+        const res = await ElementsController(ctx, log, ENV).headResponseFeed(ctx);
+        expect(res.status).to.equal(502);
+        expect(await res.text()).to.equal('');
+        expect(res.headers.get('x-response-row-count')).to.equal(null);
+        expect(log.error).to.have.been.called;
+      });
+    });
+
+    it('HEAD suppresses the authentication error body for a missing IMS bearer', async () => {
+      const ctx = validContext({ bearer: null });
+      const res = await ElementsController(ctx, fakeLog(), ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(401);
+      expect(await res.text()).to.equal('');
+      expect(res.headers.get('x-response-row-count')).to.equal(null);
+      expect(serviceStub.getResponseFeed).to.not.have.been.called;
+    });
+
+    it('HEAD uses S2S authentication and propagates missing upstream configuration', async () => {
+      createElementsTransportStub.throws(new ErrorWithStatusCode('missing S2S key', 503));
+      const ctx = validContext({ authType: 'jwt', isS2SConsumer: true, bearer: null });
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(503);
+      expect(await res.text()).to.equal('');
+      expect(createElementsTransportStub).to.have.been.calledWith({
+        env: ENV,
+        imsToken: undefined,
+        isS2SConsumer: true,
+      });
+      expect(serviceStub.getResponseFeed).to.not.have.been.called;
+      expect(log.error).to.have.been.called;
+    });
+
     [
       '?languageCode=en&date=2026-09-07',
       '?geoTargetId=2840&date=2026-09-07',
@@ -3188,11 +3334,18 @@ describe('ElementsController', () => {
       '?geoTargetId=2840&languageCode=en&date=2026-09-07&workspaceId=evil',
       `?geoTargetId=2840&languageCode=en&date=2026-09-07&projectId=${PROJECT_ID_B}`,
     ].forEach((query) => {
-      it(`rejects invalid or authority-expanding query ${query}`, async () => {
-        const ctx = validContext({ url: feedUrl(query) });
-        const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
-        expect(res.status).to.equal(400);
-        expect(serviceStub.getResponseFeed).to.not.have.been.called;
+      ['GET', 'HEAD'].forEach((method) => {
+        it(`${method} rejects invalid or authority-expanding query ${query}`, async () => {
+          const ctx = validContext({ url: feedUrl(query) });
+          const controller = ElementsController(ctx, fakeLog(), ENV);
+          const res = await (method === 'HEAD'
+            ? controller.headResponseFeed(ctx) : controller.listResponseFeed(ctx));
+          expect(res.status).to.equal(400);
+          if (method === 'HEAD') {
+            expect(await res.text()).to.equal('');
+          }
+          expect(serviceStub.getResponseFeed).to.not.have.been.called;
+        });
       });
     });
 

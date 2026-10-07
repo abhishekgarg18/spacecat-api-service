@@ -1092,6 +1092,17 @@ const FIXTURES = {
       },
     },
   },
+  headSerenityBrandPresenceResponses: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'headResponseFeed',
+    serviceMethod: 'getResponseFeed',
+    query: { geoTargetId: '2840', languageCode: 'en', date: '2026-08-24' },
+    handlerResult: { data: [], page: { rowCount: 0 } },
+    expectServiceParams: { offset: 0, pageSize: 1 },
+    expectedHeaders: { 'x-response-row-count': '0' },
+    bodyless: true,
+  },
   listSerenityBrandPresenceSubreddits: {
     expectedStatus: 200,
     usesElementsController: true,
@@ -1420,6 +1431,65 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(ids).to.deep.equal(fixtureKeys);
   });
 
+  it('shares the response-feed slice without changing GET and HEAD contracts', () => {
+    const pathItem = spec.paths['/v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses'];
+    expect(pathItem).to.exist;
+    const common = pathItem.parameters;
+    expect(common.map(({ name, in: location }) => `${location}:${name}`)).to.deep.equal([
+      'path:spaceCatId', 'path:brandId', 'query:geoTargetId', 'query:languageCode', 'query:date',
+    ]);
+    common.forEach((parameter) => expect(parameter.required, parameter.name).to.equal(true));
+    expect(common[0].schema.format).to.equal('uuid');
+    expect(common[1].schema.format).to.equal('uuid');
+    expect(common[2].schema).to.deep.equal({ type: 'integer', minimum: 1 });
+    expect(common[3].schema).to.deep.equal({ type: 'string', minLength: 1 });
+    expect(common[4].schema).to.deep.equal({ type: 'string', format: 'date' });
+
+    const { get, head } = pathItem;
+    expect(get.operationId).to.equal('listSerenityBrandPresenceResponses');
+    expect(head.operationId).to.equal('headSerenityBrandPresenceResponses');
+    expect(get.security).to.deep.equal([{ session_token: [] }]);
+    expect(head.security).to.deep.equal(get.security);
+    [get, head].forEach((operation) => {
+      expect(operation.parameters.map(({ name }) => name)).to.deep.equal(['offset', 'pageSize']);
+      operation.parameters.forEach((parameter) => {
+        expect(parameter.in).to.equal('query');
+        expect(parameter.required).to.equal(false);
+      });
+    });
+    expect(get.parameters[0].schema).to.deep.equal({ type: 'integer', minimum: 0, default: 0 });
+    expect(head.parameters[0].schema).to.deep.equal(get.parameters[0].schema);
+    expect(get.parameters[1].schema).to.deep.equal({
+      type: 'integer', minimum: 1, maximum: 500, default: 500,
+    });
+    expect(head.parameters[1].schema).to.deep.equal({ type: 'integer', minimum: 1, maximum: 500 });
+    expect(head.parameters[0].description).to.include('always uses offset 0');
+    expect(head.parameters[1].description).to.include('always requests one row');
+    expect(get.responses['403']).to.deep.equal(head.responses['403']);
+    expect(get.responses['400'].headers['X-Error']).to.exist;
+    expect(head.responses['400'].headers).to.equal(undefined);
+
+    expect(get.responses['200'].content['application/json'].schema).to.exist;
+    ['502', '503'].forEach((status) => {
+      expect(get.responses[status].content['application/json'].schema).to.exist;
+    });
+    expect(Object.keys(get.responses).sort()).to.deep.equal([
+      '200', '400', '403', '404', '409', '500', '502', '503',
+    ]);
+    expect(Object.keys(head.responses).sort()).to.deep.equal([
+      '200', '400', '401', '403', '404', '409', '500', '502', '503',
+    ]);
+    Object.entries(head.responses).forEach(([status, response]) => {
+      expect(response.description, status).to.be.a('string').and.not.empty;
+      expect(response.content, status).to.equal(undefined);
+      if (status !== '200') {
+        expect(response.headers?.['X-Response-Row-Count'], status).to.equal(undefined);
+      }
+    });
+    expect(head.responses['200'].headers['X-Response-Row-Count'].required).to.equal(true);
+    expect(head.responses['200'].headers['Cache-Control'].schema.enum).to.deep.equal(['no-store']);
+  });
+
   it('getSerenitySourceAnalysisFilters: needsProjectSelection (multi-market) conforms to the 200 schema', async () => {
     const op = opsByOperationId.get('getSerenitySourceAnalysisFilters');
     expect(op, 'operation getSerenitySourceAnalysisFilters not found in spec').to.exist;
@@ -1597,6 +1667,11 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         const response = await controller[fx.controllerMethod](ctx);
 
         expect(response.status).to.equal(fx.expectedStatus);
+        if (fx.expectedHeaders) {
+          Object.entries(fx.expectedHeaders).forEach(([name, value]) => {
+            expect(response.headers.get(name), `${operationId}: ${name}`).to.equal(value);
+          });
+        }
 
         // Optional per-fixture assertion on the params the controller built and
         // passed to the service — the only place that seam is exercised, since
@@ -1610,9 +1685,18 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
           });
         }
 
+        if (fx.bodyless) {
+          const success = op.operation.responses[String(fx.expectedStatus)];
+          expect(success, `no ${fx.expectedStatus} response for ${operationId}`).to.exist;
+          expect(success.content, `${operationId}: documented response body`).to.equal(undefined);
+          expect(success.headers['X-Response-Row-Count'].required).to.equal(true);
+          expect(success.headers['Cache-Control'].schema.enum).to.deep.equal(['no-store']);
+          expect(await response.text(), `${operationId}: response body`).to.equal('');
+          expect(response.headers.get('content-type')).to.not.equal('application/json');
+          return;
+        }
         const responseSchema = op.responseSchema(fx.expectedStatus);
         expect(responseSchema, `no ${fx.expectedStatus} schema for ${operationId}`).to.exist;
-
         const body = await readJsonBody(response);
         const ajv = makeAjv();
         const validate = ajv.compile(responseSchema);
