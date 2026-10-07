@@ -82,14 +82,23 @@ export async function storeProductFeedback(context, site, options) {
   }
 
   let tier = 'free';
+  let tierDetail;
   try {
     const entitlement = await dataAccess.Entitlement
       .findByOrganizationIdAndProductCode(
         organizationId,
         EntitlementModel.PRODUCT_CODES.LLMO,
       );
-    if (entitlement?.getTier?.() === EntitlementModel.TIERS.PAID) {
+    const rawTier = entitlement?.getTier?.();
+    if (rawTier === EntitlementModel.TIERS.PAID) {
       tier = 'paid';
+    }
+    // The uncollapsed entitlement tier for readers that need finer buckets than
+    // paid/free; omitted when no entitlement exists rather than guessed. The
+    // raw TIERS vocabulary passes through open-ended (today: free_trial, plg,
+    // pre_onboard, paid) — readers must not hard-code the current values.
+    if (hasText(rawTier)) {
+      tierDetail = rawTier.toLowerCase();
     }
   } catch (error) {
     log.error(`Failed to determine ${logName} feedback tier for org ${organizationId}: ${error.message}`);
@@ -101,6 +110,21 @@ export async function storeProductFeedback(context, site, options) {
     log.error(`${logName} feedback caller identity is unavailable for org ${organizationId}`);
     return internalServerError(unavailableMessage);
   }
+  // Whether the writer is an internal (Adobe) user, derived BEFORE the id is
+  // hashed. This is an analytics label, never a trust signal. The IMS profile's
+  // `email` field can carry the user-id alias (`<id>@AdobeID`), so resolve the
+  // real address in the repo's usual order (trial_email, preferred_username,
+  // then email); an alias-only profile simply never matches the domain. Only
+  // the boolean is stored — never the email or domain — and it stays false when
+  // no address resolves (S2S callers, opaque profiles); internal is never
+  // guessed. The demo/beta orgs our own testing writes from are
+  // indistinguishable by name or tier, so the writer's identity is the only
+  // reliable signal.
+  const profile = context?.attributes?.authInfo?.getProfile?.() ?? {};
+  const resolvedEmail = [profile.trial_email, profile.preferred_username, profile.email]
+    .find((value) => hasText(value));
+  const internal = typeof resolvedEmail === 'string'
+    && resolvedEmail.toLowerCase().endsWith('@adobe.com');
 
   const {
     detailMarkdown: cleanNote,
@@ -131,6 +155,8 @@ export async function storeProductFeedback(context, site, options) {
     brandId: brand.id,
     brand: brand.name,
     tier,
+    ...(tierDetail ? { tierDetail } : {}),
+    internal,
   };
   const markerKey = `${prefix}/idempotency/${eventId}.json`;
   let recordToStore = record;

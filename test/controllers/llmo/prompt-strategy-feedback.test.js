@@ -168,6 +168,95 @@ describe('handlePromptStrategyFeedback', () => {
     expect(record.abv_id).to.equal(ABV_ID);
   });
 
+  describe('internal writer flag', () => {
+    let eventCounter = 0;
+    const submitWith = async (profile) => {
+      eventCounter += 1;
+      const ctx = {
+        ...context,
+        data: {
+          ...context.data,
+          eventId: `99999999-9999-4999-8999-${String(eventCounter).padStart(12, '0')}`,
+        },
+        attributes: { authInfo: { getProfile: () => profile } },
+      };
+      s3Send.resetHistory();
+      const result = await handlePromptStrategyFeedback(ctx, site);
+      expect(result.status).to.equal(202);
+      return JSON.parse(s3Send.secondCall.args[0].input.Body);
+    };
+
+    it('is false for an alias-shaped profile (real token shape: email carries the id)', async () => {
+      const record = await submitWith({
+        user_id: 'employee@AdobeID', sub: 'employee@AdobeID', email: 'employee@AdobeID',
+      });
+      expect(record.internal).to.equal(false);
+    });
+
+    it('is true when preferred_username carries an adobe.com address', async () => {
+      const record = await submitWith({
+        user_id: 'employee@AdobeID',
+        sub: 'employee@AdobeID',
+        email: 'employee@AdobeID',
+        preferred_username: 'employee@adobe.com',
+      });
+      expect(record.internal).to.equal(true);
+      // Only the boolean is stored — never the email or its domain.
+      expect(JSON.stringify(record)).to.not.contain('adobe.com');
+    });
+
+    it('is false when the profile has no address at all', async () => {
+      const record = await submitWith({ user_id: 'employee@AdobeID' });
+      expect(record.internal).to.equal(false);
+    });
+
+    it('matches the adobe.com domain exactly, case-insensitively', async () => {
+      const cases = [
+        ['EMPLOYEE@ADOBE.COM', true],
+        ['a@notadobe.com', false],
+        ['a@adobe.com.au', false],
+        ['a@sub.adobe.com', false],
+      ];
+      for (const [address, expected] of cases) {
+        // eslint-disable-next-line no-await-in-loop
+        const record = await submitWith({ user_id: 'employee@AdobeID', preferred_username: address });
+        expect(record.internal, address).to.equal(expected);
+      }
+    });
+  });
+
+  describe('tierDetail', () => {
+    let eventCounter = 100;
+    const submitWithTier = async (tier) => {
+      eventCounter += 1;
+      context.dataAccess.Entitlement.findByOrganizationIdAndProductCode.resolves(
+        tier === null ? null : { getTier: () => tier },
+      );
+      const ctx = {
+        ...context,
+        data: {
+          ...context.data,
+          eventId: `88888888-8888-4888-8888-${String(eventCounter).padStart(12, '0')}`,
+        },
+      };
+      s3Send.resetHistory();
+      const result = await handlePromptStrategyFeedback(ctx, site);
+      expect(result.status).to.equal(202);
+      return JSON.parse(s3Send.secondCall.args[0].input.Body);
+    };
+
+    it('keeps the collapsed tier and adds the raw entitlement tier', async () => {
+      expect(await submitWithTier('PAID')).to.include({ tier: 'paid', tierDetail: 'paid' });
+      expect(await submitWithTier('FREE_TRIAL')).to.include({ tier: 'free', tierDetail: 'free_trial' });
+    });
+
+    it('omits tierDetail when the org has no entitlement', async () => {
+      const record = await submitWithTier(null);
+      expect(record.tier).to.equal('free');
+      expect(record).to.not.have.property('tierDetail');
+    });
+  });
+
   it('accepts a dismissal with neither reason, note, nor card extras', async () => {
     const result = await handlePromptStrategyFeedback({
       ...context,
