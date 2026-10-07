@@ -30,7 +30,10 @@ import { ProjectDto } from '../dto/project.js';
 import { SiteDto } from '../dto/site.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import { filterSitesForProductCode } from '../support/utils.js';
-import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
+import {
+  listViewableResourceIds,
+  resolveSubjectGroupIds,
+} from '../support/state-access-mapping-utils.js';
 import { requirePostgrestForFacsMappings } from '../support/postgrest-availability.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
 
@@ -284,6 +287,7 @@ function ProjectsController(ctx, env) {
           product: facs.product,
           resourceType: 'site',
           subjectId: facs.subjectId,
+          subjectGroupIds: resolveSubjectGroupIds(context),
         },
       );
       return ok(filteredSites.filter((s) => viewable.has(s.getId())).map((s) => SiteDto.toJSON(s)));

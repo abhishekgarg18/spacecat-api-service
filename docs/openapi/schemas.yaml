@@ -16012,7 +16012,7 @@ SuggestionReview:
 StateAccessMapping:
   type: object
   description: |
-    One state-layer binding row. Identifies a subject (user or org) bound to
+    One state-layer binding row. Identifies a subject (user, org, or IMS group) bound to
     a resource within an IMS org under a product, with the per-resource
     capability set the binding confers. Tombstoned rows carry non-null
     `revokedAt` / `revokedBy` / `revokeReason`.
@@ -16031,6 +16031,9 @@ StateAccessMapping:
     subjectType: { $ref: '#/StateAccessMappingSubjectType' }
     subjectId:
       type: string
+      description: |
+        Canonical subject id. `group` subjects use an IMS group ident as decimal
+        digits only (`^[1-9][0-9]{0,18}$`) and are never `@`-suffixed.
       example: someone@AdobeID
     resourceType: { $ref: '#/StateAccessMappingResourceType' }
     resourceId:
@@ -16098,6 +16101,9 @@ StateAccessMappingCreateRequest:
     subjectType: { $ref: '#/StateAccessMappingSubjectType' }
     subjectId:
       type: string
+      description: |
+        Canonical subject id. `group` subjects use an IMS group ident as decimal
+        digits only (`^[1-9][0-9]{0,18}$`) and are never `@`-suffixed.
       example: someone@AdobeID
     resourceType: { $ref: '#/StateAccessMappingResourceType' }
     resourceId:
@@ -16299,11 +16305,13 @@ FacsAuditLogsResponse:
 
 StateAccessMappingSubjectType:
   type: string
-  enum: [user, org]
+  enum: [user, org, group]
   description: |
     Subject identifier kind. `user` is an `<ident>@<authSrc>` canonical IMS
     user id; `org` is an `<ident>@AdobeOrg` canonical IMS org id (must equal
-    the caller's own org on POST).
+    the caller's own org on POST); `group` is an IMS group ident as decimal
+    digits (`^[1-9][0-9]{0,18}$`, for example `945801205`) and is never
+    `@`-suffixed.
 
 StateAccessMappingResourceType:
   type: string

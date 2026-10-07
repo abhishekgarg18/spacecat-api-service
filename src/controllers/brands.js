@@ -79,7 +79,10 @@ import {
   setBrandPromptPreferences,
   withSerenityState,
 } from '../support/brands-storage.js';
-import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
+import {
+  listViewableResourceIds,
+  resolveSubjectGroupIds,
+} from '../support/state-access-mapping-utils.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
 import { provisionBrandSubworkspace, provisionBrandSubworkspaceBare, emptyProvisionedWorkspace } from '../support/serenity/brand-provisioning.js';
 import { isAsyncPromptGenEnabled, maybeEnqueueMarketGeneration } from '../support/serenity/async-prompt-gen.js';
@@ -1588,6 +1591,7 @@ function BrandsController(ctx, log, env) {
           product: facs.product,
           resourceType: 'brand',
           subjectId: facs.subjectId,
+          subjectGroupIds: resolveSubjectGroupIds(context),
         });
         return createResponse({ brands: brands.filter((brand) => viewable.has(brand.id)) }, 200);
       }

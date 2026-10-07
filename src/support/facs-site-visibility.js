@@ -10,7 +10,10 @@
  * governing permissions and limitations under the License.
  */
 
-import { listViewableResourceIds } from './state-access-mapping-utils.js';
+import {
+  listViewableResourceIds,
+  resolveSubjectGroupIds,
+} from './state-access-mapping-utils.js';
 import { listSiteIdsForBrands } from './brands-storage.js';
 import { requirePostgrestForFacsMappings } from './postgrest-availability.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
@@ -66,6 +69,7 @@ export async function resolveViewableSiteIds(context, organization) {
         product: facs.product,
         resourceType: 'site',
         subjectId: facs.subjectId,
+        subjectGroupIds: resolveSubjectGroupIds(context),
       },
     );
   }
@@ -85,6 +89,7 @@ export async function resolveViewableSiteIds(context, organization) {
         product: facs.product,
         resourceType: 'brand',
         subjectId: facs.subjectId,
+        subjectGroupIds: resolveSubjectGroupIds(context),
       },
     );
     // No viewable brands => no viewable sites (brand-less sites are excluded).

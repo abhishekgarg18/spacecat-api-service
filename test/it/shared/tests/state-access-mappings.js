@@ -65,7 +65,7 @@ const HISTORY = '/state/access-mappings/history';
 function expectMappingDto(m) {
   expect(m).to.be.an('object');
   expect(m.id).to.be.a('string');
-  expect(m.subjectType).to.be.oneOf(['user', 'org']);
+  expect(m.subjectType).to.be.oneOf(['user', 'org', 'group']);
   expect(m.subjectId).to.be.a('string');
   expect(m.resourceType).to.be.a('string');
   expect(m.resourceId).to.be.a('string');
@@ -310,7 +310,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
       it('POST returns 400 for an invalid subjectType', async () => {
         const http = getHttpClient();
         const res = await http.facsManager.post(BASE, {
-          subjectType: 'group',
+          subjectType: 'bogus',
           subjectId: USER_SUBJECT,
           resourceType: 'brand',
           resourceId: BRAND_RESOURCE_ID,

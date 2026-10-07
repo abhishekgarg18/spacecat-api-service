@@ -2369,7 +2369,10 @@ describe('Access Control Util', () => {
       listResourceIdsWithCapability = sinon.stub();
       ({ default: ACU } = await esmock('../../src/support/access-control-util.js', {
         '../../src/support/brands-storage.js': { listBrandIdsForSite },
-        '../../src/support/state-access-mapping-utils.js': { listResourceIdsWithCapability },
+        '../../src/support/state-access-mapping-utils.js': {
+          listResourceIdsWithCapability,
+          resolveSubjectGroupIds: (ctx) => ctx.attributes?.facs?.subjectGroupIds ?? [],
+        },
       }));
     });
 

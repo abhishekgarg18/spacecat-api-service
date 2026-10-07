@@ -49,6 +49,45 @@ export { requirePostgrestForFacsMappings } from './postgrest-availability.js';
 
 const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 500;
+const MAX_GROUP_SUBJECT_IDS = 100;
+
+export const GROUP_SUBJECT_ID_REGEX = /^[1-9][0-9]{0,18}$/;
+
+export function isValidGroupSubjectId(value) {
+  return typeof value === 'string' && GROUP_SUBJECT_ID_REGEX.test(value);
+}
+
+function sanitizeGroupSubjectIds(values, max = Infinity) {
+  if (!Array.isArray(values)) {
+    return [];
+  }
+  const ids = [];
+  const seen = new Set();
+  for (const value of values) {
+    const id = (typeof value === 'number' || typeof value === 'bigint')
+      ? String(value)
+      : value;
+    if (isValidGroupSubjectId(id) && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+      if (ids.length >= max) {
+        break;
+      }
+    }
+  }
+  return ids;
+}
+
+export function resolveSubjectGroupIds(context) {
+  const fromFacs = context?.attributes?.facs?.subjectGroupIds;
+  if (Array.isArray(fromFacs)) {
+    return sanitizeGroupSubjectIds(fromFacs, MAX_GROUP_SUBJECT_IDS);
+  }
+  return sanitizeGroupSubjectIds(
+    context?.attributes?.authInfo?.getProfile?.()?.facs_grps,
+    MAX_GROUP_SUBJECT_IDS,
+  );
+}
 
 function clampLimit(limit) {
   // Defensive: treat any non-positive / non-finite / non-integer input as
@@ -73,10 +112,14 @@ function clampOffset(offset) {
   return Math.floor(n);
 }
 
-function applySubjectFilter(query, { subjectType, subjectId }) {
+function applySubjectFilter(query, { subjectType, subjectId, subjectIds }) {
   let q = query;
   if (subjectType) {
     q = q.eq('subject_type', subjectType);
+  }
+  if (Array.isArray(subjectIds)) {
+    q = q.in('subject_id', subjectIds);
+    return q;
   }
   if (subjectId) {
     q = q.eq('subject_id', subjectId);
@@ -119,8 +162,9 @@ function applyResourceFilter(query, {
  * @param {object} filters
  * @param {string} filters.imsOrgId            - REQUIRED.
  * @param {string} filters.product             - REQUIRED. Uppercase product code.
- * @param {'user'|'org'} [filters.subjectType]
+ * @param {'user'|'org'|'group'} [filters.subjectType]
  * @param {string} [filters.subjectId]
+ * @param {string[]} [filters.subjectIds]
  * @param {string} [filters.resourceType]
  * @param {string} [filters.resourceId]
  * @param {number} [filters.limit=50]          - Default 50; hard cap 500.
@@ -155,7 +199,7 @@ export async function listFacsAccessMappings(postgrestClient, filters = {}) {
 /**
  * Builds the set of `resource_id`s on which the caller holds a specific
  * `<product>/<capability>` for a product + resource type — the union of
- * org-scoped and user-scoped active bindings whose `granted_capabilities`
+ * org-scoped, user-scoped, and group-scoped active bindings whose `granted_capabilities`
  * include `capability`. Resource-aware controllers authorize a write by
  * intersecting the returned set with the resources a request touches;
  * {@link listViewableResourceIds} is this with `can_view`.
@@ -172,14 +216,22 @@ export async function listFacsAccessMappings(postgrestClient, filters = {}) {
  * @param {string} args.resourceType  - REQUIRED. e.g. 'site' | 'brand'.
  * @param {string} args.capability    - REQUIRED. Fully-qualified `<product>/<cap>`.
  * @param {string} [args.subjectId]   - Caller's canonical user id (JWT sub).
+ * @param {string[]} [args.subjectGroupIds] - Caller's IMS group ids.
  * @returns {Promise<Set<string>>} resource_ids on which the caller holds `capability`.
  */
 export async function listResourceIdsWithCapability(postgrestClient, {
-  imsOrgId, product, resourceType, subjectId, capability,
+  imsOrgId, product, resourceType, subjectId, subjectGroupIds, capability,
 }) {
   const subjectScopes = [{ subjectType: 'org', subjectId: imsOrgId }];
   if (subjectId) {
     subjectScopes.push({ subjectType: 'user', subjectId });
+  }
+  const groupIds = sanitizeGroupSubjectIds(subjectGroupIds);
+  for (let i = 0; i < groupIds.length; i += MAX_GROUP_SUBJECT_IDS) {
+    const subjectIds = groupIds.slice(i, i + MAX_GROUP_SUBJECT_IDS);
+    if (subjectIds.length > 0) {
+      subjectScopes.push({ subjectType: 'group', subjectIds });
+    }
   }
   const pages = await Promise.all(subjectScopes.map((scope) => listFacsAccessMappings(
     postgrestClient,
@@ -189,6 +241,7 @@ export async function listResourceIdsWithCapability(postgrestClient, {
       resourceType,
       subjectType: scope.subjectType,
       subjectId: scope.subjectId,
+      subjectIds: scope.subjectIds,
       limit: MAX_LIST_LIMIT,
     },
   )));
@@ -216,13 +269,19 @@ export async function listResourceIdsWithCapability(postgrestClient, {
  * @param {string} args.product       - REQUIRED. Uppercase product code.
  * @param {string} args.resourceType  - REQUIRED. e.g. 'site' | 'brand'.
  * @param {string} [args.subjectId]   - Caller's canonical user id (JWT sub).
+ * @param {string[]} [args.subjectGroupIds] - Caller's IMS group ids.
  * @returns {Promise<Set<string>>} resource_ids the caller may view.
  */
 export async function listViewableResourceIds(postgrestClient, {
-  imsOrgId, product, resourceType, subjectId,
+  imsOrgId, product, resourceType, subjectId, subjectGroupIds,
 }) {
   return listResourceIdsWithCapability(postgrestClient, {
-    imsOrgId, product, resourceType, subjectId, capability: `${product.toLowerCase()}/can_view`,
+    imsOrgId,
+    product,
+    resourceType,
+    subjectId,
+    subjectGroupIds,
+    capability: `${product.toLowerCase()}/can_view`,
   });
 }
 
@@ -324,8 +383,9 @@ export async function getResourceImsOrgId(postgrestClient, { resourceType, resou
  * @param {object} filters
  * @param {string} filters.imsOrgId            - REQUIRED.
  * @param {string} filters.product             - REQUIRED. Uppercase product code.
- * @param {'user'|'org'} [filters.subjectType]
+ * @param {'user'|'org'|'group'} [filters.subjectType]
  * @param {string} [filters.subjectId]
+ * @param {string[]} [filters.subjectIds]
  * @param {string} [filters.resourceType]
  * @param {string} [filters.resourceId]
  * @param {string} [filters.since]             - ISO timestamp; rows with
@@ -552,7 +612,7 @@ export async function insertFacsAccessMappingAuditEvent(postgrestClient, event =
  * @param {string} args.resourceType
  * @param {string} args.resourceId
  * @param {string[]} args.grantedCapabilities  - REQUIRED, non-empty.
- * @param {Array<{ type: 'user'|'org', id: string }>} args.subjects
+ * @param {Array<{ type: 'user'|'org'|'group', id: string }>} args.subjects
  * @param {string} [args.createdBy] - IMS user id of the grantor (audit).
  * @param {string} [args.compositeKeyType1]  - Composite-key qualifier type (default 'all').
  * @param {string} [args.compositeKeyValue1] - Composite-key qualifier value (default 'all').

@@ -20,10 +20,11 @@ state-access-mappings:
     parameters:
       - in: query
         name: subjectType
-        schema: { type: string, enum: [user, org] }
+        schema: { type: string, enum: [user, org, group] }
       - in: query
         name: subjectId
         schema: { type: string }
+        description: "For `subjectType: group`, the IMS group ident as decimal digits (`^[1-9][0-9]{0,18}$`)."
       - in: query
         name: resourceType
         schema: { type: string }
@@ -63,7 +64,9 @@ state-access-mappings:
     description: |
       Inserts one `facs_access_mappings` binding row. Capability is
       validated against the product's capability catalog. For `subjectType:
-      org`, `subjectId` must equal the caller's canonical org id.
+      org`, `subjectId` must equal the caller's canonical org id. For
+      `subjectType: group`, `subjectId` is an IMS group ident as decimal digits
+      (`^[1-9][0-9]{0,18}$`, for example `945801205`) and is never `@`-suffixed.
 
       **Upsert semantics:** when an active binding already exists for the same
       subject + resource, its `grantedCapabilities` are **overwritten** with the
@@ -136,10 +139,11 @@ state-access-mappings-history:
     parameters:
       - in: query
         name: subjectType
-        schema: { type: string, enum: [user, org] }
+        schema: { type: string, enum: [user, org, group] }
       - in: query
         name: subjectId
         schema: { type: string }
+        description: "For `subjectType: group`, the IMS group ident as decimal digits (`^[1-9][0-9]{0,18}$`)."
       - in: query
         name: resourceType
         schema: { type: string }

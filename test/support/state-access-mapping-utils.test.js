@@ -23,7 +23,11 @@ import {
   createFacsAccessMappings,
   revokeFacsAccessMappingById,
   updateFacsAccessMappingCapabilities,
+  listResourceIdsWithCapability,
   listViewableResourceIds,
+  resolveSubjectGroupIds,
+  isValidGroupSubjectId,
+  GROUP_SUBJECT_ID_REGEX,
 } from '../../src/support/state-access-mapping-utils.js';
 
 /**
@@ -87,6 +91,42 @@ function fakePostgrestClient({ readResult, insertResults, rpcResult } = {}) {
 }
 
 describe('state-access-mapping-utils helpers', () => {
+  describe('group subject helpers', () => {
+    it('validates IMS group ids as canonical decimal digits (no leading zeros, max 19)', () => {
+      expect(GROUP_SUBJECT_ID_REGEX.test('945801205')).to.be.true;
+      expect(isValidGroupSubjectId('1')).to.be.true;
+      expect(isValidGroupSubjectId('1234567890123456789')).to.be.true;
+      expect(isValidGroupSubjectId('0')).to.be.false;
+      expect(isValidGroupSubjectId('0945801205')).to.be.false;
+      expect(isValidGroupSubjectId('12345678901234567890')).to.be.false;
+      expect(isValidGroupSubjectId('group@AdobeID')).to.be.false;
+      expect(isValidGroupSubjectId(123)).to.be.false;
+    });
+
+    it('resolves sanitized group ids from facs attributes before auth profile', () => {
+      const context = {
+        attributes: {
+          facs: { subjectGroupIds: ['123', 456, 'bad', '123'] },
+          authInfo: { getProfile: () => ({ facs_grps: ['999'] }) },
+        },
+      };
+      expect(resolveSubjectGroupIds(context)).to.deep.equal(['123', '456']);
+    });
+
+    it('falls back to authInfo profile facs_grps and caps at 100', () => {
+      const groups = Array.from({ length: 105 }, (_, i) => String(i + 1));
+      const context = {
+        attributes: {
+          authInfo: { getProfile: () => ({ facs_grps: [...groups, 'bad'] }) },
+        },
+      };
+      const resolved = resolveSubjectGroupIds(context);
+      expect(resolved).to.have.lengthOf(100);
+      expect(resolved[0]).to.equal('1');
+      expect(resolved[99]).to.equal('100');
+    });
+  });
+
   describe('listFacsAccessMappings', () => {
     it('throws when imsOrgId is missing', async () => {
       const client = fakePostgrestClient();
@@ -135,6 +175,20 @@ describe('state-access-mapping-utils helpers', () => {
       expect(eqCalls).to.deep.include(['subject_id', 'ABC@AdobeID']);
       expect(eqCalls).to.deep.include(['resource_type', 'brand']);
       expect(eqCalls).to.deep.include(['resource_id', 'brand-x']);
+    });
+
+    it('applies subjectIds with an IN filter for group lookups', async () => {
+      const client = fakePostgrestClient({ readResult: { data: [], error: null } });
+      await listFacsAccessMappings(client, {
+        imsOrgId: 'org-1',
+        product: 'LLMO',
+        subjectType: 'group',
+        subjectIds: ['123', '456'],
+      });
+      const eqCalls = client.readBuilder.eq.getCalls().map((c) => c.args);
+      expect(eqCalls).to.deep.include(['subject_type', 'group']);
+      expect(client.readBuilder.in.calledWithExactly('subject_id', ['123', '456'])).to.be.true;
+      expect(eqCalls.some(([field]) => field === 'subject_id')).to.be.false;
     });
 
     it('orders by created_at DESC and ranges with the clamped limit (default 50, cap 500)', async () => {
@@ -1022,6 +1076,58 @@ describe('state-access-mapping-utils helpers', () => {
       });
       // Both scopes resolve to the same row; the Set collapses the duplicate.
       expect([...ids]).to.deep.equal(['shared']);
+    });
+
+    it('adds one group scope with an IN filter when group ids are present', async () => {
+      const client = fakePostgrestClient({
+        readResult: {
+          data: [{ resource_id: 'r-group', granted_capabilities: ['llmo/can_view'] }],
+          error: null,
+        },
+      });
+      const ids = await listViewableResourceIds(client, {
+        imsOrgId: 'ORG@AdobeOrg',
+        product: 'LLMO',
+        resourceType: 'brand',
+        subjectId: 'user@AdobeID',
+        subjectGroupIds: ['123', 'bad', 456, '123'],
+      });
+      expect([...ids]).to.deep.equal(['r-group']);
+      expect(client.fromCalls).to.have.lengthOf(3);
+      expect(client.readBuilder.in.calledWithExactly('subject_id', ['123', '456'])).to.be.true;
+    });
+
+    it('does not add a group query when the sanitized group id list is empty', async () => {
+      const client = fakePostgrestClient({
+        readResult: { data: [], error: null },
+      });
+      await listResourceIdsWithCapability(client, {
+        imsOrgId: 'ORG@AdobeOrg',
+        product: 'LLMO',
+        resourceType: 'brand',
+        subjectId: undefined,
+        subjectGroupIds: ['bad', 'group@AdobeID'],
+        capability: 'llmo/can_view',
+      });
+      expect(client.fromCalls).to.have.lengthOf(1);
+      expect(client.readBuilder.in.called).to.be.false;
+    });
+
+    it('chunks group scopes at 100 ids without dropping valid ids', async () => {
+      const client = fakePostgrestClient({
+        readResult: { data: [], error: null },
+      });
+      const subjectGroupIds = Array.from({ length: 101 }, (_, i) => String(i + 1));
+      await listResourceIdsWithCapability(client, {
+        imsOrgId: 'ORG@AdobeOrg',
+        product: 'LLMO',
+        resourceType: 'brand',
+        subjectGroupIds,
+        capability: 'llmo/can_view',
+      });
+      expect(client.fromCalls).to.have.lengthOf(3);
+      expect(client.readBuilder.in.firstCall.args[1]).to.have.lengthOf(100);
+      expect(client.readBuilder.in.secondCall.args[1]).to.deep.equal(['101']);
     });
   });
 });

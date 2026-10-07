@@ -23,7 +23,10 @@ import { resolveRouteCapability } from '@adobe/spacecat-shared-http-utils/src/au
 import { UnauthorizedProductError } from './errors.js';
 import { CUSTOMER_VISIBLE_TIERS } from './utils.js';
 import { listBrandIdsForSite } from './brands-storage.js';
-import { listResourceIdsWithCapability } from './state-access-mapping-utils.js';
+import {
+  listResourceIdsWithCapability,
+  resolveSubjectGroupIds,
+} from './state-access-mapping-utils.js';
 import routeFacsCapabilities from '../routes/facs-capabilities.js';
 
 const ANONYMOUS_ENDPOINTS = [
@@ -295,6 +298,7 @@ export default class AccessControlUtil {
       product: facs.product,
       resourceType: 'brand',
       subjectId: facs.subjectId,
+      subjectGroupIds: resolveSubjectGroupIds(this.context),
       capability,
     });
     for (const id of brandIds) {

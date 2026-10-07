@@ -39,7 +39,11 @@ describe('facs-composite-resolvers (asoOpportunityComposite)', () => {
     listStub = sandbox.stub().resolves([]);
     oppFindById = sandbox.stub();
     mod = await esmock('../../src/support/facs-composite-resolvers.js', {
-      '../../src/support/state-access-mapping-utils.js': { listFacsAccessMappings: listStub },
+      '../../src/support/state-access-mapping-utils.js': {
+        listFacsAccessMappings: listStub,
+        resolveSubjectGroupIds: (ctx) => ctx.attributes?.facs?.subjectGroupIds ?? [],
+        isValidGroupSubjectId: (value) => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value),
+      },
     });
     context = {
       log: { info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub() },
@@ -280,6 +284,28 @@ describe('facs-composite-resolvers (asoOpportunityComposite)', () => {
     expect(listStub.callCount).to.equal(2);
     const scopes = listStub.getCalls().map((c) => c.args[1].subjectType);
     expect(scopes).to.have.members(['org', 'user']);
+  });
+
+  it('adds a group scope from resolver args', async () => {
+    listStub.resolves([{ composite_key_value_1: 'all', granted_capabilities: [CAP] }]);
+    const res = await mod.asoOpportunityComposite(context, {
+      ...baseArgs,
+      subjectGroupIds: ['945801205', 'bad', '945801205'],
+      routePattern: 'POST /sites/:siteId/reports',
+      routeParams: { siteId: 'site-1' },
+    });
+    expect(res).to.be.true;
+    const groupCall = listStub.getCalls().find((c) => c.args[1].subjectType === 'group');
+    expect(groupCall.args[1].subjectIds).to.deep.equal(['945801205']);
+  });
+
+  it('falls back to context facs group ids when resolver args omit them', async () => {
+    context.attributes = { facs: { subjectGroupIds: ['12345'] } };
+    await mod.asoOpportunityComposite(context, {
+      ...baseArgs, routePattern: 'POST /sites/:siteId/reports', routeParams: { siteId: 'site-1' },
+    });
+    const groupCall = listStub.getCalls().find((c) => c.args[1].subjectType === 'group');
+    expect(groupCall.args[1].subjectIds).to.deep.equal(['12345']);
   });
 
   it('queries only the org scope when there is no subjectId', async () => {

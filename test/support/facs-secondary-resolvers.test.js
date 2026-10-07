@@ -37,6 +37,7 @@ describe('facs-secondary-resolvers', () => {
       },
       '../../src/support/state-access-mapping-utils.js': {
         listResourceIdsWithCapability: listResourceIdsWithCapabilityStub,
+        resolveSubjectGroupIds: (ctx) => ctx.attributes?.facs?.subjectGroupIds ?? [],
       },
     });
     context = {
@@ -69,8 +70,23 @@ describe('facs-secondary-resolvers', () => {
         product: 'LLMO',
         resourceType: 'brand',
         subjectId: 'u@AdobeID',
+        subjectGroupIds: [],
         capability: 'llmo/can_view',
       });
+    });
+
+    it('passes group ids to the state-layer capability lookup', async () => {
+      listBrandIdsForSiteStub.resolves(new Set(['b1']));
+      listResourceIdsWithCapabilityStub.resolves(new Set(['b1']));
+
+      const granted = await mod.hasCapabilityOnSiteBrands(context, {
+        ...args,
+        subjectGroupIds: ['945801205'],
+      });
+
+      expect(granted).to.equal(true);
+      expect(listResourceIdsWithCapabilityStub.firstCall.args[1].subjectGroupIds)
+        .to.deep.equal(['945801205']);
     });
 
     it('denies when the caller holds the capability on no related brand', async () => {

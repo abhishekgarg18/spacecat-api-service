@@ -11,16 +11,29 @@
  */
 
 import { hasText } from '@adobe/spacecat-shared-utils';
-import { listFacsAccessMappings } from './state-access-mapping-utils.js';
+import {
+  isValidGroupSubjectId,
+  listFacsAccessMappings,
+  resolveSubjectGroupIds,
+} from './state-access-mapping-utils.js';
 
 const WILDCARD = 'all';
 // A single site rarely carries this many distinct qualifier grants for one subject;
 // mirrors the page cap used by the state-layer list helpers.
 const MAX = 500;
 
+function sanitizeGroupIds(values) {
+  if (!Array.isArray(values)) {
+    return [];
+  }
+  return [...new Set(values.map((value) => (
+    typeof value === 'number' || typeof value === 'bigint' ? String(value) : value
+  )).filter(isValidGroupSubjectId))];
+}
+
 /**
  * Fetches the caller's ACTIVE ASO bindings on a site — org-scoped and (when known)
- * user-scoped — across ALL composite-key qualifiers. Returns the raw rows; the
+ * user-scoped, and group-scoped — across ALL composite-key qualifiers. Returns the raw rows; the
  * resolver inspects `composite_key_value_1` + `granted_capabilities` in memory
  * (2 queries + intersection, never N-per-qualifier).
  *
@@ -30,14 +43,21 @@ const MAX = 500;
  * @param {string} args.product  - Uppercase product code (e.g. 'ASO').
  * @param {string} args.siteId
  * @param {string} [args.subjectId] - Caller's canonical user id (JWT sub).
+ * @param {string[]} [args.subjectGroupIds] - Caller's IMS group ids.
  * @returns {Promise<object[]>}
  */
 async function fetchSiteBindings(postgrestClient, {
-  imsOrgId, product, siteId, subjectId,
+  imsOrgId, product, siteId, subjectId, subjectGroupIds,
 }, log) {
   const scopes = [{ subjectType: 'org', subjectId: imsOrgId }];
   if (hasText(subjectId)) {
     scopes.push({ subjectType: 'user', subjectId });
+  }
+  for (let i = 0; i < subjectGroupIds.length; i += 100) {
+    const subjectIds = subjectGroupIds.slice(i, i + 100);
+    if (subjectIds.length > 0) {
+      scopes.push({ subjectType: 'group', subjectIds });
+    }
   }
   const pages = await Promise.all(scopes.map((scope) => listFacsAccessMappings(postgrestClient, {
     imsOrgId,
@@ -46,6 +66,7 @@ async function fetchSiteBindings(postgrestClient, {
     resourceId: siteId,
     subjectType: scope.subjectType,
     subjectId: scope.subjectId,
+    subjectIds: scope.subjectIds,
     limit: MAX,
   })));
   // A page filled to the cap may have dropped overflow bindings, which fail-safe
@@ -163,13 +184,21 @@ function isOpportunityCreateRoute(routePattern) {
  * @param {string} args.capability - required fully-qualified `<product>/<capability>`.
  * @param {string} args.product    - uppercase product code ('ASO').
  * @param {string} [args.subjectId]- caller's canonical user id (JWT sub).
+ * @param {string[]} [args.subjectGroupIds] - caller's IMS group ids.
  * @param {string} args.orgId      - caller's canonical IMS org id.
  * @param {string} [args.routePattern]
  * @param {Object<string,string>} [args.routeParams]
  * @returns {Promise<boolean|'defer'>}
  */
 export async function asoOpportunityComposite(context, {
-  resourceId: siteId, capability, product, subjectId, orgId, routePattern, routeParams,
+  resourceId: siteId,
+  capability,
+  product,
+  subjectId,
+  subjectGroupIds,
+  orgId,
+  routePattern,
+  routeParams,
 }) {
   const { log } = context;
   const postgrestClient = context.dataAccess?.services?.postgrestClient;
@@ -181,7 +210,11 @@ export async function asoOpportunityComposite(context, {
   }
 
   const bindings = await fetchSiteBindings(postgrestClient, {
-    imsOrgId: orgId, product, siteId, subjectId,
+    imsOrgId: orgId,
+    product,
+    siteId,
+    subjectId,
+    subjectGroupIds: sanitizeGroupIds(subjectGroupIds ?? resolveSubjectGroupIds(context)),
   }, log);
 
   const opportunityId = routeParams?.opportunityId;

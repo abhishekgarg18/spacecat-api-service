@@ -68,7 +68,10 @@ import { normalizeHostCase } from '../support/url-utils.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
 import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
 import { isSemrushTransportError, unwrapTransportCause } from '../support/serenity/errors.js';
-import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
+import {
+  listViewableResourceIds,
+  resolveSubjectGroupIds,
+} from '../support/state-access-mapping-utils.js';
 import { requirePostgrestForFacsMappings } from '../support/postgrest-availability.js';
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
 import { ASO_PRODUCT_CODE } from './plg/plg-onboarding/constants.js';
@@ -2275,6 +2278,7 @@ function SitesController(ctx, log, env) {
             product: facs.product,
             resourceType: 'site',
             subjectId: facs.subjectId,
+            subjectGroupIds: resolveSubjectGroupIds(context),
           },
         );
 
@@ -2462,6 +2466,7 @@ function SitesController(ctx, log, env) {
                     product: facs.product,
                     resourceType: 'site',
                     subjectId: facs.subjectId,
+                    subjectGroupIds: resolveSubjectGroupIds(context),
                   },
                 );
                 if (!viewable.has(site.getId())) {

@@ -3789,6 +3789,7 @@ describe('Brands Controller', () => {
         },
         '../../src/support/state-access-mapping-utils.js': {
           listViewableResourceIds: sinon.stub().resolves(new Set(['brandA'])),
+          resolveSubjectGroupIds: () => [],
         },
       });
       const controller = Mocked(context, loggerStub, mockEnv);
@@ -3817,6 +3818,7 @@ describe('Brands Controller', () => {
         },
         '../../src/support/state-access-mapping-utils.js': {
           listViewableResourceIds: listViewableStub,
+          resolveSubjectGroupIds: () => [],
         },
       });
       const controller = Mocked(context, loggerStub, mockEnv);
@@ -3850,6 +3852,7 @@ describe('Brands Controller', () => {
         },
         '../../src/support/state-access-mapping-utils.js': {
           listViewableResourceIds: listViewableStub,
+          resolveSubjectGroupIds: () => [],
         },
       });
       const controller = Mocked(context, loggerStub, mockEnv);

@@ -63,6 +63,7 @@ function makeContext({
   // dedicated "controller-level can_manage_users gate" block, and the introspection
   // endpoints override this where empty JWT perms matter.
   facsPermissions = ['llmo/can_manage_users', 'aso/can_manage_users'],
+  facsGrps = [],
   isAdmin = false,
   organization,
   awsEnv = 'dev',
@@ -82,7 +83,7 @@ function makeContext({
     attributes: {
       authInfo: {
         getTenantIds: () => (imsOrgId ? [imsOrgId] : []),
-        getProfile: () => ({ sub: callerSub }),
+        getProfile: () => ({ sub: callerSub, facs_grps: facsGrps }),
         getFacsPermissions: () => facsPermissions,
         hasFacsPermission: (cap) => facsPermissions.includes(cap),
         isAdmin: () => isAdmin,
@@ -130,6 +131,12 @@ async function loadController(supportStubs = {}) {
     // admin create-scope guard passes. Out-of-org / unknown cases override this.
     getResourceImsOrgId: sinon.stub().resolves(CALLER_ORG_CANONICAL),
     requirePostgrestForFacsMappings: () => null,
+    isValidGroupSubjectId: (value) => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value),
+    resolveSubjectGroupIds: (ctx) => (ctx.attributes?.authInfo?.getProfile?.()?.facs_grps ?? [])
+      .map(String)
+      .filter((value, index, values) => /^[1-9][0-9]{0,18}$/.test(value)
+        && values.indexOf(value) === index)
+      .slice(0, 100),
     ...supportStubs,
   };
   const mod = await esmock('../../src/controllers/state-access-mappings.js', {
@@ -224,13 +231,27 @@ describe('StateAccessMappingsController', () => {
       expect(res.status).to.equal(400);
     });
 
-    it('returns 400 when subjectType filter is invalid', async () => {
+    it('returns 400 when group subjectId filter is invalid', async () => {
       const { Controller } = await loadController();
       const ctx = makeContext({
         queryParams: { subjectType: 'group', subjectId: 'x' },
       });
       const res = await Controller(ctx).listMappings(ctx);
       expect(res.status).to.equal(400);
+    });
+
+    it('accepts a valid group subject filter', async () => {
+      const listStub = sinon.stub().resolves([makeRow({ subject_type: 'group', subject_id: '945801205' })]);
+      const { Controller } = await loadController({ listFacsAccessMappings: listStub });
+      const ctx = makeContext({
+        queryParams: { subjectType: 'group', subjectId: '945801205' },
+      });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(200);
+      expect(listStub.firstCall.args[1]).to.include({
+        subjectType: 'group',
+        subjectId: '945801205',
+      });
     });
 
     it('returns 200 with items and cursor:null when single page', async () => {
@@ -459,6 +480,15 @@ describe('StateAccessMappingsController', () => {
       expect(res.status).to.equal(400);
     });
 
+    it('validates group subjectId filters', async () => {
+      const { Controller } = await loadController();
+      const ctx = makeContext({
+        queryParams: { subjectType: 'group', subjectId: 'group@AdobeID' },
+      });
+      const res = await Controller(ctx).listHistory(ctx);
+      expect(res.status).to.equal(400);
+    });
+
     it('returns items including revoked rows', async () => {
       const live = makeRow();
       const dead = makeRow({ id: 'tomb', revoked_at: '2026-01-02T00:00:00Z' });
@@ -516,11 +546,25 @@ describe('StateAccessMappingsController', () => {
       expect(res.status).to.equal(400);
     });
 
-    it('returns 400 for invalid subjectType', async () => {
+    it('returns 400 for invalid group subjectId', async () => {
       const { Controller } = await loadController();
       const ctx = makeContext({ body: { ...validBody, subjectType: 'group' } });
       const res = await Controller(ctx).createMapping(ctx);
       expect(res.status).to.equal(400);
+    });
+
+    it('accepts a valid group subjectId', async () => {
+      const row = makeRow({ subject_type: 'group', subject_id: '945801205' });
+      const createStub = sinon.stub().resolves({ created: [row], skipped: [] });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        body: { ...validBody, subjectType: 'group', subjectId: '945801205' },
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1].subjects).to.deep.equal([
+        { type: 'group', id: '945801205' },
+      ]);
     });
 
     it('returns 400 when subjectId is missing', async () => {
@@ -1194,11 +1238,28 @@ describe('StateAccessMappingsController', () => {
       expect(res.status).to.equal(400);
     });
 
-    it('returns 400 for invalid subjectType', async () => {
+    it('returns 400 for invalid group subjectId', async () => {
       const { Controller } = await loadController();
       const ctx = makeContext({ isAdmin: true, body: { ...adminBody, subjectType: 'group' } });
       const res = await Controller(ctx).adminCreateMapping(ctx);
       expect(res.status).to.equal(400);
+    });
+
+    it('admin create accepts a valid group subjectId', async () => {
+      const createStub = sinon.stub().resolves({
+        created: [makeRow({ subject_type: 'group', subject_id: '945801205' })],
+        skipped: [],
+      });
+      const { Controller } = await loadController({ createFacsAccessMappings: createStub });
+      const ctx = makeContext({
+        isAdmin: true,
+        body: { ...adminBody, subjectType: 'group', subjectId: '945801205' },
+      });
+      const res = await Controller(ctx).adminCreateMapping(ctx);
+      expect(res.status).to.equal(201);
+      expect(createStub.firstCall.args[1].subjects).to.deep.equal([
+        { type: 'group', id: '945801205' },
+      ]);
     });
 
     it('returns 400 when subjectId is missing', async () => {
@@ -1899,6 +1960,31 @@ describe('StateAccessMappingsController', () => {
       expect(res.status).to.equal(200);
     });
 
+    it('flow 8.3: a group-held manager grant is resource-scoped', async () => {
+      const managerRow = makeRow({
+        subject_type: 'group',
+        subject_id: '945801205',
+        resource_id: VALID_UUID_RES,
+        granted_capabilities: ['llmo/can_manage_users'],
+      });
+      const listStub = sinon.stub().callsFake((_client, f) => (
+        f.subjectType === 'group' && f.subjectIds?.includes('945801205')
+          ? Promise.resolve([managerRow])
+          : Promise.resolve([])
+      ));
+      const { Controller } = await loadController({ listFacsAccessMappings: listStub });
+      const ctx = denyCtx({
+        facsGrps: ['945801205'],
+        queryParams: { resourceType: 'brand', resourceId: VALID_UUID_RES },
+      });
+      const res = await Controller(ctx).listMappings(ctx);
+      expect(res.status).to.equal(200);
+      expect(listStub.calledWithMatch(sinon.match.any, sinon.match({
+        subjectType: 'group',
+        subjectIds: ['945801205'],
+      }))).to.be.true;
+    });
+
     it('flow 8.3: a state-layer manager is denied an org-wide (subject-only) read', async () => {
       const managerRow = makeRow({
         subject_type: 'user',
@@ -2010,6 +2096,27 @@ describe('StateAccessMappingsController', () => {
         listFacsAccessMappings: sinon.stub().resolves([managerRow]),
       });
       const ctx = makeContext({ facsPermissions: [], isAdmin: false, body: manageBody });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(403);
+      expect(stubs.createFacsAccessMappings.called).to.be.false;
+    });
+
+    it('createMapping 403s when a group-held state-layer manager grants can_manage_users', async () => {
+      const managerRow = makeRow({
+        subject_type: 'group',
+        subject_id: '945801205',
+        granted_capabilities: ['llmo/can_manage_users'],
+      });
+      const listStub = sinon.stub().callsFake((_client, f) => (
+        f.subjectType === 'group' ? Promise.resolve([managerRow]) : Promise.resolve([])
+      ));
+      const { Controller, stubs } = await loadController({ listFacsAccessMappings: listStub });
+      const ctx = makeContext({
+        facsPermissions: [],
+        facsGrps: ['945801205'],
+        isAdmin: false,
+        body: manageBody,
+      });
       const res = await Controller(ctx).createMapping(ctx);
       expect(res.status).to.equal(403);
       expect(stubs.createFacsAccessMappings.called).to.be.false;
@@ -2433,6 +2540,32 @@ describe('StateAccessMappingsController', () => {
       expect(body.provenance['llmo/can_onboard']).to.deep.equal(['state:org']);
       // Cross-product JWT permissions are filtered out.
       expect(body.capabilities.some((c) => c.startsWith('aso/'))).to.be.false;
+    });
+
+    it('unions group state grants with state:group provenance', async () => {
+      const groupRow = makeRow({
+        subject_type: 'group',
+        subject_id: '945801205',
+        granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+      });
+      const stub = sinon.stub();
+      stub.withArgs(sinon.match.any, sinon.match({ subjectType: 'user' })).resolves([]);
+      stub.withArgs(sinon.match.any, sinon.match({ subjectType: 'org' })).resolves([]);
+      stub.withArgs(sinon.match.any, sinon.match({ subjectType: 'group' })).resolves([groupRow]);
+      const { Controller } = await loadController({ listFacsAccessMappings: stub });
+      const ctx = makeContext({
+        pathParams: { resourceId: VALID_UUID_RES },
+        facsPermissions: [],
+        facsGrps: ['945801205', 'not-numeric', '945801205'],
+      });
+      const res = await Controller(ctx).getUserCapabilities(ctx);
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.provenance['llmo/can_configure']).to.deep.equal(['state:group']);
+      expect(stub.calledWithMatch(sinon.match.any, sinon.match({
+        subjectType: 'group',
+        subjectIds: ['945801205'],
+      }))).to.be.true;
     });
 
     it('skips the user-state query when no caller sub is available', async () => {

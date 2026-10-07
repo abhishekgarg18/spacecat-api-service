@@ -12,7 +12,10 @@
 
 import { hasText } from '@adobe/spacecat-shared-utils';
 import { listBrandIdsForSite } from './brands-storage.js';
-import { listResourceIdsWithCapability } from './state-access-mapping-utils.js';
+import {
+  listResourceIdsWithCapability,
+  resolveSubjectGroupIds,
+} from './state-access-mapping-utils.js';
 
 /**
  * Cross-resource ReBAC check for site-scoped LLMO routes: does `subjectId` hold
@@ -39,11 +42,12 @@ import { listResourceIdsWithCapability } from './state-access-mapping-utils.js';
  * @param {string} args.siteId
  * @param {string} args.product     - uppercase product code (e.g. 'LLMO').
  * @param {string} [args.subjectId] - caller's canonical user id (JWT sub).
+ * @param {string[]} [args.subjectGroupIds] - caller's IMS group ids.
  * @param {string} args.capability  - required fully-qualified `<product>/<capability>`.
  * @returns {Promise<boolean>}
  */
 export async function hasCapabilityOnSiteBrands(context, {
-  siteId, product, subjectId, capability,
+  siteId, product, subjectId, subjectGroupIds, capability,
 }) {
   const { log } = context;
   const postgrestClient = context.dataAccess?.services?.postgrestClient;
@@ -77,7 +81,12 @@ export async function hasCapabilityOnSiteBrands(context, {
     return false;
   }
   const capable = await listResourceIdsWithCapability(postgrestClient, {
-    imsOrgId, product, resourceType: 'brand', subjectId, capability,
+    imsOrgId,
+    product,
+    resourceType: 'brand',
+    subjectId,
+    subjectGroupIds: subjectGroupIds ?? resolveSubjectGroupIds(context),
+    capability,
   });
   for (const id of brandIds) {
     if (capable.has(id)) {
@@ -96,8 +105,8 @@ export async function hasCapabilityOnSiteBrands(context, {
  */
 export const secondaryResolvers = {
   llmoSiteToBrands: (context, {
-    resourceId, capability, product, subjectId,
+    resourceId, capability, product, subjectId, subjectGroupIds,
   }) => hasCapabilityOnSiteBrands(context, {
-    siteId: resourceId, product, subjectId, capability,
+    siteId: resourceId, product, subjectId, subjectGroupIds, capability,
   }),
 };

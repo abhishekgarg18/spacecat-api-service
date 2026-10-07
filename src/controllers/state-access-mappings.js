@@ -27,10 +27,12 @@ import {
   getFacsAccessMappingById,
   getResourceImsOrgId,
   insertFacsAccessMappingAuditEvent,
+  isValidGroupSubjectId,
   listFacsAccessMappings,
   listFacsAccessMappingHistory,
   listFacsAccessMappingAuditEvents,
   requirePostgrestForFacsMappings,
+  resolveSubjectGroupIds,
   updateFacsAccessMappingCapabilities,
 } from '../support/state-access-mapping-utils.js';
 
@@ -45,7 +47,9 @@ function normalizeImsOrgId(orgIdent, authSrc = 'AdobeOrg') {
 }
 
 const X_PRODUCT_HEADER = 'x-product';
-const ALLOWED_SUBJECT_TYPES = new Set(['user', 'org']);
+const ALLOWED_SUBJECT_TYPES = new Set(['user', 'org', 'group']);
+const SUBJECT_TYPE_ERROR = "subjectType must be 'user', 'org' or 'group'";
+const SUBJECT_TYPE_FILTER_ERROR = "subjectType filter must be 'user', 'org' or 'group'";
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
 // Hard bound on how many pages resolveManageAuthority walks when building a
@@ -488,6 +492,22 @@ function StateAccessMappingsController(context) {
     };
   }
 
+  function validateGroupSubjectFilter(filters) {
+    if (filters.subjectType === 'group'
+      && hasText(filters.subjectId)
+      && !isValidGroupSubjectId(filters.subjectId)) {
+      return badRequest("subjectId for type 'group' must be a numeric IMS group id");
+    }
+    return null;
+  }
+
+  function validateGroupSubjectId(subjectType, subjectId) {
+    if (subjectType === 'group' && !isValidGroupSubjectId(subjectId)) {
+      return badRequest("subjectId for type 'group' must be a numeric IMS group id");
+    }
+    return null;
+  }
+
   /**
    * Common preamble for state-layer endpoints — runs the PostgREST guard,
    * resolves and validates `x-product`, resolves the canonical IMS org id.
@@ -648,6 +668,12 @@ function StateAccessMappingsController(context) {
     if (userIdent) {
       queries.push(listAllBindings({
         imsOrgId, product, subjectType: 'user', subjectId: userIdent,
+      }));
+    }
+    const subjectGroupIds = resolveSubjectGroupIds(ctx);
+    if (subjectGroupIds.length > 0) {
+      queries.push(listAllBindings({
+        imsOrgId, product, subjectType: 'group', subjectIds: subjectGroupIds,
       }));
     }
     const results = await Promise.all(queries);
@@ -994,7 +1020,11 @@ function StateAccessMappingsController(context) {
 
     const filters = buildListFilters(ctx, imsOrgId, product);
     if (filters.subjectType && !ALLOWED_SUBJECT_TYPES.has(filters.subjectType)) {
-      return badRequest("subjectType filter must be 'user' or 'org'");
+      return badRequest(SUBJECT_TYPE_FILTER_ERROR);
+    }
+    const groupFilterErr = validateGroupSubjectFilter(filters);
+    if (groupFilterErr) {
+      return groupFilterErr;
     }
     const hasSubject = hasText(filters.subjectType) && hasText(filters.subjectId);
     const hasResource = hasText(filters.resourceType) && hasText(filters.resourceId);
@@ -1055,7 +1085,11 @@ function StateAccessMappingsController(context) {
 
     const filters = buildListFilters(ctx, imsOrgId, product);
     if (filters.subjectType && !ALLOWED_SUBJECT_TYPES.has(filters.subjectType)) {
-      return badRequest("subjectType filter must be 'user' or 'org'");
+      return badRequest(SUBJECT_TYPE_FILTER_ERROR);
+    }
+    const groupFilterErr = validateGroupSubjectFilter(filters);
+    if (groupFilterErr) {
+      return groupFilterErr;
     }
     const hasSubject = hasText(filters.subjectType) && hasText(filters.subjectId);
     const hasResource = hasText(filters.resourceType) && hasText(filters.resourceId);
@@ -1121,7 +1155,7 @@ function StateAccessMappingsController(context) {
     } = data;
 
     if (!ALLOWED_SUBJECT_TYPES.has(subjectType)) {
-      return badRequest("subjectType must be 'user' or 'org'");
+      return badRequest(SUBJECT_TYPE_ERROR);
     }
     if (!hasText(subjectId)) {
       return badRequest('subjectId is required');
@@ -1131,6 +1165,10 @@ function StateAccessMappingsController(context) {
     }
     if (subjectType === 'org' && subjectId !== imsOrgId) {
       return forbidden("subjectId for type 'org' must equal the caller's canonical org id");
+    }
+    const groupSubjectErr = validateGroupSubjectId(subjectType, subjectId);
+    if (groupSubjectErr) {
+      return groupSubjectErr;
     }
 
     const productResourceTypes = getProductResourceTypes(product);
@@ -1262,7 +1300,7 @@ function StateAccessMappingsController(context) {
     const imsOrgId = normalizeImsOrgId(rawImsOrgId);
 
     if (!ALLOWED_SUBJECT_TYPES.has(subjectType)) {
-      return badRequest("subjectType must be 'user' or 'org'");
+      return badRequest(SUBJECT_TYPE_ERROR);
     }
     if (!hasText(subjectId)) {
       return badRequest('subjectId is required');
@@ -1279,6 +1317,10 @@ function StateAccessMappingsController(context) {
       : subjectId;
     if (subjectType === 'org' && normalizedSubjectId !== imsOrgId) {
       return badRequest("subjectId for type 'org' must equal the payload imsOrgId");
+    }
+    const groupSubjectErr = validateGroupSubjectId(subjectType, normalizedSubjectId);
+    if (groupSubjectErr) {
+      return groupSubjectErr;
     }
 
     const productResourceTypes = getProductResourceTypes(product);
@@ -1677,7 +1719,7 @@ function StateAccessMappingsController(context) {
       }
     }
 
-    // 2. State-layer rows for (user, resource) and (org, resource).
+    // 2. State-layer rows for (user, resource), (org, resource), and caller groups.
     try {
       const { postgrestClient } = ctx.dataAccess.services;
       const baseFilter = {
@@ -1701,6 +1743,15 @@ function StateAccessMappingsController(context) {
         subjectId: imsOrgId,
         limit: MAX_PAGE_SIZE,
       }).then((rows) => ({ tag: 'state:org', rows })));
+      const subjectGroupIds = resolveSubjectGroupIds(ctx);
+      if (subjectGroupIds.length > 0) {
+        queries.push(listFacsAccessMappings(postgrestClient, {
+          ...baseFilter,
+          subjectType: 'group',
+          subjectIds: subjectGroupIds,
+          limit: MAX_PAGE_SIZE,
+        }).then((rows) => ({ tag: 'state:group', rows })));
+      }
 
       const results = await Promise.all(queries);
       for (const { tag, rows } of results) {
