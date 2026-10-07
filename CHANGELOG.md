@@ -1,3 +1,10 @@
+# [1.845.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.844.0...v1.845.0) (2026-10-07)
+
+
+### Features
+
+* **llmo:** site-traffic by-url route for ASO and LLMO ([#83](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/83)) ([6b07b1a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6b07b1a94a52c914917a754e51e2d261922fb452)), closes [Adobe-AEM-Sites/mysticat-architecture#17](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/17)
+
 # [1.844.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.843.0...v1.844.0) (2026-10-07)
 
 
