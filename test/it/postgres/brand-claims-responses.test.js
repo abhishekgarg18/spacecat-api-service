@@ -12,9 +12,10 @@
 
 import { expect } from 'chai';
 import { ctx } from './harness.js';
+import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
 import { resetPostgres, seedBrandClaimsHeadFixture } from './seed.js';
 import {
-  BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, ORG_1_ID, ORG_3_ID,
+  BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, ORG_1_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID,
 } from '../shared/seed-ids.js';
 
 const feedUrl = (brandId, query = 'geoTargetId=2356&languageCode=en&date=2026-09-07') => (
@@ -29,9 +30,16 @@ function expectBodyless(response, status, count = null) {
 }
 
 describe('Brand Claims response feed persistence boundaries', () => {
+  let originalFetch;
+
   beforeEach(async () => {
+    originalFetch = globalThis.fetch;
     await resetPostgres();
     await seedBrandClaimsHeadFixture();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
   });
 
   it('admits S2S brand:read through the real wrappers and probes one matching execution', async () => {
@@ -85,6 +93,57 @@ describe('Brand Claims response feed persistence boundaries', () => {
   it('normalizes a read-only admin wrapper denial without an error body', async () => {
     const response = await ctx.httpClient.readOnlyAdmin.head(feedUrl(BRAND_1_ID));
     expectBodyless(response, 403);
+  });
+
+  it('returns complete GET row metadata with canonical projectId and no project_id alias', async () => {
+    const mentions = [{ brand: 'Example', mentions: 2, metadata: [false, 0, null] }, {}];
+    const execution = {
+      project_id: 'it-brand-markets-live-in',
+      prompt: 'Which furniture is best?',
+      response: 'A synthetic answer',
+      date: '2026-09-07T00:00:00Z',
+      model: 'search-gpt',
+      responses: 1,
+      sources: ['https://example.com/furniture'],
+      tags: [],
+      brand_mentions: JSON.stringify(mentions),
+      country: 'IN',
+      language: 'en',
+      location_name: 'India',
+      model_version: 'model-version',
+      prompt_volume: 25,
+      prompt_volume_updated_at: null,
+      run_id: 'run-1',
+      topic_id: 'topic-1',
+      topic_name: 'Furniture',
+      workspace_id: SERENITY_MOCK_WORKSPACE_ID,
+      future_metadata: { some_field: [false, 0, null] },
+    };
+    const upstreamUrl = `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}`
+      + `/apis/v4-raw/external-api/v1/workspaces/${SERENITY_MOCK_WORKSPACE_ID}`
+      + `/products/ai/elements/${ELEMENT_IDS.BRAND_CLAIMS_RESPONSES}`;
+    // Intercept only the upstream Elements request; API and PostgreSQL traffic stays real.
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+      if (url !== upstreamUrl) {
+        return originalFetch(input, init);
+      }
+      return new Response(JSON.stringify({
+        blocks: { data: [execution], data_statistics: [{ rowCount: 1 }] },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    const response = await ctx.httpClient.s2sSentimentRead.get(
+      `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity/brand-presence/responses`
+        + '?geoTargetId=2356&languageCode=en&date=2026-09-07',
+    );
+    expect(response.status).to.equal(200);
+    expect(response.body.page.rowCount).to.equal(1);
+    const { project_id: projectId, ...metadata } = execution;
+    expect(response.body.data).to.deep.equal([{
+      ...metadata, projectId, date: '2026-09-07', brand_mentions: mentions,
+    }]);
+    expect(response.body.data[0]).to.have.property('projectId');
+    expect(response.body.data[0]).not.to.have.property('project_id');
   });
 
   it('rejects a soft-deleted market mapping before constructing an upstream request', async () => {

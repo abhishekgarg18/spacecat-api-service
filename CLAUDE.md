@@ -333,6 +333,26 @@ Agents in `src/agents/` use `@langchain/langgraph` for workflow orchestration.
 6. **HTTP Helpers**: Use shared helpers from `@adobe/spacecat-shared-http-utils` (`ok`, `badRequest`, `notFound`, `forbidden`, `accepted`, etc.)
 7. **UUID Validation**: Validate UUID parameters with `isValidUUIDV4()`
 
+### Brand Claims execution-feed exception
+
+The canonical row contract is `SerenityBrandPresenceResponseFeedRecord` in
+[`docs/openapi/schemas.yaml`](docs/openapi/schemas.yaml); pagination and byte-limit
+recovery are described by `listSerenityBrandPresenceResponses` in
+[`docs/openapi/serenity-api.yaml`](docs/openapi/serenity-api.yaml).
+
+This authorized brand-scoped feed deliberately retains complete upstream execution
+metadata, including unknown fields, rather than applying a DTO allowlist or nesting
+metadata. Only the documented project identifier, execution date, and `brand_mentions`
+decoding rules normalize values. Do not import catalog/envelope or aggregate naming
+conventions into execution rows. Optional metadata types remain opaque unless the
+upstream contract establishes them; `additionalProperties: true` is intentional.
+
+The DTO deep-clones rows to isolate arbitrary nested metadata as well as sources/tags.
+A shallow copy is not equivalent. Retaining `workspace_id` in a scoped success response
+is intentional; error/log redaction has a separate diagnostic audience. Authorization
+resolves the brand's sub-workspace server-side and the service validates project/date/model
+scope; retained metadata is not used to authorize access.
+
 ### When Designing New Endpoints
 
 **Before implementation, clarify**:

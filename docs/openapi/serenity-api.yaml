@@ -2390,6 +2390,21 @@ v2-serenity-brand-presence-responses:
       `rowCount` is the upstream corpus count and `nextOffset` is null exactly when the
       returned page reaches it. Source order is preserved exactly because current Claims
       numeric citations resolve by source-array index.
+      The SerenityBrandPresenceResponseFeedRecord schema defines complete-row retention,
+      field normalization, optional metadata, and upstream validation rules. blocks.data
+      becomes data, with page and slice metadata added. Existing projectId readers remain
+      compatible. This GET contract is not protected by the Brand Claims worker rollout flag.
+      Defaults are 8 MiB for the upstream response and 5 MiB for the complete outbound JSON
+      envelope (both configurable). Retained metadata counts toward those limits, so
+      pageSize=500 is not a guarantee that a page fits. A single GET row must also fit
+      within the outbound envelope limit, which is lower than the upstream limit by
+      default. The public 502 response remains
+      generic and does not distinguish byte-limit failures from other upstream failures.
+      Clients must not automatically reduce pageSize on a 502. Operators must first
+      diagnose the failure using server diagnostics. For a confirmed byte-limit failure,
+      operators can arrange a retry at the same offset with a smaller pageSize and resume
+      only from a successful page's nextOffset. If pageSize=1 still exceeds the limit,
+      escalate the oversized execution instead of truncating its metadata.
     operationId: listSerenityBrandPresenceResponses
     security: &responseFeedSecurity
       - session_token: []
@@ -2401,6 +2416,10 @@ v2-serenity-brand-presence-responses:
       - name: pageSize
         in: query
         required: false
+        description: |
+          Maximum rows requested, not a byte-size guarantee. Byte-limit failures require
+          operator diagnosis as described above; a generic 502 is not a signal to reduce
+          pageSize automatically. All metadata is retained even on smaller pages.
         schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
     responses:
       '200':
@@ -2433,7 +2452,9 @@ v2-serenity-brand-presence-responses:
     description: |
       Applies the GET operation's organization, brand, sub-workspace, and owned-market
       checks. Queries the same production Semrush element using offset 0 and pageSize 1;
-      this is not a native upstream HEAD request. Application-returned responses
+      this is not a native upstream HEAD request. The probed row undergoes GET's strict
+      upstream validation, including brand_mentions; malformed values return a bodyless
+      502 rather than a successful count. Application-returned responses
       have no body, including on errors, and use Cache-Control: no-store.
       Adapter-generated errors and gateway/CDN-generated responses may differ;
       callers must require a valid count header on a 200 response.

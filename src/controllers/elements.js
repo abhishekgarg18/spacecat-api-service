@@ -3518,8 +3518,8 @@ export default function ElementsController(context, log, env) {
 
   /**
    * Returns one page of one owned market's combined Brand Claims execution corpus.
-   * The caller selects a market by geo/language; project and workspace identifiers remain
-   * server-side. Model is fixed to search-gpt and date must be an exact Monday.
+   * The caller selects a market by geo/language; project and workspace identifiers are
+   * resolved server-side, not caller-selected. Model is search-gpt; date is an exact Monday.
    */
   const responseFeed = async (ctx, { method = 'GET' } = {}) => {
     const isHead = method === 'HEAD';

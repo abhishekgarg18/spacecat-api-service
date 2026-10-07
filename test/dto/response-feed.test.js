@@ -43,4 +43,25 @@ describe('ResponseFeedDto', () => {
       data: [row], page, slice,
     });
   });
+
+  it('preserves arbitrary upstream metadata without adding aliases or sharing mutable values', () => {
+    const execution = {
+      ...row,
+      brand_mentions: [{ brand: 'Example', position: 1, metadata: { values: [false, 0, null] } }, {}],
+      run_id: 'run-1',
+      workspace_id: 'workspace-1',
+      future_metadata: { some_field: [null, false, 0] },
+    };
+    const output = ResponseFeedDto.toJSON(execution);
+    expect(output).to.deep.equal(execution);
+    expect(output).not.to.have.property('project_id');
+    output.brand_mentions[0].position = 2;
+    output.brand_mentions[0].metadata.values.push('new');
+    output.brand_mentions.push({ brand: 'New' });
+    output.sources.push('https://example.com/new');
+    expect(execution.brand_mentions[0].position).to.equal(1);
+    expect(execution.brand_mentions[0].metadata.values).to.deep.equal([false, 0, null]);
+    expect(execution.brand_mentions).to.have.lengthOf(2);
+    expect(execution.sources).to.have.lengthOf(2);
+  });
 });

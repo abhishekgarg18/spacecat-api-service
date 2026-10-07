@@ -70,6 +70,31 @@ describe('createElementsService#getResponseFeed', () => {
     });
   });
 
+  it('preserves metadata and compatible projectId while validating the requested slice', async () => {
+    const execution = row({
+      date: '2026-09-07T00:00:00Z',
+      brand_mentions: [{ brand: 'Example', mentions: 2 }],
+      country: 'US',
+      language: 'en',
+      location_name: 'United States',
+      model_version: 'model-version',
+      prompt_volume: 25,
+      prompt_volume_updated_at: '2026-09-01T10:00:00Z',
+      run_id: 'run-1',
+      topic_id: 'topic-1',
+      topic_name: 'Furniture',
+      workspace_id: 'workspace-1',
+      future_metadata: { some_field: 'unchanged' },
+    });
+    transport.fetchElement.resolves(page([execution], 1));
+    const result = await service.getResponseFeed('workspace-1', {
+      projectId: 'project-1', date: '2026-09-07', offset: 0, pageSize: 500,
+    });
+    const { project_id: projectId, ...metadata } = execution;
+    expect(result.data).to.deep.equal([{ ...metadata, projectId, date: '2026-09-07' }]);
+    expect(result.data[0]).not.to.have.property('project_id');
+  });
+
   it('passes an endpoint-configured upstream byte ceiling to the transport', async () => {
     transport.fetchElement.resolves(page([], 0));
     await service.getResponseFeed('workspace-1', {
@@ -85,6 +110,35 @@ describe('createElementsService#getResponseFeed', () => {
       maxResponseBytes: 1234,
       redactWorkspaceInErrors: true,
     });
+  });
+
+  it('decodes JSON-encoded brand_mentions while preserving every other row field', async () => {
+    const mentions = [{ brand: 'Example', metadata: { active: false, values: [null, 0] } }];
+    const execution = row({
+      brand_mentions: JSON.stringify(mentions),
+      future_metadata: { field_name: [false, 0, null] },
+    });
+    transport.fetchElement.resolves(page([execution], 1));
+    const result = await service.getResponseFeed('workspace-1', {
+      projectId: 'project-1', date: '2026-09-07', offset: 0, pageSize: 500,
+    });
+    const { project_id: projectId, ...metadata } = execution;
+    expect(result.data).to.deep.equal([{ ...metadata, projectId, brand_mentions: mentions }]);
+    expect(execution.brand_mentions).to.equal(JSON.stringify(mentions));
+  });
+
+  it('rejects non-array decoded brand_mentions instead of treating it as an empty corpus', async () => {
+    transport.fetchElement.resolves(page([row({ brand_mentions: 'null' })], 1));
+    await expect(service.getResponseFeed('workspace-1', {
+      projectId: 'project-1', date: '2026-09-07', offset: 0, pageSize: 500,
+    })).to.be.rejectedWith('Malformed Brand Claims Elements response at blocks.data[0].brand_mentions');
+  });
+
+  it('rejects conflicting project identifier fields instead of silently discarding one value', async () => {
+    transport.fetchElement.resolves(page([row({ projectId: 'other-project' })], 1));
+    await expect(service.getResponseFeed('workspace-1', {
+      projectId: 'project-1', date: '2026-09-07', offset: 0, pageSize: 500,
+    })).to.be.rejectedWith('Malformed Brand Claims Elements response at blocks.data[0].projectId');
   });
 
   it('returns the next offset while rows remain', async () => {

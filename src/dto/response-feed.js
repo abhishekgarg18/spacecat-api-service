@@ -10,18 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-/** Public DTO for one page of combined Brand Claims executions. */
+/** Preserves complete Semrush rows in the public Brand Claims page envelope. */
 export const ResponseFeedDto = {
-  toJSON: (row) => ({
-    projectId: row.projectId,
-    prompt: row.prompt,
-    response: row.response,
-    date: row.date,
-    model: row.model,
-    responses: row.responses,
-    sources: [...row.sources],
-    tags: [...row.tags],
-  }),
+  toJSON: (row) => structuredClone(row),
 
   toEnvelopeJSON: ({ data, page, slice }) => ({
     data: data.map(ResponseFeedDto.toJSON),

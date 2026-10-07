@@ -1082,6 +1082,18 @@ const FIXTURES = {
         responses: 1,
         sources: ['https://www.runnersworld.com/gear/best-running-shoes'],
         tags: ['$abv_tags$intent__commercial'],
+        brand_mentions: [{ brand: 'Example', mentions: 2, metadata: [false, 0, null] }, {}],
+        country: 'US',
+        language: 'en',
+        location_name: 'United States',
+        model_version: 'model-version',
+        prompt_volume: 0,
+        prompt_volume_updated_at: null,
+        run_id: 'run-1',
+        topic_id: 'topic-1',
+        topic_name: 'Running shoes',
+        workspace_id: WORKSPACE,
+        future_metadata: { some_field: [false, 0, null] },
       }],
       page: {
         offset: 0,
@@ -1581,6 +1593,29 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       && error.params?.missingProperty === 'compatibility'
     ))).to.equal(true);
   });
+
+  it('response-feed schema permits complete optional brand_mentions arrays and future metadata', () => {
+    const schema = spec.components.schemas.SerenityBrandPresenceResponseFeedRecord;
+    expect(schema.additionalProperties).to.equal(true);
+    const validate = makeAjv().compile(schema);
+    const row = FIXTURES.listSerenityBrandPresenceResponses.handlerResult.data[0];
+    expect(validate({
+      ...row,
+      brand_mentions: [{ details: [false, 0, null] }, {}, null, false, 0],
+      future_metadata: { field_name: [false, 0, null] },
+    })).to.equal(true);
+    const { brand_mentions: mentions, ...withoutMentions } = row;
+    expect(mentions).to.be.an('array');
+    expect(validate(withoutMentions)).to.equal(true);
+  });
+
+  for (const value of ['[]', null, {}]) {
+    it(`response-feed schema rejects non-array brand_mentions ${JSON.stringify(value)}`, () => {
+      const validate = makeAjv().compile(spec.components.schemas.SerenityBrandPresenceResponseFeedRecord);
+      const row = FIXTURES.listSerenityBrandPresenceResponses.handlerResult.data[0];
+      expect(validate({ ...row, brand_mentions: value })).to.equal(false);
+    });
+  }
 
   /**
    * Each operationId in the spec gets a generated test that:

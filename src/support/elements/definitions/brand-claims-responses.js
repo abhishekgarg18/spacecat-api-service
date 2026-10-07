@@ -77,6 +77,23 @@ function stringArray(row, field, index) {
   return [...row[field]];
 }
 
+function brandMentions(row, index) {
+  const path = `blocks.data[${index}].brand_mentions`;
+  let value = row.brand_mentions;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      throw invalidResponse(path);
+    }
+  }
+  if (!Array.isArray(value)) {
+    throw invalidResponse(path);
+  }
+  // Already-array values remain shared here; the response DTO deep-clones nested metadata.
+  return value;
+}
+
 function executionDate(row, index) {
   const value = requiredText(row, 'date', index);
   // Combined-element rows use UTC-midnight timestamps while the public contract and request use
@@ -89,8 +106,10 @@ function executionDate(row, index) {
 }
 
 /**
- * Strictly normalizes the combined element response. Missing fields and wrong types are
- * upstream schema drift, not an empty corpus. Raw customer data is never attached to errors.
+ * Validates complete rows, preserving metadata while mapping project_id to public projectId
+ * and normalizing execution dates and JSON-encoded brand_mentions arrays.
+ * Missing required fields and wrong types are upstream schema drift, not an empty corpus.
+ * Raw customer data is never attached to errors.
  */
 export function transformBrandClaimsResponsesResponse(raw) {
   if (!raw?.blocks || !Array.isArray(raw.blocks.data)) {
@@ -112,15 +131,21 @@ export function transformBrandClaimsResponsesResponse(raw) {
     if (!Number.isInteger(row.responses) || row.responses < 0) {
       throw invalidResponse(`blocks.data[${index}].responses`);
     }
+    // Validate text fields for their errors; preserve their original values below.
+    for (const field of ['project_id', 'prompt', 'response', 'model']) {
+      requiredText(row, field, index);
+    }
+    if (Object.hasOwn(row, 'projectId') && row.projectId !== row.project_id) {
+      throw invalidResponse(`blocks.data[${index}].projectId`);
+    }
+    const { project_id: projectId, ...metadata } = row;
     return {
-      projectId: requiredText(row, 'project_id', index),
-      prompt: requiredText(row, 'prompt', index),
-      response: requiredText(row, 'response', index),
+      ...metadata,
+      projectId,
       date: executionDate(row, index),
-      model: requiredText(row, 'model', index),
-      responses: row.responses,
       sources: stringArray(row, 'sources', index),
       tags: stringArray(row, 'tags', index),
+      ...(Object.hasOwn(row, 'brand_mentions') && { brand_mentions: brandMentions(row, index) }),
     };
   });
 

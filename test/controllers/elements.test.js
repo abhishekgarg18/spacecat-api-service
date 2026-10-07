@@ -3177,6 +3177,35 @@ describe('ElementsController', () => {
       });
     });
 
+    it('returns all row metadata with the compatible projectId identifier', async () => {
+      const execution = {
+        ...FEED_RESULT.data[0],
+        brand_mentions: [{ brand: 'Example', mentions: 2, metadata: [false, 0, null] }, {}],
+        country: 'US',
+        language: 'en',
+        location_name: 'United States',
+        model_version: 'model-version',
+        prompt_volume: 25,
+        prompt_volume_updated_at: null,
+        run_id: 'run-1',
+        topic_id: 'topic-1',
+        topic_name: 'Furniture',
+        workspace_id: SUB_WORKSPACE_ID,
+        future_metadata: { some_field: [false, 0, null] },
+      };
+      serviceStub.getResponseFeed.resolves({ ...FEED_RESULT, data: [execution] });
+      const ctx = validContext();
+      const res = await ElementsController(ctx, fakeLog(), ENV).listResponseFeed(ctx);
+      expect(res.status).to.equal(200);
+      const body = await readBody(res);
+      expect(body.data).to.deep.equal([execution]);
+      expect(body.data[0]).not.to.have.property('project_id');
+      expect(body.page).to.deep.equal(FEED_RESULT.page);
+      expect(body.slice).to.deep.equal({
+        geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt',
+      });
+    });
+
     it('HEAD probes one row at offset zero and returns the total count without a body', async () => {
       serviceStub.getResponseFeed.resolves({
         ...FEED_RESULT,
@@ -3224,6 +3253,35 @@ describe('ElementsController', () => {
       expect(res.status).to.equal(200);
       expect(res.headers.get('x-response-row-count')).to.equal('1');
       expect(await res.text()).to.equal('');
+    });
+
+    it('HEAD rejects invalid brand_mentions during upstream validation without a count or body', async () => {
+      const { transformBrandClaimsResponsesResponse } = await esmock(
+        '../../src/support/elements/definitions/brand-claims-responses.js',
+        {
+          '../../src/support/elements/errors.js': {
+            ElementsTransportError: MockElementsTransportError,
+          },
+        },
+      );
+      serviceStub.getResponseFeed.callsFake(async () => transformBrandClaimsResponsesResponse({
+        blocks: {
+          data: [{
+            ...FEED_RESULT.data[0], project_id: PROJECT_ID_A, brand_mentions: null,
+          }],
+          data_statistics: [{ rowCount: 1 }],
+        },
+      }));
+      const ctx = validContext();
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, ENV).headResponseFeed(ctx);
+      expect(res.status).to.equal(502);
+      expect(await res.text()).to.equal('');
+      expect(res.headers.get('x-response-row-count')).to.equal(null);
+      expect(res.headers.get('cache-control')).to.equal('no-store');
+      expect(log.error).to.have.been.calledWithMatch(
+        'Malformed Brand Claims Elements response at blocks.data[0].brand_mentions',
+      );
     });
 
     [
@@ -3416,11 +3474,79 @@ describe('ElementsController', () => {
 
     it('rejects an outbound body above the configured byte ceiling before response emission', async () => {
       const ctx = validContext();
-      const res = await ElementsController(ctx, fakeLog(), {
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, {
         ...ENV,
         BRAND_CLAIMS_MAX_OUTBOUND_BYTES: '1',
       }).listResponseFeed(ctx);
       expect(res.status).to.equal(502);
+      expect(log.error).to.have.been.calledWithMatch(
+        'Brand Claims response exceeds configured 1-byte limit',
+      );
+    });
+
+    it('counts retained upstream metadata toward the outbound byte ceiling instead of dropping it', async () => {
+      const envelope = {
+        ...FEED_RESULT,
+        slice: {
+          geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt',
+        },
+      };
+      const limit = new TextEncoder().encode(JSON.stringify(envelope)).byteLength;
+      serviceStub.getResponseFeed.resolves({
+        ...FEED_RESULT,
+        data: [{ ...FEED_RESULT.data[0], future_metadata: 'x'.repeat(1000) }],
+      });
+      const ctx = validContext();
+      const log = fakeLog();
+      const res = await ElementsController(ctx, log, {
+        ...ENV,
+        BRAND_CLAIMS_MAX_OUTBOUND_BYTES: String(limit),
+      }).listResponseFeed(ctx);
+      expect(res.status).to.equal(502);
+      expect(log.error).to.have.been.calledWithMatch(
+        `Brand Claims response exceeds configured ${limit}-byte limit`,
+      );
+    });
+
+    it('supports operator-arranged smaller-page recovery at the same offset without metadata loss', async () => {
+      const execution = { ...FEED_RESULT.data[0], future_metadata: 'x'.repeat(1000) };
+      const slice = {
+        geoTargetId: 2840, languageCode: 'en', date: '2026-09-07', model: 'search-gpt',
+      };
+      const smallerPage = {
+        data: [execution],
+        page: {
+          offset: 0, pageSize: 1, returned: 1, rowCount: 2, nextOffset: 1,
+        },
+      };
+      const expected = { ...smallerPage, slice };
+      const limit = new TextEncoder().encode(JSON.stringify(expected)).byteLength;
+      serviceStub.getResponseFeed.onFirstCall().resolves({
+        data: [execution, { ...execution, prompt: 'another prompt' }],
+        page: {
+          offset: 0, pageSize: 2, returned: 2, rowCount: 2, nextOffset: null,
+        },
+      });
+      serviceStub.getResponseFeed.onSecondCall().resolves(smallerPage);
+      const env = { ...ENV, BRAND_CLAIMS_MAX_OUTBOUND_BYTES: String(limit) };
+      const firstCtx = validContext({
+        url: feedUrl('?geoTargetId=2840&languageCode=en&date=2026-09-07&offset=0&pageSize=2'),
+      });
+      const log = fakeLog();
+      const failed = await ElementsController(firstCtx, log, env).listResponseFeed(firstCtx);
+      expect(failed.status).to.equal(502);
+      expect(log.error).to.have.been.calledWithMatch(
+        `Brand Claims response exceeds configured ${limit}-byte limit`,
+      );
+      const nextCtx = validContext({
+        url: feedUrl('?geoTargetId=2840&languageCode=en&date=2026-09-07&offset=0&pageSize=1'),
+      });
+      const succeeded = await ElementsController(nextCtx, fakeLog(), env).listResponseFeed(nextCtx);
+      expect(succeeded.status).to.equal(200);
+      expect(await readBody(succeeded)).to.deep.equal(expected);
+      expect(serviceStub.getResponseFeed.firstCall.args[1]).to.include({ offset: 0, pageSize: 2 });
+      expect(serviceStub.getResponseFeed.secondCall.args[1]).to.include({ offset: 0, pageSize: 1 });
     });
 
     it('redacts brand and workspace identifiers from endpoint error logs', async () => {

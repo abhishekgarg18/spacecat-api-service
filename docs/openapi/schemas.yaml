@@ -14438,12 +14438,41 @@ SerenityBrandPresenceSubredditRow:
 
 SerenityBrandPresenceResponseFeedRecord:
   type: object
-  additionalProperties: false
+  description: |
+    Complete Semrush execution row retaining all upstream metadata.
+    project_id is mapped to projectId, consistent with other Semrush API responses,
+    and date is normalized from an equivalent UTC-midnight timestamp to YYYY-MM-DD.
+    JSON-encoded brand_mentions arrays are decoded; already-array values are retained.
+    All other upstream field names and values are preserved, including country,
+    language, location_name, model_version, prompt_volume, prompt_volume_updated_at,
+    run_id, topic_id, topic_name, workspace_id, and future metadata.
+    No duplicate project_id alias is added.
+    Conflicting upstream project_id and projectId values are rejected rather than overwritten.
+    Identifier mapping, date normalization, and brand_mentions JSON decoding are the
+    only field conversions. model, responses, sources, and tags retain their validated
+    values and source-array order.
+    Catalog/envelope workspaceId and aggregate topic/brandMentions conventions are not
+    applied to execution metadata such as workspace_id, topic_name, and brand_mentions.
+    Open passthrough is deliberate: no allowlist or metadata nesting discards or relocates
+    unknown upstream fields. Only validated fields have fixed public types; other
+    metadata remains opaque until an upstream type contract is established.
+    workspace_id is intentionally retained in this authorized brand-scoped success
+    response; it is metadata, not a caller-selected authorization input. Error/log
+    redaction protects operational diagnostics and does not remove success metadata.
+  additionalProperties: true
   required: [projectId, prompt, response, date, model, responses, sources, tags]
   properties:
     projectId:
       type: string
       description: Server-resolved Semrush project for the selected market.
+    brand_mentions:
+      type: array
+      description: |
+        Optional complete upstream brand-mention array. JSON-encoded upstream arrays
+        are decoded once; already-array values retain every element, nested value, and
+        their order without filtering. An absent upstream field stays absent.
+        Malformed JSON, null, or other non-array values are upstream schema drift (502).
+      items: {}
     prompt: { type: string, minLength: 1 }
     response: { type: string, minLength: 1 }
     date: { type: string, format: date }
