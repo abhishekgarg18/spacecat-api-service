@@ -1,3 +1,10 @@
+# [1.842.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.841.0...v1.842.0) (2026-10-07)
+
+
+### Features
+
+* **rebac:** support group subject type in access mappings and ReBAC filters (LLMO-7109) ([#49](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/49)) ([fe113dc](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fe113dcac8525828f02b994fa501f353f86d2513)), closes [Adobe-AEM-Sites/mysticat-architecture#12](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/12) [adobe/mysticat-data-service#1125](https://github.com/adobe/mysticat-data-service/issues/1125) [adobe/spacecat-shared#1957](https://github.com/adobe/spacecat-shared/issues/1957) [Adobe-AEM-Sites/spacecat-auth-service#3](https://github.com/Adobe-AEM-Sites/spacecat-auth-service/issues/3)
+
 # [1.841.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.840.0...v1.841.0) (2026-10-07)
 
 
