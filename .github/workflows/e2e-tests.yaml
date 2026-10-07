@@ -10,7 +10,7 @@ jobs:
     runs-on: gh-hosted
     strategy:
       matrix:
-        environment: [prod, dev] # dev exercises the audit-policy S2S suite (SITES-48671)
+        environment: [prod, dev] # S2S consumer credentials (SITES-48671) are injected on dev only
 
     steps:
       - name: Checkout code

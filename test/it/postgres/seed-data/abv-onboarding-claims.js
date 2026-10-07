@@ -118,7 +118,7 @@ NOTIFY pgrst, 'reload schema';
 /**
  * Creates the `abv_onboarding_claims` table + `wrpc_*` RPCs against the dockerized
  * Postgres and reloads PostgREST's schema cache. Call from the executor IT's `before`
- * once the IT DB image is bumped (mirrors seed.js's `seedAuditScopePages` psql escape hatch).
+ * once the IT DB image is bumped (mirrors seed.js's psql escape hatch).
  */
 export function seedAbvOnboardingClaimsSchema() {
   execSync(

@@ -11,7 +11,7 @@
  */
 
 /**
- * Dependency-free audit-scope predicates.
+ * Dependency-free audit-target predicates.
  *
  * These live in their own leaf module (rather than in the `support/utils.js` hub) so that
  * low-level modules such as `utils/slack/base.js` can import them without pulling in the hub —

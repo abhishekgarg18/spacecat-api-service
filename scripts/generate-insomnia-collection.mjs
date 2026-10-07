@@ -24,7 +24,7 @@
  *   - A `login` request (exchanges an Adobe IMS access token for a session token via
  *     POST /auth/login) kept separate from the rest.
  *   - Everything else grouped by each operation's most specific tag - this spec's
- *     convention is `tags: [genericTag, ..., specificTag]`, e.g. `[site, audit policy]`.
+ *     convention is `tags: [genericTag, ..., specificTag]`, e.g. `[site, agentic rules]`.
  *
  * Format-specific details:
  *   - Insomnia: an "Auth" folder for `login` (its after-response script stores the
@@ -209,7 +209,7 @@ function requestBodyText(op) {
 
 function queryParams(path, op) {
   // Query params can be declared on the shared path item (applies to every method on that
-  // path) rather than the operation itself - e.g. audit-policy's `limit`/`cursor`. Merge both,
+  // path) rather than the operation itself - e.g. agentic-rules' `siteId`. Merge both,
   // with operation-level entries overriding a path-level one of the same name (OpenAPI's own
   // resolution rule for this).
   const merged = new Map();
