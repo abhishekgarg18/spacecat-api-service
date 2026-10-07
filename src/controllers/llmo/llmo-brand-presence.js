@@ -3421,7 +3421,14 @@ async function fetchConfiguredCompetitorNames(client, organizationId, filterByBr
   let q = client
     .from('competitors')
     .select('name, aliases')
-    .eq('organization_id', organizationId);
+    .eq('organization_id', organizationId)
+    // LLMO-7617: "configured" means the customer's own competitors. Since competitors
+    // gained a review lifecycle, the table also holds 'pending' (unreviewed AI/web-search
+    // discoveries) and 'ignored' (customer-rejected) rows; counting those would scope
+    // share-of-voice reporting by brands the customer never chose. Filtered in the query
+    // rather than after it because of the LIMIT below -- discarding rows client-side
+    // would let pending entries consume the budget and push real competitors out.
+    .eq('status', 'active');
   if (filterByBrandId) {
     q = q.eq('brand_id', filterByBrandId);
   }

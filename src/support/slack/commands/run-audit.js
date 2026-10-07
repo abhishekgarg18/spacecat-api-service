@@ -70,6 +70,7 @@ const getQueuedOffsiteMessage = (auditType) => (auditType === 'offsite-brand-pre
  * @returns {string} The sanitized string.
  */
 function sanitizeErrorText(value) {
+  // A non-Error throw can leave .name/.message absent; emit an empty field rather than "null".
   if (value == null) {
     return '';
   }

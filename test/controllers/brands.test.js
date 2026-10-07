@@ -3782,6 +3782,27 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(200);
     });
 
+    it('forwards ?status and ?include=candidates to storage (LLMO-7617)', async () => {
+      const listBrandsStub = sinon.stub().resolves([]);
+      const Mocked = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/brands-storage.js': { listBrands: listBrandsStub },
+      });
+      const controller = Mocked(context, loggerStub, mockEnv);
+      const list = (rawQueryString) => controller.listBrandsForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID },
+        invocation: { event: { rawQueryString } },
+        dataAccess: mockDataAccess,
+      });
+
+      expect((await list('status=active')).status).to.equal(200);
+      expect(listBrandsStub.firstCall.args[2])
+        .to.deep.equal({ status: 'active', includeCandidates: false });
+      expect((await list('include=candidates')).status).to.equal(200);
+      expect(listBrandsStub.secondCall.args[2])
+        .to.deep.equal({ status: undefined, includeCandidates: true });
+    });
+
     it('filters brands to the ReBAC-viewable set when facs flag is set', async () => {
       const Mocked = await esmock('../../src/controllers/brands.js', {
         '../../src/support/brands-storage.js': {
@@ -3966,6 +3987,372 @@ describe('Brands Controller', () => {
     });
   });
 
+  describe('getBrandContextForOrg', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const CONTEXT_ROW = {
+      brand_id: BRAND_UUID,
+      organization_id: ORGANIZATION_ID,
+      company_name: 'Lovesac',
+      company_website: 'https://www.lovesac.com',
+      identity: {},
+      focus_areas: [],
+      field_provenance: {},
+      references: [],
+      status: 'active',
+      brand: { business_goals: 'Win in the modular sofas market' },
+    };
+
+    // from('brands') → resolveBrandUuid; from('offsite_brand_context') → getBrandContext.
+    let contextEqCalls;
+    const postgrestWith = (contextRow) => ({
+      from: sandbox.stub().callsFake((table) => ({
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().callsFake(function eq(col, val) {
+          if (table === 'offsite_brand_context') {
+            contextEqCalls.push([col, val]);
+          }
+          return this;
+        }),
+        is: sandbox.stub().returnsThis(),
+        neq: sandbox.stub().returnsThis(),
+        order: sandbox.stub().returnsThis(),
+        ilike: sandbox.stub().returnsThis(),
+        maybeSingle: sandbox.stub().resolves({
+          data: table === 'offsite_brand_context' ? contextRow : { id: BRAND_UUID },
+          error: null,
+        }),
+      })),
+    });
+
+    beforeEach(() => {
+      contextEqCalls = [];
+    });
+
+    it('returns 200 with the brand-context DTO', async () => {
+      mockDataAccess.services.postgrestClient = postgrestWith(CONTEXT_ROW);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.getBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.companyName).to.equal('Lovesac');
+      // Canonical goals surfaced from the embedded brands.business_goals.
+      expect(body.businessGoals).to.equal('Win in the modular sofas market');
+      expect(body.businessGoalsSource).to.equal('customer');
+      expect(body).to.not.have.property('focusAreas');
+      // The record read is org-scoped as well as brand-scoped.
+      expect(contextEqCalls).to.deep.include(['organization_id', ORGANIZATION_ID]);
+      expect(contextEqCalls).to.deep.include(['brand_id', BRAND_UUID]);
+    });
+
+    it('returns 404 when the brand has no context record', async () => {
+      mockDataAccess.services.postgrestClient = postgrestWith(null);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.getBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(404);
+    });
+
+    it('returns 400 when params is undefined', async () => {
+      const response = await brandsController.getBrandContextForOrg({
+        ...context,
+        params: undefined,
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(400);
+    });
+
+    it('returns 503 when postgrestClient is unavailable', async () => {
+      mockDataAccess.services.postgrestClient = null;
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.getBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(503);
+    });
+
+    it('returns 404 when the brand cannot be resolved', async () => {
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake(() => ({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          neq: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves({ data: null, error: null }),
+        })),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.getBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(404);
+    });
+
+    it('returns 400 for a bad organization id or a missing brand id', async () => {
+      const call = (params) => brandsController.getBrandContextForOrg({
+        ...context, params, dataAccess: mockDataAccess,
+      });
+      expect((await call({ spaceCatId: 'not-a-uuid', brandId: BRAND_UUID })).status).to.equal(400);
+      expect((await call({ spaceCatId: ORGANIZATION_ID })).status).to.equal(400);
+    });
+
+    it('returns 404 when the organization does not exist', async () => {
+      mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.getBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(404);
+    });
+
+    it('returns 403 when the user lacks access to the organization', async () => {
+      const unauthorizedController = BrandsController({
+        dataAccess: mockDataAccess,
+        pathInfo: { headers: { 'x-product': 'llmo' } },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile({ is_admin: false })
+            .withAuthenticated(true),
+        },
+      }, loggerStub, mockEnv);
+
+      const response = await unauthorizedController.getBrandContextForOrg({
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(403);
+    });
+
+    it('returns 500 when the context read fails', async () => {
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake((table) => ({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          neq: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves(table === 'offsite_brand_context'
+            ? { data: null, error: { message: 'boom' } }
+            : { data: { id: BRAND_UUID }, error: null }),
+        })),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.getBrandContextForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(500);
+    });
+  });
+
+  describe('review-candidate status handlers (LLMO-7617)', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const CASES = [
+      {
+        handler: 'setBrandSocialStatusForOrg',
+        table: 'brand_social_accounts',
+        body: { url: 'https://x.com/lovesac' },
+        row: {
+          url: 'https://x.com/lovesac', regions: ['US'], source: 'discovered', status: 'active',
+        },
+        expected: {
+          url: 'https://x.com/lovesac', regions: ['US'], source: 'discovered', status: 'active',
+        },
+      },
+      {
+        handler: 'setBrandUrlStatusForOrg',
+        table: 'brand_urls',
+        body: { url: 'https://sactionals.com/' },
+        row: { url: 'https://sactionals.com/', source: 'discovered', status: 'ignored' },
+        expected: { value: 'https://sactionals.com/', source: 'discovered', status: 'ignored' },
+      },
+      {
+        handler: 'setBrandCompetitorStatusForOrg',
+        table: 'competitors',
+        body: { name: 'La-Z-Boy' },
+        row: {
+          name: 'La-Z-Boy', url: null, aliases: [], regions: [], source: 'ai_generated', status: 'active',
+        },
+        expected: {
+          name: 'La-Z-Boy', url: null, aliases: [], regions: [], source: 'ai_generated', status: 'active',
+        },
+      },
+      {
+        handler: 'setBrandAssociatedBrandStatusForOrg',
+        table: 'brand_associated_brands',
+        body: { name: 'StealthTech' },
+        row: {
+          name: 'StealthTech', url: null, regions: [], source: 'ai_generated', status: 'active',
+        },
+        expected: {
+          name: 'StealthTech', url: null, regions: [], source: 'ai_generated', status: 'active',
+        },
+      },
+    ];
+
+    // from('brands') → resolveBrandUuid; from(<candidate table>) → the status UPDATE.
+    const clientFor = ({
+      table, brand = { id: BRAND_UUID }, candidate = { data: null, error: null }, calls,
+    }) => ({
+      from: sandbox.stub().callsFake((from) => {
+        const chain = {
+          select: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          update: sandbox.stub().callsFake((patch) => {
+            calls?.update.push(patch);
+            return chain;
+          }),
+          eq: sandbox.stub().returnsThis(),
+          neq: sandbox.stub().callsFake((col, val) => {
+            if (from === table) {
+              calls?.neq.push([col, val]);
+            }
+            return chain;
+          }),
+          in: sandbox.stub().callsFake((col, vals) => {
+            if (from === table) {
+              calls?.in.push([col, vals]);
+            }
+            return chain;
+          }),
+          maybeSingle: sandbox.stub().resolves(
+            from === table ? candidate : { data: brand, error: null },
+          ),
+        };
+        return chain;
+      }),
+    });
+
+    CASES.forEach(({
+      handler, table, body, row, expected,
+    }) => {
+      describe(handler, () => {
+        const call = (overrides = {}) => brandsController[handler]({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { ...body, status: 'active' },
+          dataAccess: mockDataAccess,
+          ...overrides,
+        });
+
+        beforeEach(() => {
+          mockDataAccess.services.postgrestClient = clientFor({ table });
+          brandsController = BrandsController(context, loggerStub, mockEnv);
+        });
+
+        it('returns 200 with the updated candidate, scoped away from customer rows', async () => {
+          const calls = { update: [], neq: [], in: [] };
+          mockDataAccess.services.postgrestClient = clientFor({
+            table, candidate: { data: row, error: null }, calls,
+          });
+          brandsController = BrandsController(context, loggerStub, mockEnv);
+
+          const response = await call({ data: { ...body, status: row.status } });
+          expect(response.status).to.equal(200);
+          expect(await response.json()).to.deep.equal(expected);
+          expect(calls.update[0]).to.include({ status: row.status });
+          expect(calls.neq).to.deep.equal([['source', 'customer']]);
+          // Soft-deleted / expired rows are never revived by a review decision.
+          expect(calls.in).to.deep.equal([['status', ['pending', 'active', 'ignored']]]);
+        });
+
+        it('returns 404 when the entry is not a review candidate on the brand', async () => {
+          const response = await call();
+          expect(response.status).to.equal(404);
+          expect(response.headers.get('x-error')).to.include('candidate not found');
+        });
+
+        it('returns 400 for missing params, a bad org id, a missing brand id or key', async () => {
+          expect((await call({ params: undefined })).status).to.equal(400);
+          expect((await call({ params: { spaceCatId: 'not-a-uuid', brandId: BRAND_UUID } })).status)
+            .to.equal(400);
+          expect((await call({ params: { spaceCatId: ORGANIZATION_ID } })).status).to.equal(400);
+          expect((await call({ data: { status: 'active' } })).status).to.equal(400);
+          expect((await call({ data: undefined })).status).to.equal(400);
+        });
+
+        it('returns 400 for a status other than active or ignored', async () => {
+          const response = await call({ data: { ...body, status: 'pending' } });
+          expect(response.status).to.equal(400);
+        });
+
+        it('returns 404 when the organization does not exist', async () => {
+          mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+          brandsController = BrandsController(context, loggerStub, mockEnv);
+          expect((await call()).status).to.equal(404);
+        });
+
+        it('returns 403 when the user lacks access to the organization', async () => {
+          const unauthorizedController = BrandsController({
+            dataAccess: mockDataAccess,
+            pathInfo: { headers: { 'x-product': 'llmo' } },
+            attributes: {
+              authInfo: new AuthInfo()
+                .withType('jwt')
+                .withScopes([{ name: 'user' }])
+                .withProfile({ is_admin: false })
+                .withAuthenticated(true),
+            },
+          }, loggerStub, mockEnv);
+          const response = await unauthorizedController[handler]({
+            params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+            data: { ...body, status: 'active' },
+            dataAccess: mockDataAccess,
+          });
+          expect(response.status).to.equal(403);
+        });
+
+        it('returns 503 when postgrestClient is unavailable', async () => {
+          mockDataAccess.services.postgrestClient = null;
+          brandsController = BrandsController(context, loggerStub, mockEnv);
+          expect((await call()).status).to.equal(503);
+        });
+
+        it('returns 404 when the brand cannot be resolved', async () => {
+          mockDataAccess.services.postgrestClient = clientFor({ table, brand: null });
+          brandsController = BrandsController(context, loggerStub, mockEnv);
+          const response = await call();
+          expect(response.status).to.equal(404);
+          expect(response.headers.get('x-error')).to.include('Brand not found');
+        });
+
+        it('returns 500 when the status update fails', async () => {
+          mockDataAccess.services.postgrestClient = clientFor({
+            table, candidate: { data: null, error: { message: 'boom' } },
+          });
+          brandsController = BrandsController(context, loggerStub, mockEnv);
+          expect((await call()).status).to.equal(500);
+        });
+      });
+    });
+  });
+
   describe('getBrandForOrg', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
 
@@ -4003,6 +4390,51 @@ describe('Brands Controller', () => {
         dataAccess: mockDataAccess,
       });
       expect(response.status).to.equal(200);
+    });
+
+    it('lists pending review candidates only with ?include=candidates (LLMO-7617)', async () => {
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake(() => ({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          neq: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves({
+            data: {
+              id: BRAND_UUID,
+              name: 'Test Brand',
+              status: 'active',
+              competitors: [
+                {
+                  name: 'Mine', url: null, aliases: [], regions: [], source: 'customer', status: 'active',
+                },
+                {
+                  name: 'Found', url: null, aliases: [], regions: [], source: 'discovered', status: 'pending',
+                },
+              ],
+            },
+            error: null,
+          }),
+        })),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+      const read = async (rawQueryString) => {
+        const response = await brandsController.getBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          invocation: { event: { rawQueryString } },
+          dataAccess: mockDataAccess,
+        });
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        return body.competitors.map((c) => c.name);
+      };
+
+      expect(await read(undefined)).to.deep.equal(['Mine']);
+      expect(await read('include=other')).to.deep.equal(['Mine']);
+      expect(await read('include=candidates')).to.deep.equal(['Mine', 'Found']);
+      expect(await read('include=other%2C%20candidates')).to.deep.equal(['Mine', 'Found']);
     });
 
     it('returns 400 when params is undefined', async () => {
@@ -4078,11 +4510,12 @@ describe('Brands Controller', () => {
     });
 
     it('returns 404 when getBrandById returns null', async () => {
-      const maybeSingleStub = sandbox.stub();
-      // First call: resolveBrandUuid succeeds
+      // Stub by DEFAULT rather than by call position, so the test does not depend on how
+      // many reads getBrandForOrg makes between resolveBrandUuid and getBrandById.
+      const maybeSingleStub = sandbox.stub().resolves({ data: null, error: null });
+      // resolveBrandUuid (first) succeeds; every later read finds nothing, so the brand
+      // read returns null whatever order the intermediate best-effort calls run in.
       maybeSingleStub.onFirstCall().resolves({ data: { id: BRAND_UUID }, error: null });
-      // Second call: getBrandById finds nothing
-      maybeSingleStub.onSecondCall().resolves({ data: null, error: null });
 
       mockDataAccess.services.postgrestClient = {
         from: sandbox.stub().callsFake(() => ({
@@ -6198,6 +6631,51 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(400);
     });
 
+    it('drops echoed review candidates before creating (LLMO-7617)', async () => {
+      const upsertBrand = sinon.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+      const Mocked = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/brands-storage.js': { upsertBrand },
+      });
+      const controller = Mocked.default(context, loggerStub, mockEnv);
+
+      const response = await controller.createBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID },
+        data: {
+          name: 'New Brand',
+          relatedBrands: [
+            { name: 'Mine', url: 'https://mine.example.com' },
+            { name: 'Found', source: 'discovered', status: 'active' },
+          ],
+        },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+
+      expect(response.status).to.equal(201);
+      expect(upsertBrand.firstCall.args[0].brand.relatedBrands)
+        .to.deep.equal([{ name: 'Mine', url: 'https://mine.example.com' }]);
+    });
+
+    [
+      ['not an array', { name: 'Mine', url: 'https://mine.example.com' }, 'relatedBrands must be an array'],
+      ['an entry without a url', [{ name: 'Mine' }], 'relatedBrands[0] requires a name and an absolute http(s) url'],
+      ['a scheme-less url', [{ name: 'Mine', url: 'https://ok.example.com' }, { name: 'Other', url: 'other.example.com' }], 'relatedBrands[1] requires a name and an absolute http(s) url'],
+      ['an entry without a name', [{ url: 'https://mine.example.com' }], 'relatedBrands[0] requires a name and an absolute http(s) url'],
+      ['a bare string entry', ['Mine'], 'relatedBrands[0] requires a name and an absolute http(s) url'],
+    ].forEach(([label, relatedBrands, message]) => {
+      it(`returns 400 when relatedBrands has ${label} (LLMO-7617)`, async () => {
+        const response = await brandsController.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { name: 'New Brand', relatedBrands },
+          dataAccess: mockDataAccess,
+        });
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal(message);
+      });
+    });
+
     describe('serenity-first provisioning (semrushMarket present)', () => {
       const semrushData = {
         name: 'New Brand',
@@ -7109,6 +7587,26 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(400);
     });
 
+    it('returns 400 when businessGoals has the wrong type', async () => {
+      const response = await brandsController.createBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID },
+        data: { name: 'New Brand', businessGoals: { text: 'wrong' } },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(400);
+    });
+
+    it('returns 400 when businessGoals is longer than 4000 characters', async () => {
+      const response = await brandsController.createBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID },
+        data: { name: 'New Brand', businessGoals: 'x'.repeat(4001) },
+        dataAccess: mockDataAccess,
+      });
+      expect(response.status).to.equal(400);
+    });
+
     it('accepts brand guidance that trims to within the limit despite surrounding whitespace', async () => {
       // 4004 raw characters, but 4000 after trim — storage trims before persisting,
       // so the controller validates the trimmed length and must not reject this.
@@ -7537,6 +8035,45 @@ describe('Brands Controller', () => {
       const Mocked = await esmock('../../src/controllers/brands.js', overrides);
       return Mocked.default(context, loggerStub, mockEnv);
     }
+
+    it('drops echoed review candidates before saving (LLMO-7617)', async () => {
+      const updateBrand = sinon.stub().resolves({ id: BRAND_UUID, name: 'Updated Brand' });
+      const controller = await buildUpdateController({ updateBrand });
+
+      const response = await controller.updateBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: {
+          relatedBrands: [
+            { name: 'Mine', url: 'https://mine.example.com' },
+            { name: 'Found', source: 'ai_generated', status: 'pending' },
+          ],
+        },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(updateBrand.firstCall.args[0].updates.relatedBrands)
+        .to.deep.equal([{ name: 'Mine', url: 'https://mine.example.com' }]);
+    });
+
+    it('returns 400 when an updated relatedBrands entry has no http(s) url (LLMO-7617)', async () => {
+      const updateBrand = sinon.stub().resolves({ id: BRAND_UUID, name: 'Updated Brand' });
+      const controller = await buildUpdateController({ updateBrand });
+
+      const response = await controller.updateBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { relatedBrands: [{ name: 'Mine', url: 'mine.example.com' }] },
+        dataAccess: mockDataAccess,
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message)
+        .to.equal('relatedBrands[0] requires a name and an absolute http(s) url');
+      expect(updateBrand).to.not.have.been.called;
+    });
 
     describe('promptPreferences (job-owned field)', () => {
       // AccessControlUtil is fully overridden so hasAdminAccess is deterministic (the

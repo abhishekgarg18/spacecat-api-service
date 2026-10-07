@@ -11,7 +11,16 @@
  */
 
 import { ctx } from './harness.js';
-import { resetPostgres } from './seed.js';
+import {
+  resetPostgres,
+  seedBrandCandidateLifecycleFixture,
+  seedBrandContextFixture,
+  seedBrandReviewCandidatesFixture,
+} from './seed.js';
 import brandsTests from '../shared/tests/brands.js';
 
-brandsTests(() => ctx.httpClient, resetPostgres);
+brandsTests(() => ctx.httpClient, resetPostgres, {
+  reviewCandidates: seedBrandReviewCandidatesFixture,
+  candidateLifecycle: seedBrandCandidateLifecycleFixture,
+  brandContext: seedBrandContextFixture,
+});

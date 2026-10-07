@@ -4161,6 +4161,28 @@ describe('llmo-brand-presence', () => {
       expect(result.status).to.equal(400);
     });
 
+    it('scopes configured competitor names to status=active (LLMO-7617)', async () => {
+      // `competitors` now also holds 'pending' (unreviewed AI/web-search discoveries) and
+      // 'ignored' (customer-rejected) rows. Share-of-voice must be scoped only by the
+      // competitors the customer actually configured, so the filter has to be applied in
+      // the query -- the read is LIMITed, so dropping rows afterwards would let pending
+      // entries consume the budget and evict real competitors.
+      const client = createTableAwareMock(
+        {
+          competitors: { data: [{ name: 'Tesla', aliases: [] }], error: null },
+          brands: { data: [], error: null },
+        },
+        { data: [], error: null },
+        { rpc_share_of_voice: { data: [], error: null } },
+      );
+      mockContext.dataAccess.Site.postgrestService = client;
+
+      const handler = createShareOfVoiceHandler(getOrgAndValidateAccess);
+      await handler(mockContext);
+
+      expect(client.eq).to.have.been.calledWith('status', 'active');
+    });
+
     it('returns share-of-voice data for valid request', async () => {
       const rpcRows = [
         makeSovRow({

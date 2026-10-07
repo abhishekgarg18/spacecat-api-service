@@ -146,10 +146,20 @@ paths:
     $ref: './brands-v2-api.yaml#/v2-brand-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/markets:
     $ref: './brands-v2-api.yaml#/v2-brand-markets-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context:
+    $ref: './brands-v2-api.yaml#/v2-brand-context-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/activate:
     $ref: './brands-v2-api.yaml#/v2-brand-for-org-activate'
   /v2/orgs/{spaceCatId}/brands/{brandId}/status:
     $ref: './brands-v2-api.yaml#/v2-brand-status-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/socials/status:
+    $ref: './brands-v2-api.yaml#/v2-brand-social-status-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/urls/status:
+    $ref: './brands-v2-api.yaml#/v2-brand-url-status-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/competitors/status:
+    $ref: './brands-v2-api.yaml#/v2-brand-competitor-status-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/associated-brands/status:
+    $ref: './brands-v2-api.yaml#/v2-brand-associated-brand-status-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/prompt-preferences:
     $ref: './brands-v2-api.yaml#/v2-brand-prompt-preferences-for-org'
   /v2/orgs/{spaceCatId}/sites/{siteId}/brand:

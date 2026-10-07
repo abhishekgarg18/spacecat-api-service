@@ -1497,6 +1497,43 @@ describe('RunAuditCommand', () => {
       );
     });
 
+    it('renders empty error fields when a non-Error throw leaves name/message absent', async () => {
+      const site = { getId: () => '123' };
+      dataAccessStub.Site.findByBaseURL.resolves(site);
+      dataAccessStub.Configuration.findLatest.resolves(createDefaultConfigurationMock('cited-analysis', ['LLMO']));
+      // A non-Error throw can leave .name/.message absent; the null guard must emit
+      // empty errorName=/errorMessage= rather than "null"/"undefined".
+      const sendError = new Error();
+      sendError.name = undefined;
+      sendError.message = undefined;
+      sqsStub.sendMessage.rejects(sendError);
+
+      const command = RunAuditCommand(context);
+      await command.handleExecution(['validsite.com', 'audit:cited-analysis'], slackContext);
+
+      expect(context.log.error).to.have.been.calledWith(
+        sinon.match(/reason=sqs_send_failed errorName= errorMessage=$/),
+      );
+    });
+
+    it('replaces control characters and DEL in an error field with single spaces', async () => {
+      const site = { getId: () => '123' };
+      dataAccessStub.Site.findByBaseURL.resolves(site);
+      dataAccessStub.Configuration.findLatest.resolves(createDefaultConfigurationMock('cited-analysis', ['LLMO']));
+      // A control char (\x01) and DEL (\x7f) in an AWS error message must each collapse to a single
+      // space so they can't inject line breaks / structure into the one-line structured log.
+      const sendError = new Error('bad\x01end\x7fhere');
+      sendError.name = 'SqsError';
+      sqsStub.sendMessage.rejects(sendError);
+
+      const command = RunAuditCommand(context);
+      await command.handleExecution(['validsite.com', 'audit:cited-analysis'], slackContext);
+
+      expect(context.log.error).to.have.been.calledWith(
+        sinon.match(/errorMessage="bad end here"/),
+      );
+    });
+
     it('stamps origin: api-service into the dispatched auditContext for an offsite audit type', async () => {
       const site = { getId: () => '123' };
       dataAccessStub.Site.findByBaseURL.resolves(site);

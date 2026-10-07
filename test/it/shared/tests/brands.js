@@ -23,7 +23,14 @@ import {
   MARKET_SITE_1_BASE_URL,
 } from '../seed-ids.js';
 
-export default function brandsTests(getHttpClient, resetData) {
+/**
+ * @param {Function} getHttpClient
+ * @param {Function} resetData
+ * @param {object} [fixtures] - optional backend-specific seeders (LLMO-7617); a test whose
+ *   seeder is absent skips: `reviewCandidates(brandId)`, `candidateLifecycle(brandId)`,
+ *   `brandContext(brandId, { status })`.
+ */
+export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
   describe('Brands v2 claims guidance', () => {
     before(() => resetData());
 
@@ -36,6 +43,7 @@ export default function brandsTests(getHttpClient, resetData) {
           name: 'Claims Guidance Brand',
           brandContext: '  Context for claims extraction  ',
           mentionSentimentGuidance: '  Sentiment guidance text  ',
+          businessGoals: '  Business goals text  ',
           region: ['US'],
           // SITES-49202: active brands now require a base site (site_id); a
           // URL-less create must be pending (matches the flat-mode idiom below).
@@ -45,18 +53,21 @@ export default function brandsTests(getHttpClient, resetData) {
       expect(createRes.status).to.equal(201);
       expect(createRes.body.brandContext).to.equal('Context for claims extraction');
       expect(createRes.body.mentionSentimentGuidance).to.equal('Sentiment guidance text');
+      expect(createRes.body.businessGoals).to.equal('Business goals text');
       const { id: brandId } = createRes.body;
 
       const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
       expect(getRes.status).to.equal(200);
       expect(getRes.body.brandContext).to.equal('Context for claims extraction');
       expect(getRes.body.mentionSentimentGuidance).to.equal('Sentiment guidance text');
+      expect(getRes.body.businessGoals).to.equal('Business goals text');
 
       const listRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands`);
       expect(listRes.status).to.equal(200);
       const listed = listRes.body.brands.find((brand) => brand.id === brandId);
       expect(listed.brandContext).to.equal('Context for claims extraction');
       expect(listed.mentionSentimentGuidance).to.equal('Sentiment guidance text');
+      expect(listed.businessGoals).to.equal('Business goals text');
 
       const preserveRes = await http.admin.patch(
         `/v2/orgs/${ORG_1_ID}/brands/${brandId}`,
@@ -65,17 +76,20 @@ export default function brandsTests(getHttpClient, resetData) {
       expect(preserveRes.status).to.equal(200);
       expect(preserveRes.body.brandContext).to.equal('Context for claims extraction');
       expect(preserveRes.body.mentionSentimentGuidance).to.equal('Sentiment guidance text');
+      expect(preserveRes.body.businessGoals).to.equal('Business goals text');
 
       const clearRes = await http.admin.patch(
         `/v2/orgs/${ORG_1_ID}/brands/${brandId}`,
         {
           brandContext: null,
           mentionSentimentGuidance: '   ',
+          businessGoals: null,
         },
       );
       expect(clearRes.status).to.equal(200);
       expect(clearRes.body.brandContext).to.equal(null);
       expect(clearRes.body.mentionSentimentGuidance).to.equal(null);
+      expect(clearRes.body.businessGoals).to.equal(null);
     });
 
     it('rejects invalid brand guidance payloads', async () => {
@@ -95,6 +109,15 @@ export default function brandsTests(getHttpClient, resetData) {
         },
       );
       expect(tooLong.status).to.equal(400);
+
+      const tooLongGoals = await http.admin.post(
+        `/v2/orgs/${ORG_1_ID}/brands`,
+        {
+          name: 'Long Business Goals Brand',
+          businessGoals: 'x'.repeat(4001),
+        },
+      );
+      expect(tooLongGoals.status).to.equal(400);
     });
   });
 
@@ -184,9 +207,15 @@ export default function brandsTests(getHttpClient, resetData) {
         { name: 'Acme', regions: [] },
         { name: 'Acme DE', regions: ['de'] },
       ]);
+      // Customer-supplied competitors carry governed provenance (LLMO-7617).
       expect(createRes.body.competitors).to.deep.equal([
         {
-          name: 'Rival', url: 'https://rival.com', aliases: ['Rival Inc', 'RVL'], regions: ['us'],
+          name: 'Rival',
+          url: 'https://rival.com',
+          aliases: ['Rival Inc', 'RVL'],
+          regions: ['us'],
+          source: 'customer',
+          status: 'active',
         },
       ]);
 
@@ -209,11 +238,251 @@ export default function brandsTests(getHttpClient, resetData) {
       expect(patchRes.body.brandAliases).to.deep.equal([{ name: 'Acme', regions: ['us'] }]);
       expect(patchRes.body.competitors).to.deep.equal([
         {
-          name: 'Rival', url: 'https://rival.com', aliases: ['Rival Worldwide'], regions: ['us'],
+          name: 'Rival',
+          url: 'https://rival.com',
+          aliases: ['Rival Worldwide'],
+          regions: ['us'],
+          source: 'customer',
+          status: 'active',
         },
       ]);
       // Flat-mode brand → no Semrush re-sync → no rejected-alias surface.
       expect(patchRes.body).to.not.have.property('semrushRejectedAliases');
+    });
+  });
+
+  describe('Brands v2 review candidates (LLMO-7617)', () => {
+    before(() => resetData());
+
+    const names = (entries) => (entries || []).map((e) => e.name).sort();
+
+    it('lists candidates on request, reviews only candidates, and never launders an echo', async function reviewCandidates() {
+      if (!fixtures.reviewCandidates) {
+        this.skip();
+      }
+      const http = getHttpClient();
+      const brandUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}`;
+
+      // Flat-mode brand (no semrushMarket), so PATCH never reaches the Semrush re-sync.
+      const createRes = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Review Candidates Brand',
+        status: 'pending',
+        region: ['us'],
+        competitors: [{ name: 'Rival', url: 'https://rival.com' }],
+      });
+      expect(createRes.status).to.equal(201);
+      const { id: brandId } = createRes.body;
+      await fixtures.reviewCandidates(brandId);
+
+      // Default read = the operational brand: customer + accepted discoveries.
+      const opRes = await http.admin.get(brandUrl(brandId));
+      expect(opRes.status).to.equal(200);
+      expect(names(opRes.body.competitors)).to.deep.equal(['Accepted Rival', 'Rival']);
+      expect(opRes.body.relatedBrands || []).to.deep.equal([]);
+
+      // ?include=candidates adds the pending ones; a rejected row is never listed.
+      const editRes = await http.admin.get(`${brandUrl(brandId)}?include=candidates`);
+      expect(editRes.status).to.equal(200);
+      expect(names(editRes.body.competitors))
+        .to.deep.equal(['Accepted Rival', 'Found Rival', 'Rival']);
+      expect(names(editRes.body.relatedBrands)).to.deep.equal(['Found Sub']);
+
+      const listRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands?include=candidates`);
+      expect(listRes.status).to.equal(200);
+      const listed = listRes.body.brands.find((b) => b.id === brandId);
+      expect(names(listed.competitors)).to.include('Found Rival');
+      const opList = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands`);
+      expect(names(opList.body.brands.find((b) => b.id === brandId).competitors))
+        .to.not.include('Found Rival');
+
+      // The status endpoints review candidates only — a customer row is not one.
+      const customerRes = await http.admin.patch(`${brandUrl(brandId)}/competitors/status`, {
+        name: 'Rival', status: 'ignored',
+      });
+      expect(customerRes.status).to.equal(404);
+
+      // Saving the edit-view draft echoes every candidate back. The echoes are dropped,
+      // so nothing is promoted to customer/active and the accepted discovery survives.
+      const echoed = editRes.body.competitors;
+      const patchRes = await http.admin.patch(brandUrl(brandId), {
+        competitors: echoed,
+        relatedBrands: editRes.body.relatedBrands,
+      });
+      expect(patchRes.status).to.equal(200);
+      expect(patchRes.body.competitors.map((c) => [c.name, c.source, c.status]).sort())
+        .to.deep.equal([
+          ['Accepted Rival', 'ai_generated', 'active'],
+          ['Rival', 'customer', 'active'],
+        ]);
+      const afterSave = await http.admin.get(`${brandUrl(brandId)}?include=candidates`);
+      expect(afterSave.body.competitors.find((c) => c.name === 'Found Rival'))
+        .to.include({ source: 'discovered', status: 'pending' });
+      expect(afterSave.body.relatedBrands)
+        .to.deep.equal(editRes.body.relatedBrands);
+
+      // Approving a candidate makes it part of the operational brand.
+      const approveRes = await http.admin.patch(`${brandUrl(brandId)}/competitors/status`, {
+        name: 'Found Rival', status: 'active',
+      });
+      expect(approveRes.status).to.equal(200);
+      expect(approveRes.body).to.include({ name: 'Found Rival', source: 'discovered', status: 'active' });
+      const approved = await http.admin.get(brandUrl(brandId));
+      expect(names(approved.body.competitors))
+        .to.deep.equal(['Accepted Rival', 'Found Rival', 'Rival']);
+    });
+
+    // Every per-item /status endpoint against every lifecycle state (candidateLifecycle
+    // fixture): a pending discovery can be approved and then ignored; a customer row is not a
+    // candidate; a soft-deleted or expired discovery is never revived.
+    describe('per-item status endpoints', () => {
+      let brandId;
+
+      before(async function seedLifecycle() {
+        if (!fixtures.candidateLifecycle) {
+          this.skip();
+        }
+        const createRes = await getHttpClient().admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+          name: 'Candidate Lifecycle Brand',
+          status: 'pending',
+          region: ['us'],
+        });
+        expect(createRes.status).to.equal(201);
+        brandId = createRes.body.id;
+        await fixtures.candidateLifecycle(brandId);
+      });
+
+      [
+        {
+          path: 'socials',
+          field: 'socialAccounts',
+          bodyKey: 'url',
+          keyOf: (entry) => entry.url,
+          key: (state) => `https://social.example.com/${state}`,
+        },
+        {
+          path: 'urls',
+          field: 'urls',
+          bodyKey: 'url',
+          keyOf: (entry) => entry.value,
+          key: (state) => `https://${state}.example.com`,
+        },
+        {
+          path: 'competitors',
+          field: 'competitors',
+          bodyKey: 'name',
+          keyOf: (entry) => entry.name,
+          key: (state) => `${state[0].toUpperCase()}${state.slice(1)} Rival`,
+        },
+        {
+          path: 'associated-brands',
+          field: 'relatedBrands',
+          bodyKey: 'name',
+          keyOf: (entry) => entry.name,
+          key: (state) => `${state[0].toUpperCase()}${state.slice(1)} Sub`,
+        },
+      ].forEach(({
+        path, field, bodyKey, keyOf, key,
+      }) => {
+        it(`${path}/status reviews a candidate and never a customer, deleted or expired row`, async () => {
+          const http = getHttpClient();
+          const brandUrl = `/v2/orgs/${ORG_1_ID}/brands/${brandId}`;
+          const setStatus = (state, status) => http.admin.patch(`${brandUrl}/${path}/status`, {
+            [bodyKey]: key(state), status,
+          });
+          const listed = async (query = '') => {
+            const res = await http.admin.get(`${brandUrl}${query}`);
+            expect(res.status).to.equal(200);
+            return (res.body[field] || []).map(keyOf).sort();
+          };
+          const own = [key('own')];
+          const foundAndOwn = [key('found'), key('own')].sort();
+
+          expect(await listed()).to.deep.equal(own);
+          expect(await listed('?include=candidates')).to.deep.equal(foundAndOwn);
+
+          const approveRes = await setStatus('found', 'active');
+          expect(approveRes.status).to.equal(200);
+          expect(keyOf(approveRes.body)).to.equal(key('found'));
+          expect(approveRes.body).to.include({ source: 'discovered', status: 'active' });
+          expect(await listed()).to.deep.equal(foundAndOwn);
+
+          // A thumbs-down revokes the earlier approval and hides the row from both views.
+          const ignoreRes = await setStatus('found', 'ignored');
+          expect(ignoreRes.status).to.equal(200);
+          expect(ignoreRes.body).to.include({ source: 'discovered', status: 'ignored' });
+          expect(await listed('?include=candidates')).to.deep.equal(own);
+
+          const guarded = await Promise.all([
+            setStatus('own', 'ignored'),
+            setStatus('gone', 'active'),
+            setStatus('stale', 'active'),
+          ]);
+          expect(guarded.map((res) => res.status)).to.deep.equal([404, 404, 404]);
+          // Nothing moved: the customer row is still listed, deleted/expired stay hidden.
+          expect(await listed()).to.deep.equal(own);
+          expect(await listed('?include=candidates')).to.deep.equal(own);
+        });
+      });
+    });
+  });
+
+  describe('Brands v2 brand context (LLMO-7617)', () => {
+    before(() => resetData());
+
+    it('serves the governed record with the canonical business goals, 404 without an active one', async function brandContext() {
+      if (!fixtures.brandContext) {
+        this.skip();
+      }
+      const http = getHttpClient();
+      const contextUrl = (id) => `/v2/orgs/${ORG_1_ID}/brands/${id}/brand-context`;
+      const createBrand = async (name, extra = {}) => {
+        const res = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+          name, status: 'pending', region: ['us'], ...extra,
+        });
+        expect(res.status).to.equal(201);
+        return res.body.id;
+      };
+
+      const brandId = await createBrand('Brand Context Brand', { businessGoals: 'Grow US share' });
+      await fixtures.brandContext(brandId);
+
+      const res = await http.admin.get(contextUrl(brandId));
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({
+        brandId,
+        organizationId: ORG_1_ID,
+        companyName: 'Context Brand Inc',
+        companyWebsite: 'https://context-brand.example.com',
+        parentCompany: 'Context Holdings',
+        industry: 'Retail',
+        isEstimated: true,
+        status: 'active',
+        // Canonical brands.business_goals wins over the roll-up's generation-time snapshot.
+        businessGoals: 'Grow US share',
+        businessGoalsSource: 'customer',
+      });
+      expect(res.body.marketSegment).to.deep.equal(['Furniture']);
+      expect(res.body.identity).to.include({ brandTagline: 'Sit better', brandType: null });
+      expect(res.body.identity.aliases).to.deep.equal(['Context Co']);
+      expect(res.body.identity.targetGeographies).to.deep.equal(['US']);
+      expect(res.body.identity.topCompetitors).to.deep.equal([
+        { name: 'Rival', origin: null },
+        { name: 'Other Rival', origin: 'web_search' },
+      ]);
+      expect(res.body.fieldProvenance).to.deep.equal({ 'identity.aliases': 'web_search' });
+      expect(res.body.references).to.deep.equal([
+        { url: 'https://context-brand.example.com/about', via: 'web_search', title: 'About' },
+      ]);
+      expect(new Date(res.body.generatedAt).toISOString()).to.equal('2026-10-01T00:00:00.000Z');
+      // Focus areas are an Offsite-pipeline output, not part of the Brand Foundation contract.
+      expect(res.body).to.not.have.property('focusAreas');
+
+      const noRecordId = await createBrand('No Context Brand');
+      expect((await http.admin.get(contextUrl(noRecordId))).status).to.equal(404);
+
+      const expiredId = await createBrand('Expired Context Brand');
+      await fixtures.brandContext(expiredId, { status: 'expired' });
+      expect((await http.admin.get(contextUrl(expiredId))).status).to.equal(404);
     });
   });
 

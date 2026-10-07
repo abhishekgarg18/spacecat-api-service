@@ -7383,6 +7383,13 @@ CustomerConfigBrand:
       maxLength: 4000
       description: Optional guidance for classifying brand mention sentiment. Blank values clear the stored value.
       example: "Treat comparisons about subscription cost as neutral unless the answer explicitly recommends against the brand."
+    businessGoals:
+      type:
+        - string
+        - 'null'
+      maxLength: 4000
+      description: Optional customer-authored business goals / current priorities for this brand. Blank values clear the stored value.
+      example: "Win the modular sofa category in North America by Q4."
     updatedAt:
       $ref: '#/DateTime'
       description: When the brand was last updated
@@ -7934,6 +7941,36 @@ V2BrandUrl:
       description: >-
         Response-only. Set to the matching site's UUID when onboarded is true.
         Ignored on input.
+    source:
+      type: string
+      enum:
+        - customer
+        - discovered
+        - ai_generated
+      description: >-
+        Response-only provenance label (LLMO-7617). `customer` = configured by
+        the customer; `discovered` = found via web search during brand
+        analysis; `ai_generated` = inferred by the model. Discovered/AI-generated
+        URLs are surfaced for the customer to approve or reject. On input, an entry carrying a non-customer
+        `source` is treated as an echoed review candidate and dropped; send
+        configured entries without `source` (or with `customer`).
+      example: 'discovered'
+    status:
+      type: string
+      enum:
+        - active
+        - pending
+        - ignored
+      description: >-
+        Response-only review status (LLMO-7617). `active` = kept/approved
+        (customer thumbs-up, or customer-configured); `pending` = discovered
+        candidate awaiting review; `ignored` = rejected (customer thumbs-down),
+        hidden and not re-surfaced even if re-discovered on a later run. Rows
+        with status `ignored` are excluded from this response, and `pending`
+        rows are listed only with `?include=candidates`. Ignored on
+        input; use `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/urls/status`
+        to change.
+      example: 'active'
   required:
     - value
 
@@ -7950,6 +7987,35 @@ V2BrandSocialAccount:
         type: string
       description: ISO-3166 country codes this account targets
       example: ['US', 'DE']
+    source:
+      type: string
+      enum:
+        - customer
+        - discovered
+        - ai_generated
+      description: >-
+        Response-only provenance label. `customer` = configured by the
+        customer; `discovered` = found via web search during brand analysis;
+        `ai_generated` = inferred by the model. Discovered/AI-generated accounts
+        are surfaced for the customer to approve or reject. On input, an entry carrying a non-customer
+        `source` is treated as an echoed review candidate and dropped; send
+        configured entries without `source` (or with `customer`).
+      example: 'discovered'
+    status:
+      type: string
+      enum:
+        - active
+        - pending
+        - ignored
+      description: >-
+        Response-only review status. `active` = kept/approved (customer
+        thumbs-up, or customer-configured); `pending` = discovered candidate
+        awaiting review; `ignored` = rejected (customer thumbs-down), hidden and
+        not re-surfaced even if re-discovered on a later run. Rows
+        with status `ignored` are excluded from this response, and `pending`
+        rows are listed only with `?include=candidates`. Ignored on input; use
+        `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/socials/status` to change.
+      example: 'active'
 
 V2BrandEarnedContent:
   type: object
@@ -8010,6 +8076,94 @@ V2BrandCompetitor:
         type: string
       description: ISO-3166 country codes
       example: ['US']
+    source:
+      type: string
+      enum:
+        - customer
+        - discovered
+        - ai_generated
+      description: >-
+        Response-only provenance label (LLMO-7617). `customer` = configured by
+        the customer; `discovered` = found via web search during brand
+        analysis; `ai_generated` = inferred by the model. Discovered/AI-generated
+        competitors are surfaced for the customer to approve or reject. On input, an entry carrying a non-customer
+        `source` is treated as an echoed review candidate and dropped; send
+        configured entries without `source` (or with `customer`).
+      example: 'discovered'
+    status:
+      type: string
+      enum:
+        - active
+        - pending
+        - ignored
+      description: >-
+        Response-only review status (LLMO-7617). `active` = kept/approved
+        (customer thumbs-up, or customer-configured); `pending` = discovered
+        candidate awaiting review; `ignored` = rejected (customer thumbs-down),
+        hidden and not re-surfaced even if re-discovered on a later run. Rows
+        with status `ignored` are excluded from this response, and `pending`
+        rows are listed only with `?include=candidates`. Ignored on
+        input; use `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/competitors/status`
+        to change.
+      example: 'active'
+
+V2BrandAssociatedBrand:
+  type: object
+  description: >-
+    Sub-brand / brand associated with the company (LLMO-7617 "Associated
+    Brands" — e.g. Lovesac's own "Sactionals" product line), distinct from
+    V2BrandCompetitor (rival brands to benchmark against) though the shape and
+    provenance/review lifecycle are identical.
+  properties:
+    name:
+      type: string
+      description: Associated brand name
+      example: 'Sactionals'
+    url:
+      type: string
+      description: >-
+        Associated brand website URL. Must be an absolute http(s) URL; a
+        POST/PATCH entry without a name or such a url is rejected with 400.
+      example: 'https://www.sactionals.com'
+    regions:
+      type: array
+      items:
+        type: string
+      description: ISO-3166 country codes
+      example: ['US']
+    source:
+      type: string
+      enum:
+        - customer
+        - discovered
+        - ai_generated
+      description: >-
+        Response-only provenance label. `customer` = configured by the
+        customer; `discovered` = found via web search during brand analysis;
+        `ai_generated` = inferred by the model. Discovered/AI-generated
+        associated brands are surfaced for the customer to approve or reject. On input, an entry carrying a non-customer
+        `source` is treated as an echoed review candidate and dropped; send
+        configured entries without `source` (or with `customer`).
+      example: 'discovered'
+    status:
+      type: string
+      enum:
+        - active
+        - pending
+        - ignored
+      description: >-
+        Response-only review status. `active` = kept/approved (customer
+        thumbs-up, or customer-configured); `pending` = discovered candidate
+        awaiting review; `ignored` = rejected (customer thumbs-down), hidden
+        and not re-surfaced even if re-discovered on a later run. Rows
+        with status `ignored` are excluded from this response, and `pending`
+        rows are listed only with `?include=candidates`. Ignored on input;
+        use `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/associated-brands/status`
+        to change.
+      example: 'active'
+  required:
+    - name
+    - url
 
 V2SemrushRejectedAlias:
   type: object
@@ -8121,6 +8275,12 @@ V2Brand:
         - 'null'
       maxLength: 4000
       description: Optional guidance for classifying brand mention sentiment. Blank values clear the stored value.
+    businessGoals:
+      type:
+        - string
+        - 'null'
+      maxLength: 4000
+      description: Optional customer-authored business goals / current priorities for this brand. Blank values clear the stored value.
     promptPreferences:
       type: object
       description: >-
@@ -8170,6 +8330,14 @@ V2Brand:
       type: array
       items:
         $ref: '#/V2BrandCompetitor'
+    relatedBrands:
+      type: array
+      items:
+        $ref: '#/V2BrandAssociatedBrand'
+      description: >-
+        "Associated Brands" (LLMO-7617) — sub-brands distinct from
+        competitors, same shape and review lifecycle. Pending review
+        candidates are listed only with `?include=candidates`.
     siteIds:
       type: array
       items:
@@ -8211,6 +8379,7 @@ V2Brand:
     description: 'An example brand'
     brandContext: "Example Brand is a B2B analytics platform."
     mentionSentimentGuidance: "Treat factual pricing mentions as neutral unless the response recommends against the brand."
+    businessGoals: "Win the modular sofa category in North America by Q4."
     vertical: 'technology'
     brandClaimsEnabled: false
     region: ['US', 'DE']
@@ -8308,6 +8477,12 @@ V2BrandInput:
         - 'null'
       maxLength: 4000
       description: Optional guidance for classifying brand mention sentiment. Omit to preserve, blank or null to clear.
+    businessGoals:
+      type:
+        - string
+        - 'null'
+      maxLength: 4000
+      description: Optional customer-authored business goals / current priorities for this brand. Omit to preserve, blank or null to clear.
     vertical:
       type: string
     region:
@@ -8334,6 +8509,15 @@ V2BrandInput:
       type: array
       items:
         $ref: '#/V2BrandCompetitor'
+    relatedBrands:
+      type: array
+      items:
+        $ref: '#/V2BrandAssociatedBrand'
+      description: >-
+        "Associated Brands" (LLMO-7617) — the customer-configured set; omit to
+        preserve, `[]` to clear. Entries echoed back with a non-customer
+        `source` (review candidates) are ignored — review them via the
+        associated-brands status endpoint instead.
     baseSiteId:
       type: string
       format: uuid
@@ -8412,6 +8596,12 @@ V2BrandUpdateInput:
         - 'null'
       maxLength: 4000
       description: Optional guidance for classifying brand mention sentiment. Omit to preserve, blank or null to clear.
+    businessGoals:
+      type:
+        - string
+        - 'null'
+      maxLength: 4000
+      description: Optional customer-authored business goals / current priorities for this brand. Omit to preserve, blank or null to clear.
     promptPreferences:
       type: object
       description: >-
@@ -8443,6 +8633,15 @@ V2BrandUpdateInput:
       type: array
       items:
         $ref: '#/V2BrandCompetitor'
+    relatedBrands:
+      type: array
+      items:
+        $ref: '#/V2BrandAssociatedBrand'
+      description: >-
+        "Associated Brands" (LLMO-7617) — the customer-configured set; omit to
+        preserve, `[]` to clear. Entries echoed back with a non-customer
+        `source` (review candidates) are ignored — review them via the
+        associated-brands status endpoint instead.
     pendingSemrushProvisioning:
       allOf:
         - $ref: '#/V2PendingSemrushProvisioning'
@@ -8570,6 +8769,159 @@ BrandMarketsResponse:
       type: array
       items:
         $ref: '#/BrandMarket'
+
+BrandContextResponse:
+  type: object
+  description: |
+    A brand's governed Brand Context — the persisted projection of mystique's
+    `a_brand_context` roll-up (identity + per-field provenance + web-search
+    references), with customer-authored business goals embedded from
+    `brands.business_goals`. Only the active record of the brand, scoped to
+    the organization, is returned.
+  required:
+    - brandId
+    - organizationId
+    - companyName
+    - companyWebsite
+  properties:
+    brandId:
+      type: string
+      format: uuid
+      description: Owning brand UUID.
+    organizationId:
+      type: string
+      format: uuid
+      description: Parent organization UUID.
+    companyName:
+      type: string
+      example: 'Lovesac'
+    companyWebsite:
+      type: string
+      example: 'https://www.lovesac.com'
+    parentCompany:
+      type: [string, 'null']
+    companyContext:
+      type: [string, 'null']
+      description: Short synthesized brand description.
+    industry:
+      type: [string, 'null']
+      example: 'Home Furnishings'
+    marketSegment:
+      type: array
+      items:
+        type: string
+      description: Business/product segments (surfaced in the UI as "Business segments").
+    identity:
+      $ref: '#/BrandContextIdentity'
+    businessGoals:
+      type: [string, 'null']
+      description: |
+        Canonical, customer-authored business goals (from `brands.business_goals`,
+        editable in Brands Management) — authoritative over the roll-up's snapshot.
+      example: 'Win in the modular sofas market'
+    businessGoalsSource:
+      type: string
+      enum: [customer, empty]
+      description: >-
+        Provenance of `businessGoals` (the canonical goals above): `customer`
+        when the brand has customer-authored goals, otherwise `empty`.
+    fieldProvenance:
+      type: object
+      additionalProperties:
+        type: string
+      description: |
+        Per-field provenance map — each key is an a_brand_context field, each value is
+        'Customer-Configured', 'Found Through Web Search', or 'AI-discovered'.
+    references:
+      type: array
+      description: Real web sources behind the context (deduped, fact-level).
+      items:
+        $ref: '#/BrandContextReference'
+    isEstimated:
+      type: boolean
+      description: True when the roll-up leans on AI inference rather than grounded evidence.
+    generatedAt:
+      type: [string, 'null']
+      description: ISO-8601 time the underlying roll-up was produced.
+    status:
+      type: string
+      enum: [pending, active, deleted, ignored]
+      description: Governance lifecycle state.
+    updatedAt:
+      type: string
+      description: Row last-update timestamp.
+
+BrandContextIdentity:
+  type: object
+  description: Identity roll-up extras (from the a_brand_context identity sub-object).
+  properties:
+    aliases:
+      type: array
+      items:
+        type: string
+    keyProducts:
+      type: array
+      items:
+        type: string
+    brandType:
+      type: [string, 'null']
+    targetGeographies:
+      type: array
+      items:
+        type: string
+    headquarters:
+      type: [string, 'null']
+    foundedYear:
+      type: [integer, 'null']
+    employeeRange:
+      type: [string, 'null']
+    businessModel:
+      type: [string, 'null']
+    distributionChannels:
+      type: array
+      items:
+        type: string
+    brandTagline:
+      type: [string, 'null']
+    missionStatement:
+      type: [string, 'null']
+    brandVoice:
+      type: array
+      items:
+        type: string
+    topCompetitors:
+      type: array
+      description: Competitors with per-item Origin (configured vs discovered).
+      items:
+        type: object
+        properties:
+          name:
+            type: string
+          origin:
+            type: [string, 'null']
+            description: "Per-item provenance: Customer-Configured | Found Through Web Search | AI-discovered."
+    productLineCategories:
+      type: array
+      items:
+        type: string
+    buyerPersonaNames:
+      type: array
+      items:
+        type: string
+
+BrandContextReference:
+  type: object
+  description: A real web source backing the brand context.
+  required:
+    - url
+  properties:
+    url:
+      type: string
+    via:
+      type: [string, 'null']
+      description: "Where the URL was captured: web_search, wikipedia, or homepage."
+    title:
+      type: [string, 'null']
 
 V2Category:
   type: object

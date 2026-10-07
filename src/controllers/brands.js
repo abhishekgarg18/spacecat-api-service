@@ -72,6 +72,12 @@ import {
   deleteBrand,
   setBrandStatus,
   getBrandById,
+  getBrandContext,
+  setBrandSocialStatus,
+  setBrandUrlStatus,
+  setBrandCompetitorStatus,
+  setBrandAssociatedBrandStatus,
+  withoutReviewCandidates,
   getBrandBySite,
   getBrandCompetitors,
   getBrandAliases,
@@ -139,7 +145,7 @@ import {
 } from '../support/topics-storage.js';
 
 const HEADER_ERROR = 'x-error';
-const BRAND_GUIDANCE_FIELDS = ['brandContext', 'mentionSentimentGuidance'];
+const BRAND_GUIDANCE_FIELDS = ['brandContext', 'mentionSentimentGuidance', 'businessGoals'];
 const PROMPT_RECONCILIATION_FLAG = 'PROMPT_GENERATION_RECONCILIATION_ENABLED';
 const PROMPT_RECONCILIATION_MAX_FRACTION = 'PROMPT_GENERATION_MAX_EXPIRE_FRACTION';
 
@@ -407,6 +413,18 @@ function BrandsController(ctx, log, env) {
   }
 
   /**
+   * `?include=candidates` (comma-separated `include` list) asks a brand read to also list
+   * unreviewed ('pending') discovered/AI-generated entries — the Brands Management review
+   * UI. Every other consumer gets the operational brand (accepted entries only).
+   * @param {object} context - The request context
+   * @returns {boolean}
+   */
+  function wantsReviewCandidates(context) {
+    const { include } = getQueryParams(context);
+    return hasText(include) && include.split(',').map((v) => v.trim()).includes('candidates');
+  }
+
+  /**
    * @param {unknown} error
    * @param {Record<string, unknown>} [reqCtx] - tenant ids for the structured
    *   upstream-error log line (SITES-49993); see {@link reqCtxOf}.
@@ -487,6 +505,24 @@ function BrandsController(ctx, log, env) {
       }
     }
     return null;
+  }
+
+  // Associated brands (LLMO-7617): brand_associated_brands.url is NOT NULL with an
+  // `^https?://` CHECK, so a customer entry without a name or an absolute http(s) url is
+  // rejected up front instead of being dropped by the storage sync or failing the insert.
+  // Echoed review candidates are already stripped (withoutReviewCandidates).
+  function validateRelatedBrands(relatedBrands) {
+    if (relatedBrands === undefined || relatedBrands === null) {
+      return null;
+    }
+    if (!Array.isArray(relatedBrands)) {
+      return badRequest('relatedBrands must be an array');
+    }
+    const invalidIndex = relatedBrands.findIndex((entry) => !hasText(entry?.name)
+      || typeof entry.url !== 'string' || !/^https?:\/\/\S/i.test(entry.url));
+    return invalidIndex === -1
+      ? null
+      : badRequest(`relatedBrands[${invalidIndex}] requires a name and an absolute http(s) url`);
   }
 
   // ~100 KB; far above what the prompt-preference mining job emits. A plain-object
@@ -1391,7 +1427,9 @@ function BrandsController(ctx, log, env) {
         return notFound(`Brand not found: ${brandId}`);
       }
 
-      const brand = await getBrandById(spaceCatId, brandUuid, postgrestClient);
+      const brand = await getBrandById(spaceCatId, brandUuid, postgrestClient, {
+        includeCandidates: wantsReviewCandidates(context),
+      });
       if (!brand) {
         return notFound(`Brand not found: ${brandId}`);
       }
@@ -1400,6 +1438,190 @@ function BrandsController(ctx, log, env) {
       return ok(withSerenityState(brand, serenityScopes));
     } catch (error) {
       log.error(`Error getting brand ${brandId} for organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * Builds a per-item review route handler (LLMO-7617): approve (`status: 'active'`,
+   * thumbs-up) or reject (`status: 'ignored'`, thumbs-down) one review candidate of a brand.
+   * Same validation/auth ladder as {@link getBrandForOrg}. Only review candidates (source
+   * discovered/ai_generated, status pending/active/ignored) are reviewable: returns the updated
+   * entry; 404 when the key isn't a reviewable candidate on the brand (customer-authored
+   * entries are edited through the brand save; soft-deleted/expired rows are never revived).
+   * A rejected entry stays `ignored`, so a discovery producer writing with ON CONFLICT DO
+   * NOTHING never revives it.
+   *
+   * @param {object} spec
+   * @param {string} spec.keyField - request-body field naming the entry's natural key.
+   * @param {string} spec.missingKeyMessage - 400 message when the key is absent.
+   * @param {string} spec.entity - entry label for the 404 message.
+   * @param {string} spec.logLabel - entry label for the error log.
+   * @param {Function} spec.setStatus - storage setter `(brandUuid, key, status, client, by)`.
+   */
+  const reviewCandidateStatusHandler = ({
+    keyField, missingKeyMessage, entity, logLabel, setStatus,
+  }) => async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+    const { [keyField]: key, status } = context.data || {};
+
+    try {
+      if (!hasText(spaceCatId)) {
+        return badRequest('Organization ID required');
+      }
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!hasText(brandId)) {
+        return badRequest('Brand ID required');
+      }
+      if (!hasText(key)) {
+        return badRequest(missingKeyMessage);
+      }
+      if (status !== 'active' && status !== 'ignored') {
+        return badRequest("status must be 'active' (approve) or 'ignored' (reject)");
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+      const updatedBy = context.attributes?.authInfo?.profile?.email || 'system';
+
+      const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+      if (!brandUuid) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+
+      const updated = await setStatus(brandUuid, key, status, postgrestClient, updatedBy);
+      if (!updated) {
+        return notFound(`${entity} candidate not found for brand: ${brandId}`);
+      }
+
+      // createResponse(body, 200) rather than ok(body) -- ok()'s declared type is
+      // string-only, same known tsc-strict issue as buildBrandMarketsResponse below.
+      return createResponse(updated, 200);
+    } catch (error) {
+      log.error(`Error setting ${logLabel} status for brand ${brandId} in org ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/socials/status — approve or reject a brand
+   * social account. Body: `{ url, status }`. See {@link reviewCandidateStatusHandler}.
+   */
+  const setBrandSocialStatusForOrg = reviewCandidateStatusHandler({
+    keyField: 'url',
+    missingKeyMessage: 'Social account url required',
+    entity: 'Social account',
+    logLabel: 'social',
+    setStatus: setBrandSocialStatus,
+  });
+
+  /**
+   * PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/urls/status — approve or reject a brand URL.
+   * Body: `{ url, status }` (keyed like the socials route and the `brand_urls.url` column;
+   * the read DTO names the same value `value`). See {@link reviewCandidateStatusHandler}.
+   */
+  const setBrandUrlStatusForOrg = reviewCandidateStatusHandler({
+    keyField: 'url',
+    missingKeyMessage: 'URL required',
+    entity: 'URL',
+    logLabel: 'url',
+    setStatus: setBrandUrlStatus,
+  });
+
+  /**
+   * PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/competitors/status — approve or reject a
+   * competitor. Body: `{ name, status }`, identified by `name` (the table's natural key;
+   * `url` may be null/non-unique). See {@link reviewCandidateStatusHandler}.
+   */
+  const setBrandCompetitorStatusForOrg = reviewCandidateStatusHandler({
+    keyField: 'name',
+    missingKeyMessage: 'Competitor name required',
+    entity: 'Competitor',
+    logLabel: 'competitor',
+    setStatus: setBrandCompetitorStatus,
+  });
+
+  /**
+   * PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/associated-brands/status — approve or reject
+   * an associated brand (LLMO-7617 "Associated Brands"). Body: `{ name, status }`, identified
+   * by `name` (the table's natural key). See {@link reviewCandidateStatusHandler}.
+   */
+  const setBrandAssociatedBrandStatusForOrg = reviewCandidateStatusHandler({
+    keyField: 'name',
+    missingKeyMessage: 'Associated brand name required',
+    entity: 'Associated brand',
+    logLabel: 'associated brand',
+    setStatus: setBrandAssociatedBrandStatus,
+  });
+
+  /**
+   * GET /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context — read the brand's governed
+   * Brand Context record from `offsite_brand_context` (the persisted a_brand_context roll-up:
+   * identity + per-field provenance + web-search references, with canonical business goals
+   * embedded from brands.business_goals; the roll-up's focus areas are deliberately not
+   * exposed, see mapDbBrandContextToV2) as a camelCase V2 DTO, for
+   * the customer-facing Brand Context view. Same validation/auth ladder as {@link getBrandForOrg}.
+   * 404 when the brand has no active context record yet (pipeline not run / not projected),
+   * which the UI renders as an empty state.
+   *
+   * @returns {Promise<Response>} the V2 Brand Context DTO, or 404 when absent.
+   */
+  const getBrandContextForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+
+    try {
+      if (!hasText(spaceCatId)) {
+        return badRequest('Organization ID required');
+      }
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!hasText(brandId)) {
+        return badRequest('Brand ID required');
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+
+      const { postgrestClient } = context.dataAccess.services;
+
+      const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+      if (!brandUuid) {
+        return notFound(`Brand not found: ${brandId}`);
+      }
+
+      const brandContext = await getBrandContext(spaceCatId, brandUuid, postgrestClient);
+      if (!brandContext) {
+        return notFound(`No brand context for brand: ${brandId}`);
+      }
+
+      return ok(brandContext);
+    } catch (error) {
+      log.error(`Error getting brand context ${brandId} for organization ${spaceCatId}:`, error);
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -1562,7 +1784,10 @@ function BrandsController(ctx, log, env) {
       }
 
       const { postgrestClient } = context.dataAccess.services;
-      const rows = await listBrands(spaceCatId, postgrestClient, { status });
+      const rows = await listBrands(spaceCatId, postgrestClient, {
+        status,
+        includeCandidates: wantsReviewCandidates(context),
+      });
       let brands = rows;
       if (rows.length > 0) {
         // One flag read for the whole page — a mid-migration organization returns
@@ -2012,7 +2237,9 @@ function BrandsController(ctx, log, env) {
 
   const createBrandForOrg = async (context) => {
     const { spaceCatId } = context.params || {};
-    const brandData = context.data;
+    // Discovered/AI-generated entries echoed back from a read are review candidates, not
+    // customer input — drop them before any validation or Semrush work sees them.
+    const brandData = withoutReviewCandidates(context.data);
 
     // One shared write-budget deadline for the whole request, computed at the
     // true request entry (before auth/loadBrand/provisioning) so intent
@@ -2045,7 +2272,8 @@ function BrandsController(ctx, log, env) {
       if (!hasText(brandData.name)) {
         return badRequest('Brand name is required');
       }
-      const invalidGuidance = validateBrandGuidanceFields(brandData);
+      const invalidGuidance = validateBrandGuidanceFields(brandData)
+        || validateRelatedBrands(brandData.relatedBrands);
       if (invalidGuidance) {
         return invalidGuidance;
       }
@@ -2374,7 +2602,8 @@ function BrandsController(ctx, log, env) {
 
   const updateBrandForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
-    const updates = context.data || {};
+    // See createBrandForOrg: echoed review candidates are never part of a customer save.
+    const updates = withoutReviewCandidates(context.data || {});
 
     try {
       if (!hasText(spaceCatId)) {
@@ -2386,7 +2615,8 @@ function BrandsController(ctx, log, env) {
       if (!hasText(brandId)) {
         return badRequest('Brand ID required');
       }
-      const invalidGuidance = validateBrandGuidanceFields(updates);
+      const invalidGuidance = validateBrandGuidanceFields(updates)
+        || validateRelatedBrands(updates.relatedBrands);
       if (invalidGuidance) {
         return invalidGuidance;
       }
@@ -3570,6 +3800,11 @@ function BrandsController(ctx, log, env) {
     getBrandsForOrganization,
     getBrandGuidelinesForSite,
     getBrandForOrg,
+    getBrandContextForOrg,
+    setBrandSocialStatusForOrg,
+    setBrandUrlStatusForOrg,
+    setBrandCompetitorStatusForOrg,
+    setBrandAssociatedBrandStatusForOrg,
     listBrandMarketsForOrg,
     getBrandForOrgSite,
     listBrandsForOrg,

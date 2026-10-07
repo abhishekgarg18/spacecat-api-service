@@ -120,6 +120,8 @@ async function insertRows(table, rows, { asWriter = false } = {}) {
  * blackboard_fact has no FK to organizations/sites either (website_id is a
  * plain varchar, mystique-owned) - it isn't touched by the organizations
  * CASCADE, so it's cleared explicitly here too (see seedAuditScopePages below).
+ * offsite_brand_context.organization_id is ON DELETE RESTRICT as well, so Brand
+ * Context records (seedBrandContextFixture) are cleared before organizations.
  */
 function clearData() {
   execSync(
@@ -135,6 +137,7 @@ function clearData() {
     + 'DELETE FROM projection_audit;'
     + 'DELETE FROM blackboard_fact;'
     + 'DELETE FROM semantic_query_embedding;'
+    + 'DELETE FROM offsite_brand_context;'
     + 'DELETE FROM organizations;'
     + '"',
     { stdio: 'pipe', timeout: 10_000 },
@@ -390,6 +393,107 @@ export async function seedFlatModeBrandFixture() {
     regions: ['us'],
     updated_by: 'seed',
   }]);
+}
+
+/**
+ * Optional per-test fixture (LLMO-7617): Brand Foundation review candidates for an ORG_1
+ * brand, written directly with a non-customer `source` the way the discovery projector
+ * does. One per review state: pending (listed only with ?include=candidates), active (an
+ * accepted discovery, part of the operational brand) and ignored (rejected, never listed).
+ * Cleared by the next resetPostgres (organizations CASCADE).
+ */
+export async function seedBrandReviewCandidatesFixture(brandId) {
+  const base = { organization_id: ORG_1_ID, brand_id: brandId, updated_by: 'seed' };
+  const competitor = (name, source, status) => ({
+    ...base, name, url: null, aliases: [], regions: [], source, status,
+  });
+  await insertRows('competitors', [
+    competitor('Found Rival', 'discovered', 'pending'),
+    competitor('Accepted Rival', 'ai_generated', 'active'),
+    competitor('Rejected Rival', 'discovered', 'ignored'),
+  ], { asWriter: true });
+  await insertRows('brand_associated_brands', [{
+    ...base,
+    name: 'Found Sub',
+    url: 'https://found-sub.example.com',
+    regions: [],
+    source: 'ai_generated',
+    status: 'pending',
+  }], { asWriter: true });
+}
+
+/**
+ * Optional per-test fixture (LLMO-7617): one row per lifecycle state in every reviewable
+ * brand child table, so the per-item /status endpoints can be exercised against each state.
+ * Keys follow `found` (pending discovery), `own` (customer-authored), `gone` (soft-deleted
+ * discovery) and `stale` (discovery expired by a newer generation run):
+ *   socials     https://social.example.com/<key>
+ *   urls        https://<key>.example.com
+ *   competitors "<Key> Rival"
+ *   associated  "<Key> Sub" (url https://<key>-sub.example.com)
+ * Cleared by the next resetPostgres (organizations CASCADE).
+ */
+export async function seedBrandCandidateLifecycleFixture(brandId) {
+  const base = { organization_id: ORG_1_ID, brand_id: brandId, updated_by: 'seed' };
+  const states = [
+    ['found', 'discovered', 'pending'],
+    ['own', 'customer', 'active'],
+    ['gone', 'discovered', 'deleted'],
+    ['stale', 'ai_generated', 'expired'],
+  ];
+  const rows = (build) => states.map(([key, source, status]) => ({
+    ...base, ...build(key), source, status,
+  }));
+  const title = (key) => `${key[0].toUpperCase()}${key.slice(1)}`;
+  await insertRows('brand_social_accounts', rows((key) => ({
+    url: `https://social.example.com/${key}`, regions: [],
+  })), { asWriter: true });
+  await insertRows('brand_urls', rows((key) => ({
+    url: `https://${key}.example.com`,
+  })), { asWriter: true });
+  await insertRows('competitors', rows((key) => ({
+    name: `${title(key)} Rival`, url: null, aliases: [], regions: [],
+  })), { asWriter: true });
+  await insertRows('brand_associated_brands', rows((key) => ({
+    name: `${title(key)} Sub`, url: `https://${key}-sub.example.com`, regions: [],
+  })), { asWriter: true });
+}
+
+/**
+ * Optional per-test fixture (LLMO-7617): a governed Brand Context record
+ * (offsite_brand_context, the persisted mystique a_brand_context roll-up) for an ORG_1
+ * brand. Carries a stale business-goals snapshot and focus areas so the read can prove it
+ * serves the canonical brands.business_goals and never exposes focus areas. Cleared by
+ * resetPostgres (explicit DELETE: the org FK is ON DELETE RESTRICT).
+ */
+export async function seedBrandContextFixture(brandId, { status = 'active' } = {}) {
+  await insertRows('offsite_brand_context', [{
+    organization_id: ORG_1_ID,
+    brand_id: brandId,
+    company_name: 'Context Brand Inc',
+    company_website: 'https://context-brand.example.com',
+    parent_company: 'Context Holdings',
+    company_context: 'Makes modular furniture.',
+    industry: 'Retail',
+    market_segment: ['Furniture'],
+    identity: {
+      aliases: ['Context Co'],
+      target_geographies: ['US'],
+      brand_tagline: 'Sit better',
+      top_competitors: ['Rival', { name: 'Other Rival', origin: 'web_search' }],
+    },
+    focus_areas: [{ name: 'Offsite-only focus area' }],
+    business_goals: 'Stale snapshot goals',
+    business_goals_source: 'customer',
+    field_provenance: { 'identity.aliases': 'web_search' },
+    references: [{ url: 'https://context-brand.example.com/about', via: 'web_search', title: 'About' }],
+    is_estimated: true,
+    generated_at: '2026-10-01T00:00:00.000Z',
+    agent_version: 'it-seed',
+    origin: 'ai_generated',
+    status,
+    updated_by: 'seed',
+  }], { asWriter: true });
 }
 
 /**

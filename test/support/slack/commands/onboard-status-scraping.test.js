@@ -82,9 +82,60 @@ describe('onboard-status scraping helpers', () => {
       });
     });
 
+    it('uses every job unfiltered when lastStartTime is not supplied', async () => {
+      scrapeClientStub.getScrapeJobsByBaseURL.resolves([
+        { id: 'old', startedAt: new Date(0).toISOString() },
+      ]);
+      scrapeClientStub.getScrapeJobUrlResults.withArgs('old').resolves([{ status: 'COMPLETE' }]);
+
+      const stats = await getScrapingStats('https://example.com', undefined, { log: console });
+
+      expect(stats).to.deep.equal({
+        completed: 1, failed: 0, pending: 0, total: 1,
+      });
+    });
+
     it('returns null when there are no jobs for the site', async () => {
       scrapeClientStub.getScrapeJobsByBaseURL.resolves([]);
       const stats = await getScrapingStats('https://example.com', 1000, { log: console });
+      expect(stats).to.equal(null);
+    });
+
+    it('returns null when every job predates lastStartTime (none in the current session)', async () => {
+      const start = 10000;
+      scrapeClientStub.getScrapeJobsByBaseURL.resolves([
+        { id: 'old1', startedAt: new Date(start - 5000).toISOString() },
+        { id: 'old2', createdAt: new Date(start - 1000).toISOString() },
+      ]);
+      const stats = await getScrapingStats('https://example.com', start, { log: console });
+      expect(stats).to.equal(null);
+      // Filtered out before any per-job lookup, so the URL-results call is never made.
+      expect(scrapeClientStub.getScrapeJobUrlResults.called).to.equal(false);
+    });
+
+    it('filters out a job with neither startedAt nor createdAt (falls back to epoch 0)', async () => {
+      const start = 1000;
+      scrapeClientStub.getScrapeJobsByBaseURL.resolves([
+        { id: 'no-timestamps' }, // neither field set -> falls back to epoch 0, excluded
+        { id: 'j1', startedAt: new Date(start + 1000).toISOString() },
+      ]);
+      scrapeClientStub.getScrapeJobUrlResults.withArgs('j1').resolves([{ status: 'COMPLETE' }]);
+
+      const stats = await getScrapingStats('https://example.com', start, { log: console });
+
+      expect(scrapeClientStub.getScrapeJobUrlResults.calledWith('no-timestamps')).to.equal(false);
+      expect(stats).to.deep.equal({
+        completed: 1, failed: 0, pending: 0, total: 1,
+      });
+    });
+
+    it('returns null when relevant jobs have no URL results yet', async () => {
+      const start = 1000;
+      scrapeClientStub.getScrapeJobsByBaseURL.resolves([
+        { id: 'j1', startedAt: new Date(start + 1000).toISOString() },
+      ]);
+      scrapeClientStub.getScrapeJobUrlResults.withArgs('j1').resolves([]);
+      const stats = await getScrapingStats('https://example.com', start, { log: console });
       expect(stats).to.equal(null);
     });
   });
@@ -121,6 +172,18 @@ describe('onboard-status scraping helpers', () => {
       expect(section.statsMessage).to.contain('⏳ In progress: 2');
       expect(section.statsMessage).to.contain('❌ Failed: 1');
       expect(section.dataSourceLine).to.equal('Scraping :hourglass_flowing_sand:');
+    });
+
+    it('omits the in-progress line when nothing is pending', async () => {
+      scrapeClientStub.getScrapeJobsByBaseURL.resolves([{ id: 'j1', startedAt: new Date(2000).toISOString() }]);
+      scrapeClientStub.getScrapeJobUrlResults.resolves([
+        { status: 'COMPLETE' }, { status: 'FAILED' },
+      ]);
+
+      const section = await buildScrapingSection('https://example.com', 1000, { log: console });
+
+      expect(section.statsMessage).to.not.contain('In progress');
+      expect(section.dataSourceLine).to.equal('Scraping :white_check_mark:');
     });
 
     it('renders the "no results yet" message with an in-progress (not failed) status', async () => {

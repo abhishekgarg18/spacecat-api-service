@@ -110,12 +110,16 @@ export async function buildScrapingSection(baseURL, lastStartTime, context) {
     // falsely read as failed on an early snapshot) and not ⏳ (which would overclaim
     // active progress). Only a genuinely terminal-failed scrape (0 completed, 0 pending,
     // >0 failed) shows ❌.
-    const emoji = {
+    const statusEmojiMap = {
       available: ':white_check_mark:',
       in_progress: ':hourglass_flowing_sand:',
       unknown: ':information_source:',
       failed: ':x:',
-    }[status] || ':x:';
+    };
+    // deriveScrapingStatus only ever returns one of these 4 keys, so the fallback below
+    // is unreachable defensive code.
+    /* c8 ignore next */
+    const emoji = statusEmojiMap[status] || ':x:';
 
     if (!stats) {
       return {

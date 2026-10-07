@@ -19,6 +19,11 @@ import {
   listBrands,
   brandBelongsToSite,
   getBrandById,
+  getBrandContext,
+  setBrandSocialStatus,
+  setBrandUrlStatus,
+  setBrandCompetitorStatus,
+  setBrandAssociatedBrandStatus,
   getBrandIdentity,
   getBrandBaseSiteId,
   getBrandAliases,
@@ -39,6 +44,7 @@ import {
   withSerenityState,
   normalizeBrandName,
   assertNoDuplicateActiveBrandName,
+  withoutReviewCandidates,
 } from '../../src/support/brands-storage.js';
 
 use(sinonChai);
@@ -143,15 +149,29 @@ describe('brands-storage', () => {
       expect(result[0]).to.include({ name: 'TestBrand', status: 'active' });
       expect(result[0].brandContext).to.equal(null);
       expect(result[0].mentionSentimentGuidance).to.equal(null);
+      expect(result[0].businessGoals).to.equal(null);
       expect(result[0].region).to.deep.equal(['US']);
       expect(result[0].brandAliases).to.deep.equal([{ name: 'TB', regions: ['US'] }]);
-      expect(result[0].socialAccounts).to.deep.equal([{ url: 'https://twitter.com/test', regions: ['US'] }]);
+      expect(result[0].socialAccounts).to.deep.equal([{
+        url: 'https://twitter.com/test', regions: ['US'], source: 'customer', status: 'active',
+      }]);
       expect(result[0].earnedContent).to.deep.equal([{ name: 'TechCrunch', url: 'https://techcrunch.com', regions: [] }]);
       expect(result[0].competitors).to.deep.equal([{
-        name: 'Rival', url: 'https://rival.com', aliases: [], regions: ['US'],
+        name: 'Rival',
+        url: 'https://rival.com',
+        aliases: [],
+        regions: ['US'],
+        source: 'customer',
+        status: 'active',
       }]);
       expect(result[0].urls).to.deep.equal([
-        { value: 'https://test.com', onboarded: true, siteId: 'site-uuid-1' },
+        {
+          value: 'https://test.com',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
       expect(result[0].createdAt).to.equal('2026-01-01T00:00:00Z');
       expect(result[0].createdBy).to.equal('system');
@@ -173,8 +193,20 @@ describe('brands-storage', () => {
 
       const result = await listBrands(ORG_ID, postgrestClient);
       expect(result[0].urls).to.deep.equal([
-        { value: 'https://adobe.com/products', onboarded: true, siteId: 'site-1' },
-        { value: 'https://adobe.com/help', onboarded: true, siteId: 'site-1' },
+        {
+          value: 'https://adobe.com/products',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
+        {
+          value: 'https://adobe.com/help',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -194,9 +226,20 @@ describe('brands-storage', () => {
       const result = await listBrands(ORG_ID, postgrestClient);
       expect(result[0].urls).to.deep.equal([
         {
-          value: 'https://adobe.com', onboarded: true, siteId: 'site-1', type: 'base',
+          value: 'https://adobe.com',
+          onboarded: true,
+          siteId: 'site-1',
+          type: 'base',
+          source: 'customer',
+          status: 'active',
         },
-        { value: 'https://adobe.com/products', onboarded: true, siteId: 'site-1' },
+        {
+          value: 'https://adobe.com/products',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -214,7 +257,13 @@ describe('brands-storage', () => {
 
       const result = await listBrands(ORG_ID, postgrestClient);
       expect(result[0].urls).to.deep.equal([
-        { value: 'https://adobe.com', onboarded: true, siteId: 'site-1' },
+        {
+          value: 'https://adobe.com',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
       expect(result[0].urls[0]).to.not.have.property('type');
     });
@@ -261,6 +310,7 @@ describe('brands-storage', () => {
       const dbRow = makeBrandRow({
         brand_context: 'Context for this brand',
         mention_sentiment_guidance: 'Sentiment guidance',
+        business_goals: 'Win the modular sofa business',
       });
 
       const query = createChainableQuery({ data: [dbRow], error: null });
@@ -269,12 +319,14 @@ describe('brands-storage', () => {
       const result = await listBrands(ORG_ID, postgrestClient);
       expect(result[0].brandContext).to.equal('Context for this brand');
       expect(result[0].mentionSentimentGuidance).to.equal('Sentiment guidance');
+      expect(result[0].businessGoals).to.equal('Win the modular sofa business');
     });
 
     it('preserves empty string guidance values from the database', async () => {
       const dbRow = makeBrandRow({
         brand_context: '',
         mention_sentiment_guidance: '',
+        business_goals: '',
       });
 
       const query = createChainableQuery({ data: [dbRow], error: null });
@@ -283,6 +335,7 @@ describe('brands-storage', () => {
       const result = await listBrands(ORG_ID, postgrestClient);
       expect(result[0].brandContext).to.equal('');
       expect(result[0].mentionSentimentGuidance).to.equal('');
+      expect(result[0].businessGoals).to.equal('');
     });
 
     it('maps prompt_preferences to promptPreferences', async () => {
@@ -322,6 +375,565 @@ describe('brands-storage', () => {
     });
   });
 
+  describe('getBrandContext', () => {
+    it('returns null without a postgrest client, organizationId or brandId', async () => {
+      expect(await getBrandContext(ORG_ID, BRAND_ID, null)).to.be.null;
+      expect(await getBrandContext('', BRAND_ID, { from: () => {} })).to.be.null;
+      expect(await getBrandContext(ORG_ID, '', { from: () => {} })).to.be.null;
+    });
+
+    it('maps the governed record to a camelCase DTO with canonical business goals', async () => {
+      const row = {
+        brand_id: BRAND_ID,
+        organization_id: 'org-1',
+        company_name: 'Lovesac',
+        company_website: 'https://www.lovesac.com',
+        industry: 'Home Furnishings',
+        market_segment: ['Modular Sofas'],
+        identity: {
+          aliases: ['Lovesac'],
+          headquarters: 'Stamford, CT',
+          product_line_categories: ['Sactionals'],
+          top_competitors: [
+            { name: 'Burrow', origin: 'Found Through Web Search' },
+            { name: 'Sactionals Sub-brand', origin: 'Customer Configured' },
+          ],
+        },
+        focus_areas: [{ name: 'Modular sofas', business_relevance: 0.8, rank: 1 }],
+        field_provenance: { company_name: 'Found Through Web Search' },
+        references: [{ url: 'https://investor.lovesac.com', via: 'web_search', title: 'Investor' }],
+        // Generation-time snapshot label: superseded by the canonical goals below.
+        business_goals_source: 'inferred',
+        is_estimated: false,
+        generated_at: '2026-09-23T00:00:00Z',
+        status: 'active',
+        updated_at: '2026-09-23T01:00:00Z',
+        // Embedded canonical goals from brands.business_goals.
+        brand: { business_goals: 'Win in the modular sofas market' },
+      };
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: row, error: null }),
+      };
+      const result = await getBrandContext(ORG_ID, BRAND_ID, { from: sinon.stub().returns(query) });
+
+      // Org-scoped as well as brand-scoped (defense in depth).
+      expect(query.eq).to.have.been.calledWith('organization_id', ORG_ID);
+      expect(query.eq).to.have.been.calledWith('brand_id', BRAND_ID);
+      expect(query.eq).to.have.been.calledWith('status', 'active');
+      expect(result.companyName).to.equal('Lovesac');
+      expect(result.companyWebsite).to.equal('https://www.lovesac.com');
+      expect(result.marketSegment).to.deep.equal(['Modular Sofas']);
+      expect(result.identity.headquarters).to.equal('Stamford, CT');
+      expect(result.identity.productLineCategories).to.deep.equal(['Sactionals']);
+      // per-item competitor Origin surfaced (LLMO-7617)
+      expect(result.identity.topCompetitors).to.deep.equal([
+        { name: 'Burrow', origin: 'Found Through Web Search' },
+        { name: 'Sactionals Sub-brand', origin: 'Customer Configured' },
+      ]);
+      // Focus areas are an Offsite-pipeline output, not part of the Brand Foundation DTO.
+      expect(result).to.not.have.property('focusAreas');
+      expect(result.references[0].url).to.equal('https://investor.lovesac.com');
+      expect(result.fieldProvenance).to.deep.equal({ company_name: 'Found Through Web Search' });
+      // Canonical goals come from brands.business_goals, not the roll-up snapshot.
+      expect(result.businessGoals).to.equal('Win in the modular sofas market');
+      // Describes the canonical value returned, not the generation-time snapshot.
+      expect(result.businessGoalsSource).to.equal('customer');
+      expect(result.isEstimated).to.be.false;
+      expect(result.status).to.equal('active');
+    });
+
+    it('returns null when there is no active record', async () => {
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+      };
+      const result = await getBrandContext(ORG_ID, BRAND_ID, { from: sinon.stub().returns(query) });
+      expect(result).to.be.null;
+    });
+
+    it('reports businessGoalsSource=empty when the brand has no canonical goals', async () => {
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({
+          data: {
+            brand_id: BRAND_ID,
+            organization_id: ORG_ID,
+            company_name: 'Lovesac',
+            business_goals_source: 'customer',
+            status: 'active',
+            brand: { business_goals: null },
+          },
+          error: null,
+        }),
+      };
+      const result = await getBrandContext(ORG_ID, BRAND_ID, { from: sinon.stub().returns(query) });
+      expect(result.businessGoals).to.equal(null);
+      expect(result.businessGoalsSource).to.equal('empty');
+      expect(result.identity.topCompetitors).to.deep.equal([]);
+      expect(result.isEstimated).to.equal(true);
+    });
+
+    it('throws when PostgREST returns an error', async () => {
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: { message: 'boom' } }),
+      };
+      await expect(getBrandContext(ORG_ID, BRAND_ID, { from: sinon.stub().returns(query) }))
+        .to.be.rejectedWith('Failed to get brand context: boom');
+    });
+  });
+
+  describe('setBrandSocialStatus', () => {
+    it('returns null without a client or url', async () => {
+      expect(await setBrandSocialStatus(BRAND_ID, 'https://x.com', 'active', null, 'a@b.co')).to.be.null;
+      expect(await setBrandSocialStatus(BRAND_ID, '', 'active', { from: () => {} }, 'a@b.co')).to.be.null;
+    });
+
+    it('updates the row status (approve) and returns the mapped entry', async () => {
+      const row = {
+        url: 'https://linkedin.com/lovesac', regions: ['US'], source: 'discovered', status: 'active',
+      };
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: row, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      const result = await setBrandSocialStatus(BRAND_ID, row.url, 'active', client, 'a@b.co');
+      expect(query.update.firstCall.args[0]).to.include({ status: 'active' });
+      // Candidate-scoped: customer-authored rows are never approved/rejected.
+      expect(query.neq).to.have.been.calledOnceWithExactly('source', 'customer');
+      // Lifecycle-scoped: a soft-deleted or expired row is never revived by a review decision.
+      expect(query.in).to.have.been.calledOnceWithExactly('status', ['pending', 'active', 'ignored']);
+      expect(result).to.deep.equal({
+        url: row.url, regions: ['US'], source: 'discovered', status: 'active',
+      });
+    });
+
+    it('returns null when the url is not found', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      expect(await setBrandSocialStatus(BRAND_ID, 'https://x.com', 'ignored', client, 'a@b.co')).to.be.null;
+    });
+    it('throws when PostgREST returns an error', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: { message: 'boom' } }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      await expect(setBrandSocialStatus(BRAND_ID, 'https://x.com', 'active', client, 'a@b.co'))
+        .to.be.rejectedWith('Failed to set social status: boom');
+    });
+
+    it('returns null without a brand id', async () => {
+      const client = { from: sinon.stub() };
+      expect(await setBrandSocialStatus('', 'https://x.com', 'active', client, 'a@b.co')).to.be.null;
+      expect(client.from).to.not.have.been.called;
+    });
+  });
+
+  describe('setBrandUrlStatus', () => {
+    it('returns null without a client or url', async () => {
+      expect(await setBrandUrlStatus(BRAND_ID, 'https://x.com', 'active', null, 'a@b.co')).to.be.null;
+      expect(await setBrandUrlStatus(BRAND_ID, '', 'active', { from: () => {} }, 'a@b.co')).to.be.null;
+    });
+
+    it('updates the row status (approve) and returns the mapped entry', async () => {
+      const row = { url: 'https://sactionals.com/', source: 'discovered', status: 'active' };
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: row, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      const result = await setBrandUrlStatus(BRAND_ID, row.url, 'active', client, 'a@b.co');
+      expect(query.update.firstCall.args[0]).to.include({ status: 'active' });
+      // Candidate-scoped: customer-authored rows are never approved/rejected.
+      expect(query.neq).to.have.been.calledOnceWithExactly('source', 'customer');
+      // Lifecycle-scoped: a soft-deleted or expired row is never revived by a review decision.
+      expect(query.in).to.have.been.calledOnceWithExactly('status', ['pending', 'active', 'ignored']);
+      expect(result).to.deep.equal({ value: row.url, source: 'discovered', status: 'active' });
+    });
+
+    it('returns null when the url is not found', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      expect(await setBrandUrlStatus(BRAND_ID, 'https://x.com', 'ignored', client, 'a@b.co')).to.be.null;
+    });
+
+    it('throws when PostgREST returns an error', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: { message: 'boom' } }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      await expect(setBrandUrlStatus(BRAND_ID, 'https://x.com', 'active', client, 'a@b.co'))
+        .to.be.rejectedWith('Failed to set url status: boom');
+    });
+  });
+
+  describe('setBrandCompetitorStatus', () => {
+    it('returns null without a client or name', async () => {
+      expect(await setBrandCompetitorStatus(BRAND_ID, 'La-Z-Boy', 'active', null, 'a@b.co')).to.be.null;
+      expect(await setBrandCompetitorStatus(BRAND_ID, '', 'active', { from: () => {} }, 'a@b.co')).to.be.null;
+    });
+
+    it('updates the row status (approve) and returns the mapped entry', async () => {
+      const row = {
+        name: 'La-Z-Boy', url: 'https://la-z-boy.com', aliases: [], regions: ['US'], source: 'discovered', status: 'active',
+      };
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: row, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      const result = await setBrandCompetitorStatus(BRAND_ID, row.name, 'active', client, 'a@b.co');
+      expect(query.update.firstCall.args[0]).to.include({ status: 'active' });
+      // Candidate-scoped: customer-authored rows are never approved/rejected.
+      expect(query.neq).to.have.been.calledOnceWithExactly('source', 'customer');
+      // Lifecycle-scoped: a soft-deleted or expired row is never revived by a review decision.
+      expect(query.in).to.have.been.calledOnceWithExactly('status', ['pending', 'active', 'ignored']);
+      expect(result).to.deep.equal({
+        name: row.name, url: row.url, aliases: [], regions: ['US'], source: 'discovered', status: 'active',
+      });
+    });
+
+    it('returns null when the competitor is not found', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      expect(await setBrandCompetitorStatus(BRAND_ID, 'Nope', 'ignored', client, 'a@b.co')).to.be.null;
+    });
+
+    it('throws when PostgREST returns an error', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: { message: 'boom' } }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      await expect(setBrandCompetitorStatus(BRAND_ID, 'La-Z-Boy', 'active', client, 'a@b.co'))
+        .to.be.rejectedWith('Failed to set competitor status: boom');
+    });
+  });
+
+  describe('setBrandAssociatedBrandStatus', () => {
+    it('returns null without a client or name', async () => {
+      expect(await setBrandAssociatedBrandStatus(BRAND_ID, 'StealthTech', 'active', null, 'a@b.co')).to.be.null;
+      expect(await setBrandAssociatedBrandStatus(BRAND_ID, '', 'active', { from: () => {} }, 'a@b.co')).to.be.null;
+    });
+
+    it('updates the row status (approve) and returns the mapped entry', async () => {
+      const row = {
+        name: 'StealthTech', url: 'https://lovesac.com/stealthtech', regions: ['US'], source: 'ai_generated', status: 'active',
+      };
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: row, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      const result = await setBrandAssociatedBrandStatus(BRAND_ID, row.name, 'active', client, 'a@b.co');
+      expect(query.update.firstCall.args[0]).to.include({ status: 'active' });
+      // Candidate-scoped: customer-authored rows are never approved/rejected.
+      expect(query.neq).to.have.been.calledOnceWithExactly('source', 'customer');
+      // Lifecycle-scoped: a soft-deleted or expired row is never revived by a review decision.
+      expect(query.in).to.have.been.calledOnceWithExactly('status', ['pending', 'active', 'ignored']);
+      expect(result).to.deep.equal({
+        name: row.name, url: row.url, regions: ['US'], source: 'ai_generated', status: 'active',
+      });
+    });
+
+    it('returns null when the associated brand is not found', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: null }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      expect(await setBrandAssociatedBrandStatus(BRAND_ID, 'Nope', 'ignored', client, 'a@b.co')).to.be.null;
+    });
+
+    it('throws when PostgREST returns an error', async () => {
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({ data: null, error: { message: 'boom' } }),
+      };
+      const client = { from: sinon.stub().returns(query) };
+      await expect(setBrandAssociatedBrandStatus(BRAND_ID, 'StealthTech', 'active', client, 'a@b.co'))
+        .to.be.rejectedWith('Failed to set associated brand status: boom');
+    });
+  });
+
+  describe('V2 reads: review candidates are opt-in (LLMO-7617)', () => {
+    const reviewRow = () => makeBrandRow({
+      brand_social_accounts: [
+        {
+          url: 'https://x.com/mine', regions: [], source: 'customer', status: 'active',
+        },
+        {
+          url: 'https://x.com/approved', regions: [], source: 'discovered', status: 'active',
+        },
+        {
+          url: 'https://x.com/pending', regions: [], source: 'discovered', status: 'pending',
+        },
+        {
+          url: 'https://x.com/rejected', regions: [], source: 'discovered', status: 'ignored',
+        },
+        {
+          url: 'https://x.com/removed', regions: [], source: 'customer', status: 'deleted',
+        },
+      ],
+      competitors: [
+        {
+          name: 'Mine', url: null, aliases: [], regions: [], source: 'customer', status: 'active',
+        },
+        {
+          name: 'Approved', url: null, aliases: [], regions: [], source: 'discovered', status: 'active',
+        },
+        {
+          name: 'Pending', url: null, aliases: [], regions: [], source: 'ai_generated', status: 'pending',
+        },
+        {
+          name: 'Rejected', url: null, aliases: [], regions: [], source: 'discovered', status: 'ignored',
+        },
+      ],
+      brand_associated_brands: [
+        {
+          name: 'SubMine', url: null, regions: [], source: 'customer', status: 'active',
+        },
+        {
+          name: 'SubPending', url: null, regions: [], source: 'ai_generated', status: 'pending',
+        },
+        {
+          name: 'SubRejected', url: null, regions: [], source: 'ai_generated', status: 'ignored',
+        },
+      ],
+      brand_urls: [
+        { url: 'https://mine.example', source: 'customer', status: 'active' },
+        { url: 'https://approved.example', source: 'discovered', status: 'active' },
+        { url: 'https://pending.example', source: 'discovered', status: 'pending' },
+        { url: 'https://rejected.example', source: 'discovered', status: 'ignored' },
+      ],
+    });
+    const clientFor = (data) => ({
+      from: sinon.stub().returns(createChainableQuery({ data, error: null })),
+    });
+    const pick = (list, key) => list.map((entry) => entry[key]);
+
+    it('getBrandById lists accepted entries only by default', async () => {
+      const brand = await getBrandById(ORG_ID, BRAND_ID, clientFor(reviewRow()));
+      expect(pick(brand.socialAccounts, 'url')).to.deep.equal([
+        'https://x.com/mine', 'https://x.com/approved',
+      ]);
+      expect(pick(brand.competitors, 'name')).to.deep.equal(['Mine', 'Approved']);
+      expect(pick(brand.relatedBrands, 'name')).to.deep.equal(['SubMine']);
+      expect(pick(brand.urls, 'value')).to.deep.equal([
+        'https://mine.example', 'https://approved.example',
+      ]);
+    });
+
+    it('getBrandById adds pending candidates on request, never rejected or removed', async () => {
+      const brand = await getBrandById(
+        ORG_ID,
+        BRAND_ID,
+        clientFor(reviewRow()),
+        { includeCandidates: true },
+      );
+      expect(pick(brand.socialAccounts, 'url')).to.deep.equal([
+        'https://x.com/mine', 'https://x.com/approved', 'https://x.com/pending',
+      ]);
+      expect(brand.competitors[2]).to.include({
+        name: 'Pending', source: 'ai_generated', status: 'pending',
+      });
+      expect(pick(brand.competitors, 'name')).to.deep.equal(['Mine', 'Approved', 'Pending']);
+      expect(pick(brand.relatedBrands, 'name')).to.deep.equal(['SubMine', 'SubPending']);
+      expect(pick(brand.urls, 'value')).to.deep.equal([
+        'https://mine.example', 'https://approved.example', 'https://pending.example',
+      ]);
+    });
+
+    it('listBrands applies the same visibility to every row', async () => {
+      const client = clientFor([reviewRow(), reviewRow()]);
+      const operational = await listBrands(ORG_ID, client);
+      expect(operational.map((b) => pick(b.competitors, 'name'))).to.deep.equal([
+        ['Mine', 'Approved'], ['Mine', 'Approved'],
+      ]);
+      const forReview = await listBrands(ORG_ID, client, { includeCandidates: true });
+      expect(forReview.map((b) => pick(b.competitors, 'name'))).to.deep.equal([
+        ['Mine', 'Approved', 'Pending'], ['Mine', 'Approved', 'Pending'],
+      ]);
+    });
+
+    describe('legacy brand_sites URL fallback', () => {
+      const legacySites = [{
+        site_id: 'site-1', paths: [], sites: { base_url: 'https://legacy.example' },
+      }];
+
+      it('keeps a legacy brand\'s onboarded URLs when brand_urls holds only discoveries', async () => {
+        const row = makeBrandRow({
+          brand_sites: legacySites,
+          brand_urls: [{ url: 'https://pending.example', source: 'discovered', status: 'pending' }],
+        });
+        const operational = await getBrandById(ORG_ID, BRAND_ID, clientFor(row));
+        expect(operational.urls).to.deep.equal([{
+          value: 'https://legacy.example',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        }]);
+        const forReview = await getBrandById(
+          ORG_ID,
+          BRAND_ID,
+          clientFor(row),
+          { includeCandidates: true },
+        );
+        expect(forReview.urls[1]).to.deep.equal({
+          value: 'https://pending.example', onboarded: false, source: 'discovered', status: 'pending',
+        });
+      });
+
+      it('never surfaces a rejected discovery and de-duplicates an accepted one', async () => {
+        const row = makeBrandRow({
+          brand_sites: legacySites,
+          brand_urls: [
+            { url: 'https://rejected.example', source: 'discovered', status: 'ignored' },
+            { url: 'https://legacy.example', source: 'discovered', status: 'active' },
+          ],
+        });
+        const brand = await getBrandById(
+          ORG_ID,
+          BRAND_ID,
+          clientFor(row),
+          { includeCandidates: true },
+        );
+        expect(pick(brand.urls, 'value')).to.deep.equal(['https://legacy.example']);
+        expect(brand.urls[0].source).to.equal('customer');
+      });
+
+      it('does not resurrect a customer URL whose brand_urls row is no longer active', async () => {
+        const row = makeBrandRow({
+          brand_sites: legacySites,
+          brand_urls: [{ url: 'https://legacy.example', source: 'customer', status: 'deleted' }],
+        });
+        const brand = await getBrandById(ORG_ID, BRAND_ID, clientFor(row));
+        expect(brand.urls).to.deep.equal([]);
+      });
+    });
+
+    it('does not let a pending discovery un-hide a serenity market mirror site', async () => {
+      const row = makeBrandRow({
+        brand_sites: [{
+          site_id: 'market-site', paths: [], type: 'serenity', sites: { base_url: 'https://market.example' },
+        }],
+        brand_urls: [{ url: 'https://market.example', source: 'discovered', status: 'pending' }],
+      });
+      const brand = await getBrandById(
+        ORG_ID,
+        BRAND_ID,
+        clientFor(row),
+        { includeCandidates: true },
+      );
+      expect(brand.siteIds).to.deep.equal([]);
+      expect(brand.urls).to.deep.equal([{
+        value: 'https://market.example', onboarded: false, source: 'discovered', status: 'pending',
+      }]);
+    });
+  });
+
+  describe('withoutReviewCandidates (LLMO-7617)', () => {
+    it('drops echoed discovered/AI-generated entries from the reviewable collections', () => {
+      const input = {
+        name: 'Acme',
+        urls: [
+          { value: 'https://mine.example' },
+          { value: 'https://found.example', source: 'discovered', status: 'pending' },
+          { value: 'https://kept.example', source: 'customer', status: 'active' },
+        ],
+        socialAccounts: [{ url: 'https://x.com/ai', source: 'ai_generated', status: 'active' }],
+        competitors: ['StringRival', { name: 'Found', source: 'discovered' }, { name: 'Mine' }],
+        relatedBrands: [{ name: 'Sub', source: 'ai_generated', status: 'pending' }],
+        brandAliases: [{ name: 'Alias', source: 'discovered' }],
+      };
+      const result = withoutReviewCandidates(input);
+      expect(result).to.not.equal(input);
+      expect(result.urls).to.deep.equal([
+        { value: 'https://mine.example' },
+        { value: 'https://kept.example', source: 'customer', status: 'active' },
+      ]);
+      expect(result.socialAccounts).to.deep.equal([]);
+      expect(result.competitors).to.deep.equal(['StringRival', { name: 'Mine' }]);
+      expect(result.relatedBrands).to.deep.equal([]);
+      // Non-reviewable collections pass through untouched, and the input is not mutated.
+      expect(result.brandAliases).to.equal(input.brandAliases);
+      expect(input.urls).to.have.length(3);
+    });
+
+    it('returns the payload itself when there is nothing to strip', () => {
+      const input = { name: 'Acme', competitors: [{ name: 'Mine', source: 'customer' }], urls: null };
+      expect(withoutReviewCandidates(input)).to.equal(input);
+      expect(withoutReviewCandidates(undefined)).to.equal(undefined);
+      expect(withoutReviewCandidates(null)).to.equal(null);
+    });
+  });
+
   describe('getBrandById', () => {
     it('returns null when postgrestClient is missing', async () => {
       expect(await getBrandById(ORG_ID, BRAND_ID, null)).to.be.null;
@@ -350,13 +962,21 @@ describe('brands-storage', () => {
       expect(result).to.include({ id: BRAND_ID, name: 'TestBrand', status: 'active' });
       expect(result.brandAliases).to.deep.equal([{ name: 'TB', regions: ['US'] }]);
       expect(result.competitors).to.deep.equal([{
-        name: 'Rival', url: null, aliases: [], regions: [],
+        name: 'Rival', url: null, aliases: [], regions: [], source: 'customer', status: 'active',
       }]);
       expect(result.siteIds).to.deep.equal(['site-uuid-1']);
       expect(result.urls).to.deep.equal([
-        { value: 'https://example.com', onboarded: true, siteId: 'site-uuid-1' },
+        {
+          value: 'https://example.com',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
-      expect(result.socialAccounts).to.deep.equal([{ url: 'https://twitter.com/test', regions: ['US'] }]);
+      expect(result.socialAccounts).to.deep.equal([{
+        url: 'https://twitter.com/test', regions: ['US'], source: 'customer', status: 'active',
+      }]);
       expect(result.earnedContent).to.deep.equal([{ name: 'Blog', url: 'https://blog.example.com', regions: [] }]);
     });
 
@@ -459,7 +1079,7 @@ describe('brands-storage', () => {
 
       const result = await getBrandById(ORG_ID, BRAND_ID, postgrestClient);
       expect(result.competitors).to.deep.equal([{
-        name: 'Rival', url: null, aliases: [], regions: [],
+        name: 'Rival', url: null, aliases: [], regions: [], source: 'customer', status: 'active',
       }]);
     });
 
@@ -480,12 +1100,20 @@ describe('brands-storage', () => {
 
       const result = await getBrandById(ORG_ID, BRAND_ID, postgrestClient);
       expect(result.origin).to.equal('human');
-      expect(result.socialAccounts).to.deep.equal([{ url: 'https://x.com', regions: [] }]);
+      expect(result.socialAccounts).to.deep.equal([{
+        url: 'https://x.com', regions: [], source: 'customer', status: 'active',
+      }]);
       expect(result.earnedContent).to.deep.equal([{ name: 'Blog', url: 'https://b.com', regions: [] }]);
       expect(result.brandAliases).to.deep.equal([{ name: 'TB', regions: [] }]);
       // site-2 skipped (no base_url); site-1 null paths → [] → no paths → base URL returned
       expect(result.urls).to.deep.equal([
-        { value: 'https://x.com', onboarded: true, siteId: 'site-1' },
+        {
+          value: 'https://x.com',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -724,6 +1352,42 @@ describe('brands-storage', () => {
       await expect(getBrandUrlSources(BRAND_ID, postgrestClient))
         .to.be.rejectedWith('Failed to get brand URL sources');
     });
+
+    it('excludes unreviewed and rejected urls and social accounts (LLMO-7617)', async () => {
+      // This list is propagated onto newly created markets. A 'pending' row is an
+      // AI/web-search discovery the customer has not accepted, and an 'ignored' row is
+      // one they explicitly REJECTED -- re-adding either would hand the customer back
+      // data they never chose, or already refused.
+      const query = createChainableQuery({
+        data: {
+          brand_urls: [
+            { url: 'https://acme.com', status: 'active' },
+            { url: 'https://no-status.acme.com' },
+            { url: 'https://pending.acme.com', status: 'pending' },
+            { url: 'https://rejected.acme.com', status: 'ignored' },
+            { url: 'https://removed.acme.com', status: 'deleted' },
+          ],
+          brand_social_accounts: [
+            { url: 'https://x.com/acme', regions: ['us'], status: 'active' },
+            { url: 'https://x.com/pending', regions: ['us'], status: 'pending' },
+            { url: 'https://x.com/rejected', regions: ['us'], status: 'ignored' },
+            { url: 'https://x.com/removed', regions: ['us'], status: 'deleted' },
+          ],
+          brand_earned_sources: [],
+        },
+        error: null,
+      });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+      const result = await getBrandUrlSources(BRAND_ID, postgrestClient);
+
+      expect(result.urls).to.deep.equal([
+        { value: 'https://acme.com' },
+        { value: 'https://no-status.acme.com' },
+      ]);
+      expect(result.socialAccounts).to.deep.equal([
+        { url: 'https://x.com/acme', regions: ['us'] },
+      ]);
+    });
   });
 
   describe('getBrandCompetitors', () => {
@@ -773,6 +1437,52 @@ describe('brands-storage', () => {
       const postgrestClient = { from: sinon.stub().returns(query) };
       await expect(getBrandCompetitors(BRAND_ID, postgrestClient))
         .to.be.rejectedWith('Failed to get brand competitors');
+    });
+
+    it('excludes unreviewed and rejected competitors (LLMO-7617)', async () => {
+      // These competitors are pushed upstream to Semrush as benchmarks the customer
+      // chose. A 'pending' row is an unreviewed discovery and an 'ignored' row was
+      // rejected outright, so neither may be propagated.
+      const query = createChainableQuery({
+        data: [
+          {
+            name: 'Active',
+            url: 'https://active.com',
+            aliases: [],
+            regions: [],
+            status: 'active',
+          },
+          {
+            name: 'NoStatus', url: 'https://nostatus.com', aliases: [], regions: [],
+          },
+          {
+            name: 'Pending',
+            url: 'https://pending.com',
+            aliases: [],
+            regions: [],
+            status: 'pending',
+          },
+          {
+            name: 'Rejected',
+            url: 'https://rejected.com',
+            aliases: [],
+            regions: [],
+            status: 'ignored',
+          },
+          {
+            name: 'Removed',
+            url: 'https://removed.com',
+            aliases: [],
+            regions: [],
+            status: 'deleted',
+          },
+        ],
+        error: null,
+      });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+      const result = await getBrandCompetitors(BRAND_ID, postgrestClient);
+
+      expect(result.map((c) => c.name)).to.deep.equal(['Active', 'NoStatus']);
     });
   });
 
@@ -1497,6 +2207,7 @@ describe('brands-storage', () => {
               name: 'Test',
               brand_context: 'Context text',
               mention_sentiment_guidance: null,
+              business_goals: 'Win the modular sofa business',
             }),
             error: null,
           },
@@ -1509,6 +2220,7 @@ describe('brands-storage', () => {
           name: 'Test',
           brandContext: '  Context text  ',
           mentionSentimentGuidance: '   ',
+          businessGoals: '  Win the modular sofa business  ',
         },
         postgrestClient: client,
       });
@@ -1516,8 +2228,10 @@ describe('brands-storage', () => {
       const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.brand_context).to.equal('Context text');
       expect(brandsUpsert.row.mention_sentiment_guidance).to.equal(null);
+      expect(brandsUpsert.row.business_goals).to.equal('Win the modular sofa business');
       expect(result.brandContext).to.equal('Context text');
       expect(result.mentionSentimentGuidance).to.equal(null);
+      expect(result.businessGoals).to.equal('Win the modular sofa business');
     });
 
     it('omits brand guidance columns in upsert row when fields are omitted', async () => {
@@ -1884,8 +2598,31 @@ describe('brands-storage', () => {
         { name: 'T', regions: [] },
       ]);
       expect(result.competitors).to.deep.equal([{
-        name: 'Rival', url: null, aliases: [], regions: [],
+        name: 'Rival', url: null, aliases: [], regions: [], source: 'customer', status: 'active',
       }]);
+    });
+
+    it('drops echoed review candidates before syncing collections (LLMO-7617)', async () => {
+      const postgrestClient = createCapturingClient({
+        brands: [
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow(), error: null },
+        ],
+      });
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: {
+          name: 'Test',
+          competitors: [{ name: 'Mine' }, { name: 'Found', source: 'discovered', status: 'pending' }],
+          relatedBrands: [{ name: 'Sub', source: 'ai_generated', status: 'active' }],
+        },
+        postgrestClient,
+      });
+      const upserted = (table) => postgrestClient.capturedCalls.upsert
+        .filter((call) => call.table === table)
+        .flatMap((call) => call.row);
+      expect(upserted('competitors').map((row) => row.name)).to.deep.equal(['Mine']);
+      expect(upserted('brand_associated_brands')).to.deep.equal([]);
     });
 
     it('handles object-only competitors with url and regions', async () => {
@@ -1911,7 +2648,12 @@ describe('brands-storage', () => {
       });
 
       expect(result.competitors).to.deep.equal([{
-        name: 'ObjRival', url: 'https://rival.com', aliases: [], regions: ['US'],
+        name: 'ObjRival',
+        url: 'https://rival.com',
+        aliases: [],
+        regions: ['US'],
+        source: 'customer',
+        status: 'active',
       }]);
     });
 
@@ -1942,7 +2684,12 @@ describe('brands-storage', () => {
       });
 
       expect(result.competitors).to.deep.equal([{
-        name: 'AliasRival', url: null, aliases: ['AR', 'A.R.'], regions: [],
+        name: 'AliasRival',
+        url: null,
+        aliases: ['AR', 'A.R.'],
+        regions: [],
+        source: 'customer',
+        status: 'active',
       }]);
     });
 
@@ -2026,8 +2773,20 @@ describe('brands-storage', () => {
       });
 
       expect(result.urls).to.deep.equal([
-        { value: 'https://adobe.com/products', onboarded: true, siteId: 'site-uuid-1' },
-        { value: 'https://adobe.com/help', onboarded: true, siteId: 'site-uuid-1' },
+        {
+          value: 'https://adobe.com/products',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          source: 'customer',
+          status: 'active',
+        },
+        {
+          value: 'https://adobe.com/help',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -2062,8 +2821,20 @@ describe('brands-storage', () => {
       });
 
       expect(result.urls).to.deep.equal([
-        { value: 'https://adobe.com', onboarded: true, siteId: 'site-uuid-1' },
-        { value: 'https://adobe.com/products', onboarded: true, siteId: 'site-uuid-1' },
+        {
+          value: 'https://adobe.com',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          source: 'customer',
+          status: 'active',
+        },
+        {
+          value: 'https://adobe.com/products',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -2099,7 +2870,12 @@ describe('brands-storage', () => {
 
       expect(result.urls).to.deep.equal([
         {
-          value: 'https://adobe.com', onboarded: true, siteId: 'site-uuid-1', type: 'base',
+          value: 'https://adobe.com',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          type: 'base',
+          source: 'customer',
+          status: 'active',
         },
       ]);
     });
@@ -2173,9 +2949,20 @@ describe('brands-storage', () => {
       // First type ('base') wins — 'localized' does not overwrite
       expect(result.urls).to.deep.equal([
         {
-          value: 'https://adobe.com', onboarded: true, siteId: 'site-uuid-1', type: 'base',
+          value: 'https://adobe.com',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          type: 'base',
+          source: 'customer',
+          status: 'active',
         },
-        { value: 'https://adobe.com/fr', onboarded: true, siteId: 'site-uuid-1' },
+        {
+          value: 'https://adobe.com/fr',
+          onboarded: true,
+          siteId: 'site-uuid-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -2376,8 +3163,20 @@ describe('brands-storage', () => {
       });
 
       expect(result.urls).to.deep.equal([
-        { value: 'https://adobe.com/products', onboarded: true, siteId: 'site-1' },
-        { value: 'https://adobe.com/help', onboarded: true, siteId: 'site-1' },
+        {
+          value: 'https://adobe.com/products',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
+        {
+          value: 'https://adobe.com/help',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -2405,7 +3204,9 @@ describe('brands-storage', () => {
         postgrestClient,
       });
 
-      expect(result.urls).to.deep.equal([{ value: 'https://yahoo.com', onboarded: false }]);
+      expect(result.urls).to.deep.equal([{
+        value: 'https://yahoo.com', onboarded: false, source: 'customer', status: 'active',
+      }]);
       expect(result.siteIds).to.deep.equal([]);
     });
 
@@ -2438,8 +3239,16 @@ describe('brands-storage', () => {
       });
 
       expect(result.urls).to.deep.equal([
-        { value: 'https://adobe.com', onboarded: true, siteId: 'site-1' },
-        { value: 'https://yahoo.com', onboarded: false },
+        {
+          value: 'https://adobe.com',
+          onboarded: true,
+          siteId: 'site-1',
+          source: 'customer',
+          status: 'active',
+        },
+        {
+          value: 'https://yahoo.com', onboarded: false, source: 'customer', status: 'active',
+        },
       ]);
     });
 
@@ -2472,7 +3281,12 @@ describe('brands-storage', () => {
 
       expect(result.urls).to.deep.equal([
         {
-          value: 'https://adobe.com', onboarded: true, siteId: 'site-1', type: 'base',
+          value: 'https://adobe.com',
+          onboarded: true,
+          siteId: 'site-1',
+          type: 'base',
+          source: 'customer',
+          status: 'active',
         },
       ]);
     });
@@ -2539,7 +3353,9 @@ describe('brands-storage', () => {
       });
 
       expect(result.region).to.deep.equal(['US', 'EU']);
-      expect(result.socialAccounts).to.deep.equal([{ url: 'https://twitter.com/test', regions: ['US'] }]);
+      expect(result.socialAccounts).to.deep.equal([{
+        url: 'https://twitter.com/test', regions: ['US'], source: 'customer', status: 'active',
+      }]);
       expect(result.earnedContent).to.deep.equal([{ name: 'Blog', url: 'https://blog.com', regions: [] }]);
     });
 
@@ -2744,7 +3560,12 @@ describe('brands-storage', () => {
       });
 
       expect(result.competitors).to.deep.equal([{
-        name: 'StringRival', url: null, aliases: [], regions: [],
+        name: 'StringRival',
+        url: null,
+        aliases: [],
+        regions: [],
+        source: 'customer',
+        status: 'active',
       }]);
     });
 
@@ -3400,6 +4221,7 @@ describe('brands-storage', () => {
             data: makeBrandRow({
               brand_context: null,
               mention_sentiment_guidance: 'Keep this guidance',
+              business_goals: 'Grow modular sofa share',
             }),
             error: null,
           },
@@ -3412,6 +4234,7 @@ describe('brands-storage', () => {
         updates: {
           brandContext: null,
           mentionSentimentGuidance: '  Keep this guidance  ',
+          businessGoals: '  Grow modular sofa share  ',
         },
         postgrestClient: client,
       });
@@ -3419,8 +4242,10 @@ describe('brands-storage', () => {
       const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpdate.row.brand_context).to.equal(null);
       expect(brandsUpdate.row.mention_sentiment_guidance).to.equal('Keep this guidance');
+      expect(brandsUpdate.row.business_goals).to.equal('Grow modular sofa share');
       expect(result.brandContext).to.equal(null);
       expect(result.mentionSentimentGuidance).to.equal('Keep this guidance');
+      expect(result.businessGoals).to.equal('Grow modular sofa share');
     });
 
     it('omits brand guidance columns in update patch when fields are omitted', async () => {
@@ -3477,7 +4302,13 @@ describe('brands-storage', () => {
 
       expect(result.region).to.deep.equal(['US']);
       expect(result.urls).to.deep.equal([
-        { value: 'https://new.com', onboarded: true, siteId: 'new-site-uuid' },
+        {
+          value: 'https://new.com',
+          onboarded: true,
+          siteId: 'new-site-uuid',
+          source: 'customer',
+          status: 'active',
+        },
       ]);
     });
 
@@ -3504,7 +4335,9 @@ describe('brands-storage', () => {
         postgrestClient,
       });
 
-      expect(result.socialAccounts).to.deep.equal([{ url: 'https://twitter.com/new', regions: [] }]);
+      expect(result.socialAccounts).to.deep.equal([{
+        url: 'https://twitter.com/new', regions: [], source: 'customer', status: 'active',
+      }]);
       expect(result.earnedContent).to.deep.equal([{ name: 'Blog', url: 'https://blog.new.com', regions: [] }]);
     });
 
@@ -3742,9 +4575,13 @@ describe('brands-storage', () => {
         url: 'https://rival.example',
         aliases: ['Rival'],
         regions: ['DE'],
+        source: 'customer',
+        status: 'active',
       }]);
       expect(result.socialAccounts).to.deep.equal([
-        { url: 'https://social.example/new', regions: ['US'] },
+        {
+          url: 'https://social.example/new', regions: ['US'], source: 'customer', status: 'active',
+        },
       ]);
       expect(result.earnedContent).to.deep.equal([{
         name: 'New Source',
@@ -3757,8 +4594,15 @@ describe('brands-storage', () => {
           onboarded: true,
           siteId: 'site-new',
           type: 'owned',
+          source: 'customer',
+          status: 'active',
         },
-        { value: 'https://unresolved.example/path', onboarded: false },
+        {
+          value: 'https://unresolved.example/path',
+          onboarded: false,
+          source: 'customer',
+          status: 'active',
+        },
       ]);
       expect(result.siteIds).to.deep.equal(['site-new']);
       // Pre-read (rename) + the UPDATE's own return + the stale-child-collection
@@ -3774,9 +4618,13 @@ describe('brands-storage', () => {
         name, url, aliases, regions,
       }) => ({
         name, url, aliases, regions,
-      }))).to.deep.equal(result.competitors);
+      }))).to.deep.equal(result.competitors.map(({
+        name, url, aliases, regions,
+      }) => ({
+        name, url, aliases, regions,
+      })));
       expect(upserts.brand_social_accounts.map(({ url, regions }) => ({ url, regions })))
-        .to.deep.equal(result.socialAccounts);
+        .to.deep.equal(result.socialAccounts.map(({ url, regions }) => ({ url, regions })));
       expect(upserts.brand_earned_sources.map(({ name, url, regions }) => ({
         name, url, regions,
       }))).to.deep.equal(result.earnedContent);
@@ -3843,6 +4691,8 @@ describe('brands-storage', () => {
         value: newBaseUrl,
         onboarded: true,
         siteId: newSiteId,
+        source: 'customer',
+        status: 'active',
       }]);
     });
 
@@ -3878,7 +4728,11 @@ describe('brands-storage', () => {
       });
 
       expect(result.brandAliases).to.deep.equal([{ name: 'New Alias', regions: [] }]);
-      expect(result.competitors).to.deep.equal(readerCompetitors);
+      // The read mapper stamps the governed provenance defaults (LLMO-7617) onto every
+      // competitor it returns, so the expectation is the fixture plus those defaults.
+      expect(result.competitors).to.deep.equal(
+        readerCompetitors.map((c) => ({ ...c, source: 'customer', status: 'active' })),
+      );
     });
 
     it('overlays canonical replacements when the post-write read still has previous rows', async () => {
@@ -3943,9 +4797,13 @@ describe('brands-storage', () => {
         url: 'https://replacement-rival.example',
         aliases: ['Replacement'],
         regions: ['DE'],
+        source: 'customer',
+        status: 'active',
       }]);
       expect(result.socialAccounts).to.deep.equal([
-        { url: 'https://x.com/replacement', regions: ['DE'] },
+        {
+          url: 'https://x.com/replacement', regions: ['DE'], source: 'customer', status: 'active',
+        },
       ]);
       expect(result.earnedContent).to.deep.equal([{
         name: 'Replacement Source',
@@ -3953,9 +4811,77 @@ describe('brands-storage', () => {
         regions: ['DE'],
       }]);
       expect(result.urls).to.deep.equal([
-        { value: 'https://replacement.example', onboarded: false },
+        {
+          value: 'https://replacement.example', onboarded: false, source: 'customer', status: 'active',
+        },
       ]);
       expect(result.siteIds).to.deep.equal([]);
+    });
+
+    it('drops echoed review candidates and keeps accepted discoveries in the response (LLMO-7617)', async () => {
+      const writerRow = makeBrandRow({
+        competitors: [
+          {
+            name: 'Old Mine', url: null, aliases: [], regions: [], source: 'customer', status: 'active',
+          },
+          {
+            name: 'Approved', url: null, aliases: [], regions: [], source: 'discovered', status: 'active',
+          },
+          {
+            name: 'Pending', url: null, aliases: [], regions: [], source: 'discovered', status: 'pending',
+          },
+        ],
+        brand_social_accounts: [{
+          url: 'https://x.com/approved', regions: [], source: 'ai_generated', status: 'active',
+        }],
+      });
+      const client = createCapturingClient({
+        brands: [
+          { data: writerRow, error: null },
+          { data: makeBrandRow(), error: null },
+        ],
+        competitors: [{ data: null, error: null }, { data: null, error: null }],
+        brand_social_accounts: [{ data: null, error: null }, { data: null, error: null }],
+      });
+
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: {
+          // A GET -> edit -> PATCH round-trip echoes every listed entry back.
+          competitors: [
+            {
+              name: 'Mine', url: null, aliases: [], regions: [],
+            },
+            {
+              name: 'Approved', url: null, aliases: [], regions: [], source: 'discovered', status: 'active',
+            },
+            {
+              name: 'Pending', url: null, aliases: [], regions: [], source: 'discovered', status: 'pending',
+            },
+          ],
+          socialAccounts: [{
+            url: 'https://x.com/approved', regions: [], source: 'ai_generated', status: 'active',
+          }],
+        },
+        postgrestClient: client,
+      });
+
+      const upserted = (table) => client.capturedCalls.upsert
+        .filter((call) => call.table === table)
+        .flatMap((call) => call.row);
+      expect(upserted('competitors').map((row) => row.name)).to.deep.equal(['Mine']);
+      expect(upserted('brand_social_accounts')).to.deep.equal([]);
+      // Customer rows plus accepted discoveries: the operational set callers diff against
+      // (Semrush competitor re-sync). The pending candidate stays out.
+      expect(result.competitors.map(({ name, source, status }) => ({ name, source, status })))
+        .to.deep.equal([
+          { name: 'Mine', source: 'customer', status: 'active' },
+          { name: 'Approved', source: 'discovered', status: 'active' },
+        ]);
+      expect(result.socialAccounts).to.deep.equal([{
+        url: 'https://x.com/approved', regions: [], source: 'ai_generated', status: 'active',
+      }]);
     });
 
     it('overlays authoritative clears when the post-write read still has previous rows', async () => {
@@ -4101,9 +5027,13 @@ describe('brands-storage', () => {
         url: 'https://rival.example',
         aliases: [],
         regions: ['US'],
+        source: 'customer',
+        status: 'active',
       }]);
       expect(result.socialAccounts).to.deep.equal([
-        { url: 'https://x.com/preserved', regions: ['US'] },
+        {
+          url: 'https://x.com/preserved', regions: ['US'], source: 'customer', status: 'active',
+        },
       ]);
       expect(result.earnedContent).to.deep.equal([{
         name: 'Preserved Source',

@@ -16,6 +16,17 @@ v2-brands-for-org:
         type: string
         enum: [active, pending, deleted]
         example: 'active'
+    - name: include
+      in: query
+      required: false
+      description: >-
+        Comma-separated extras. `candidates` also lists pending review
+        candidates (discovered / AI-generated URLs, social accounts,
+        competitors and associated brands awaiting approve/reject). Omit it
+        for the operational brand: customer-configured plus approved entries.
+      schema:
+        type: string
+        example: 'candidates'
   get:
     tags:
       - brands
@@ -24,7 +35,8 @@ v2-brands-for-org:
     description: |
       Returns all brands for the given organization, backed by PostgREST/Aurora.
       By default, deleted brands are excluded. Use the `status` query parameter
-      to filter by specific status or include deleted brands.
+      to filter by specific status or include deleted brands. Pending review
+      candidates are listed only with `include=candidates`.
     operationId: listBrandsForOrgV2
     security:
       - session_token: []
@@ -139,7 +151,21 @@ v2-brand-for-org:
       - customer-config
     summary: Get a brand by ID (v2)
     description: |
-      Retrieves a single brand by its UUID for the given organization.
+      Retrieves a single brand by its UUID for the given organization. Pending
+      review candidates are listed only with `include=candidates` (the Brands
+      Management edit view); other readers get the operational brand.
+    parameters:
+      - name: include
+        in: query
+        required: false
+        description: >-
+          Comma-separated extras. `candidates` also lists pending review
+          candidates (discovered / AI-generated URLs, social accounts,
+          competitors and associated brands awaiting approve/reject). Omit it
+          for the operational brand: customer-configured plus approved entries.
+        schema:
+          type: string
+          example: 'candidates'
     operationId: getBrandForOrgV2
     security:
       - session_token: []
@@ -334,6 +360,58 @@ v2-brand-markets-for-org:
         description: User does not have access to this organization
       '404':
         description: Organization or brand not found
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
+v2-brand-context-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+        example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - brands
+      - customer-config
+    summary: Get a brand's Brand Context (v2)
+    description: |
+      Returns the brand's governed Brand Context record — the persisted
+      projection of mystique's `a_brand_context` roll-up: synthesized identity,
+      per-field provenance, and web-search references, with the
+      customer-authored business goals (from `brands.business_goals`)
+      embedded. One active record per brand, scoped to the organization. Returns 404 when the brand has no
+      active Brand Context yet (pipeline not run / not projected), which the UI
+      renders as an empty state.
+    operationId: getBrandContextForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '200':
+        description: Brand context retrieved successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandContextResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: Organization or brand not found, or the brand has no context
       '500':
         $ref: './responses.yaml#/500'
       '503':
@@ -546,6 +624,325 @@ v2-brand-prompt-preferences-for-org:
         description: Caller is not an admin or an S2S consumer with brand:write, or has no access to the organization
       '404':
         description: Organization or brand not found
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
+v2-brand-social-status-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  patch:
+    tags:
+      - brands
+      - customer-config
+    summary: Approve or reject a brand social account (v2)
+    description: |
+      Sets the review status of one of the brand's social accounts, identified
+      by `url`. This is how a customer curates the discovered/AI-generated
+      social accounts surfaced alongside the ones they configured:
+      thumbs-up -> `active` (keep/approve), thumbs-down -> `ignored`
+      (reject/hide). A rejected (`ignored`) account is hidden from the brand
+      read response and is not re-surfaced even if the same URL is
+      re-discovered on a later analysis run. Brand-scoped: only accounts
+      belonging to `brandId` can be updated.
+      Only review candidates (entries with a non-customer `source`) can be
+      updated; customer-configured entries are edited through the brand
+      PATCH instead and return 404 here.
+    operationId: setBrandSocialStatusForOrgV2
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - url
+              - status
+            properties:
+              url:
+                type: string
+                format: uri
+                description: URL of the social account to update.
+                example: 'https://www.linkedin.com/company/example'
+              status:
+                type: string
+                enum:
+                  - active
+                  - ignored
+                description: >-
+                  Target review status. `active` = approve/keep (thumbs-up),
+                  `ignored` = reject/hide (thumbs-down).
+    responses:
+      '200':
+        description: Social account status updated successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandSocialAccount'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: |
+          Organization or brand not found, or the social account (`url`) is not
+          a review candidate of this brand.
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
+v2-brand-url-status-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  patch:
+    tags:
+      - brands
+      - customer-config
+    summary: Approve or reject a brand URL (v2)
+    description: |
+      Sets the review status of one of the brand's URLs, identified by `url`
+      (LLMO-7617). Mirrors the socials approve/reject endpoint: thumbs-up ->
+      `active` (keep/approve), thumbs-down -> `ignored` (reject/hide). A
+      rejected (`ignored`) URL is hidden from the brand read response and is
+      not re-surfaced even if the same URL is re-discovered on a later
+      analysis run. Brand-scoped: only URLs belonging to `brandId` can be
+      updated.
+      Only review candidates (entries with a non-customer `source`) can be
+      updated; customer-configured entries are edited through the brand
+      PATCH instead and return 404 here.
+    operationId: setBrandUrlStatusForOrgV2
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - url
+              - status
+            properties:
+              url:
+                type: string
+                format: uri
+                description: >-
+                  URL to update: the `value` of an entry in the brand's
+                  `urls[]` (stored as `brand_urls.url`). The key is named
+                  `url` to match the socials status endpoint.
+                example: 'https://www.sactionals.com/'
+              status:
+                type: string
+                enum:
+                  - active
+                  - ignored
+                description: >-
+                  Target review status. `active` = approve/keep (thumbs-up),
+                  `ignored` = reject/hide (thumbs-down).
+    responses:
+      '200':
+        description: URL status updated successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandUrl'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: |
+          Organization or brand not found, or the URL is not a review candidate
+          of this brand.
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
+v2-brand-competitor-status-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  patch:
+    tags:
+      - brands
+      - customer-config
+    summary: Approve or reject a competitor (v2)
+    description: |
+      Sets the review status of one of the brand's competitors, identified by
+      `name` (the table's natural key; `url` may be null/non-unique)
+      (LLMO-7617). Mirrors the socials approve/reject endpoint: thumbs-up ->
+      `active` (keep/approve), thumbs-down -> `ignored` (reject/hide). A
+      rejected (`ignored`) competitor is hidden from the brand read response
+      and is not re-surfaced even if re-discovered on a later analysis run.
+      Brand-scoped: only competitors belonging to `brandId` can be updated.
+      Only review candidates (entries with a non-customer `source`) can be
+      updated; customer-configured entries are edited through the brand
+      PATCH instead and return 404 here.
+    operationId: setBrandCompetitorStatusForOrgV2
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - name
+              - status
+            properties:
+              name:
+                type: string
+                description: Name of the competitor to update.
+                example: 'La-Z-Boy'
+              status:
+                type: string
+                enum:
+                  - active
+                  - ignored
+                description: >-
+                  Target review status. `active` = approve/keep (thumbs-up),
+                  `ignored` = reject/hide (thumbs-down).
+    responses:
+      '200':
+        description: Competitor status updated successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandCompetitor'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: |
+          Organization or brand not found, or the competitor (`name`) is not a
+          review candidate of this brand.
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
+v2-brand-associated-brand-status-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  patch:
+    tags:
+      - brands
+      - customer-config
+    summary: Approve or reject an associated brand (v2)
+    description: |
+      Sets the review status of one of the brand's "Associated Brands"
+      (sub-brands, distinct from competitors), identified by `name` (the
+      table's natural key) (LLMO-7617). Mirrors the socials approve/reject
+      endpoint: thumbs-up -> `active` (keep/approve), thumbs-down -> `ignored`
+      (reject/hide). A rejected (`ignored`) row is hidden from the brand read
+      response and is not re-surfaced even if re-discovered on a later
+      analysis run. Brand-scoped: only rows belonging to `brandId` can be
+      updated.
+      Only review candidates (entries with a non-customer `source`) can be
+      updated; customer-configured entries are edited through the brand
+      PATCH instead and return 404 here.
+    operationId: setBrandAssociatedBrandStatusForOrgV2
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - name
+              - status
+            properties:
+              name:
+                type: string
+                description: Name of the associated brand to update.
+                example: 'StealthTech'
+              status:
+                type: string
+                enum:
+                  - active
+                  - ignored
+                description: >-
+                  Target review status. `active` = approve/keep (thumbs-up),
+                  `ignored` = reject/hide (thumbs-down).
+    responses:
+      '200':
+        description: Associated brand status updated successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandAssociatedBrand'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: |
+          Organization or brand not found, or the associated brand (`name`) is
+          not a review candidate of this brand.
       '500':
         $ref: './responses.yaml#/500'
       '503':

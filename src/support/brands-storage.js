@@ -42,12 +42,68 @@ const BRAND_SELECT = [
   '*',
   'base_site:sites!site_id(id, base_url)',
   'brand_aliases(alias, regions)',
-  'brand_social_accounts(url, regions)',
+  'brand_social_accounts(url, regions, source, status)',
   'brand_earned_sources(name, url, regions)',
-  'competitors(name, url, aliases, regions)',
+  'competitors(name, url, aliases, regions, source, status)',
+  'brand_associated_brands(name, url, regions, source, status)',
   'brand_sites(site_id, paths, type, sites(base_url))',
-  'brand_urls(url)',
+  'brand_urls(url, source, status)',
 ].join(', ');
+
+// LLMO-7617: an entry belongs to the brand's ACTUAL configuration only when its review
+// lifecycle says so. 'pending' is an unreviewed discovery (AI/web-search found it, the
+// customer has not accepted it), 'ignored' is one the customer explicitly REJECTED, and
+// 'deleted' is soft-removed. Consumers that propagate a brand's configuration outward --
+// onto a new market, into Semrush benchmarks, into share-of-voice scoping -- must use this,
+// otherwise a rejected or never-reviewed entry silently becomes the customer's own data.
+// The V2 read mappers apply the same rule by default; only a caller that explicitly asks
+// for review candidates (`?include=candidates`, the Brands Management review UI) also gets
+// 'pending' rows. Rows with no status (pre-column rows, brand_sites fallbacks, test
+// doubles) are 'active'.
+const isActiveEntry = (row) => (row?.status || 'active') === 'active';
+
+// V2 read-mapper visibility: accepted entries always; unreviewed ('pending') candidates only
+// on request. Rejected ('ignored') and soft-removed ('deleted') entries are never listed.
+const isListedEntry = (row, includeCandidates) => isActiveEntry(row)
+  || (includeCandidates === true && row?.status === 'pending');
+
+// Natural key of each reviewable V2 entry (matches the tables' unique constraints).
+const REVIEWABLE_ENTRY_KEY = {
+  urls: (entry) => entry.value,
+  socialAccounts: (entry) => entry.url,
+  competitors: (entry) => entry.name,
+  relatedBrands: (entry) => entry.name,
+};
+
+// A V2 write payload may echo entries the caller read back (GET → edit → PATCH). Only
+// customer-authored entries belong in a customer save: an echoed discovered/AI-generated
+// entry would otherwise be upserted on its natural key as source='customer', status='active'
+// and silently bypass review. Review decisions go through the per-item /status routes.
+const isEchoedCandidate = (entry) => entry !== null && typeof entry === 'object'
+  && hasText(entry.source) && entry.source !== 'customer';
+
+/**
+ * Returns `data` with discovered/AI-generated entries (`source` present and not
+ * `'customer'`) removed from the reviewable collections (urls, socialAccounts, competitors,
+ * relatedBrands). Entries without `source` are customer input. Returns `data` unchanged
+ * (same reference) when nothing needs stripping.
+ *
+ * @param {object} data - V2 brand create/update payload
+ * @returns {object} payload safe for a customer save
+ */
+export function withoutReviewCandidates(data) {
+  if (!data || typeof data !== 'object') {
+    return data;
+  }
+  let stripped = null;
+  Object.keys(REVIEWABLE_ENTRY_KEY).forEach((key) => {
+    if (Array.isArray(data[key]) && data[key].some(isEchoedCandidate)) {
+      stripped = stripped || { ...data };
+      stripped[key] = data[key].filter((entry) => !isEchoedCandidate(entry));
+    }
+  });
+  return stripped || data;
+}
 
 // LLMO-6978: on delete a brand is renamed to `{name}_deleted` to free its
 // original name for reuse (see deleteBrand). A same-named deleted brand already
@@ -186,10 +242,12 @@ export function withSerenityState(brand, scopes) {
   };
 }
 
-function mapBrandUrlsToV2(brandUrls, brandSites) {
-  // The set of base URLs the brand explicitly lists as its own (brand_urls).
+function mapBrandUrlsToV2(brandUrls, brandSites, includeCandidates = false) {
+  // The set of base URLs the brand explicitly lists as its own (brand_urls). Only accepted
+  // rows count: a pending or rejected discovery must not un-hide a market mirror site.
   const brandUrlBases = new Set(
     (brandUrls || [])
+      .filter(isActiveEntry)
       .map((bu) => composeBaseURL(parseUrlParts(bu.url).base))
       .filter(hasText),
   );
@@ -241,6 +299,11 @@ function mapBrandUrlsToV2(brandUrls, brandSites) {
         value: p === '/' ? base : `${base}${p}`,
         onboarded: true,
         siteId: bs.site_id,
+        // These brands predate brand_urls, so every entry is customer-configured by
+        // definition. Stamped here so urls[] carries source/status on both the
+        // brand_urls and the brand_sites-fallback path (LLMO-7617).
+        source: 'customer',
+        status: 'active',
       };
       // Only the root entry (/) carries the base-URL type; subpaths are plain URLs
       if (p === '/' && hasText(bs.type)) {
@@ -250,30 +313,59 @@ function mapBrandUrlsToV2(brandUrls, brandSites) {
     });
   });
 
-  const brandUrlsEntries = (brandUrls || []).map((bu) => {
-    const { base } = parseUrlParts(bu.url);
-    const siteInfo = siteByBase.get(composeBaseURL(base));
-    const entry = { value: bu.url, onboarded: Boolean(siteInfo) };
-    if (siteInfo) {
-      entry.siteId = siteInfo.siteId;
-    }
-    // Propagate brand_sites.type for onboarded URLs so legacy readers that
-    // relied on type in the V2 response still see it. brand_urls itself
-    // carries no type column.
-    if (hasText(siteInfo?.type)) {
-      entry.type = siteInfo.type;
-    }
-    return entry;
-  });
+  // Listed per isListedEntry (LLMO-7617), mirroring mapSocialAccountsToV2. Rows without
+  // status/source (e.g. sync canonical rows) default to active/customer.
+  const brandUrlsEntries = (brandUrls || [])
+    .filter((bu) => isListedEntry(bu, includeCandidates))
+    .map((bu) => {
+      const { base } = parseUrlParts(bu.url);
+      const siteInfo = siteByBase.get(composeBaseURL(base));
+      const entry = {
+        value: bu.url,
+        onboarded: Boolean(siteInfo),
+        source: bu.source || 'customer',
+        status: bu.status || 'active',
+      };
+      if (siteInfo) {
+        entry.siteId = siteInfo.siteId;
+      }
+      // Propagate brand_sites.type for onboarded URLs so legacy readers that
+      // relied on type in the V2 response still see it. brand_urls itself
+      // carries no type column.
+      if (hasText(siteInfo?.type)) {
+        entry.type = siteInfo.type;
+      }
+      return entry;
+    });
 
-  const urls = brandUrlsEntries.length > 0 ? brandUrlsEntries : brandSitesUrls;
+  // The legacy brand_sites expansion stands in for the customer's own URL list only while
+  // the brand has no customer-authored brand_urls rows. Discovered rows (any status) never
+  // decide this: a pending discovery must not hide a legacy brand's onboarded URLs, and a
+  // rejected one must not make the fallback re-surface as customer/active.
+  const hasCustomerUrlRows = (brandUrls || [])
+    .some((bu) => (bu.source || 'customer') === 'customer');
+  if (hasCustomerUrlRows) {
+    return { urls: brandUrlsEntries, siteIds };
+  }
+  const legacyValues = new Set(brandSitesUrls.map((entry) => entry.value));
+  const urls = [
+    ...brandSitesUrls,
+    ...brandUrlsEntries.filter((entry) => !legacyValues.has(entry.value)),
+  ];
   return { urls, siteIds };
 }
 
-const mapSocialAccountsToV2 = (rows) => (rows || []).map((s) => ({
-  url: s.url,
-  regions: s.regions || [],
-}));
+// Listed per isListedEntry (LLMO-7617); `source`/`status` are surfaced so the UI can badge
+// provenance + review state (customer / discovered / approved). Rows without status (e.g.
+// sync canonical rows) default to active.
+const mapSocialAccountsToV2 = (rows, includeCandidates = false) => (rows || [])
+  .filter((s) => isListedEntry(s, includeCandidates))
+  .map((s) => ({
+    url: s.url,
+    regions: s.regions || [],
+    source: s.source || 'customer',
+    status: s.status || 'active',
+  }));
 
 const mapEarnedContentToV2 = (rows) => (rows || []).map((e) => ({
   name: e.name,
@@ -286,12 +378,30 @@ const mapBrandAliasesToV2 = (rows) => (rows || []).map((a) => ({
   regions: a.regions || [],
 }));
 
-const mapCompetitorsToV2 = (rows) => (rows || []).map((c) => ({
-  name: c.name,
-  url: c.url || null,
-  aliases: c.aliases || [],
-  regions: c.regions || [],
-}));
+// Listed per isListedEntry (LLMO-7617); `source`/`status` are surfaced so the UI can badge
+// provenance + review state, mirroring mapSocialAccountsToV2.
+const mapCompetitorsToV2 = (rows, includeCandidates = false) => (rows || [])
+  .filter((c) => isListedEntry(c, includeCandidates))
+  .map((c) => ({
+    name: c.name,
+    url: c.url || null,
+    aliases: c.aliases || [],
+    regions: c.regions || [],
+    source: c.source || 'customer',
+    status: c.status || 'active',
+  }));
+
+// "Associated Brands" (LLMO-7617) — sub-brands distinct from competitors, same shape
+// and review lifecycle. Mirrors mapCompetitorsToV2.
+const mapAssociatedBrandsToV2 = (rows, includeCandidates = false) => (rows || [])
+  .filter((r) => isListedEntry(r, includeCandidates))
+  .map((r) => ({
+    name: r.name,
+    url: r.url,
+    regions: r.regions || [],
+    source: r.source || 'customer',
+    status: r.status || 'active',
+  }));
 
 /**
  * Maps a DB brand row (with all joined child tables) to the V2 config shape
@@ -306,11 +416,18 @@ const mapCompetitorsToV2 = (rows) => (rows || []).map((c) => ({
  * The derived per-brand serenity fields are NOT set here — a handler returning
  * this payload to a client adds them with {@link withSerenityState}.
  *
+ * Reviewable collections (urls, socialAccounts, competitors, relatedBrands) list accepted
+ * entries only, so every operational consumer (LLMO, Semrush, Mystique) sees the brand as
+ * configured. `includeCandidates` additionally lists unreviewed ('pending') discoveries for
+ * the review UI. Rejected/removed entries are never listed.
+ *
  * @param {object} row - DB brand row with joined child tables.
+ * @param {object} [options]
+ * @param {boolean} [options.includeCandidates=false] - also list pending candidates.
  * @returns {object} Brand in V2 config shape.
  */
-function mapDbBrandToV2(row) {
-  const { urls, siteIds } = mapBrandUrlsToV2(row.brand_urls, row.brand_sites);
+function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
+  const { urls, siteIds } = mapBrandUrlsToV2(row.brand_urls, row.brand_sites, includeCandidates);
   return {
     id: row.id,
     name: row.name,
@@ -332,6 +449,7 @@ function mapDbBrandToV2(row) {
     description: row.description || null,
     brandContext: row.brand_context ?? null,
     mentionSentimentGuidance: row.mention_sentiment_guidance ?? null,
+    businessGoals: row.business_goals ?? null,
     // Mined prompt-generation preferences (structure/phrasing/topic/branding/products/
     // prompt_examples), written wholesale by the prompt-preference mining job via
     // updateBrand() below. Defaults to '{}' at the DB layer.
@@ -344,10 +462,11 @@ function mapDbBrandToV2(row) {
     brandClaimsEnabled: row.brand_claims_enabled ?? false,
     region: row.regions || [],
     urls,
-    socialAccounts: mapSocialAccountsToV2(row.brand_social_accounts),
+    socialAccounts: mapSocialAccountsToV2(row.brand_social_accounts, includeCandidates),
     earnedContent: mapEarnedContentToV2(row.brand_earned_sources),
     brandAliases: mapBrandAliasesToV2(row.brand_aliases),
-    competitors: mapCompetitorsToV2(row.competitors),
+    competitors: mapCompetitorsToV2(row.competitors, includeCandidates),
+    relatedBrands: mapAssociatedBrandsToV2(row.brand_associated_brands, includeCandidates),
     siteIds,
     createdAt: row.created_at,
     createdBy: row.created_by,
@@ -384,6 +503,33 @@ async function replaceChildRows(table, brandId, rows, onConflict, postgrestClien
     .from(table)
     .delete()
     .eq('brand_id', brandId);
+  if (deleteError) {
+    throw new Error(`Failed to clear ${table}: ${deleteError.message}`);
+  }
+  if (rows.length === 0) {
+    return;
+  }
+  const { error: insertError } = await postgrestClient
+    .from(table)
+    .upsert(rows, { onConflict });
+  if (insertError) {
+    throw new Error(`Failed to sync ${table}: ${insertError.message}`);
+  }
+}
+
+/**
+ * Like {@link replaceChildRows} but SOURCE-SCOPED (LLMO-7617): deletes only the
+ * customer-configured rows (`source='customer'`) before re-inserting the customer's list,
+ * so AI-discovered and rejected rows (`source != 'customer'`) survive a customer save.
+ * The upsert on the natural key promotes a previously-discovered URL the customer re-adds
+ * (it becomes `source='customer', status='active'` via the row payload).
+ */
+async function replaceCustomerRows(table, brandId, rows, onConflict, postgrestClient) {
+  const { error: deleteError } = await postgrestClient
+    .from(table)
+    .delete()
+    .eq('brand_id', brandId)
+    .eq('source', 'customer');
   if (deleteError) {
     throw new Error(`Failed to clear ${table}: ${deleteError.message}`);
   }
@@ -585,9 +731,13 @@ async function syncBrandUrls(organizationId, brandId, urls, postgrestClient, upd
     ...u,
     organization_id: organizationId,
     brand_id: brandId,
+    source: 'customer',
+    status: 'active',
     updated_by: updatedBy,
   }));
-  await replaceChildRows('brand_urls', brandId, rows, 'brand_id,url', postgrestClient);
+  // Source-scoped (LLMO-7617): only replace the customer-configured rows, so AI-discovered
+  // and rejected rows survive a customer save.
+  await replaceCustomerRows('brand_urls', brandId, rows, 'brand_id,url', postgrestClient);
   return canonicalRows;
 }
 
@@ -616,10 +766,155 @@ async function syncSocialAccounts(brandId, organizationId, socialAccounts, postg
     ...s,
     organization_id: organizationId,
     brand_id: brandId,
+    source: 'customer',
+    status: 'active',
     updated_by: updatedBy,
   }));
-  await replaceChildRows('brand_social_accounts', brandId, rows, 'brand_id,url', postgrestClient);
+  // Source-scoped (LLMO-7617): only replace the customer-configured rows, so AI-discovered
+  // and rejected rows survive a customer save. Upsert promotes a re-added discovered URL.
+  await replaceCustomerRows('brand_social_accounts', brandId, rows, 'brand_id,url', postgrestClient);
   return mapSocialAccountsToV2(canonicalRows);
+}
+
+// Review states a per-item /status decision may move a candidate between (LLMO-7617).
+// 'deleted' (soft-removed) and 'expired' (superseded by a newer generation run) rows are
+// hidden by the read layer (isListedEntry), so a review decision must never revive them --
+// the same rule setBrandStatus applies to brands with `.neq('status', 'deleted')`.
+const REVIEWABLE_STATUSES = ['pending', 'active', 'ignored'];
+
+/**
+ * Shared write for the four per-item review setters below: sets `status` on one
+ * discovered/AI-generated row of a brand child table, identified by its natural key.
+ * Brand-scoped (a caller can't touch another brand's row), candidate-scoped
+ * (`source <> 'customer'`: customer-authored rows are edited via the brand save path) and
+ * lifecycle-scoped ({@link REVIEWABLE_STATUSES}). Returns the raw updated row, or null when
+ * no reviewable candidate matches.
+ */
+async function setReviewCandidateStatus({
+  table, keyColumn, key, columns, label, brandId, status, postgrestClient, updatedBy,
+}) {
+  if (!postgrestClient?.from || !hasText(brandId) || !hasText(key)) {
+    return null;
+  }
+  const { data, error } = await postgrestClient
+    .from(table)
+    .update({ status, updated_by: updatedBy })
+    .eq('brand_id', brandId)
+    .eq(keyColumn, key)
+    .neq('source', 'customer')
+    .in('status', REVIEWABLE_STATUSES)
+    .select(columns)
+    .maybeSingle();
+  if (error) {
+    throw new Error(`Failed to set ${label} status: ${error.message}`);
+  }
+  return data;
+}
+
+/**
+ * Set the review status of one discovered/AI-generated brand social account — thumbs-up →
+ * 'active' (approve), thumbs-down → 'ignored' (reject/hide; also revokes an earlier approval).
+ * Scoped per {@link setReviewCandidateStatus}. Returns the updated row (mapped) or null when
+ * no such reviewable candidate exists.
+ */
+export async function setBrandSocialStatus(brandId, url, status, postgrestClient, updatedBy) {
+  const data = await setReviewCandidateStatus({
+    table: 'brand_social_accounts',
+    keyColumn: 'url',
+    key: url,
+    columns: 'url, regions, source, status',
+    label: 'social',
+    brandId,
+    status,
+    postgrestClient,
+    updatedBy,
+  });
+  return data ? {
+    url: data.url,
+    regions: data.regions || [],
+    source: data.source || 'customer',
+    status: data.status || 'active',
+  } : null;
+}
+
+/**
+ * Set the review status of one brand URL (LLMO-7617) — thumbs-up → 'active' (keep/approve),
+ * thumbs-down → 'ignored' (reject/hide). Mirrors {@link setBrandSocialStatus}. Returns the
+ * updated row (mapped) or null when no such reviewable candidate exists.
+ */
+export async function setBrandUrlStatus(brandId, url, status, postgrestClient, updatedBy) {
+  const data = await setReviewCandidateStatus({
+    table: 'brand_urls',
+    keyColumn: 'url',
+    key: url,
+    columns: 'url, source, status',
+    label: 'url',
+    brandId,
+    status,
+    postgrestClient,
+    updatedBy,
+  });
+  return data ? {
+    value: data.url,
+    source: data.source || 'customer',
+    status: data.status || 'active',
+  } : null;
+}
+
+/**
+ * Set the review status of one competitor (LLMO-7617) — thumbs-up → 'active' (keep/approve),
+ * thumbs-down → 'ignored' (reject/hide). Mirrors {@link setBrandSocialStatus}. Identified by
+ * `name` (the table's natural key; `url` may be null/non-unique). Returns the updated row
+ * (mapped) or null when no such reviewable candidate exists.
+ */
+export async function setBrandCompetitorStatus(brandId, name, status, postgrestClient, updatedBy) {
+  const data = await setReviewCandidateStatus({
+    table: 'competitors',
+    keyColumn: 'name',
+    key: name,
+    columns: 'name, url, aliases, regions, source, status',
+    label: 'competitor',
+    brandId,
+    status,
+    postgrestClient,
+    updatedBy,
+  });
+  return data ? {
+    name: data.name,
+    url: data.url || null,
+    aliases: data.aliases || [],
+    regions: data.regions || [],
+    source: data.source || 'customer',
+    status: data.status || 'active',
+  } : null;
+}
+
+/**
+ * Set the review status of one associated brand (LLMO-7617 "Associated Brands") — thumbs-up
+ * → 'active' (keep/approve), thumbs-down → 'ignored' (reject/hide). Mirrors
+ * {@link setBrandSocialStatus}. Identified by `name` (the table's natural key). Returns the
+ * updated row (mapped) or null when no such reviewable candidate exists.
+ */
+// eslint-disable-next-line max-len
+export async function setBrandAssociatedBrandStatus(brandId, name, status, postgrestClient, updatedBy) {
+  const data = await setReviewCandidateStatus({
+    table: 'brand_associated_brands',
+    keyColumn: 'name',
+    key: name,
+    columns: 'name, url, regions, source, status',
+    label: 'associated brand',
+    brandId,
+    status,
+    postgrestClient,
+    updatedBy,
+  });
+  return data ? {
+    name: data.name,
+    url: data.url,
+    regions: data.regions || [],
+    source: data.source || 'customer',
+    status: data.status || 'active',
+  } : null;
 }
 
 /**
@@ -700,10 +995,48 @@ async function syncCompetitors(brandId, organizationId, competitors, postgrestCl
     ...c,
     organization_id: organizationId,
     brand_id: brandId,
+    source: 'customer',
+    status: 'active',
     updated_by: updatedBy,
   }));
-  await replaceChildRows('competitors', brandId, rows, 'brand_id,name', postgrestClient);
+  // Source-scoped (LLMO-7617): only replace the customer-configured rows, so AI-discovered
+  // and rejected rows survive a customer save.
+  await replaceCustomerRows('competitors', brandId, rows, 'brand_id,name', postgrestClient);
   return mapCompetitorsToV2(canonicalRows);
+}
+
+/**
+ * Syncs "Associated Brands" (LLMO-7617) — sub-brands distinct from competitors — for a
+ * brand to the brand_associated_brands table.
+ *
+ * `relatedBrands` being `undefined` or `null` means the caller never touched this
+ * collection — skip the sync entirely (LLMO-6591; see syncSocialAccounts).
+ */
+// eslint-disable-next-line max-len
+async function syncAssociatedBrands(brandId, organizationId, relatedBrands, postgrestClient, updatedBy) {
+  if (relatedBrands === undefined || relatedBrands === null) {
+    return undefined;
+  }
+  const seen = new Set();
+  const canonicalRows = (relatedBrands || [])
+    .map((r) => ({
+      name: typeof r === 'string' ? r : r?.name,
+      url: r?.url,
+      regions: sanitizeRegions(r?.regions),
+    }))
+    .filter((r) => hasText(r.name) && hasText(r.url) && !seen.has(r.name) && seen.add(r.name));
+  const rows = canonicalRows.map((r) => ({
+    ...r,
+    organization_id: organizationId,
+    brand_id: brandId,
+    source: 'customer',
+    status: 'active',
+    updated_by: updatedBy,
+  }));
+  // Source-scoped (LLMO-7617): only replace the customer-configured rows, so AI-discovered
+  // and rejected rows survive a customer save.
+  await replaceCustomerRows('brand_associated_brands', brandId, rows, 'brand_id,name', postgrestClient);
+  return mapAssociatedBrandsToV2(canonicalRows);
 }
 
 /**
@@ -714,6 +1047,8 @@ async function syncCompetitors(brandId, organizationId, competitors, postgrestCl
  * @param {object} postgrestClient - PostgREST client
  * @param {object} [options]
  * @param {string} [options.status] - Filter by status (active, pending, deleted)
+ * @param {boolean} [options.includeCandidates=false] - also list pending review candidates
+ *   in each brand's reviewable collections (see {@link mapDbBrandToV2}).
  * @returns {Promise<object[]>} Array of brands in V2 config shape
  */
 export async function listBrands(organizationId, postgrestClient, options = {}) {
@@ -738,7 +1073,8 @@ export async function listBrands(organizationId, postgrestClient, options = {}) 
     throw new Error(`Failed to list brands: ${error.message}`);
   }
 
-  return (data || []).map(mapDbBrandToV2);
+  const includeCandidates = options.includeCandidates === true;
+  return (data || []).map((row) => mapDbBrandToV2(row, { includeCandidates }));
 }
 
 /**
@@ -747,9 +1083,12 @@ export async function listBrands(organizationId, postgrestClient, options = {}) 
  * @param {string} organizationId - SpaceCat organization UUID
  * @param {string} brandId - Brand UUID
  * @param {object} postgrestClient - PostgREST client
+ * @param {object} [options]
+ * @param {boolean} [options.includeCandidates=false] - also list pending review candidates
+ *   (see {@link mapDbBrandToV2}).
  * @returns {Promise<object|null>} Brand in V2 config shape or null
  */
-export async function getBrandById(organizationId, brandId, postgrestClient) {
+export async function getBrandById(organizationId, brandId, postgrestClient, options = {}) {
   if (!postgrestClient?.from || !hasText(brandId)) {
     return null;
   }
@@ -768,7 +1107,106 @@ export async function getBrandById(organizationId, brandId, postgrestClient) {
     return null;
   }
 
-  return mapDbBrandToV2(data);
+  return mapDbBrandToV2(data, { includeCandidates: options.includeCandidates === true });
+}
+
+/**
+ * Map a governed `offsite_brand_context` row (the persisted `a_brand_context` roll-up) to
+ * the camelCase V2 Brand Context DTO the UI consumes. `businessGoals` comes from the embedded
+ * canonical `brands.business_goals` (customer-authored, editable in Brands Management) —
+ * authoritative over the generation-time snapshot the roll-up itself carried — and
+ * `businessGoalsSource` describes that same value, so the pair can never disagree.
+ *
+ * The roll-up's `focus_areas` are deliberately NOT exposed: prioritized focus areas are
+ * an Offsite-pipeline output, not part of the Brand Foundation contract.
+ *
+ * @param {object} row - offsite_brand_context row with a `brand:brands(business_goals)` embed.
+ * @returns {object} Brand Context in V2 DTO shape (camelCase).
+ */
+function mapDbBrandContextToV2(row) {
+  const identity = row.identity || {};
+  return {
+    brandId: row.brand_id,
+    organizationId: row.organization_id,
+    companyName: row.company_name,
+    companyWebsite: row.company_website,
+    parentCompany: row.parent_company ?? null,
+    companyContext: row.company_context ?? null,
+    industry: row.industry ?? null,
+    marketSegment: row.market_segment || [],
+    identity: {
+      aliases: identity.aliases || [],
+      keyProducts: identity.key_products || [],
+      brandType: identity.brand_type ?? null,
+      targetGeographies: identity.target_geographies || [],
+      headquarters: identity.headquarters ?? null,
+      foundedYear: identity.founded_year ?? null,
+      employeeRange: identity.employee_range ?? null,
+      businessModel: identity.business_model ?? null,
+      distributionChannels: identity.distribution_channels || [],
+      brandTagline: identity.brand_tagline ?? null,
+      missionStatement: identity.mission_statement ?? null,
+      brandVoice: identity.brand_voice || [],
+      topCompetitors: (identity.top_competitors || []).map((c) => (
+        typeof c === 'string'
+          ? { name: c, origin: null }
+          : { name: c?.name, origin: c?.origin ?? null }
+      )),
+      productLineCategories: identity.product_line_categories || [],
+      buyerPersonaNames: identity.buyer_persona_names || [],
+    },
+    // Canonical, customer-authored goals (brands.business_goals) — authoritative over the
+    // generation-time snapshot in offsite_brand_context.business_goals.
+    businessGoals: row.brand?.business_goals ?? null,
+    businessGoalsSource: hasText(row.brand?.business_goals) ? 'customer' : 'empty',
+    fieldProvenance: row.field_provenance || {},
+    references: (row.references || []).map((ref) => ({
+      url: ref.url,
+      via: ref.via ?? null,
+      title: ref.title ?? null,
+    })),
+    isEstimated: row.is_estimated ?? true,
+    generatedAt: row.generated_at ?? null,
+    status: row.status,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * Read a brand's governed Brand Context record from `offsite_brand_context` — the persisted
+ * projection of mystique's `a_brand_context` roll-up (identity + per-field provenance +
+ * web-search references), one active row per brand. Customer-authored business goals are
+ * embedded from `brands.business_goals` (the canonical, editable source). Scoped to the
+ * organization as well as the brand (defense in depth on top of the caller's org check).
+ * Returns the camelCase V2 DTO, or null when no active record exists (→ 404).
+ *
+ * Grounding note: the rich firmographics in `offsite_customer_profiles` are NOT re-read here.
+ * `a_brand_context` already IS the curated, synthesized view (mystique derives it from that
+ * grounding upstream), so the read layer stays single-sourced and free of merge ambiguity.
+ *
+ * @param {string} organizationId - SpaceCat organization UUID
+ * @param {string} brandId - Brand UUID (== brands.id == offsite_brand_context.brand_id)
+ * @param {object} postgrestClient - PostgREST client
+ * @returns {Promise<object|null>} the V2 Brand Context DTO or null when absent
+ */
+export async function getBrandContext(organizationId, brandId, postgrestClient) {
+  if (!postgrestClient?.from || !hasText(organizationId) || !hasText(brandId)) {
+    return null;
+  }
+
+  const { data, error } = await postgrestClient
+    .from('offsite_brand_context')
+    .select('*, brand:brands(business_goals)')
+    .eq('organization_id', organizationId)
+    .eq('brand_id', brandId)
+    .eq('status', 'active')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to get brand context: ${error.message}`);
+  }
+
+  return data ? mapDbBrandContextToV2(data) : null;
 }
 
 /**
@@ -906,7 +1344,7 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('brand_urls(url), brand_social_accounts(url, regions), brand_earned_sources(url, regions)')
+    .select('brand_urls(url, status), brand_social_accounts(url, regions, status), brand_earned_sources(url, regions)')
     .eq('id', brandId)
     .maybeSingle();
   if (error) {
@@ -916,8 +1354,9 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
     return empty;
   }
   return {
-    urls: (data.brand_urls || []).map((u) => ({ value: u.url })),
+    urls: (data.brand_urls || []).filter(isActiveEntry).map((u) => ({ value: u.url })),
     socialAccounts: (data.brand_social_accounts || [])
+      .filter(isActiveEntry)
       .map((s) => ({ url: s.url, regions: s.regions || [] })),
     earnedContent: (data.brand_earned_sources || [])
       .map((e) => ({ url: e.url, regions: e.regions || [] })),
@@ -932,6 +1371,10 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
  * `regions` region-filters which markets track it. Empty array when the brand has
  * none.
  *
+ * Only `status='active'` competitors are returned (LLMO-7617): a 'pending' row is an
+ * unreviewed discovery and an 'ignored' row was rejected by the customer, and neither
+ * may be pushed upstream to Semrush as a benchmark the customer chose.
+ *
  * @param {string} brandId - Brand UUID.
  * @param {object} postgrestClient - PostgREST client.
  * @returns {Promise<{name: string, url: string, aliases: string[], regions: string[]}[]>}
@@ -942,13 +1385,13 @@ export async function getBrandCompetitors(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('competitors')
-    .select('name, url, aliases, regions')
+    .select('name, url, aliases, regions, status')
     .eq('brand_id', brandId);
   if (error) {
     throw new Error(`Failed to get brand competitors: ${error.message}`);
   }
   return (data || [])
-    .filter((c) => hasText(c?.url))
+    .filter((c) => hasText(c?.url) && isActiveEntry(c))
     .map((c) => ({
       name: c.name,
       url: c.url,
@@ -1353,7 +1796,7 @@ export async function assertNoDuplicateActiveBrandName({
  */
 export async function upsertBrand({
   organizationId,
-  brand,
+  brand: rawBrand,
   postgrestClient,
   updatedBy = 'system',
   log = console,
@@ -1370,6 +1813,7 @@ export async function upsertBrand({
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
   }
+  const brand = withoutReviewCandidates(rawBrand);
   if (!hasText(brand?.name)) {
     throw new Error('Brand name is required');
   }
@@ -1482,6 +1926,11 @@ export async function upsertBrand({
     row.mention_sentiment_guidance = mentionSentimentGuidance;
   }
 
+  const businessGoals = normalizeNullableText(brand.businessGoals, 'businessGoals');
+  if (businessGoals !== undefined) {
+    row.business_goals = businessGoals;
+  }
+
   // baseSiteId is immutable once persisted (mirrors updateBrand). Only set it
   // when the brand has no site_id yet — re-onboarding/re-upserting an existing
   // brand by name must NOT re-point its primary site (LLMO-5556: this silently
@@ -1557,6 +2006,7 @@ export async function upsertBrand({
   await Promise.all([
     syncAliases(brandId, organizationId, brand.brandAliases, postgrestClient, updatedBy),
     syncCompetitors(brandId, organizationId, brand.competitors, postgrestClient, updatedBy),
+    syncAssociatedBrands(brandId, organizationId, brand.relatedBrands, postgrestClient, updatedBy),
     syncSocialAccounts(brandId, organizationId, brand.socialAccounts, postgrestClient, updatedBy),
     syncEarnedSources(brandId, organizationId, brand.earnedContent, postgrestClient, updatedBy),
   ]);
@@ -1586,7 +2036,7 @@ export async function upsertBrand({
 export async function updateBrand({
   organizationId,
   brandId,
-  updates,
+  updates: rawUpdates,
   postgrestClient,
   updatedBy = 'system',
   log = console,
@@ -1594,6 +2044,7 @@ export async function updateBrand({
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
   }
+  const updates = withoutReviewCandidates(rawUpdates);
 
   const patch = { updated_by: updatedBy };
 
@@ -1617,6 +2068,9 @@ export async function updateBrand({
       updates.mentionSentimentGuidance,
       'mentionSentimentGuidance',
     );
+  }
+  if (updates.businessGoals !== undefined) {
+    patch.business_goals = normalizeNullableText(updates.businessGoals, 'businessGoals');
   }
   if (updates.vertical !== undefined) {
     patch.vertical = updates.vertical;
@@ -1843,11 +2297,14 @@ export async function updateBrand({
   const [
     brandAliases,
     competitors,
+    relatedBrands,
     socialAccounts,
     earnedContent,
   ] = await Promise.all([
     syncAliases(brandId, organizationId, updates.brandAliases, postgrestClient, updatedBy),
     syncCompetitors(brandId, organizationId, updates.competitors, postgrestClient, updatedBy),
+    // eslint-disable-next-line max-len
+    syncAssociatedBrands(brandId, organizationId, updates.relatedBrands, postgrestClient, updatedBy),
     syncSocialAccounts(brandId, organizationId, updates.socialAccounts, postgrestClient, updatedBy),
     syncEarnedSources(brandId, organizationId, updates.earnedContent, postgrestClient, updatedBy),
   ]);
@@ -1858,6 +2315,9 @@ export async function updateBrand({
   }
   if (competitors !== undefined) {
     authoritativeCollections.competitors = competitors;
+  }
+  if (relatedBrands !== undefined) {
+    authoritativeCollections.relatedBrands = relatedBrands;
   }
   if (socialAccounts !== undefined) {
     authoritativeCollections.socialAccounts = socialAccounts;
@@ -1882,6 +2342,20 @@ export async function updateBrand({
   // race, period.
   const childTablesTouched = Object.keys(authoritativeCollections).length > 0;
   const writerRow = mapDbBrandToV2(data);
+  // The syncs above return the customer rows only, but an accepted discovery (source <>
+  // 'customer', status 'active') is part of the operational brand too, and callers diff
+  // this response against it (e.g. the Semrush competitor re-sync). The source-scoped syncs
+  // never touch those rows, so the writer-fresh RETURNING snapshot is authoritative for them.
+  Object.entries(REVIEWABLE_ENTRY_KEY).forEach(([key, keyOf]) => {
+    if (authoritativeCollections[key] !== undefined) {
+      const customerKeys = new Set(authoritativeCollections[key].map(keyOf));
+      authoritativeCollections[key] = [
+        ...authoritativeCollections[key],
+        ...(writerRow[key] || [])
+          .filter((entry) => entry.source !== 'customer' && !customerKeys.has(keyOf(entry))),
+      ];
+    }
+  });
 
   if (!childTablesTouched) {
     return writerRow;
