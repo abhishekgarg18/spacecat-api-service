@@ -1,3 +1,12 @@
+# [1.844.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.843.0...v1.844.0) (2026-10-07)
+
+
+### Features
+
+* expose brands.businessGoals + serve Brand Context DTO from offsite_brand_context (LLMO-7617) ([#14](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/14)) ([f3359c8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f3359c8a33be4917652320595e6fad8324c79ce0)), closes [Adobe-AEM-Sites/mysticat-architecture#28](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/28) [Adobe-AEM-Sites/mysticat-architecture#36](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/36) [Adobe-AEM-Sites/mystique#646](https://github.com/Adobe-AEM-Sites/mystique/issues/646) [adobe/mysticat-data-service#1149](https://github.com/adobe/mysticat-data-service/issues/1149) [#1152](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1152)
+* expose Serenity Product Analysis (LLMO-8075) ([#100](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/100)) ([d393dbd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d393dbd2a0351b27816668c59de74eaad00f8bc8)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **llmo:** tag product-feedback records with internal flag and raw tier ([#115](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/115)) ([2996d35](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2996d3509025ea77ecabd0997d90375c0b95d5cf)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.843.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.842.0...v1.843.0) (2026-10-07)
 
 
