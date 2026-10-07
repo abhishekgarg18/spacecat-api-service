@@ -1,3 +1,10 @@
+# [1.846.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.845.0...v1.846.0) (2026-10-07)
+
+
+### Features
+
+* add dispatcher fix revert endpoint (SITES-52668) ([#81](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/81)) ([aef0788](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/aef07887e4140a36c766735abe89603275070810)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.845.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.844.0...v1.845.0) (2026-10-07)
 
 
