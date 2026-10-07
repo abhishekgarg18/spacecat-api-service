@@ -1,0 +1,29 @@
+openapi: 3.1.0
+info:
+  title: Product Analysis active contract (S08)
+  version: 0.0.0
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+  description: |
+    All four GETs are active under S06-S08. Rankings prompt actions now target
+    prompt-details with exact prompt/model selection and compatible inherited context.
+    Unsupported advanced conditions omit actions explicitly without weakening filters.
+servers:
+  - url: https://spacecat.experiencecloud.live/api/v1
+tags:
+  - name: serenity
+    description: Active read-only Product Analysis operations.
+paths:
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/filters:
+    $ref: './product-analysis-api.yaml#/filters'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/dashboard:
+    $ref: './product-analysis-api.yaml#/dashboard'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/product-details:
+    $ref: './product-analysis-api.yaml#/product-details'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/prompt-details:
+    $ref: './product-analysis-api.yaml#/prompt-details'
+components:
+  securitySchemes:
+    session_token:
+      $ref: './api.yaml#/components/securitySchemes/session_token'

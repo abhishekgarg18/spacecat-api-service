@@ -1,0 +1,28 @@
+{
+  "verifiedOn": "2026-10-05",
+  "environment": "production",
+  "evidence": [
+    "Authenticated GET /sites/d04f59a7-3962-40fa-99eb-bf47faa95026: 200",
+    "Authenticated GET /v2/orgs/e07a0aae-b794-41f6-9622-a602203c5a3e/brands/cb84e91a-f7e9-488b-8220-e0d031941cd7: 200",
+    "ABV resolve organization by verified organization UUID",
+    "ABV getSourceAnalysisFilters without projectId: 200 with two authoritative market choices"
+  ],
+  "organization": {
+    "id": "e07a0aae-b794-41f6-9622-a602203c5a3e",
+    "name": "THE LOVESAC COMPANY",
+    "parentWorkspaceId": "ad76b37d-4104-421f-98f4-c4daf7585c8f"
+  },
+  "brand": {
+    "id": "cb84e91a-f7e9-488b-8220-e0d031941cd7",
+    "name": "Lovesac",
+    "siteId": "d04f59a7-3962-40fa-99eb-bf47faa95026",
+    "baseURL": "https://lovesac.com",
+    "subWorkspaceId": "3cbb3c36-4985-4650-8b0a-bd87969af6f2",
+    "serenityActive": true
+  },
+  "markets": [
+    { "projectId": "7bd2689c-d93a-4511-ba72-2f2ebe9cfce2", "geoTargetId": 2840, "languageCode": "es" },
+    { "projectId": "cb4f6443-e01f-4075-a586-85511f136e31", "geoTargetId": 2840, "languageCode": "en" }
+  ],
+  "needsProjectSelection": true
+}

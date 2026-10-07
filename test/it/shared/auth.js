@@ -74,12 +74,13 @@ export async function createAdminToken() {
   });
 }
 
-export async function createUserToken() {
+export async function createUserToken({ facsPermissions = [] } = {}) {
   return signToken({
     sub: 'test-user@example.com',
     email: 'test-user@example.com',
     is_admin: false,
     is_llmo_administrator: false,
+    facs_permissions: facsPermissions,
     tenants: [{
       id: IMS_ORG_IDENT,
       subServices: [],

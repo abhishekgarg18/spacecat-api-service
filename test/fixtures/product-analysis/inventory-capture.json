@@ -1,0 +1,4531 @@
+{
+  "capturedAt": "2026-10-05T10:13:50.797Z",
+  "transport": "public-v4-api-key",
+  "source": "production Vault credential held only in memory",
+  "requests": [
+    {
+      "ref": "M2",
+      "elementId": "e40822e4-5934-4edc-9a5a-240e99fbe1e8",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "CBF_date__start": "2026-09-06",
+            "CBF_date__end": "2026-10-05",
+            "CBF_date__start_comparison": "2026-08-07",
+            "CBF_date__end_comparison": "2026-09-05"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "scatter",
+        "blocks": {
+          "data__mentions": [
+            {
+              "legend": "Sactional",
+              "x": -0.02118773797957607,
+              "y": 0.1591081501956675,
+              "z": 275
+            },
+            {
+              "legend": "Pottery Barn",
+              "x": -0.003901866163504235,
+              "y": 0.05326468086848849,
+              "z": 102
+            }
+          ]
+        },
+        "rowCounts": {
+          "data__mentions": 100
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "M3",
+      "elementId": "dca82de1-8cc9-43cf-a0c6-8d665468070b",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union",
+        "auto_bucketing": "date"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "line",
+        "blocks": {
+          "lines": [
+            {
+              "legend": "West Elm",
+              "x": "2026-09-21T00:00:00Z",
+              "y__mentions": 109,
+              "y__position": 3.38532110091743,
+              "y__sov": 0.06272009672725147,
+              "y__visibility": 0.09121338912133892
+            },
+            {
+              "legend": "Range Collection",
+              "x": "2026-09-28T00:00:00Z",
+              "y__mentions": 13,
+              "y__position": 3.5384615384615388,
+              "y__sov": 0.005643604061681877,
+              "y__visibility": 0.010878661087866108
+            }
+          ],
+          "notes": [
+            {
+              "date": "2026-07-01T00:00:00Z",
+              "externalLink": "",
+              "icon": "Semrush",
+              "noteDescription": "Data points before this date come from the AI Visibility database, backfilled when the project was created. AI Visibility data is monthly, so expect 2-3 earlier points rather than a continuous line.",
+              "noteTitle": "Project created"
+            }
+          ]
+        },
+        "rowCounts": {
+          "lines": 9508,
+          "notes": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "M1",
+      "elementId": "9d6a022d-e8dd-45f3-9690-4c7926f9dfbe",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "k_0c41da3f057828dd3ccc2692be13d325": 146,
+              "k_0d67a5fd6fb8dd9b4883a2b52550926f": 40,
+              "k_11d981bf57326a55f96189a9f5c577ed": 420,
+              "k_136d1a8bbcfdfd750849aabf792aa7e4": 125,
+              "k_1c391915b6941147edaa69ae2d0f50f9": 163,
+              "k_1f3cab4fe00f74ae247e4e3c1c8f0cb1": 770,
+              "k_24d614d418969774c8e97b57917b7030": 13,
+              "k_3233405ac6a42f6b3f5163ae92dacc45": 145,
+              "k_3723f22958c7a622526b8587b9de4a8c": 574,
+              "k_3bf18d758f77127b05d66fb7610fe8e8": 920,
+              "k_3d10effbd46c00d37528875dcee62b97": 62,
+              "k_4067c5eb241991c156a8a1f1bccad6f4": 7,
+              "k_42deb0dc91ff9784ab2386ef1660c906": 35,
+              "k_46b7c51d1f9cc54e6b422adf4dba4002": 141,
+              "k_47eba25554d3fea8a6bff3c93351236e": 137,
+              "k_4e14a2ebc17d5881cc554f35cd7aa722": 170,
+              "k_4f2bee566a2763b2c73a6ebeabdf1105": 283,
+              "k_528d2b5a50412c02e26b539b8c0a349c": 64,
+              "k_6cf6a47d674537c3f7d7d6af33f2d66f": 257,
+              "k_6e45156b7b810dac5057720a21b8b84f": 801,
+              "k_70d7860d340a0aa0a1ff6b10345f7a71": 196,
+              "k_768e95b91f943abf08a09975fc1a14b1": 1291,
+              "k_78c0b4e12b861a2156f689fb758defcf": 138,
+              "k_81274f171b474925905300d07cf876af": 41,
+              "k_82209b8e3b0cf71629fb8002dc8f8b00": 36,
+              "k_871a372de451e741eb6c8b01e2512780": 8,
+              "k_87cf258900ce83ae1c7855c6af0312a8": 226,
+              "k_889605536fe601f55934d3f979dc047e": 507,
+              "k_89afbfc4bb409cab212ae096d47214f1": 110,
+              "k_8b582b0bb08ae74f6615af96ed0137b6": 172,
+              "k_8cf3c0391fa82703104ce96296465217": 684,
+              "k_9361c2e946a7c2122e674bdf89f70dac": null,
+              "k_956d47f8899885ab259cb537f925873b": 597,
+              "k_986c2ecde486798de86217eb6041e515": 25,
+              "k_9c34769ede5f3e0c241ca8158af1a938": 36,
+              "k_a1a3b65267d411924338ab7e20b94a90": 220,
+              "k_b6645bd6416a5ab98145fb7d7b71c5d3": 237,
+              "k_ca63ec4b48f3936f472a5364e4554294": 4486,
+              "k_cb64868985700f99d57a1f0df4179d16": 332,
+              "k_cbd3a334d2a55646bdb5c3284c9bcd22": 161,
+              "k_d44a88ebca190e87484f482adf826739": 4,
+              "k_d6224801570d488444e3f6c81ed0e9a2": 4,
+              "k_e2a947879a8e09fc88cfd2172fd45052": 1326,
+              "k_e6ee06eb2bce49629f3c56929b901832": 3436,
+              "k_e714d1e092d55f265d1017dadbe98fa0": 392,
+              "k_ec0e32e53a6a8c10be0cee647f4dde6c": 2,
+              "k_f72d6d6acac18e06b9a6066cd485bc93": 39,
+              "k_f83628fb7fe243909718d8e116ba677d": 1011,
+              "k_fb4feb4b00a65df7a37230102879ad8d": 340,
+              "k_feee66232d85fcb2037ee5a7afd33c82": 266,
+              "mentions": 39480,
+              "product_name": "Sactional",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+            },
+            {
+              "k_0c41da3f057828dd3ccc2692be13d325": 15,
+              "k_0d67a5fd6fb8dd9b4883a2b52550926f": 4,
+              "k_11d981bf57326a55f96189a9f5c577ed": 23,
+              "k_136d1a8bbcfdfd750849aabf792aa7e4": 17,
+              "k_1c391915b6941147edaa69ae2d0f50f9": 113,
+              "k_1f3cab4fe00f74ae247e4e3c1c8f0cb1": 71,
+              "k_24d614d418969774c8e97b57917b7030": 11,
+              "k_3233405ac6a42f6b3f5163ae92dacc45": 37,
+              "k_3723f22958c7a622526b8587b9de4a8c": 22,
+              "k_3bf18d758f77127b05d66fb7610fe8e8": 41,
+              "k_3d10effbd46c00d37528875dcee62b97": 45,
+              "k_4067c5eb241991c156a8a1f1bccad6f4": null,
+              "k_42deb0dc91ff9784ab2386ef1660c906": 12,
+              "k_46b7c51d1f9cc54e6b422adf4dba4002": 51,
+              "k_47eba25554d3fea8a6bff3c93351236e": 2,
+              "k_4e14a2ebc17d5881cc554f35cd7aa722": 50,
+              "k_4f2bee566a2763b2c73a6ebeabdf1105": 34,
+              "k_528d2b5a50412c02e26b539b8c0a349c": 2,
+              "k_6cf6a47d674537c3f7d7d6af33f2d66f": 5,
+              "k_6e45156b7b810dac5057720a21b8b84f": 24,
+              "k_70d7860d340a0aa0a1ff6b10345f7a71": 7,
+              "k_768e95b91f943abf08a09975fc1a14b1": 529,
+              "k_78c0b4e12b861a2156f689fb758defcf": 3,
+              "k_81274f171b474925905300d07cf876af": 8,
+              "k_82209b8e3b0cf71629fb8002dc8f8b00": 146,
+              "k_871a372de451e741eb6c8b01e2512780": 8,
+              "k_87cf258900ce83ae1c7855c6af0312a8": 53,
+              "k_889605536fe601f55934d3f979dc047e": 161,
+              "k_89afbfc4bb409cab212ae096d47214f1": 13,
+              "k_8b582b0bb08ae74f6615af96ed0137b6": 4,
+              "k_8cf3c0391fa82703104ce96296465217": 10,
+              "k_9361c2e946a7c2122e674bdf89f70dac": null,
+              "k_956d47f8899885ab259cb537f925873b": 127,
+              "k_986c2ecde486798de86217eb6041e515": 3,
+              "k_9c34769ede5f3e0c241ca8158af1a938": 89,
+              "k_a1a3b65267d411924338ab7e20b94a90": 7,
+              "k_b6645bd6416a5ab98145fb7d7b71c5d3": 21,
+              "k_ca63ec4b48f3936f472a5364e4554294": 293,
+              "k_cb64868985700f99d57a1f0df4179d16": 70,
+              "k_cbd3a334d2a55646bdb5c3284c9bcd22": 75,
+              "k_d44a88ebca190e87484f482adf826739": 3,
+              "k_d6224801570d488444e3f6c81ed0e9a2": 11,
+              "k_e2a947879a8e09fc88cfd2172fd45052": 369,
+              "k_e6ee06eb2bce49629f3c56929b901832": 862,
+              "k_e714d1e092d55f265d1017dadbe98fa0": 92,
+              "k_ec0e32e53a6a8c10be0cee647f4dde6c": 6,
+              "k_f72d6d6acac18e06b9a6066cd485bc93": 4,
+              "k_f83628fb7fe243909718d8e116ba677d": 214,
+              "k_fb4feb4b00a65df7a37230102879ad8d": 5,
+              "k_feee66232d85fcb2037ee5a7afd33c82": 85,
+              "mentions": 9739,
+              "product_name": "Lovesac",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Lovesac",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 2143
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": [],
+        "pivot": {
+          "k_0c41da3f057828dd3ccc2692be13d325": {
+            "index": 24,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "performance fabric",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_0d67a5fd6fb8dd9b4883a2b52550926f": {
+            "index": 49,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "upholstery",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_11d981bf57326a55f96189a9f5c577ed": {
+            "index": 25,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "reconfigurability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_136d1a8bbcfdfd750849aabf792aa7e4": {
+            "index": 32,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "machine-washable",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_1c391915b6941147edaa69ae2d0f50f9": {
+            "index": 18,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "comfort",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_1f3cab4fe00f74ae247e4e3c1c8f0cb1": {
+            "index": 9,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "warranty",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_24d614d418969774c8e97b57917b7030": {
+            "index": 30,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3233405ac6a42f6b3f5163ae92dacc45": {
+            "index": 7,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "performance fabrics",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3723f22958c7a622526b8587b9de4a8c": {
+            "index": 13,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "storage",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3bf18d758f77127b05d66fb7610fe8e8": {
+            "index": 6,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modularity",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3d10effbd46c00d37528875dcee62b97": {
+            "index": 23,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "dimensions",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_4067c5eb241991c156a8a1f1bccad6f4": {
+            "index": 42,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "easy assembly",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_42deb0dc91ff9784ab2386ef1660c906": {
+            "index": 47,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "return policy",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_46b7c51d1f9cc54e6b422adf4dba4002": {
+            "index": 43,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "washability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_47eba25554d3fea8a6bff3c93351236e": {
+            "index": 12,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "tool-free assembly",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_4e14a2ebc17d5881cc554f35cd7aa722": {
+            "index": 35,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "seating capacity",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_4f2bee566a2763b2c73a6ebeabdf1105": {
+            "index": 19,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "portability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_528d2b5a50412c02e26b539b8c0a349c": {
+            "index": 45,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "deep seats",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_6cf6a47d674537c3f7d7d6af33f2d66f": {
+            "index": 41,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular configuration",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_6e45156b7b810dac5057720a21b8b84f": {
+            "index": 21,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "reconfigurable",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_70d7860d340a0aa0a1ff6b10345f7a71": {
+            "index": 33,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "deep seating",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_768e95b91f943abf08a09975fc1a14b1": {
+            "index": 2,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "durability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_78c0b4e12b861a2156f689fb758defcf": {
+            "index": 28,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "wireless charging",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_81274f171b474925905300d07cf876af": {
+            "index": 38,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "stain-resistant fabric",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_82209b8e3b0cf71629fb8002dc8f8b00": {
+            "index": 11,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "size",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_871a372de451e741eb6c8b01e2512780": {
+            "index": 27,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "furniture",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_87cf258900ce83ae1c7855c6af0312a8": {
+            "index": 17,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "lifetime warranty",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_889605536fe601f55934d3f979dc047e": {
+            "index": 4,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "price",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_89afbfc4bb409cab212ae096d47214f1": {
+            "index": 20,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_8b582b0bb08ae74f6615af96ed0137b6": {
+            "index": 46,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "high-density foam",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_8cf3c0391fa82703104ce96296465217": {
+            "index": 34,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "expandability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_9361c2e946a7c2122e674bdf89f70dac": {
+            "index": 37,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "affordability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_956d47f8899885ab259cb537f925873b": {
+            "index": 5,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "machine-washable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_986c2ecde486798de86217eb6041e515": {
+            "index": 44,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "hidden storage",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_9c34769ede5f3e0c241ca8158af1a938": {
+            "index": 29,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "weight",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_a1a3b65267d411924338ab7e20b94a90": {
+            "index": 15,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "assembly",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_b6645bd6416a5ab98145fb7d7b71c5d3": {
+            "index": 39,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular system",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_ca63ec4b48f3936f472a5364e4554294": {
+            "index": 0,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_cb64868985700f99d57a1f0df4179d16": {
+            "index": 8,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "stain resistance",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_cbd3a334d2a55646bdb5c3284c9bcd22": {
+            "index": 26,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "machine washable",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_d44a88ebca190e87484f482adf826739": {
+            "index": 36,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modern design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_d6224801570d488444e3f6c81ed0e9a2": {
+            "index": 40,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "compact design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_e2a947879a8e09fc88cfd2172fd45052": {
+            "index": 3,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "removable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_e6ee06eb2bce49629f3c56929b901832": {
+            "index": 1,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "washable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_e714d1e092d55f265d1017dadbe98fa0": {
+            "index": 10,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "customization",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_ec0e32e53a6a8c10be0cee647f4dde6c": {
+            "index": 31,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "compact size",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_f72d6d6acac18e06b9a6066cd485bc93": {
+            "index": 48,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "surround sound",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_f83628fb7fe243909718d8e116ba677d": {
+            "index": 16,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "replaceable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_fb4feb4b00a65df7a37230102879ad8d": {
+            "index": 14,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "seat depth",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_feee66232d85fcb2037ee5a7afd33c82": {
+            "index": 22,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "fabric options",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "ref": "M6",
+      "elementId": "8bd9f1b2-74a7-42bd-b91f-4c2060a405c8",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "CBF_date__start": "2026-09-06",
+            "CBF_date__end": "2026-10-05",
+            "CBF_date__start_comparison": "2026-08-07",
+            "CBF_date__end_comparison": "2026-09-05"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions_end desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions_end": 275,
+              "negative_sentiment_end": 31,
+              "position_change": 0.19530303030303098,
+              "position_end": 1.9490909090909099,
+              "positive_sentiment_end": 1042,
+              "product_name": "Sactional",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions_end": 275,
+              "sov_change": -0.021187737979576154,
+              "sov_end": 0.15910815019566749,
+              "visibility_change": -0.027435452597203813,
+              "visibility_end": 0.2301255230125523
+            },
+            {
+              "mentions_end": 102,
+              "negative_sentiment_end": 3,
+              "position_change": 0.1946778711484587,
+              "position_end": 2.4803921568627447,
+              "positive_sentiment_end": 142,
+              "product_name": "Pottery Barn",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Pottery Barn",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions_end": 102,
+              "sov_change": -0.003901866163504214,
+              "sov_end": 0.053264680868488505,
+              "visibility_change": 0.0034044290233697233,
+              "visibility_end": 0.08535564853556485
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 2153
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "M4",
+      "elementId": "a1dc0007-5b83-4ffc-bd45-f9f9021cb997",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "sov desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "brand_name": "Lovesac",
+              "domain": "lovesac.com",
+              "product_name": "Sactional",
+              "rank_by_sov": 1,
+              "sov": 0.1582238801009134
+            },
+            {
+              "brand_name": "West Elm",
+              "domain": "westelm.com",
+              "product_name": "West Elm",
+              "rank_by_sov": 2,
+              "sov": 0.06191478282433424
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 10
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "M5",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions": 8201,
+              "negative_sentiment": 772,
+              "position": 1.875573022303008,
+              "positive_sentiment": 29699,
+              "product_name": "Sactional",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 8201,
+              "sov": 0.15822388010091337,
+              "visibility": 0.23431428571428572
+            },
+            {
+              "mentions": 2967,
+              "negative_sentiment": 71,
+              "position": 3.0242583383056436,
+              "positive_sentiment": 4273,
+              "product_name": "West Elm",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:West Elm",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 2967,
+              "sov": 0.06191478282433424,
+              "visibility": 0.08477142857142857
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 2153
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "D3",
+      "elementId": "c0ba2445-cb8b-470d-ab1e-ad8957ffdc26",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_dates__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_dates__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_dates__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_dates__end_comparison"
+              },
+              {
+                "op": "eq",
+                "val": "Sactional",
+                "col": "CBF_product"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "simpleNumeric",
+        "blocks": {
+          "firstSectionMainValue": [
+            {
+              "firstSectionMainValue": 0.23431428571428572,
+              "value": "Lovesac"
+            }
+          ]
+        },
+        "rowCounts": {
+          "firstSectionMainValue": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "D1",
+      "elementId": "897a776f-9bd1-46c8-afce-6a7816b858d2",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "eq",
+                "val": "Sactional",
+                "col": "CBF_product"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "simpleNumeric",
+        "blocks": {
+          "firstSectionMainValue": [
+            {
+              "firstSectionMainValue": 0.15822388010091337,
+              "value": "Lovesac"
+            }
+          ]
+        },
+        "rowCounts": {
+          "firstSectionMainValue": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "D2",
+      "elementId": "4ae434f4-090c-4776-99fe-adb90b7654ea",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "eq",
+                "val": "Sactional",
+                "col": "CBF_product"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "simpleNumeric",
+        "blocks": {
+          "firstSectionMainValue": [
+            {
+              "firstSectionMainValue": 8201,
+              "value": "Lovesac"
+            }
+          ]
+        },
+        "rowCounts": {
+          "firstSectionMainValue": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "D6",
+      "elementId": "def3e865-f1f2-4d63-95d7-db47ff35d984",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_dates__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_dates__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_dates__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_dates__end_comparison"
+              },
+              {
+                "op": "eq",
+                "val": "Sactional",
+                "col": "CBF_product"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union",
+        "auto_bucketing": "date"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "line",
+        "blocks": {
+          "lines": [
+            {
+              "x": "2026-09-21T00:00:00Z",
+              "y__position": 2.0492957746478893,
+              "y__responses_with_mentions": 284,
+              "y__sov": 0.14951768298790602,
+              "y__visibility": 0.23765690376569037
+            },
+            {
+              "x": "2026-09-16T00:00:00Z",
+              "y__position": 1.985507246376813,
+              "y__responses_with_mentions": 276,
+              "y__sov": 0.15678549699304478,
+              "y__visibility": 0.2309623430962343
+            }
+          ]
+        },
+        "rowCounts": {
+          "lines": 30
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "D4",
+      "elementId": "7cfab24a-0372-468a-a720-7e3884844461",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "eq",
+                "val": "Sactional",
+                "col": "CBF_product"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "simpleNumeric",
+        "blocks": {
+          "firstSectionMainValue": [
+            {
+              "firstSectionMainValue": 1.8755730223030083,
+              "value": "Lovesac"
+            }
+          ]
+        },
+        "rowCounts": {
+          "firstSectionMainValue": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "D5",
+      "elementId": "9645b59a-3d2d-4f99-a96a-17d9f0aed784",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "CBF_product": "Sactional"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_dates__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_dates__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_dates__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_dates__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "volume desc",
+            "prompt asc",
+            "model asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "days": 30,
+              "mentions": 7,
+              "model": "Chat GPT",
+              "model_name_cbf_value": "810aed33-3521-4a76-a1de-b64f800ab894:eq:search-gpt",
+              "position": 2.714285714285714,
+              "product_name": "Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "Where can I buy washable slipcovers for a modular sofa?",
+              "prompt_topic": "Loveseat and Sofa Slipcovers",
+              "visibility": 23.333333333333332,
+              "volume": 7589
+            },
+            {
+              "days": 30,
+              "mentions": 0,
+              "model": "Chat GPT",
+              "model_name_cbf_value": "810aed33-3521-4a76-a1de-b64f800ab894:eq:search-gpt",
+              "position": null,
+              "product_name": "Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "What is the best power recliner sofa with USB ports?",
+              "prompt_topic": "Recliners with USB Charging Ports",
+              "visibility": 0,
+              "volume": 6599
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 1195
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P3",
+      "elementId": "810c5ebb-9e85-4ef8-873b-afbe29f3ff0c",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "count desc",
+            "query asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "count": 10,
+              "query": "Lovesac Sactionals configurations seats sides covers"
+            },
+            {
+              "count": 10,
+              "query": "Lovesac Sactionals current configurations covers"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 28
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P1",
+      "elementId": "7db0df5c-6679-4495-8ea8-ef2dfd7e5251",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "citations desc",
+            "source_url asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "citations": 70,
+              "latest_date": "2026-10-05T00:00:00Z",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_citations": 26,
+              "source_title": "Modular Sectional Couches | Lovesac Sactionals",
+              "source_url": "https://www.lovesac.com/sactionals"
+            },
+            {
+              "citations": 64,
+              "latest_date": "2026-10-05T00:00:00Z",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_citations": 24,
+              "source_title": "Browse Modular Sectionals for Sale | Lovesac Sactionals",
+              "source_url": "https://www.lovesac.com/sactionals/shop"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 28
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P2",
+      "elementId": "5def0ec1-3723-4858-982e-60f6ba8b7a14",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "eq",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "position asc",
+            "source_url asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "count": 1,
+              "position": 1,
+              "source_title": "Lovesac Sactional Configurations and Layouts | Lovesac",
+              "source_url": "https://www.lovesac.com/sactionals-configuration-guides?utm_source=chatgpt.com"
+            },
+            {
+              "count": 1,
+              "position": 2,
+              "source_title": "Modular Sectional Couches | Lovesac Sactionals",
+              "source_url": "https://www.lovesac.com/sactionals?utm_source=chatgpt.com"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 10
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P5",
+      "elementId": "f5230e00-b14f-4a52-bf89-2952ef7fe39b",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union",
+        "auto_bucketing": "week"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "line",
+        "blocks": {
+          "lines": [
+            {
+              "color": "",
+              "legend": "Lovesac",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "x": "2026-09-06T00:00:00Z",
+              "y": 1
+            },
+            {
+              "color": "",
+              "legend": "Lovesac",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "x": "2026-09-27T00:00:00Z",
+              "y": 1
+            }
+          ],
+          "notes": [
+            {
+              "date": "2026-07-01T00:00:00Z",
+              "externalLink": "",
+              "icon": "Semrush",
+              "noteDescription": "Data points before this date come from the AI Visibility database, backfilled when the project was created. AI Visibility data is monthly, so expect 2-3 earlier points rather than a continuous line.",
+              "noteTitle": "Project created"
+            }
+          ]
+        },
+        "rowCounts": {
+          "lines": 5,
+          "notes": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P6",
+      "elementId": "e90c2cfe-ec37-436d-b19e-564c59b17d7a",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "union",
+        "auto_bucketing": "month"
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "line",
+        "blocks": {
+          "lines": [
+            {
+              "color": "",
+              "legend": "Lovesac",
+              "x": "2026-09-01T00:00:00Z",
+              "y": 1
+            },
+            {
+              "color": "",
+              "legend": "Lovesac",
+              "x": "2026-10-01T00:00:00Z",
+              "y": 1
+            }
+          ],
+          "notes": [
+            {
+              "date": "2025-08-07T00:00:00Z",
+              "externalLink": "https://openai.com/index/introducing-gpt-5/",
+              "icon": "openai",
+              "noteDescription": "Official rollout, gradual for all user tiers",
+              "noteTitle": "GPT-5 rollout starts"
+            },
+            {
+              "date": "2025-10-22T00:00:00Z",
+              "externalLink": "https://help.openai.com/en/articles/6825453-chatgpt-release-notes#october-22-2025",
+              "icon": "openai",
+              "noteDescription": "GPT-5 becomes default for free users",
+              "noteTitle": "GPT-5 becomes default for free users"
+            }
+          ]
+        },
+        "rowCounts": {
+          "lines": 2,
+          "notes": 9
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P4",
+      "elementId": "45d6251f-15cd-4b33-a7f6-de97925e900e",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "or",
+                "filters": [
+                  {
+                    "op": "eq",
+                    "val": "Lovesac",
+                    "col": "CBF_brand"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "date desc",
+            "model asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "brand_mentioned": "true",
+              "date": "2026-10-05T00:00:00Z",
+              "model": "search-gpt",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "What modular sectional options from Lovesac are best for my upcoming client staging project?",
+              "response": "For a **client staging project**, I’d prioritize Lovesac Sactionals that look polished in photos, work across different room sizes, and can be reconfigured for the next property. Lovesac’s big advantage is that the same Seats + Sides can be rearranged into"
+            },
+            {
+              "brand_mentioned": "true",
+              "date": "2026-10-04T00:00:00Z",
+              "model": "search-gpt",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "What modular sectional options from Lovesac are best for my upcoming client staging project?",
+              "response": "For a **client staging project**, I’d focus on Lovesac’s **Sactionals** rather than a fixed sofa: they can be reconfigured for different rooms, and the covers can be removed, washed, and swapped, which is particularly useful for staging inventory. Lovesac "
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 30
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": [
+          {
+            "block": "data",
+            "field": "response",
+            "truncated": true
+          },
+          {
+            "block": "data",
+            "field": "response",
+            "truncated": true
+          }
+        ]
+      }
+    },
+    {
+      "ref": "P8",
+      "elementId": "6f6f3ff0-1e39-4840-a052-b804df1f6083",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "eq",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "dataText",
+        "blocks": {
+          "value": [
+            {
+              "text": "**Prompt:**\n\nWhat modular sectional options from Lovesac are best for my upcoming client staging project?\n\n-------------\n**Response:**\n\nFor a **client staging project**, I’d prioritize Lovesac Sactionals that look polished in photos, work across different ",
+              "value": 1
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 1
+        },
+        "textExcerpts": [
+          {
+            "block": "value",
+            "field": "text",
+            "truncated": true
+          }
+        ]
+      }
+    },
+    {
+      "ref": "P7",
+      "elementId": "2ae2f9ee-8159-4ec4-a293-63fbc766e7fc",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "CBF_date__start": "2026-09-06",
+            "CBF_date__end": "2026-10-05",
+            "CBF_date__start_comparison": "2026-08-07",
+            "CBF_date__end_comparison": "2026-09-05",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "position_end_sort_col asc",
+            "brand_name asc",
+            "product asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "brand_name": "Lovesac",
+              "position_count": 1,
+              "position_delta": 0,
+              "position_end": 1,
+              "position_end_sort_col": 1,
+              "position_start": 1,
+              "product": "Sactional",
+              "prompt": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 1
+            }
+          ],
+          "userVariables": [
+            {
+              "closest_end_date": "2026-10-05T00:00:00Z",
+              "closest_start_date": "2026-09-06T00:00:00Z"
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 1,
+          "data_statistics": 1,
+          "userVariables": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F1",
+      "elementId": "c945a48b-da1f-44ed-ad94-007c87b62fa1",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "brand_count": 470,
+              "faviconDomain": "lovesac.com",
+              "value": "Lovesac"
+            },
+            {
+              "brand_count": 36,
+              "faviconDomain": "mybobs.com",
+              "value": "Bob's Discount Furniture"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 42768
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F3",
+      "elementId": "810aed33-3521-4a76-a1de-b64f800ab894",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "defaultSelected": 0,
+              "iconName": "google",
+              "label": "Google AI Overview",
+              "value": "google-ai-overview"
+            },
+            {
+              "defaultSelected": 0,
+              "iconName": "perplexity",
+              "label": "Perplexity",
+              "value": "perplexity"
+            }
+          ],
+          "value_statistics": [
+            {
+              "executionTimeMs": 10,
+              "rowCount": 10
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 10,
+          "value_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F4",
+      "elementId": "9ac64203-5e9b-4dea-9895-587a0dcd800e",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "value": "$abv_tags$intent"
+            },
+            {
+              "value": "Accent Tables & Lighting"
+            }
+          ],
+          "value_statistics": [
+            {
+              "executionTimeMs": 11,
+              "rowCount": 112
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 2,
+          "value_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F2",
+      "elementId": "8994a0a5-1e64-48ea-a9d7-6e22980910e1",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "product_count": 263959,
+              "value": "Sactional"
+            },
+            {
+              "product_count": 38282,
+              "value": "Kova Pit Sofa"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 50000
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F5",
+      "elementId": "31bf2ad6-8af8-4558-ae62-aea34c252109",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedDatePicker",
+        "blocks": {
+          "comparison": [
+            {
+              "value": "2026-10-05"
+            },
+            {
+              "value": "2026-10-04"
+            }
+          ],
+          "comparison_statistics": [
+            {
+              "executionTimeMs": 11,
+              "rowCount": 127
+            }
+          ],
+          "value": [
+            {
+              "value": "2026-10-05"
+            },
+            {
+              "value": "2026-10-04"
+            }
+          ],
+          "value_statistics": [
+            {
+              "executionTimeMs": 10,
+              "rowCount": 127
+            }
+          ]
+        },
+        "rowCounts": {
+          "comparison": 127,
+          "comparison_statistics": 1,
+          "value": 127,
+          "value_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F7",
+      "elementId": "86faf5a4-75b2-413a-978e-af777292fe0a",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "value": "$abv_tags$intent"
+            },
+            {
+              "value": "$abv_tags$intent__Commercial"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 92
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F6",
+      "elementId": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "product_count": 263959,
+              "value": "Sactional"
+            },
+            {
+              "product_count": 116351,
+              "value": "Lovesac"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 50000
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F8",
+      "elementId": "b7db694c-be9a-4f6e-a6a8-e32ef5f38b2e",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "brand_count": 10,
+              "defaultSelected": 1,
+              "faviconDomain": "lovesac.com",
+              "value": "Lovesac"
+            },
+            {
+              "brand_count": 5,
+              "defaultSelected": 0,
+              "faviconDomain": "potterybarn.com",
+              "value": "Pottery Barn"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 42768
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "M1-offset-2",
+      "elementId": "9d6a022d-e8dd-45f3-9690-4c7926f9dfbe",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "k_0c41da3f057828dd3ccc2692be13d325": 60,
+              "k_0d67a5fd6fb8dd9b4883a2b52550926f": 87,
+              "k_11d981bf57326a55f96189a9f5c577ed": null,
+              "k_136d1a8bbcfdfd750849aabf792aa7e4": 3,
+              "k_1c391915b6941147edaa69ae2d0f50f9": 83,
+              "k_1f3cab4fe00f74ae247e4e3c1c8f0cb1": 18,
+              "k_24d614d418969774c8e97b57917b7030": 35,
+              "k_3233405ac6a42f6b3f5163ae92dacc45": 177,
+              "k_3723f22958c7a622526b8587b9de4a8c": 54,
+              "k_3bf18d758f77127b05d66fb7610fe8e8": 2,
+              "k_3d10effbd46c00d37528875dcee62b97": 9,
+              "k_4067c5eb241991c156a8a1f1bccad6f4": null,
+              "k_42deb0dc91ff9784ab2386ef1660c906": 71,
+              "k_46b7c51d1f9cc54e6b422adf4dba4002": 5,
+              "k_47eba25554d3fea8a6bff3c93351236e": null,
+              "k_4e14a2ebc17d5881cc554f35cd7aa722": 1,
+              "k_4f2bee566a2763b2c73a6ebeabdf1105": 4,
+              "k_528d2b5a50412c02e26b539b8c0a349c": 22,
+              "k_6cf6a47d674537c3f7d7d6af33f2d66f": 1,
+              "k_6e45156b7b810dac5057720a21b8b84f": null,
+              "k_70d7860d340a0aa0a1ff6b10345f7a71": 43,
+              "k_768e95b91f943abf08a09975fc1a14b1": 119,
+              "k_78c0b4e12b861a2156f689fb758defcf": null,
+              "k_81274f171b474925905300d07cf876af": null,
+              "k_82209b8e3b0cf71629fb8002dc8f8b00": 22,
+              "k_871a372de451e741eb6c8b01e2512780": 677,
+              "k_87cf258900ce83ae1c7855c6af0312a8": null,
+              "k_889605536fe601f55934d3f979dc047e": 49,
+              "k_89afbfc4bb409cab212ae096d47214f1": null,
+              "k_8b582b0bb08ae74f6615af96ed0137b6": 5,
+              "k_8cf3c0391fa82703104ce96296465217": 1,
+              "k_9361c2e946a7c2122e674bdf89f70dac": null,
+              "k_956d47f8899885ab259cb537f925873b": 2,
+              "k_986c2ecde486798de86217eb6041e515": 1,
+              "k_9c34769ede5f3e0c241ca8158af1a938": 5,
+              "k_a1a3b65267d411924338ab7e20b94a90": 22,
+              "k_b6645bd6416a5ab98145fb7d7b71c5d3": 2,
+              "k_ca63ec4b48f3936f472a5364e4554294": 30,
+              "k_cb64868985700f99d57a1f0df4179d16": 20,
+              "k_cbd3a334d2a55646bdb5c3284c9bcd22": 5,
+              "k_d44a88ebca190e87484f482adf826739": 8,
+              "k_d6224801570d488444e3f6c81ed0e9a2": 4,
+              "k_e2a947879a8e09fc88cfd2172fd45052": 57,
+              "k_e6ee06eb2bce49629f3c56929b901832": 24,
+              "k_e714d1e092d55f265d1017dadbe98fa0": 177,
+              "k_ec0e32e53a6a8c10be0cee647f4dde6c": 1,
+              "k_f72d6d6acac18e06b9a6066cd485bc93": null,
+              "k_f83628fb7fe243909718d8e116ba677d": 3,
+              "k_fb4feb4b00a65df7a37230102879ad8d": 17,
+              "k_feee66232d85fcb2037ee5a7afd33c82": 32,
+              "mentions": 9452,
+              "product_name": "Pottery Barn",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Pottery Barn",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+            },
+            {
+              "k_0c41da3f057828dd3ccc2692be13d325": 27,
+              "k_0d67a5fd6fb8dd9b4883a2b52550926f": 42,
+              "k_11d981bf57326a55f96189a9f5c577ed": 1,
+              "k_136d1a8bbcfdfd750849aabf792aa7e4": null,
+              "k_1c391915b6941147edaa69ae2d0f50f9": 55,
+              "k_1f3cab4fe00f74ae247e4e3c1c8f0cb1": 22,
+              "k_24d614d418969774c8e97b57917b7030": 100,
+              "k_3233405ac6a42f6b3f5163ae92dacc45": 58,
+              "k_3723f22958c7a622526b8587b9de4a8c": 31,
+              "k_3bf18d758f77127b05d66fb7610fe8e8": 11,
+              "k_3d10effbd46c00d37528875dcee62b97": 4,
+              "k_4067c5eb241991c156a8a1f1bccad6f4": null,
+              "k_42deb0dc91ff9784ab2386ef1660c906": 45,
+              "k_46b7c51d1f9cc54e6b422adf4dba4002": 4,
+              "k_47eba25554d3fea8a6bff3c93351236e": null,
+              "k_4e14a2ebc17d5881cc554f35cd7aa722": 1,
+              "k_4f2bee566a2763b2c73a6ebeabdf1105": 2,
+              "k_528d2b5a50412c02e26b539b8c0a349c": 4,
+              "k_6cf6a47d674537c3f7d7d6af33f2d66f": 2,
+              "k_6e45156b7b810dac5057720a21b8b84f": null,
+              "k_70d7860d340a0aa0a1ff6b10345f7a71": 25,
+              "k_768e95b91f943abf08a09975fc1a14b1": 102,
+              "k_78c0b4e12b861a2156f689fb758defcf": null,
+              "k_81274f171b474925905300d07cf876af": null,
+              "k_82209b8e3b0cf71629fb8002dc8f8b00": 5,
+              "k_871a372de451e741eb6c8b01e2512780": 243,
+              "k_87cf258900ce83ae1c7855c6af0312a8": null,
+              "k_889605536fe601f55934d3f979dc047e": 112,
+              "k_89afbfc4bb409cab212ae096d47214f1": 9,
+              "k_8b582b0bb08ae74f6615af96ed0137b6": null,
+              "k_8cf3c0391fa82703104ce96296465217": null,
+              "k_9361c2e946a7c2122e674bdf89f70dac": 5,
+              "k_956d47f8899885ab259cb537f925873b": 1,
+              "k_986c2ecde486798de86217eb6041e515": 2,
+              "k_9c34769ede5f3e0c241ca8158af1a938": null,
+              "k_a1a3b65267d411924338ab7e20b94a90": 14,
+              "k_b6645bd6416a5ab98145fb7d7b71c5d3": 2,
+              "k_ca63ec4b48f3936f472a5364e4554294": 82,
+              "k_cb64868985700f99d57a1f0df4179d16": 8,
+              "k_cbd3a334d2a55646bdb5c3284c9bcd22": 1,
+              "k_d44a88ebca190e87484f482adf826739": 394,
+              "k_d6224801570d488444e3f6c81ed0e9a2": 27,
+              "k_e2a947879a8e09fc88cfd2172fd45052": 18,
+              "k_e6ee06eb2bce49629f3c56929b901832": 15,
+              "k_e714d1e092d55f265d1017dadbe98fa0": 106,
+              "k_ec0e32e53a6a8c10be0cee647f4dde6c": 11,
+              "k_f72d6d6acac18e06b9a6066cd485bc93": null,
+              "k_f83628fb7fe243909718d8e116ba677d": 1,
+              "k_fb4feb4b00a65df7a37230102879ad8d": 31,
+              "k_feee66232d85fcb2037ee5a7afd33c82": 61,
+              "mentions": 7753,
+              "product_name": "West Elm",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:West Elm",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 2143
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": [],
+        "pivot": {
+          "k_0c41da3f057828dd3ccc2692be13d325": {
+            "index": 24,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "performance fabric",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_0d67a5fd6fb8dd9b4883a2b52550926f": {
+            "index": 49,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "upholstery",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_11d981bf57326a55f96189a9f5c577ed": {
+            "index": 25,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "reconfigurability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_136d1a8bbcfdfd750849aabf792aa7e4": {
+            "index": 32,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "machine-washable",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_1c391915b6941147edaa69ae2d0f50f9": {
+            "index": 18,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "comfort",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_1f3cab4fe00f74ae247e4e3c1c8f0cb1": {
+            "index": 9,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "warranty",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_24d614d418969774c8e97b57917b7030": {
+            "index": 30,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3233405ac6a42f6b3f5163ae92dacc45": {
+            "index": 7,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "performance fabrics",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3723f22958c7a622526b8587b9de4a8c": {
+            "index": 13,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "storage",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3bf18d758f77127b05d66fb7610fe8e8": {
+            "index": 6,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modularity",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_3d10effbd46c00d37528875dcee62b97": {
+            "index": 23,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "dimensions",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_4067c5eb241991c156a8a1f1bccad6f4": {
+            "index": 42,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "easy assembly",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_42deb0dc91ff9784ab2386ef1660c906": {
+            "index": 47,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "return policy",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_46b7c51d1f9cc54e6b422adf4dba4002": {
+            "index": 43,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "washability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_47eba25554d3fea8a6bff3c93351236e": {
+            "index": 12,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "tool-free assembly",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_4e14a2ebc17d5881cc554f35cd7aa722": {
+            "index": 35,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "seating capacity",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_4f2bee566a2763b2c73a6ebeabdf1105": {
+            "index": 19,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "portability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_528d2b5a50412c02e26b539b8c0a349c": {
+            "index": 45,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "deep seats",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_6cf6a47d674537c3f7d7d6af33f2d66f": {
+            "index": 41,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular configuration",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_6e45156b7b810dac5057720a21b8b84f": {
+            "index": 21,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "reconfigurable",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_70d7860d340a0aa0a1ff6b10345f7a71": {
+            "index": 33,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "deep seating",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_768e95b91f943abf08a09975fc1a14b1": {
+            "index": 2,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "durability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_78c0b4e12b861a2156f689fb758defcf": {
+            "index": 28,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "wireless charging",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_81274f171b474925905300d07cf876af": {
+            "index": 38,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "stain-resistant fabric",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_82209b8e3b0cf71629fb8002dc8f8b00": {
+            "index": 11,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "size",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_871a372de451e741eb6c8b01e2512780": {
+            "index": 27,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "furniture",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_87cf258900ce83ae1c7855c6af0312a8": {
+            "index": 17,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "lifetime warranty",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_889605536fe601f55934d3f979dc047e": {
+            "index": 4,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "price",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_89afbfc4bb409cab212ae096d47214f1": {
+            "index": 20,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_8b582b0bb08ae74f6615af96ed0137b6": {
+            "index": 46,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "high-density foam",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_8cf3c0391fa82703104ce96296465217": {
+            "index": 34,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "expandability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_9361c2e946a7c2122e674bdf89f70dac": {
+            "index": 37,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "affordability",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_956d47f8899885ab259cb537f925873b": {
+            "index": 5,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "machine-washable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_986c2ecde486798de86217eb6041e515": {
+            "index": 44,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "hidden storage",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_9c34769ede5f3e0c241ca8158af1a938": {
+            "index": 29,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "weight",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_a1a3b65267d411924338ab7e20b94a90": {
+            "index": 15,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "assembly",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_b6645bd6416a5ab98145fb7d7b71c5d3": {
+            "index": 39,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular system",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_ca63ec4b48f3936f472a5364e4554294": {
+            "index": 0,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modular design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_cb64868985700f99d57a1f0df4179d16": {
+            "index": 8,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "stain resistance",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_cbd3a334d2a55646bdb5c3284c9bcd22": {
+            "index": 26,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "machine washable",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_d44a88ebca190e87484f482adf826739": {
+            "index": 36,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "modern design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_d6224801570d488444e3f6c81ed0e9a2": {
+            "index": 40,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "compact design",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_e2a947879a8e09fc88cfd2172fd45052": {
+            "index": 3,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "removable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_e6ee06eb2bce49629f3c56929b901832": {
+            "index": 1,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "washable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_e714d1e092d55f265d1017dadbe98fa0": {
+            "index": 10,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "customization",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_ec0e32e53a6a8c10be0cee647f4dde6c": {
+            "index": 31,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "compact size",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_f72d6d6acac18e06b9a6066cd485bc93": {
+            "index": 48,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "surround sound",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_f83628fb7fe243909718d8e116ba677d": {
+            "index": 16,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "replaceable covers",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_fb4feb4b00a65df7a37230102879ad8d": {
+            "index": 14,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "seat depth",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          },
+          "k_feee66232d85fcb2037ee5a7afd33c82": {
+            "index": 22,
+            "type": "pivot_column",
+            "isTotal": false,
+            "value": [
+              "fabric options",
+              [
+                "sum",
+                "mentions"
+              ]
+            ]
+          }
+        }
+      }
+    },
+    {
+      "ref": "M5-offset-2",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions": 2831,
+              "negative_sentiment": 68,
+              "position": 2.5620909754067003,
+              "positive_sentiment": 4064,
+              "product_name": "Pottery Barn",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Pottery Barn",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 2831,
+              "sov": 0.048306332684417995,
+              "visibility": 0.08088571428571428
+            },
+            {
+              "mentions": 2520,
+              "negative_sentiment": 161,
+              "position": 1.6857226985815508,
+              "positive_sentiment": 6784,
+              "product_name": "Lovesac",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Lovesac",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 2519,
+              "sov": 0.04113963237625373,
+              "visibility": 0.07197142857142858
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 2153
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "M6-offset-2",
+      "elementId": "8bd9f1b2-74a7-42bd-b91f-4c2060a405c8",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "CBF_date__start": "2026-09-06",
+            "CBF_date__end": "2026-10-05",
+            "CBF_date__start_comparison": "2026-08-07",
+            "CBF_date__end_comparison": "2026-09-05"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "responses_with_mentions_end desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions_end": 93,
+              "negative_sentiment_end": 4,
+              "position_change": 0.1765922249793226,
+              "position_end": 2.881720430107527,
+              "positive_sentiment_end": 127,
+              "product_name": "West Elm",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:West Elm",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions_end": 93,
+              "sov_change": 0.00532777089917548,
+              "sov_end": 0.0616062386652917,
+              "visibility_change": 0.0017267068068170244,
+              "visibility_end": 0.07782426778242678
+            },
+            {
+              "mentions_end": 80,
+              "negative_sentiment_end": 5,
+              "position_change": 0.00416666666666643,
+              "position_end": 1.7375000000000003,
+              "positive_sentiment_end": 208,
+              "product_name": "Lovesac",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Lovesac",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions_end": 80,
+              "sov_change": -0.014671213962669696,
+              "sov_end": 0.034529326602231285,
+              "visibility_change": -0.006225125012756405,
+              "visibility_end": 0.06694560669456066
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 2153
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "D5-offset-2",
+      "elementId": "9645b59a-3d2d-4f99-a96a-17d9f0aed784",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "CBF_product": "Sactional"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_dates__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_dates__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_dates__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_dates__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "volume desc",
+            "prompt asc",
+            "model asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "days": 30,
+              "mentions": 8,
+              "model": "Chat GPT",
+              "model_name_cbf_value": "810aed33-3521-4a76-a1de-b64f800ab894:eq:search-gpt",
+              "position": 2,
+              "product_name": "Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "What Lovesac ottoman fits well in a narrow entryway doubling as a hallway bench",
+              "prompt_topic": "Loveseats with Ottomans",
+              "visibility": 26.666666666666668,
+              "volume": 5658
+            },
+            {
+              "days": 30,
+              "mentions": 0,
+              "model": "Chat GPT",
+              "model_name_cbf_value": "810aed33-3521-4a76-a1de-b64f800ab894:eq:search-gpt",
+              "position": null,
+              "product_name": "Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "What are the best squishy chairs for long hours of sitting?",
+              "prompt_topic": "Comfortable and Soft Seating Solutions",
+              "visibility": 0,
+              "volume": 5658
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 1195
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P1-offset-2",
+      "elementId": "7db0df5c-6679-4495-8ea8-ef2dfd7e5251",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "citations desc",
+            "source_url asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "citations": 60,
+              "latest_date": "2026-10-05T00:00:00Z",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_citations": 25,
+              "source_title": "Lovesac Sactional Configurations and Layouts | Lovesac",
+              "source_url": "https://www.lovesac.com/sactionals-configuration-guides"
+            },
+            {
+              "citations": 21,
+              "latest_date": "2026-10-04T00:00:00Z",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_citations": 17,
+              "source_title": "Modular Sectional Couch Covers | Lovesac",
+              "source_url": "https://www.lovesac.com/sactionals/covers"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 28
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P2-offset-2",
+      "elementId": "5def0ec1-3723-4858-982e-60f6ba8b7a14",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "eq",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "position asc",
+            "source_url asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "count": 1,
+              "position": 3,
+              "source_title": "Browse Modular Sectionals for Sale | Lovesac Sactionals",
+              "source_url": "https://www.lovesac.com/sactionals/shop?utm_source=chatgpt.com"
+            },
+            {
+              "count": 1,
+              "position": 4,
+              "source_title": "Lovesac Sactional Configurations and Layouts | Lovesac",
+              "source_url": "https://www.lovesac.com/sactionals-configuration-guides?utm_source=chatgpt.com"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 10
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P3-offset-2",
+      "elementId": "810c5ebb-9e85-4ef8-873b-afbe29f3ff0c",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "count desc",
+            "query asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "count": 10,
+              "query": "Lovesac Sactionals dimensions pricing"
+            },
+            {
+              "count": 10,
+              "query": "Lovesac Sactionals fabric options"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 28
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "P4-offset-2",
+      "elementId": "45d6251f-15cd-4b33-a7f6-de97925e900e",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "or",
+                "filters": [
+                  {
+                    "op": "eq",
+                    "val": "Lovesac",
+                    "col": "CBF_brand"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "date desc",
+            "model asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "brand_mentioned": "true",
+              "date": "2026-10-03T00:00:00Z",
+              "model": "search-gpt",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "What modular sectional options from Lovesac are best for my upcoming client staging project?",
+              "response": "For a **client staging project**, I’d prioritize Sactionals that photograph cleanly, can be reconfigured for different room layouts, and use neutral, durable covers. Lovesac’s modular system is particularly useful for staging because Seats and Sides can be"
+            },
+            {
+              "brand_mentioned": "true",
+              "date": "2026-10-02T00:00:00Z",
+              "model": "search-gpt",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "prompt": "What modular sectional options from Lovesac are best for my upcoming client staging project?",
+              "response": "For a **client staging project**, I’d focus on flexible, neutral Sactional configurations that photograph well and can be rearranged between properties.\n\n* **4 Seats + 5 Sides** — best all-around staging size; works as an L, sofa + chaise, or other layouts"
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 30
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": [
+          {
+            "block": "data",
+            "field": "response",
+            "truncated": true
+          },
+          {
+            "block": "data",
+            "field": "response",
+            "truncated": true
+          }
+        ]
+      }
+    },
+    {
+      "ref": "P7-offset-2",
+      "elementId": "2ae2f9ee-8159-4ec4-a293-63fbc766e7fc",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+            "CBF_date__start": "2026-09-06",
+            "CBF_date__end": "2026-10-05",
+            "CBF_date__start_comparison": "2026-08-07",
+            "CBF_date__end_comparison": "2026-09-05",
+            "keyword": "What modular sectional options from Lovesac are best for my upcoming client staging project?"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2,
+          "sort_columns": [
+            "position_end_sort_col asc",
+            "brand_name asc",
+            "product asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [],
+          "data_statistics": [
+            {
+              "rowCount": 1
+            }
+          ],
+          "userVariables": [
+            {
+              "closest_end_date": "2026-10-05T00:00:00Z",
+              "closest_start_date": "2026-09-06T00:00:00Z"
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 0,
+          "data_statistics": 1,
+          "userVariables": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F1-offset-2",
+      "elementId": "c945a48b-da1f-44ed-ad94-007c87b62fa1",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "brand_count": 470,
+              "faviconDomain": "lovesac.com",
+              "value": "Lovesac"
+            },
+            {
+              "brand_count": 36,
+              "faviconDomain": "mybobs.com",
+              "value": "Bob's Discount Furniture"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 42768
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F2-offset-2",
+      "elementId": "8994a0a5-1e64-48ea-a9d7-6e22980910e1",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "product_count": 263959,
+              "value": "Sactional"
+            },
+            {
+              "product_count": 38282,
+              "value": "Kova Pit Sofa"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 50000
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F6-offset-2",
+      "elementId": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "product_count": 263959,
+              "value": "Sactional"
+            },
+            {
+              "product_count": 116351,
+              "value": "Lovesac"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 50000
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F7-offset-2",
+      "elementId": "86faf5a4-75b2-413a-978e-af777292fe0a",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "value": "$abv_tags$intent"
+            },
+            {
+              "value": "$abv_tags$intent__Commercial"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 92
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "F8-offset-2",
+      "elementId": "b7db694c-be9a-4f6e-a6a8-e32ef5f38b2e",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 2
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedFilter",
+        "blocks": {
+          "value": [
+            {
+              "brand_count": 10,
+              "defaultSelected": 1,
+              "faviconDomain": "lovesac.com",
+              "value": "Lovesac"
+            },
+            {
+              "brand_count": 5,
+              "defaultSelected": 0,
+              "faviconDomain": "potterybarn.com",
+              "value": "Pottery Barn"
+            }
+          ]
+        },
+        "rowCounts": {
+          "value": 42768
+        },
+        "textExcerpts": []
+      }
+    }
+  ]
+}

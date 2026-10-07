@@ -343,6 +343,10 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters': elementsController.getSourceAnalysisFilters,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': elementsController.getSourceAnalysisDashboard,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/filters': elementsController.getSerenityProductAnalysisFilters,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/dashboard': elementsController.getSerenityProductAnalysisDashboard,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/product-details': elementsController.getSerenityProductAnalysisProductDetails,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/prompt-details': elementsController.getSerenityProductAnalysisPromptDetails,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': elementsController.listSourceAnalysisCitations,
     // eslint-disable-next-line max-len

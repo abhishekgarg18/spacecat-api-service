@@ -34,7 +34,7 @@ export function bundleOpenApi(entryPath) {
     if (cache.has(absPath)) {
       return cache.get(absPath);
     }
-    const parsed = YAML.parse(readFileSync(absPath, 'utf8'));
+    const parsed = YAML.parse(readFileSync(absPath, 'utf8'), { merge: true });
     cache.set(absPath, parsed);
     return parsed;
   }

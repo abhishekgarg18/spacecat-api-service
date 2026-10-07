@@ -1,0 +1,60 @@
+{
+  "capturedAt": "2026-10-05T14:12:41.852Z",
+  "scope": "S05 separate annotations gate only",
+  "status": "excluded-by-approved-exception",
+  "separateApiAvailability": "unverified",
+  "nonEmptySchemaVerified": false,
+  "parityExceptionAccepted": true,
+  "deliveryDecision": {
+    "date": "2026-10-05",
+    "scope": "keep-elements-notes",
+    "elementsNotes": "preserved",
+    "separateNotesApi": "omitted",
+    "deliveryBlocked": false
+  },
+  "existingEvidence": {
+    "source": "S00 plan section 7 authenticated browser observation; not a production transport",
+    "method": "POST",
+    "path": "/enterprise/pages/api/v3/workspaces/{workspaceId}/products/ai/notes/data?page=1&limit=100000",
+    "response": {
+      "page": 1,
+      "total": 0,
+      "items": []
+    },
+    "elementsNoteFields": [
+      "date",
+      "externalLink",
+      "icon",
+      "noteDescription",
+      "noteTitle"
+    ]
+  },
+  "serverSideProbe": {
+    "method": "POST",
+    "origin": "https://www.semrush.com",
+    "path": "/enterprise/pages/api/v3/workspaces/3cbb3c36-4985-4650-8b0a-bd87969af6f2/products/ai/notes/data?page=1&limit=100000",
+    "transport": "API-key read on the recorded v3 notes path; no browser cookies",
+    "payload": {
+      "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+      "auto_bucketing_switcher": "date",
+      "element_id": "dca82de1-8cc9-43cf-a0c6-8d665468070b",
+      "navigation_id": "db7974d3-92cf-4638-b932-5448e728b8f1",
+      "page_id": "2787eafe-5698-4644-ad0a-d2df8a6ca7eb",
+      "type": ["enterprise"],
+      "default_policy": "disallow_all",
+      "auto_bucketing": "date"
+    },
+    "httpStatus": 401,
+    "contentType": "text/plain; charset=utf-8",
+    "successfulNotesRead": false,
+    "nonEmptySchemaVerified": false
+  },
+  "transportLimitation": "The recorded v3 notes path rejected API-key authentication. No approved successful server/public notes transport or non-empty separate-note schema is established. This does not prove all other transports are unavailable. The user approved omitting the separate notes API while preserving Elements notes; this limitation no longer blocks the approved delivery scope.",
+  "constraints": [
+    "No guessed v4 notes URL",
+    "No browser-cookie production transport",
+    "No annotations mutation",
+    "No extra live characterization of frozen Elements",
+    "No production transport or separate-note normalizer implemented without verified evidence"
+  ]
+}

@@ -17754,6 +17754,1591 @@ SourceAnalysisCitationsPageResponse:
       properties:
         scope: { $ref: '#/SourceAnalysisScope' }
 
+# Product Analysis S00: planned contracts, not runtime model/transport definitions.
+
+# Partial applicators stay open; the enclosing DTO closes unknown output fields.
+ProductAnalysisSelectionChoices:
+  type: object
+  additionalProperties: false
+  x-max-json-utf8-bytes: 49999
+  required: [error, message, scope, dimension, choices]
+  properties:
+    error: { const: ambiguousSelection }
+    message: { type: string, maxLength: 512, x-max-utf8-bytes: 512 }
+    scope: { $ref: '#/ProductAnalysisScope' }
+    dimension: { enum: [brands, products, models, tags, detail-products, legacy-tags, response-brands] }
+    choices: { $ref: '#/ProductAnalysisFilterPage' }
+    actions: { $ref: '#/ProductAnalysisActions' }
+
+ProductAnalysisBudgetChoices:
+  type: object
+  additionalProperties: false
+  x-max-json-utf8-bytes: 49999
+  required: [error, message, actions]
+  properties:
+    error: { const: outputBudgetExceeded }
+    message: { type: string, maxLength: 512, x-max-utf8-bytes: 512 }
+    actions: { $ref: '#/ProductAnalysisActions' }
+
+ProductAnalysisString:
+  type: string
+  minLength: 1
+  maxLength: 8192
+
+ProductAnalysisFilterLeaf:
+  type: object
+  additionalProperties: false
+  required: [ col, op, val ]
+  properties:
+    col: { type: string, enum: [ prompt, tags ] }
+    op:
+      type: string
+      enum: [ eq, neq, begins_with, not_begins_with, ends_with, not_ends_with, contains, not_contains, regexp_contains, url_match ]
+    val:
+      type: string
+      minLength: 1
+      maxLength: 512
+      x-max-utf8-bytes: 512
+  allOf:
+    - if:
+        properties: { col: { const: tags } }
+      then:
+        properties: { op: { enum: [ contains, not_contains ] } }
+
+ProductAnalysisFilterGroupLevel4:
+  type: object
+  additionalProperties: false
+  required: [ op, filters ]
+  properties:
+    op: { type: string, enum: [ and, or ] }
+    filters:
+      type: array
+      minItems: 1
+      maxItems: 49
+      items: { $ref: '#/ProductAnalysisFilterLeaf' }
+
+ProductAnalysisFilterGroupLevel3:
+  type: object
+  additionalProperties: false
+  required: [ op, filters ]
+  properties:
+    op: { type: string, enum: [ and, or ] }
+    filters:
+      type: array
+      minItems: 1
+      maxItems: 49
+      items:
+        oneOf:
+          - $ref: '#/ProductAnalysisFilterLeaf'
+          - $ref: '#/ProductAnalysisFilterGroupLevel4'
+
+ProductAnalysisFilterGroupLevel2:
+  type: object
+  additionalProperties: false
+  required: [ op, filters ]
+  properties:
+    op: { type: string, enum: [ and, or ] }
+    filters:
+      type: array
+      minItems: 1
+      maxItems: 49
+      items:
+        oneOf:
+          - $ref: '#/ProductAnalysisFilterLeaf'
+          - $ref: '#/ProductAnalysisFilterGroupLevel3'
+
+ProductAnalysisAdvancedFilters:
+  type: object
+  additionalProperties: false
+  required: [ op, filters ]
+  x-max-nodes: 50
+  x-max-json-utf8-bytes: 4096
+  properties:
+    op: { type: string, enum: [ and, or ] }
+    filters:
+      type: array
+      minItems: 1
+      maxItems: 49
+      items:
+        oneOf:
+          - $ref: '#/ProductAnalysisFilterLeaf'
+          - $ref: '#/ProductAnalysisFilterGroupLevel2'
+
+ProductAnalysisContextInput:
+  type: object
+  description: |
+    Parsed GET context. Scalar duplicates/unknown parameters, invalid UUIDv4,
+    impossible/inverted dates, encoded-query byte limits and catalog-dependent
+    resolution require runtime checks as well as schema validation.
+    No workspace/element IDs, SQL columns, templates or raw vendor overrides.
+  properties:
+    projectId: { type: string, format: uuid }
+    models:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { $ref: '#/ProductAnalysisString' }
+    modelScope: { type: string, enum: [ selected, all ], default: selected }
+    brand: { $ref: '#/ProductAnalysisString' }
+    product: { $ref: '#/ProductAnalysisString' }
+    tags:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { $ref: '#/ProductAnalysisString' }
+    datePreset:
+      type: string
+      description: |
+        Day presets include today and the preceding N-1 UTC days. Month/year
+        presets include today and the same calendar day N months/years earlier,
+        clamped to the last valid day when needed (no extra day added).
+        Previous month is the complete preceding UTC calendar month.
+      enum: [ last-2-days, last-7-days, last-14-days, last-30-days, previous-month, last-2-months, last-3-months, last-6-months, last-1-year, last-2-years, last-5-years, all-time ]
+    startDate: { type: string, format: date }
+    endDate: { type: string, format: date }
+    comparisonStartDate: { type: string, format: date }
+    comparisonEndDate: { type: string, format: date }
+    advancedFilters: { $ref: '#/ProductAnalysisAdvancedFilters' }
+  dependentRequired:
+    startDate: [ endDate ]
+    endDate: [ startDate ]
+    comparisonStartDate: [ comparisonEndDate ]
+    comparisonEndDate: [ comparisonStartDate ]
+  allOf:
+    - not:
+        required: [ datePreset, startDate ]
+        properties:
+          datePreset: {}
+          startDate: {}
+    - if:
+        required: [ modelScope ]
+        properties:
+          modelScope: { const: all }
+      then:
+        not: { required: [ models ], properties: { models: {} } }
+
+ProductAnalysisPagingInput:
+  type: object
+  properties:
+    limit: { type: integer, minimum: 1, maximum: 100 }
+    offset: { type: integer, minimum: 0, maximum: 10000 }
+    sortBy: { type: string, minLength: 1, maxLength: 128 }
+    sortDirection: { type: string, enum: [ asc, desc ] }
+
+ProductAnalysisChartInput:
+  type: object
+  properties:
+    autoBucketing: { type: string, enum: [ date, week, month ] }
+    metric: { type: string, enum: [ mentions, averagePosition, shareOfVoice, visibility ] }
+
+ProductAnalysisFiltersInput:
+  type: object
+  unevaluatedProperties: false
+  allOf:
+    - $ref: '#/ProductAnalysisContextInput'
+    - $ref: '#/ProductAnalysisPagingInput'
+    - not:
+        anyOf:
+          - required: [ sortBy ]
+            properties:
+              sortBy: {}
+          - required: [ sortDirection ]
+            properties:
+              sortDirection: {}
+    - if:
+        anyOf:
+          - not: { required: [ dimension ], properties: { dimension: {} } }
+          - properties: { dimension: { const: all } }
+      then:
+        not:
+          anyOf:
+            - required: [ search ]
+              properties:
+                search: {}
+            - required: [ limit ]
+              properties:
+                limit: {}
+            - required: [ offset ]
+              properties:
+                offset: {}
+  properties:
+    dimension:
+      type: string
+      enum: [ all, brands, products, models, tags, dates, detail-products, legacy-tags, response-brands ]
+      default: all
+    search: { type: string, maxLength: 8192 }
+
+ProductAnalysisDashboardInput:
+  type: object
+  unevaluatedProperties: false
+  allOf:
+    - $ref: '#/ProductAnalysisContextInput'
+    - $ref: '#/ProductAnalysisPagingInput'
+    - $ref: '#/ProductAnalysisChartInput'
+    - if:
+        anyOf:
+          - not: { required: [ section ], properties: { section: {} } }
+          - properties: { section: { const: all } }
+      then:
+        not:
+          anyOf:
+            - required: [ limit ]
+              properties:
+                limit: {}
+            - required: [ offset ]
+              properties:
+                offset: {}
+            - required: [ sortBy ]
+              properties:
+                sortBy: {}
+            - required: [ sortDirection ]
+              properties:
+                sortDirection: {}
+            - required: [ view ]
+              properties:
+                view: {}
+            - required: [ conceptColumns ]
+              properties:
+                conceptColumns: {}
+            - required: [ displayProducts ]
+              properties:
+                displayProducts: {}
+            - required: [ metric ]
+              properties:
+                metric: {}
+            - required: [ autoBucketing ]
+              properties:
+                autoBucketing: {}
+    - if:
+        required: [ section ]
+        properties: { section: { enum: [ changes, trend ] } }
+      then:
+        not:
+          anyOf:
+            - required: [ limit ]
+              properties:
+                limit: {}
+            - required: [ offset ]
+              properties:
+                offset: {}
+            - required: [ sortBy ]
+              properties:
+                sortBy: {}
+            - required: [ sortDirection ]
+              properties:
+                sortDirection: {}
+    - if:
+        not: { properties: { section: { const: trend } }, required: [ section ] }
+      then:
+        not:
+          anyOf:
+            - required: [ autoBucketing ]
+              properties:
+                autoBucketing: {}
+            - required: [ metric ]
+              properties:
+                metric: {}
+    - if:
+        not: { properties: { section: { enum: [ changes, trend ] } }, required: [ section ] }
+      then:
+        not: { required: [ displayProducts ], properties: { displayProducts: {} } }
+    - if:
+        properties: { section: { const: performance } }
+        required: [ section ]
+      then:
+        required: [ view ]
+        properties:
+          view: {}
+      else:
+        not: { required: [ view ], properties: { view: {} } }
+    - if:
+        not: { properties: { section: { const: concepts } }, required: [ section ] }
+      then:
+        not: { required: [ conceptColumns ], properties: { conceptColumns: {} } }
+    - if:
+        required: [ section ]
+        properties: { section: { const: concepts } }
+      then:
+        properties:
+          sortBy:
+            oneOf:
+              - enum: [ product, conceptMentions ]
+              - pattern: '^concept-[0-9]+$'
+    - if:
+        required: [ section ]
+        properties: { section: { const: leaderboard } }
+      then:
+        properties:
+          sortBy: { enum: [ product, brand, domain, rank, shareOfVoice ] }
+    - if:
+        required: [ section, view ]
+        properties: { section: { const: performance }, view: { const: date-range } }
+      then:
+        properties:
+          sortBy: { enum: [ product, mentions, rawMentions, shareOfVoice, visibility, averagePosition, positiveSentiment, negativeSentiment ] }
+    - if:
+        required: [ section, view ]
+        properties: { section: { const: performance }, view: { const: start-end } }
+      then:
+        properties:
+          sortBy: { enum: [ product, mentions, rawMentions, shareOfVoice, visibility, averagePosition, positiveSentiment, negativeSentiment, shareOfVoiceChange, visibilityChange, averagePositionChange ] }
+  properties:
+    section: { type: string, enum: [ all, concepts, changes, trend, leaderboard, performance ], default: all }
+    view: { type: string, enum: [ date-range, start-end ] }
+    displayProducts:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { $ref: '#/ProductAnalysisString' }
+    conceptColumns:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { type: string, pattern: '^concept-[0-9]+$' }
+
+ProductAnalysisProductDetailsInput:
+  type: object
+  required: [ product ]
+  unevaluatedProperties: false
+  allOf:
+    - $ref: '#/ProductAnalysisContextInput'
+    - $ref: '#/ProductAnalysisPagingInput'
+    - $ref: '#/ProductAnalysisChartInput'
+    - if:
+        not: { properties: { section: { const: rankings } }, required: [ section ] }
+      then:
+        not:
+          anyOf:
+            - required: [ limit ]
+              properties:
+                limit: {}
+            - required: [ offset ]
+              properties:
+                offset: {}
+            - required: [ sortBy ]
+              properties:
+                sortBy: {}
+            - required: [ sortDirection ]
+              properties:
+                sortDirection: {}
+    - if:
+        not: { properties: { section: { const: trend } }, required: [ section ] }
+      then:
+        not:
+          anyOf:
+            - required: [ autoBucketing ]
+              properties:
+                autoBucketing: {}
+            - required: [ metric ]
+              properties:
+                metric: {}
+            - required: [ legacyTag ]
+              properties:
+                legacyTag: {}
+    - if:
+        required: [ section ]
+        properties: { section: { const: rankings } }
+      then:
+        properties:
+          sortBy: { enum: [ prompt, model, product, daysWithMention, responses, visibilityPercent, averagePosition, topic, volume ] }
+  properties:
+    section: { type: string, enum: [ all, metrics, rankings, trend ], default: all }
+    legacyTag: { $ref: '#/ProductAnalysisString' }
+    product: {}
+
+ProductAnalysisPromptDetailsInput:
+  type: object
+  required: [ prompt ]
+  unevaluatedProperties: false
+  allOf:
+    - $ref: '#/ProductAnalysisContextInput'
+    - $ref: '#/ProductAnalysisPagingInput'
+    - if:
+        not: { properties: { section: { enum: [ sources, query-fanout, responses, rankings ] } }, required: [ section ] }
+      then:
+        not:
+          anyOf:
+            - required: [ limit ]
+              properties:
+                limit: {}
+            - required: [ offset ]
+              properties:
+                offset: {}
+            - required: [ sortBy ]
+              properties:
+                sortBy: {}
+            - required: [ sortDirection ]
+              properties:
+                sortDirection: {}
+    - if:
+        properties: { section: { const: sources } }
+        required: [ section ]
+      then:
+        required: [ view ]
+        properties:
+          view: {}
+      else:
+        not: { required: [ view ], properties: { view: {} } }
+    - if:
+        not: { properties: { section: { const: visibility } }, required: [ section ] }
+      then:
+        not: { required: [ autoBucketing ], properties: { autoBucketing: {} } }
+    - if:
+        required: [ section ]
+        properties: { section: { not: { enum: [ all, responses ] } } }
+      then:
+        not: { required: [ responseBrand ], properties: { responseBrand: {} } }
+    - if:
+        required: [ section ]
+        properties: { section: { const: response } }
+      then:
+        required: [ models, responseDate ]
+        properties:
+          models: { maxItems: 1 }
+          modelScope: { const: selected }
+          responseDate: {}
+      else:
+        not: { required: [ responseDate ], properties: { responseDate: {} } }
+    - if:
+        required: [ section, view ]
+        properties: { section: { const: sources }, view: { const: date-range } }
+      then:
+        properties:
+          sortBy: { enum: [ url, title, citations, responsesWithCitations, latestDate ] }
+    - if:
+        required: [ section, view ]
+        properties: { section: { const: sources }, view: { const: latest } }
+      then:
+        properties:
+          sortBy: { enum: [ url, position, count ] }
+    - if:
+        required: [ section ]
+        properties: { section: { const: query-fanout } }
+      then:
+        properties:
+          sortBy: { enum: [ query, count ] }
+    - if:
+        required: [ section ]
+        properties: { section: { const: responses } }
+      then:
+        properties:
+          sortBy: { enum: [ date, model, prompt, responsePreview, brandMentioned ] }
+    - if:
+        required: [ section ]
+        properties: { section: { const: rankings } }
+      then:
+        properties:
+          sortBy: { enum: [ brand, product, prompt, startPosition, endPosition, positionChange, positionCount ] }
+  properties:
+    prompt: { $ref: '#/ProductAnalysisString' }
+    section: { type: string, enum: [ all, sources, query-fanout, responses, visibility, rankings, response ], default: all }
+    view: { type: string, enum: [ date-range, latest ] }
+    autoBucketing: { type: string, enum: [ week, month ] }
+    responseBrand: { $ref: '#/ProductAnalysisString' }
+    responseDate: { type: string, format: date }
+
+ProductAnalysisNumber:
+  type: [ number, 'null' ]
+  description: Missing/no-rank values stay null; never synthesize zero or average truncated rows.
+
+ProductAnalysisProduct:
+  type: object
+  additionalProperties: false
+  required: [ name, value ]
+  properties:
+    name: { type: string }
+    value: { type: string }
+
+ProductAnalysisScope:
+  type: object
+  additionalProperties: false
+  required: [ organizationId, brand, projectId, market ]
+  properties:
+    organizationId: { type: string, format: uuid }
+    brand: { $ref: '#/ProductAnalysisBrand' }
+    projectId: { type: string, format: uuid }
+    market: { $ref: '#/ProductAnalysisMarket' }
+
+ProductAnalysisBrand:
+  type: object
+  additionalProperties: false
+  required: [ id, name ]
+  properties:
+    id: { type: string, format: uuid }
+    name: { type: string }
+
+ProductAnalysisMarket:
+  type: object
+  additionalProperties: false
+  required: [ projectId, geoTargetId, languageCode ]
+  properties:
+    projectId: { type: string, format: uuid }
+    geoTargetId: { type: integer, minimum: 1 }
+    languageCode: { type: string }
+
+ProductAnalysisDateWindow:
+  type: object
+  additionalProperties: false
+  required: [ startDate, endDate ]
+  properties:
+    startDate: { type: string, format: date }
+    endDate: { type: string, format: date }
+
+ProductAnalysisSharedHttpError:
+  type: object
+  additionalProperties: false
+  description: Existing shared HTTP/authentication/FACS helper error envelope, without a controller error token.
+  required: [ message ]
+  properties:
+    message: { type: string }
+
+ProductAnalysisSharedAuthError:
+  type: string
+  description: Existing shared S2S authentication middleware plain-text denial.
+  enum: [ Forbidden, Unauthorized ]
+
+ProductAnalysisEffectiveContext:
+  type: object
+  additionalProperties: false
+  required: [ orgId, brandId, projectId, models, modelScope, tags, window, comparisonWindow, sources ]
+  properties:
+    orgId: { type: string, format: uuid }
+    brandId: { type: string, format: uuid }
+    projectId: { type: string, format: uuid }
+    models: { type: array, items: { type: string } }
+    modelScope: { type: string, enum: [ selected, all ] }
+    brand: { type: [ string, 'null' ] }
+    product: { type: [ string, 'null' ] }
+    prompt: { type: string }
+    responseBrand: { type: string }
+    legacyTag: { type: string }
+    tags: { type: array, items: { type: string } }
+    window: { $ref: '#/ProductAnalysisDateWindow' }
+    comparisonWindow: { $ref: '#/ProductAnalysisDateWindow' }
+    advancedFilters: { $ref: '#/ProductAnalysisAdvancedFilters' }
+    sources:
+      type: object
+      description: Origin of each effective selection; not raw upstream configuration.
+      additionalProperties: { type: string, enum: [ default, caller, catalog, inherited ] }
+
+ProductAnalysisSelection:
+  type: object
+  additionalProperties: false
+  required: [ endpoint, section ]
+  properties:
+    endpoint: { type: string, enum: [ filters, dashboard, product-details, prompt-details ] }
+    section:
+      type: string
+      enum: [ all, concepts, changes, trend, leaderboard, performance, metrics, rankings, sources, query-fanout, responses, visibility, response ]
+    dimension: { type: string, enum: [ all, brands, products, models, tags, dates, detail-products, legacy-tags, response-brands ] }
+    view: { type: string, enum: [ date-range, start-end, latest ] }
+    autoBucketing: { type: string, enum: [ date, week, month ] }
+    metric: { type: string, enum: [ mentions, averagePosition, shareOfVoice, visibility ] }
+    responseDate: { type: string, format: date }
+    displayProducts: { type: array, items: { type: string } }
+    conceptColumns: { type: array, items: { type: string } }
+
+ProductAnalysisPage: &paPageSchema
+  type: object
+  additionalProperties: false
+  required: [ items, returned, limit, offset, hasMore, nextOffset, total, totalAvailable, paginationMode, complete ]
+  properties: &paPageProperties
+    items: { type: array, maxItems: 100, items: { type: object } }
+    returned: { type: integer, minimum: 0, maximum: 100 }
+    limit: { type: integer, minimum: 1, maximum: 100 }
+    offset: { type: integer, minimum: 0, maximum: 10000 }
+    hasMore: { type: boolean }
+    nextOffset: { type: [ integer, 'null' ], minimum: 0 }
+    total: { type: [ integer, 'null' ], minimum: 0 }
+    totalAvailable: { type: [ integer, 'null' ], minimum: 0 }
+    reportedTotal: { type: [ integer, 'null' ], minimum: 0 }
+    paginationMode: { type: string, enum: [ upstream, local-bounded, fixed-top-10 ] }
+    complete: { type: boolean }
+  description: |
+    returned equals items.length; nextOffset advances by returned, not fetch size.
+    total is null if not proven. complete describes the source cohort, not whether
+    this page contains all rows. totalAvailable can describe a bounded cohort.
+    Fixed leaderboard never promises ranks 11+. Unrequested pages are absent;
+    failed pages are null plus errors, not successful empty items.
+
+ProductAnalysisConceptColumn:
+  type: object
+  additionalProperties: false
+  required: [ id, index, label ]
+  properties:
+    id: { type: string, pattern: '^concept-[0-9]+$' }
+    index: { type: integer, minimum: 0 }
+    label: { type: string }
+
+ProductAnalysisConceptRow:
+  type: object
+  additionalProperties: false
+  required: [ product, conceptMentions, values ]
+  properties:
+    product: { $ref: '#/ProductAnalysisProduct' }
+    conceptMentions: { $ref: '#/ProductAnalysisNumber' }
+    values:
+      type: array
+      description: Numeric/null values in the single ordered conceptColumns dictionary's order.
+      items: { $ref: '#/ProductAnalysisNumber' }
+
+ProductAnalysisPerformanceRow:
+  type: object
+  additionalProperties: false
+  required: [ product, mentions, rawMentions, shareOfVoice, visibility, averagePosition, positiveSentiment, negativeSentiment ]
+  properties:
+    product: { $ref: '#/ProductAnalysisProduct' }
+    mentions: { $ref: '#/ProductAnalysisNumber' }
+    rawMentions: { $ref: '#/ProductAnalysisNumber' }
+    shareOfVoice: { $ref: '#/ProductAnalysisNumber' }
+    visibility: { $ref: '#/ProductAnalysisNumber' }
+    averagePosition: { $ref: '#/ProductAnalysisNumber' }
+    positiveSentiment: { $ref: '#/ProductAnalysisNumber' }
+    negativeSentiment: { $ref: '#/ProductAnalysisNumber' }
+    shareOfVoiceChange: { $ref: '#/ProductAnalysisNumber' }
+    visibilityChange: { $ref: '#/ProductAnalysisNumber' }
+    averagePositionChange: { $ref: '#/ProductAnalysisNumber' }
+  description: |
+    mentions is the UI responses_with_mentions field (or its _end variant).
+    rawMentions preserves mentions/_end separately. Fractional SOV/visibility;
+    start-end changes are within-period percentage-point deltas, not growth
+    against the comparison window. Lower average position is better.
+
+ProductAnalysisLeaderboardRow:
+  type: object
+  additionalProperties: false
+  required: [ product, brand, domain, rank, shareOfVoice ]
+  properties:
+    product: { $ref: '#/ProductAnalysisProduct' }
+    brand: { type: string }
+    domain: { type: [ string, 'null' ] }
+    rank: { type: integer, minimum: 1, maximum: 10 }
+    shareOfVoice: { $ref: '#/ProductAnalysisNumber' }
+
+ProductAnalysisProductRankingRow:
+  type: object
+  additionalProperties: false
+  required: [ prompt, model, modelLabel, product, daysWithMention, responses, visibilityPercent, averagePosition, topic, volume ]
+  properties:
+    prompt: { type: string }
+    model: { type: string }
+    modelLabel: { type: string }
+    product: { $ref: '#/ProductAnalysisProduct' }
+    daysWithMention: { $ref: '#/ProductAnalysisNumber' }
+    responses: { $ref: '#/ProductAnalysisNumber' }
+    visibilityPercent: { $ref: '#/ProductAnalysisNumber' }
+    averagePosition: { $ref: '#/ProductAnalysisNumber' }
+    topic: { type: [ string, 'null' ] }
+    volume: { $ref: '#/ProductAnalysisNumber' }
+  description: Upstream mentions is Days with mention; days is Responses; visibility is already 0-100.
+
+ProductAnalysisSourceRow:
+  type: object
+  additionalProperties: false
+  required: [ url, title ]
+  properties:
+    url: { type: string }
+    title: { type: [ string, 'null' ] }
+    citations: { $ref: '#/ProductAnalysisNumber' }
+    responsesWithCitations: { $ref: '#/ProductAnalysisNumber' }
+    latestDate: { type: [ string, 'null' ], format: date }
+    position: { $ref: '#/ProductAnalysisNumber' }
+    count: { $ref: '#/ProductAnalysisNumber' }
+  description: Range fields and latest-date fields are distinct; do not invent unavailable latest-view titles.
+
+ProductAnalysisFanoutRow:
+  type: object
+  additionalProperties: false
+  required: [ query, count ]
+  properties:
+    query: { type: string }
+    count: { $ref: '#/ProductAnalysisNumber' }
+
+ProductAnalysisResponseRow:
+  type: object
+  additionalProperties: false
+  required: [ date, model, prompt, responsePreview, truncated, brandMentioned, brandMentionedRaw ]
+  properties:
+    date: { type: string, format: date }
+    model: { type: string }
+    prompt: { type: string }
+    responsePreview: { type: string, maxLength: 512, x-max-utf8-bytes: 512 }
+    truncated: { type: boolean }
+    brandMentioned: { type: [ boolean, 'null' ] }
+    brandMentionedRaw: { type: [ string, boolean, 'null' ] }
+  description: Normalize known string boolean states, preserve unknown states; previews are never labelled complete text.
+
+ProductAnalysisPromptRankingRow:
+  type: object
+  additionalProperties: false
+  required: [ brand, product, prompt, startPosition, endPosition, positionChange, positionCount ]
+  properties:
+    brand: { type: string }
+    product: { type: [ string, 'null' ] }
+    prompt: { type: string }
+    startPosition: { $ref: '#/ProductAnalysisNumber' }
+    endPosition: { $ref: '#/ProductAnalysisNumber' }
+    positionChange: { $ref: '#/ProductAnalysisNumber' }
+    positionCount: { $ref: '#/ProductAnalysisNumber' }
+
+ProductAnalysisTables:
+  type: object
+  additionalProperties: false
+  properties:
+    conceptMentions:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisConceptPage'
+    performanceDateRange:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisPerformancePage'
+    performanceStartEnd:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisStartEndPage'
+    leaderboard:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisLeaderboardPage'
+    productRankings:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisProductRankingsPage'
+    sources:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisSourcesPage'
+    queryFanout:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisFanoutPage'
+    responses:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisResponsesPage'
+    promptRankings:
+      oneOf:
+        - type: 'null'
+        - $ref: '#/ProductAnalysisPromptRankingsPage'
+
+ProductAnalysisConceptPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisConceptRow' } }
+
+ProductAnalysisPerformancePage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisPerformanceRow' } }
+
+ProductAnalysisStartEndPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items:
+      type: array
+      maxItems: 100
+      items:
+        allOf:
+          - $ref: '#/ProductAnalysisPerformanceRow'
+          - required: [ shareOfVoiceChange, visibilityChange, averagePositionChange ]
+            properties:
+              shareOfVoiceChange: {}
+              visibilityChange: {}
+              averagePositionChange: {}
+
+ProductAnalysisLeaderboardPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 10, items: { $ref: '#/ProductAnalysisLeaderboardRow' } }
+    totalAvailable: { type: [ integer, 'null' ], minimum: 0, maximum: 10 }
+    paginationMode: { const: fixed-top-10 }
+
+ProductAnalysisProductRankingsPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisProductRankingRow' } }
+
+ProductAnalysisSourcesPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisSourceRow' } }
+
+ProductAnalysisFanoutPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisFanoutRow' } }
+
+ProductAnalysisResponsesPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisResponseRow' } }
+
+ProductAnalysisPromptRankingsPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisPromptRankingRow' } }
+
+ProductAnalysisChart:
+  type: object
+  additionalProperties: false
+  required: [ fields, series, bucket, metric, units, lowerIsBetter ]
+  properties:
+    fields:
+      type: array
+      items: { type: string, enum: [ date, mentions, averagePosition, shareOfVoice, visibility ] }
+      oneOf:
+        - const: [ date, mentions, averagePosition, shareOfVoice, visibility ]
+        - const: [ date, mentions ]
+        - const: [ date, averagePosition ]
+        - const: [ date, shareOfVoice ]
+        - const: [ date, visibility ]
+    series:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [ label, points ]
+        properties:
+          label: { type: string }
+          points:
+            type: array
+            items:
+              type: array
+              minItems: 2
+              maxItems: 5
+              prefixItems:
+                - { type: string, format: date }
+              items: { $ref: '#/ProductAnalysisNumber' }
+    bucket: { type: string, enum: [ date, week, month ] }
+    metric: { type: string, enum: [ mentions, averagePosition, shareOfVoice, visibility ] }
+    units: { type: string, enum: [ fraction, count, position ] }
+    lowerIsBetter: { type: boolean }
+  description: |
+    Compact positional points follow fields; preserve upstream aggregation and
+    missing dates. No averaging daily averages or reconstructing KPIs.
+    Display product selection never changes upstream market filters.
+    Dashboard fractional values are rounded to 8 significant digits; integers are exact.
+    A two-field dashboard trend carries only the selected metric (see `trimmed`).
+  allOf:
+    - if:
+        properties: { fields: { maxItems: 2 } }
+        additionalProperties: true
+      then:
+        properties:
+          series:
+            items:
+              properties:
+                points:
+                  items: { minItems: 2, maxItems: 2 }
+              additionalProperties: true
+        additionalProperties: true
+      else:
+        properties:
+          series:
+            items:
+              properties:
+                points:
+                  items: { minItems: 5, maxItems: 5 }
+              additionalProperties: true
+        additionalProperties: true
+
+ProductAnalysisChanges:
+  type: object
+  additionalProperties: false
+  required: [ points, units ]
+  properties:
+    units: { type: string, enum: [ fraction-and-percentage-point-change ] }
+    points:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [ product, shareOfVoiceChange, shareOfVoice, mentions ]
+        properties:
+          product: { type: string }
+          shareOfVoiceChange: { $ref: '#/ProductAnalysisNumber' }
+          shareOfVoice: { $ref: '#/ProductAnalysisNumber' }
+          mentions: { $ref: '#/ProductAnalysisNumber' }
+
+ProductAnalysisMetrics:
+  type: object
+  additionalProperties: false
+  required: [ shareOfVoice, mentions, visibility, averagePosition ]
+  properties:
+    shareOfVoice: { $ref: '#/ProductAnalysisNumber' }
+    mentions: { $ref: '#/ProductAnalysisNumber' }
+    visibility: { $ref: '#/ProductAnalysisNumber' }
+    averagePosition: { $ref: '#/ProductAnalysisNumber' }
+  description: |
+    Individual failed KPIs are null with errors. Successful empty cards and explicit
+    null remain valid. Malformed/missing aggregates (blank strings, booleans,
+    non-finite/non-numeric values or multiple rows) fail instead of becoming
+    successful nulls, as approved in S07. Fraction/count/position units match
+    the upstream cards; finite numeric strings, zero and sentinels are preserved.
+
+ProductAnalysisNote:
+  type: object
+  additionalProperties: false
+  required: [ date, title, description, source ]
+  properties:
+    date: { type: string, format: date }
+    title: { type: string }
+    description: { type: string }
+    externalLink: { type: [ string, 'null' ] }
+    icon: { type: [ string, 'null' ] }
+    source: { type: string, enum: [ elements, separate-api ] }
+
+ProductAnalysisAnnotationAvailability:
+  type: object
+  additionalProperties: false
+  required: [ elements, separateApi, reason ]
+  properties:
+    elements: { type: string, enum: [ available, unavailable, unverified ] }
+    separateApi: { type: string, enum: [ available, unavailable, unverified ] }
+    reason: { type: string, maxLength: 512 }
+  description: Elements notes are retained. The separate API is omitted under the approved delivery exception; its transport/non-empty schema remains unverified.
+
+ProductAnalysisBlockError:
+  type: object
+  additionalProperties: false
+  required: [ block, code, message ]
+  properties:
+    block: { type: string, maxLength: 128 }
+    code: { type: string, maxLength: 128 }
+    message: { type: string, maxLength: 512, x-max-utf8-bytes: 512 }
+  description: Bounded, sanitized diagnostics without raw config, SQL, credentials, internal models or stack traces.
+
+ProductAnalysisActions:
+  type: object
+  additionalProperties: false
+  required: [ context, items ]
+  properties:
+    context: { $ref: '#/ProductAnalysisActionContext' }
+    omittedReason:
+      type: string
+      description: Explains omitted actions. Unsupported inherited conditions prevent publishing prompt drill-down actions (conditions are never dropped), and any generated action the destination would reject as input, such as one carrying a blank or oversized upstream prompt, is omitted instead of failing the response.
+    items:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [ operationId, label, bodyOverrides ]
+        properties:
+          operationId:
+            type: string
+            enum: [ getProductAnalysisFilters, getProductAnalysisDashboard, getProductAnalysisProductDetails, getProductAnalysisPromptDetails ]
+          label: { type: string }
+          bodyOverrides:
+            type: object
+            additionalProperties: false
+            properties:
+              section: { type: string }
+              dimension: { type: string }
+              view: { type: string }
+              limit: { type: integer, minimum: 1, maximum: 100 }
+              offset: { type: integer, minimum: 0, maximum: 10000 }
+              sortBy: { type: string }
+              sortDirection: { type: string, enum: [ asc, desc ] }
+              autoBucketing: { type: string, enum: [ date, week, month ] }
+              metric: { type: string }
+              product: { type: string }
+              prompt: { type: string }
+              models: { type: array, minItems: 1, items: { type: string } }
+              modelScope: { type: string, enum: [ selected, all ] }
+              responseBrand: { type: string }
+              responseDate: { type: string, format: date }
+              displayProducts: { type: array, items: { type: string } }
+              conceptColumns: { type: array, items: { type: string } }
+              search: { type: string }
+  description: |
+    Merge shared context with bodyOverrides, then validate against the destination
+    operation's input schema. Resolve the executable path from the registered ABV
+    catalog; no atomic element or notes/full-response operation exists.
+
+ProductAnalysisActionContext:
+  type: object
+  unevaluatedProperties: false
+  required: [ orgId, brandId, projectId, modelScope, startDate, endDate, comparisonStartDate, comparisonEndDate ]
+  allOf:
+    - $ref: '#/ProductAnalysisContextInput'
+  properties:
+    orgId: { type: string, format: uuid }
+    brandId: { type: string, format: uuid }
+    prompt: { $ref: '#/ProductAnalysisString' }
+    responseBrand: { $ref: '#/ProductAnalysisString' }
+    legacyTag: { $ref: '#/ProductAnalysisString' }
+    projectId: {}
+    modelScope: {}
+    startDate: {}
+    endDate: {}
+    comparisonStartDate: {}
+    comparisonEndDate: {}
+  description: Wire-ready shared ABV input context with flattened dates; merge selectors/overrides before destination validation.
+
+ProductAnalysisDataResponse:
+  type: object
+  additionalProperties: false
+  x-max-json-utf8-bytes: 49999
+  required: [ scope, effectiveContext, selection, actions, partial, errors, filterCoverage ]
+  properties:
+    scope: { $ref: '#/ProductAnalysisScope' }
+    effectiveContext: { $ref: '#/ProductAnalysisEffectiveContext' }
+    selection: { $ref: '#/ProductAnalysisSelection' }
+    tables: { $ref: '#/ProductAnalysisTables' }
+    charts:
+      type: object
+      additionalProperties: false
+      properties:
+        changes: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisChanges' } ] }
+        historicalTrend: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisChart' } ] }
+        promptVisibility: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisChart' } ] }
+    metrics: { $ref: '#/ProductAnalysisMetrics' }
+    conceptColumns: { type: array, items: { $ref: '#/ProductAnalysisConceptColumn' } }
+    notes: { type: array, items: { $ref: '#/ProductAnalysisNote' } }
+    annotationAvailability: { $ref: '#/ProductAnalysisAnnotationAvailability' }
+    closestDates:
+      type: object
+      additionalProperties: false
+      required: [ startDate, endDate ]
+      properties:
+        startDate: { type: [ string, 'null' ], format: date }
+        endDate: { type: [ string, 'null' ], format: date }
+    response:
+      oneOf:
+        - type: 'null'
+        - type: object
+          additionalProperties: false
+          required: [ text, date, model, truncated ]
+          properties:
+            text: { type: string }
+            date: { type: string, format: date }
+            model: { type: string }
+            truncated: { type: boolean, const: false }
+    filterCoverage:
+      type: object
+      additionalProperties:
+        type: object
+        additionalProperties: false
+        required: [ applied, notApplied ]
+        properties:
+          applied: { type: array, items: { type: string } }
+          notApplied: { type: array, items: { type: string } }
+    actions: { $ref: '#/ProductAnalysisActions' }
+    trimmed:
+      type: object
+      additionalProperties: false
+      required: [ historicalTrend ]
+      properties:
+        historicalTrend: { const: metrics }
+      description: |
+        Present only when the default dashboard (`section=all`) exceeded its byte
+        budget. The historical trend then carries only the selected metric, and
+        `actions` offers `section=trend` to load all metrics. No data is removed silently.
+    partial: { type: boolean }
+    errors: { type: array, maxItems: 28, items: { $ref: '#/ProductAnalysisBlockError' } }
+  allOf:
+    - if:
+        properties: { partial: { const: false } }
+        additionalProperties: true
+      then:
+        properties: { errors: { maxItems: 0 } }
+        additionalProperties: true
+      else:
+        properties: { errors: { minItems: 1 } }
+        additionalProperties: true
+
+ProductAnalysisDashboardResponse:
+  allOf:
+    - $ref: '#/ProductAnalysisDataResponse'
+    - if: { required: [ selection ], properties: { selection: {} }, additionalProperties: true }
+      then:
+        properties:
+          selection:
+            properties:
+              endpoint: { const: dashboard }
+              section: { enum: [ all, concepts, changes, trend, leaderboard, performance ] }
+            additionalProperties: true
+          tables:
+            propertyNames: { enum: [ conceptMentions, performanceDateRange, performanceStartEnd, leaderboard ] }
+            additionalProperties: true
+          charts:
+            propertyNames: { enum: [ changes, historicalTrend ] }
+            additionalProperties: true
+        additionalProperties: true
+      not:
+        anyOf:
+          - required: [ metrics ]
+            properties:
+              metrics: {}
+            additionalProperties: true
+          - required: [ response ]
+            properties:
+              response: {}
+            additionalProperties: true
+          - required: [ closestDates ]
+            properties:
+              closestDates: {}
+            additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: all } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables, charts, conceptColumns, notes, annotationAvailability ]
+        properties:
+          tables: { required: [ conceptMentions, performanceDateRange, performanceStartEnd, leaderboard ], properties: { conceptMentions: {}, performanceDateRange: {}, performanceStartEnd: {}, leaderboard: {} }, additionalProperties: true }
+          charts: { required: [ changes, historicalTrend ], properties: { changes: {}, historicalTrend: {} }, additionalProperties: true }
+          conceptColumns: {}
+          notes: {}
+          annotationAvailability: {}
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: concepts } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables, conceptColumns ]
+        properties:
+          tables: { required: [ conceptMentions ], maxProperties: 1, properties: { conceptMentions: {} }, additionalProperties: true }
+          conceptColumns: {}
+        not: { required: [ charts ], properties: { charts: {} }, additionalProperties: true }
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: leaderboard } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables ]
+        properties:
+          tables: { required: [ leaderboard ], maxProperties: 1, properties: { leaderboard: {} }, additionalProperties: true }
+        not:
+          anyOf:
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+            - required: [ conceptColumns ]
+              properties:
+                conceptColumns: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: performance } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables ]
+        properties:
+          selection: { required: [ view ], properties: { view: { enum: [ date-range, start-end ] } }, additionalProperties: true }
+          tables: { maxProperties: 1 }
+        not:
+          anyOf:
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+            - required: [ conceptColumns ]
+              properties:
+                conceptColumns: {}
+              additionalProperties: true
+        allOf:
+          - if:
+              properties: { selection: { properties: { view: { const: date-range } }, additionalProperties: true } }
+              additionalProperties: true
+            then: { properties: { tables: { required: [ performanceDateRange ], properties: { performanceDateRange: {} }, additionalProperties: true } }, additionalProperties: true }
+            else: { properties: { tables: { required: [ performanceStartEnd ], properties: { performanceStartEnd: {} }, additionalProperties: true } }, additionalProperties: true }
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: changes } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ charts ]
+        properties:
+          charts: { required: [ changes ], maxProperties: 1, properties: { changes: {} }, additionalProperties: true }
+        not:
+          anyOf:
+            - required: [ tables ]
+              properties:
+                tables: {}
+              additionalProperties: true
+            - required: [ conceptColumns ]
+              properties:
+                conceptColumns: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: trend } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ charts, notes, annotationAvailability ]
+        properties:
+          charts: { required: [ historicalTrend ], maxProperties: 1, properties: { historicalTrend: {} }, additionalProperties: true }
+          notes: {}
+          annotationAvailability: {}
+        not:
+          anyOf:
+            - required: [ tables ]
+              properties:
+                tables: {}
+              additionalProperties: true
+            - required: [ conceptColumns ]
+              properties:
+                conceptColumns: {}
+              additionalProperties: true
+        additionalProperties: true
+
+ProductAnalysisProductDetailsResponse:
+  allOf:
+    - $ref: '#/ProductAnalysisDataResponse'
+    - if: { required: [ selection ], properties: { selection: {} }, additionalProperties: true }
+      then:
+        properties:
+          selection:
+            properties:
+              endpoint: { const: product-details }
+              section: { enum: [ all, metrics, rankings, trend ] }
+            additionalProperties: true
+          effectiveContext:
+            required: [ product ]
+            properties:
+              product: { type: string, minLength: 1 }
+            additionalProperties: true
+          tables: { propertyNames: { enum: [ productRankings ] }, additionalProperties: true }
+          charts: { propertyNames: { enum: [ historicalTrend ] }, additionalProperties: true }
+        additionalProperties: true
+      not:
+        anyOf:
+          - required: [ response ]
+            properties:
+              response: {}
+            additionalProperties: true
+          - required: [ conceptColumns ]
+            properties:
+              conceptColumns: {}
+            additionalProperties: true
+          - required: [ closestDates ]
+            properties:
+              closestDates: {}
+            additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: all } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ metrics, tables, charts, notes, annotationAvailability ]
+        properties:
+          tables: { required: [ productRankings ], properties: { productRankings: {} }, additionalProperties: true }
+          charts: { required: [ historicalTrend ], properties: { historicalTrend: {} }, additionalProperties: true }
+          metrics: {}
+          notes: {}
+          annotationAvailability: {}
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: metrics } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ metrics ]
+        not:
+          anyOf:
+            - required: [ tables ]
+              properties:
+                tables: {}
+              additionalProperties: true
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+        properties:
+          metrics: {}
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: rankings } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables ]
+        properties: { tables: { required: [ productRankings ], properties: { productRankings: {} }, additionalProperties: true } }
+        not:
+          anyOf:
+            - required: [ metrics ]
+              properties:
+                metrics: {}
+              additionalProperties: true
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: trend } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ charts, notes, annotationAvailability ]
+        properties: { charts: { required: [ historicalTrend ], properties: { historicalTrend: {} }, additionalProperties: true }, notes: {}, annotationAvailability: {} }
+        not:
+          anyOf:
+            - required: [ metrics ]
+              properties:
+                metrics: {}
+              additionalProperties: true
+            - required: [ tables ]
+              properties:
+                tables: {}
+              additionalProperties: true
+        additionalProperties: true
+
+ProductAnalysisPromptDetailsResponse:
+  allOf:
+    - $ref: '#/ProductAnalysisDataResponse'
+    - if: { required: [ selection ], properties: { selection: {} }, additionalProperties: true }
+      then:
+        properties:
+          selection:
+            properties:
+              endpoint: { const: prompt-details }
+              section: { enum: [ all, sources, query-fanout, responses, visibility, rankings, response ] }
+            additionalProperties: true
+          effectiveContext: { required: [ prompt ], properties: { prompt: {} }, additionalProperties: true }
+          tables: { propertyNames: { enum: [ sources, queryFanout, responses, promptRankings ] }, additionalProperties: true }
+          charts: { propertyNames: { enum: [ promptVisibility ] }, additionalProperties: true }
+        additionalProperties: true
+      not:
+        anyOf:
+          - required: [ metrics ]
+            properties:
+              metrics: {}
+            additionalProperties: true
+          - required: [ conceptColumns ]
+            properties:
+              conceptColumns: {}
+            additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: all } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables, charts, closestDates, notes, annotationAvailability ]
+        properties:
+          tables: { required: [ sources, queryFanout, responses, promptRankings ], properties: { sources: {}, queryFanout: {}, responses: {}, promptRankings: {} }, additionalProperties: true }
+          charts: { required: [ promptVisibility ], properties: { promptVisibility: {} }, additionalProperties: true }
+          closestDates: {}
+          notes: {}
+          annotationAvailability: {}
+        not: { required: [ response ], properties: { response: {} }, additionalProperties: true }
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: sources } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables ]
+        properties:
+          selection: { required: [ view ], properties: { view: { enum: [ date-range, latest ] } }, additionalProperties: true }
+          tables: { required: [ sources ], maxProperties: 1, properties: { sources: {} }, additionalProperties: true }
+        not:
+          anyOf:
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+            - required: [ response ]
+              properties:
+                response: {}
+              additionalProperties: true
+            - required: [ closestDates ]
+              properties:
+                closestDates: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: query-fanout } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables ]
+        properties: { tables: { required: [ queryFanout ], maxProperties: 1, properties: { queryFanout: {} }, additionalProperties: true } }
+        not:
+          anyOf:
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+            - required: [ response ]
+              properties:
+                response: {}
+              additionalProperties: true
+            - required: [ closestDates ]
+              properties:
+                closestDates: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: responses } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables ]
+        properties: { tables: { required: [ responses ], maxProperties: 1, properties: { responses: {} }, additionalProperties: true } }
+        not:
+          anyOf:
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+            - required: [ response ]
+              properties:
+                response: {}
+              additionalProperties: true
+            - required: [ closestDates ]
+              properties:
+                closestDates: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: rankings } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ tables, closestDates ]
+        properties: { tables: { required: [ promptRankings ], maxProperties: 1, properties: { promptRankings: {} }, additionalProperties: true }, closestDates: {} }
+        not:
+          anyOf:
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+            - required: [ response ]
+              properties:
+                response: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: visibility } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ charts, notes, annotationAvailability ]
+        properties: { charts: { required: [ promptVisibility ], properties: { promptVisibility: {} }, additionalProperties: true }, notes: {}, annotationAvailability: {} }
+        not:
+          anyOf:
+            - required: [ tables ]
+              properties:
+                tables: {}
+              additionalProperties: true
+            - required: [ response ]
+              properties:
+                response: {}
+              additionalProperties: true
+            - required: [ closestDates ]
+              properties:
+                closestDates: {}
+              additionalProperties: true
+        additionalProperties: true
+    - if:
+        properties: { selection: { properties: { section: { const: response } }, additionalProperties: true } }
+        additionalProperties: true
+      then:
+        required: [ response ]
+        properties:
+          selection: { required: [ responseDate ], properties: { responseDate: {} }, additionalProperties: true }
+          effectiveContext:
+            properties:
+              models: { minItems: 1, maxItems: 1 }
+              modelScope: { const: selected }
+            additionalProperties: true
+          response: {}
+        not:
+          anyOf:
+            - required: [ tables ]
+              properties:
+                tables: {}
+              additionalProperties: true
+            - required: [ charts ]
+              properties:
+                charts: {}
+              additionalProperties: true
+            - required: [ closestDates ]
+              properties:
+                closestDates: {}
+              additionalProperties: true
+        additionalProperties: true
+
+ProductAnalysisFilterOption:
+  type: object
+  additionalProperties: false
+  required: [ value, label ]
+  properties:
+    value: { type: string }
+    label: { type: string }
+    count: { $ref: '#/ProductAnalysisNumber' }
+    faviconDomain: { type: [ string, 'null' ] }
+    iconName: { type: [ string, 'null' ] }
+    defaultSelected: { type: boolean }
+
+ProductAnalysisFilterPage:
+  <<: *paPageSchema
+  properties:
+    <<: *paPageProperties
+    items: { type: array, maxItems: 100, items: { $ref: '#/ProductAnalysisFilterOption' } }
+
+ProductAnalysisFiltersResponse:
+  oneOf:
+    - $ref: '#/SentimentAnalysisNeedsProjectSelection'
+    - type: object
+      additionalProperties: false
+      x-max-json-utf8-bytes: 49999
+      required: [ scope, effectiveContext, selection, markets, catalogs, filterCoverage, actions, partial, errors ]
+      properties:
+        scope: { $ref: '#/ProductAnalysisScope' }
+        effectiveContext: { $ref: '#/ProductAnalysisEffectiveContext' }
+        selection:
+          allOf:
+            - $ref: '#/ProductAnalysisSelection'
+            - properties:
+                endpoint: { const: filters }
+                section: { const: all }
+                dimension: {}
+              required: [ dimension ]
+              additionalProperties: true
+        markets: { type: array, items: { $ref: '#/ProductAnalysisMarket' } }
+        catalogs:
+          type: object
+          additionalProperties: false
+          properties:
+            brands: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+            products: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+            models: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+            tags: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+            dates: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+            detail-products: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+            legacy-tags: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+            response-brands: { oneOf: [ { type: 'null' }, { $ref: '#/ProductAnalysisFilterPage' } ] }
+        availableDateBounds:
+          type: object
+          additionalProperties: false
+          required: [ startDate, endDate ]
+          properties:
+            startDate: { type: [ string, 'null' ], format: date }
+            endDate: { type: [ string, 'null' ], format: date }
+        partial: { type: boolean }
+        errors: { type: array, maxItems: 8, items: { $ref: '#/ProductAnalysisBlockError' } }
+        actions: { $ref: '#/ProductAnalysisActions' }
+        filterCoverage: { $ref: '#/ProductAnalysisDataResponse/properties/filterCoverage' }
+      allOf:
+        - if:
+            properties: { partial: { const: false } }
+            additionalProperties: true
+          then: { properties: { errors: { maxItems: 0 } }, additionalProperties: true }
+          else: { properties: { errors: { minItems: 1 } }, additionalProperties: true }
+        - if:
+            properties: { selection: { properties: { dimension: { const: all } }, additionalProperties: true } }
+            additionalProperties: true
+          then:
+            properties:
+              catalogs: { required: [ brands, products, models, tags, dates, detail-products, legacy-tags, response-brands ], properties: { brands: {}, products: {}, models: {}, tags: {}, dates: {}, detail-products: {}, legacy-tags: {}, response-brands: {} }, additionalProperties: true }
+            additionalProperties: true
+          else:
+            properties: { catalogs: { minProperties: 1, maxProperties: 1 } }
+            additionalProperties: true
+
 SentimentAnalysisBrand:
   type: object
   required: [id, name]

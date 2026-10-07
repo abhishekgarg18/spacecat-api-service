@@ -966,6 +966,10 @@ const routeFacsCapabilities = {
       // brand-presence routes above.
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/filters': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/dashboard': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/product-details': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/prompt-details': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': 'llmo/can_view',
       // eslint-disable-next-line max-len
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'llmo/can_view',

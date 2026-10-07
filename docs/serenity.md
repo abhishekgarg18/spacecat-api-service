@@ -681,6 +681,243 @@ Six curated, read-only routes back the Semrush Enterprise Sentiment Analysis das
 | GET | `/serenity/sentiment-analysis/tag-sentiment` | Paginated Sentiment by Tag rows for a brand, same pagination/sort contract as Sentiment Change. | `listSerenitySentimentAnalysisTagSentiment` |
 | GET | `/serenity/sentiment-analysis/concepts` | Paginated Concept Sentiment Explained rows for a brand (a very large table for the current scope); `hasMore` is derived from the raw upstream page length rather than an exact total. | `listSerenitySentimentAnalysisConcepts` |
 
+### Product Analysis (S08)
+
+The active GETs under `/v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis`
+are `filters` (`getSerenityProductAnalysisFilters`), `dashboard`
+(`getSerenityProductAnalysisDashboard`), `product-details`
+(`getSerenityProductAnalysisProductDetails`), and `prompt-details`
+(`getSerenityProductAnalysisPromptDetails`). Internal elements, view
+switching, pagination, and full-response reads stay behind validated parent
+selectors; no arbitrary element endpoint is exposed. S01 adds internal M1/M5/M6 definitions in
+`src/support/elements/definitions/product-analysis.js`: metadata-decoded concept
+vectors, exact-count table pagination, and server-owned performance sorts.
+Performance `mentions` uses responses with mentions; `rawMentions` retains the
+separate upstream count. Null cells remain null. Malformed/unmapped pivot metadata
+fails explicitly rather than dropping columns. S02 adds M2/M3/M4 and F1-F5
+definitions in the same type-checked module. Scatter changes retain within-period
+semantics; trend points use ordered metric vectors and upstream date/week/month
+buckets, with Elements notes retained and separate annotations marked unverified.
+The default ten scatter points and seven trend products are local display choices,
+not global product filters. They follow the Semrush page defaults: scatter points
+are the highest end-date share of voice; trend products are the highest value of
+the selected metric on the latest date, and the default trend metric is share of voice. The leaderboard pages only its fixed top-ten cohort;
+brand selection uses its simple scalar mapping and global product selection is
+not forwarded. Catalog requests follow their own frozen dependencies. Ignored
+upstream paging is handled with bounded local output; hierarchy statistics,
+available rows, unknown totals and capped-source completeness remain distinct.
+
+S06 uses organization access checks, active-brand gating, and
+`authorizeBrandSubWorkspace`. A missing sub-workspace or one equal to the parent
+is refused. Projects must belong to this brand and not be deleted.
+Multiple markets return safe choices (200 for filters, 400 for dashboard/details).
+All four routes map to S2S `brand:read` and FACS `llmo/can_view`. Existing IMS/
+promise-token and S2S API-key transport behavior is unchanged.
+
+`section=all` fetches M1-M6 with fixed five-row previews, seven trend products
+and ten scatter points. Selected `concepts`, `changes`, `trend`, `leaderboard`
+or `performance` reads fetch only their data legs, plus required resolution
+catalogs. Performance requires `view=date-range` or `view=start-end`.
+Explicit paging/sorting is allowed only for a selected table, never a composite.
+Dynamic concept sorts first obtain the context dictionary, then fetch the
+sorted M1 page. A selected dictionary preserves upstream index order.
+Filters support `dimension=all` or any F1-F8 catalog, including
+`detail-products`, `legacy-tags`, and `response-brands`.
+
+Product-details requires one nonblank product for every section, resolved through
+F6's detail-product/brand-fallback catalog, never dashboard F2. `all` fetches D1-D6
+with a fixed five-row rankings preview; `metrics` fetches D1-D4, `rankings` only
+D5, and `trend` only D6. Selected rankings alone accepts paging and the nine
+server-owned sorts (default: days with mention descending, then topic volume
+descending, with prompt/model ties, as on the Semrush product page). The trend's
+default metric is share of voice, as on the page.
+Trend alone accepts bucket/metric controls and F7 `legacyTag`; F4 hierarchical
+`tags` remains a separate equality selection. F6 depends on primary dates/models/
+Prompt conditions, not brand; F7 depends only on models/Prompt conditions.
+Failed, incomplete, capped or ambiguous sources cannot resolve a selection.
+Inherited brand selection is explicitly not applied to D1-D6.
+
+Prompt-details requires one nonblank exact `prompt` in every section. It uses
+simple `keyword`, never a broad advanced Prompt condition. Default `all` fetches
+P1/P3/P4/P5/P7 with five-row previews and weekly visibility. `sources` requires
+`view=date-range` (P1) or `view=latest` (P2); `query-fanout` fetches P3 only;
+`responses` fetches P4 only; `visibility` selects `autoBucketing=week` (default,
+P5) or `month` (P6); `rankings` fetches P7 only. `response` deliberately requests
+P8 with one explicit model and valid `responseDate`. No alternative view or
+full text is eagerly fetched to advertise actions.
+
+Only explicit `responseBrand` selections resolve through the Responses-specific
+F8 catalog. Omission applies no response-brand filter or F8 read, as approved
+in S08. Main-brand/product catalogs are not substitutes. Failed, incomplete,
+capped or ambiguous F8 sources fail closed. The brand filter applies only to
+P4. Its continuation keeps that filter; destinations without a response-brand
+mapping do not inherit it. The product stays verbatim as navigation context,
+without a product-catalog lookup, as approved in S08. This avoids rejecting a
+valid product-detail brand fallback against a different dashboard catalog.
+Product/brand navigation context never becomes
+unsupported P1-P8 filtering. P3 applies dates and exact keyword only.
+Tags-only nested conditions work only on supported selected sections. Advanced
+Prompt conditions fail explicitly; any advanced AST on `all` or `query-fanout`
+fails before catalog/data calls because P3 cannot represent it.
+
+Selected tables retain their owning sorts, exact/unknown totals, source
+completeness and returned-row offsets. Responses keep 512-byte previews and
+known/unknown boolean states. Rankings report upstream closest dates separately
+from requested dates. Visibility preserves upstream buckets, duplicate points,
+gaps and Elements notes. Explicit full text remains complete or returns a
+failure/budget choice; recorded truncated excerpts never become complete text.
+
+Cards preserve upstream aggregates (D2 uses `prompts_mentioned`), not derived
+rankings/trend values. Empty cards remain successful nulls. By explicit S07
+approval, malformed/missing aggregate values are now rejected as failed blocks,
+including empty strings, booleans and non-finite numbers; explicit null, zero,
+finite numeric strings and position sentinels are retained. D1/D2/D4 use singular
+`CBF_date`, D3/D5/D6 plural `CBF_dates`. D5 alone uses join formatting and a simple
+product; other legs use union and advanced product equality. Rankings preserve
+days-with-mention versus responses, 0-100 visibility and decoded model context.
+D6 preserves fractional metrics, upstream buckets, duplicate dates and gaps
+without synthesis, using `y__responses_with_mentions` and the exact product label.
+
+Only canonical query names are accepted. Arrays use repeated keys; scalar
+duplicates, aliases, segment inputs and incompatible selectors are 400s.
+Bounds are strict, not clamped: limit 1-100 (default five), offset 0-10000,
+four advanced group levels, 50 AST nodes, 512 UTF-8 bytes per leaf,
+4096 original JSON bytes (including whitespace), and 8192 encoded query bytes.
+Prompt supports all ten approved operators; Tags supports only `contains`
+and `not_contains`. Prompt-only catalog dependencies reject Tags/mixed
+conditions instead of dropping leaves. Catalog selection fails closed on
+failed, capped or incomplete sources. F4 is always read as the whole unpaged
+tag tree, like the Semrush page, and paged locally. Its statistic counts raw rows
+before the tree is built (93 tags against 112 rows for Lovesac), so it is kept in
+`reportedTotal` for information only and does not make the tree incomplete.
+
+Defaults are `search-gpt`, the last 30 UTC days including today, and the preceding
+equal-length comparison. `modelScope=all` is distinct from omission and conflicts
+with `models`. Complete valid custom date pairs may use unequal comparison
+lengths. Day presets include today and N-1 preceding days. Rolling calendar
+month/year presets include the same day N months/years earlier, clamped at month
+ends/leap days, through today. The supplied October 5 UI screenshots confirm
+August 5 through October 5 for Last 2 months. Previous month is the full preceding
+UTC calendar month. All-time resolves F5's actual available project/context
+dates without a historical cap.
+
+The complete serialized response, including scope, actions, notes and errors,
+must fit 28672 UTF-8 bytes by default. Explicit larger pages/display selections
+or custom dates/presets may use more, but always strictly fewer than 50000 bytes.
+Over-budget output returns `outputBudgetExceeded` with an explicit smaller-read
+choice, never silently drops content. Dashboard fractional metrics are rounded
+to 8 significant digits; integers stay exact. If the default dashboard
+(`section=all`) still exceeds its budget, the historical trend carries only the
+selected metric, the response reports `trimmed.historicalTrend=metrics`, and
+`actions` offers `section=trend` to load all metrics. Only if that still does not
+fit does the dashboard return `outputBudgetExceeded`. Successful empty blocks stay empty;
+failed blocks are null with bounded sanitized errors and `partial=true`.
+Continuation actions retain full context, validated selectors and actual offsets.
+They reference only the four implemented parent operations.
+A dashboard with a resolved product offers product-details; product-details
+offers the existing dashboard and F6 filter drill-downs when compatible.
+Legacy-tag trend never offers cross-operation actions that would discard its scope.
+S08 completes the approved S07 deferral: both product-details `all` previews and
+selected `rankings` pages publish exact prompt/decoded wire-model actions.
+Actions override broad model scope with the row's exact selected model. The
+controller merges authorized shared context and revalidates the destination.
+As approved in S08, inherited advanced conditions that prompt elements cannot
+apply omit these actions and return `actions.omittedReason`. Conditions are
+never removed or flattened. A generated action that the destination would reject
+as input (for example a blank or oversized upstream prompt, or a continuation
+pushed past the 8192-byte query bound) is also omitted and counted in
+`actions.omittedReason`; it never fails the parent read.
+Exact selections resolve against every row of a proven-complete catalog by exact
+value, then case-insensitive label/value alias. Only duplicate matches are
+ambiguous, so more than 100 substring hits never block an exact value.
+ABV registration remains separate future work.
+
+Elements notes and `annotationAvailability` remain intact. The separate notes
+API is omitted under the approved delivery exception. It remains
+`separateApi: unverified`; HTTP 401 and its non-empty schema were not resolved.
+No separate API call, browser cookies or invented notes URL is used.
+
+Scoped unit and PostgreSQL/HTTP tests cover dispatch, tenant authorization,
+catalogs, validation and response budgets. The deployed authentication smoke
+suite is `test/e2e/serenity-product-analysis.e2e.js`. It uses the existing
+`IMS_ACCESS_TOKEN` opt-in and skips in production or without that token.
+Run `npx mocha --timeout 30000 test/e2e/serenity-product-analysis.e2e.js` only
+against an approved dev deployment. It sends tokenless reads and expects 401.
+Live FACS/CDN and assembled ABV acceptance remain S17 work.
+
+S09 extends the existing PostgreSQL suite rather than adding a parallel suite.
+It exercises every approved section/view/bucket with S2S API-key and interactive
+IMS/promise-token transport. It runs the real FACS wrapper with simulated
+rollout evaluation, including JWT permissions, database brand grants and grant
+removal. Only the vendor exchange and exact Elements fetch paths are simulated.
+The suite validates active OpenAPI bodies, wire envelopes, selected-leg actions,
+catalog failures and complete UTF-8 budgets. See `test/it/README.md` for fixture
+ownership and the scoped command. These checks do not prove deployed auth/CDN/FACS.
+
+Shared helpers can return JSON `{ message }` or S2S plain-text denial rather
+than the controller's `{ error, message }`. The four active contracts document
+those existing responses, including authentication 401 and workspace-conflict
+409. Market and catalog ambiguity responses honor the caller's actual output
+budget. Prompt navigation product provenance is reported as caller-supplied,
+never catalog-resolved.
+
+S03 adds D1-D6 and F6/F7 definitions. Detail data requires one exact resolved
+product. KPIs retain upstream aggregates and fractional SOV/visibility; rankings
+map mentions to days with mention, days to responses, and preserve already-percent
+visibility. Mixed singular/plural date prefixes and D5's simple product mapping
+remain element-specific. D6 labels its compact series with the selected product,
+preserves upstream buckets/gaps/notes, and keeps legacy-tag contains separate from
+hierarchical-tag equality. F6 retains its distinct fallback catalog without F2's
+brand dependency; F7 depends only on explicit models and Prompt conditions.
+Both catalogs bound ignored upstream paging locally and never mark capped
+sources complete. S04 adds P1/P2 Sources, P3 Query Fan-Out and P7 Prompt Rankings.
+All require one exact resolved prompt in simple `keyword`, without inherited
+product/brand filters. P1 reuses `PROMPT_SOURCES`; P2 retains its end-date equality
+and distinct position/count fields, without inventing range fields or absent titles.
+P3 forwards only singular dates, not models or tags; its fan-out is not model-specific.
+P1/P2/P7 support models, hierarchical tags and advanced Tags conditions only.
+Unsupported advanced conditions, including mixed Prompt/Tags groups, are rejected
+without weakening AND/OR semantics. Exported per-element mapping declarations
+support later explicit filter-coverage reporting. P7 duplicates all four dates
+into simple filters and preserves upstream closest dates separately from requested
+dates. All four tables use server-owned sorts with identity ties and verified
+upstream pagination; exact/unknown totals, returned rows and source completeness
+remain distinct. Null, zero and position sentinels are retained.
+S05 adds P4 Responses, P5/P6 week/month Prompt Visibility, explicit P8 full text,
+and F8 response-brand catalog definitions. P4 reuses `PROMPT_AI_ANSWERS` and
+applies only its distinct `responseBrand` selection, never the inherited brand
+or product. Its previews are bounded to 512 UTF-8 bytes without splitting code
+points, with an explicit truncated flag; known boolean states and unknown
+string/null states remain distinct. Upstream pages retain exact/unknown totals
+and returned-row continuation offsets. P5 reuses `PROMPT_VISIBILITY`; P6 keeps
+its distinct month ID. Both preserve upstream bucket dates, fractional values,
+null/zero/sentinels, gaps and Elements notes without local aggregation.
+P8 is a separate explicit builder requiring one selected model and `responseDate`;
+only its current end-date node becomes equality on that selected date. Requested
+date context stays unchanged. Full text is never preview-truncated, and recorded
+truncated fixture excerpts cannot be labelled complete. The prompt-details parent enforces
+the complete serialized output budget. F8 reuses `SENTIMENT_ANALYSIS_BRAND_FILTER`,
+forwards project context only, and bounds ignored upstream pagination locally;
+known default selections are preserved and unknown defaults are omitted rather
+than coerced to false.
+
+**Approved annotation exception (2026-10-05): retain Elements notes and omit
+the separate notes API.** This limitation no longer blocks the approved
+delivery scope. The separate transport/non-empty schema remains unverified.
+On 2026-10-05 the recorded
+v3 notes read path returned HTTP 401 to a server-side API-key probe without
+browser cookies. This does not prove all other approved transports unavailable,
+and the earlier empty browser envelope does not establish a non-empty schema.
+See `test/fixtures/product-analysis/annotations-capture.json`. No guessed v4 URL,
+annotation mutation or successful empty fallback was introduced.
+Elements notes remain available. Future services must not call the separate notes
+API for this delivery or claim complete separate-annotation support. They must
+preserve notes/availability through the existing parent response contracts.
+All prompt sections are wired through the existing Elements transport.
+See the [frozen contract and evidence](specs/2026-10-05-product-analysis-s00.md)
+and `openapi/product-analysis-api.yaml` for schemas, approved bounds, verified
+public-transport behavior, and remaining annotation/historical gates.
+
 ### S2S brand markets read (`GET /v2/orgs/:spaceCatId/brands/:brandId/markets`)
 
 A separate, S2S-authenticated route reads a brand's markets straight from the `brand_to_semrush_projects` table (`BrandSemrushProject.allByBrandId`), bypassing the IMS-gated `/serenity/*` surface above entirely. It exists for consumers that need a brand's configured markets without an IMS user token — DRS is the first caller. The response is `{ markets: [{ region, languageCode, geoTargetId }] }`; a row whose `geoTargetId` isn't a whole country, or whose `languageCode` is blank, is skipped rather than mislabeled.

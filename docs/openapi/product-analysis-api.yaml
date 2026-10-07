@@ -1,0 +1,463 @@
+# All four Product Analysis GETs are active after S08.
+
+x-path-parameters: &pathParameters
+  - name: spaceCatId
+    in: path
+    required: true
+    description: SpaceCat organization UUID, not the Semrush workspace UUID.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisScope/properties/organizationId' }
+  - name: brandId
+    in: path
+    required: true
+    description: Brand UUID owned by this organization; its own sub-workspace is required.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisBrand/properties/id' }
+
+x-common-parameters:
+  - &paProject
+    name: projectId
+    in: query
+    description: |
+      Brand-owned, non-deleted Semrush project UUID. One market auto-resolves;
+      multiple markets require selection. Foreign projects are forbidden.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/projectId' }
+  - &paModels
+    name: models
+    in: query
+    style: form
+    explode: true
+    description: |
+      Repeated model values or labels resolved against the live F3 catalog.
+      Omission defaults to ChatGPT (search-gpt). No permanent model enum.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/models' }
+  - &paModelScope
+    name: modelScope
+    in: query
+    description: Explicit all-models selection is distinct from omitted models.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/modelScope' }
+  - &paBrand
+    name: brand
+    in: query
+    description: Single Semrush brand filter value, not a SpaceCat resource ID. Omitted means all project brands.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/brand' }
+  - &paProduct
+    name: product
+    in: query
+    description: |
+      Single product filter. Mandatory for product details. In prompt details,
+      retained verbatim as navigation provenance, without a product catalog read
+      or filtering P1-P8 (approved S08 decision).
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/product' }
+  - &paTags
+    name: tags
+    in: query
+    style: form
+    explode: true
+    description: Repeated hierarchical F4 values, preserved verbatim and ORed through CBF_tags.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/tags' }
+  - &paDatePreset
+    name: datePreset
+    in: query
+    description: |
+      Public preset names, not upstream wire tokens. Mutually exclusive with
+      explicit primary dates. All time resolves actual available-date bounds,
+      never an invented 366-day or five-year cutoff.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/datePreset' }
+  - &paStartDate
+    name: startDate
+    in: query
+    description: Inclusive UTC start, paired with endDate. Omission defaults to the last 30 UTC days.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/startDate' }
+  - &paEndDate
+    name: endDate
+    in: query
+    description: Inclusive UTC end, paired with startDate.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/endDate' }
+  - &paComparisonStartDate
+    name: comparisonStartDate
+    in: query
+    description: |
+      Paired with comparisonEndDate. Custom windows may have unequal length.
+      Omission selects the immediately preceding equal-length period.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/comparisonStartDate' }
+  - &paComparisonEndDate
+    name: comparisonEndDate
+    in: query
+    schema: { $ref: './schemas.yaml#/ProductAnalysisContextInput/properties/comparisonEndDate' }
+  - &paAdvancedFilters
+    name: advancedFilters
+    in: query
+    description: |
+      URL-encoded JSON of the public AST, not raw Semrush configuration.
+      Root AND/OR group; prompt/tags leaves only. Prompt supports all ten
+      verified operators; Tags supports contains/not_contains only (the
+      user-approved public-transport exception recorded in S00). Four group levels,
+      50 total nodes, 512 UTF-8 bytes per value, 4096 UTF-8 bytes for
+      serialized JSON. Entire percent-encoded query is at most 8192 bytes.
+      Unknown operators/fields, extra properties, malformed JSON, duplicate
+      scalar keys, and conflicting context are rejected, never ignored.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/ProductAnalysisAdvancedFilters' }
+
+x-page-parameters:
+  - &paLimit
+    name: limit
+    in: query
+    description: Selected table/catalog only. Composite previews stay at five rows. Invalid sizes are rejected, not clamped.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisPagingInput/properties/limit' }
+  - &paOffset
+    name: offset
+    in: query
+    description: Selected table/catalog row offset; defaults to zero.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisPagingInput/properties/offset' }
+  - &paSortBy
+    name: sortBy
+    in: query
+    description: |
+      Public metric/identity name from the owning section's allowlist.
+      Concepts additionally accept a returned concept dictionary ID.
+      Never SQL, an arbitrary column, or a caller-supplied upstream sort expression.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisPagingInput/properties/sortBy' }
+  - &paSortDirection
+    name: sortDirection
+    in: query
+    description: Omitted uses the owning widget's default direction (including ascending prompt rankings).
+    schema: { $ref: './schemas.yaml#/ProductAnalysisPagingInput/properties/sortDirection' }
+
+x-chart-parameters:
+  - &paBucket
+    name: autoBucketing
+    in: query
+    description: Chart section only. Sunday week start. Prompt visibility supports week/month only.
+    schema: { $ref: './schemas.yaml#/ProductAnalysisChartInput/properties/autoBucketing' }
+  - &paMetric
+    name: metric
+    in: query
+    description: |
+      Chart presentation control, not a global filter or an instruction to recompute aggregates.
+      Dashboard trend default is shareOfVoice; the default seven products are the highest
+      values of this metric on the latest date (Semrush page default).
+    schema: { $ref: './schemas.yaml#/ProductAnalysisChartInput/properties/metric' }
+
+x-contract: &contract
+  x-implementation-status: active
+  x-page-envelope-schema: { $ref: './schemas.yaml#/ProductAnalysisPage' }
+  x-query-max-encoded-bytes: 8192
+  x-output-default-max-utf8-bytes: 28672
+  x-output-exclusive-max-utf8-bytes: 50000
+  security:
+    - session_token: []
+
+x-errors: &errors
+  '400':
+    description: |
+      Invalid/conflicting context, unknown query field, incomplete/inverted
+      date pair, malformed or over-budget AST/query, unsupported selector
+      combination, unresolved/ambiguous selection, or output-budget choice required.
+      Data requests with multiple markets return safe market choices.
+    content:
+      application/json:
+        schema:
+          anyOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/SentimentAnalysisMarketChoices'
+            - $ref: './schemas.yaml#/ProductAnalysisSelectionChoices'
+            - $ref: './schemas.yaml#/ProductAnalysisBudgetChoices'
+            - $ref: './schemas.yaml#/ProductAnalysisSharedHttpError'
+  '401':
+    description: Missing/invalid session authentication, or missing/expired IMS promise token.
+    content:
+      application/json:
+        schema:
+          anyOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/ProductAnalysisSharedHttpError'
+      text/plain:
+        schema: { $ref: './schemas.yaml#/ProductAnalysisSharedAuthError' }
+  '403':
+    description: Tenant/FACS/S2S capability denied, foreign brand, or project not owned by the brand.
+    content:
+      application/json:
+        schema:
+          anyOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/ProductAnalysisSharedHttpError'
+      text/plain:
+        schema: { $ref: './schemas.yaml#/ProductAnalysisSharedAuthError' }
+  '404':
+    description: Organization/brand missing, inactive Serenity, missing brand sub-workspace, or no market projects.
+    content:
+      application/json:
+        schema:
+          anyOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/ProductAnalysisSharedHttpError'
+  '409':
+    description: Brand sub-workspace is misconfigured as the organization's parent workspace.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '502':
+    description: Upstream transport or malformed-response failure. Independent block failures are reported in a partial 200.
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '503':
+    description: Configuration, unavailable FACS rollout evaluation, or incomplete/failed catalog lookup; never broaden scope as a fallback.
+    content:
+      application/json:
+        schema:
+          anyOf:
+            - $ref: './schemas.yaml#/SerenityErrorResponse'
+            - $ref: './schemas.yaml#/ProductAnalysisSharedHttpError'
+
+filters:
+  parameters: *pathParameters
+  get:
+    <<: *contract
+    x-implementation-status: active
+    tags: [serenity]
+    operationId: getSerenityProductAnalysisFilters
+    x-abv-operation-id: getProductAnalysisFilters
+    x-input-schema: { $ref: './schemas.yaml#/ProductAnalysisFiltersInput' }
+    x-request-example: { $ref: './examples.yaml#/ProductAnalysisFiltersRequest' }
+    summary: Product Analysis filter catalogs and authorized markets
+    description: |
+      Bounded catalogs for eight internal filter elements.
+      Markets come only from this brand's BrandSemrushProject rows.
+      Multiple markets with no projectId return safe choices with HTTP 200.
+      Dimension all returns bounded previews, not full brand/product catalogs.
+      F1/F2/F6/F7/F8 ignore upstream pagination; report source completeness and
+      bounded local paging honestly. A 50000-row source ceiling is not a proven total.
+      Per-filter dependency maps prevent blindly forwarding global conditions.
+    parameters:
+      - *paProject
+      - *paModels
+      - *paModelScope
+      - *paBrand
+      - *paProduct
+      - *paTags
+      - *paDatePreset
+      - *paStartDate
+      - *paEndDate
+      - *paComparisonStartDate
+      - *paComparisonEndDate
+      - *paAdvancedFilters
+      - *paLimit
+      - *paOffset
+      - name: dimension
+        in: query
+        schema: { $ref: './schemas.yaml#/ProductAnalysisFiltersInput/properties/dimension' }
+      - name: search
+        in: query
+        description: Selected catalog's case-insensitive value/label search. Completeness is explicit.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisFiltersInput/properties/search' }
+    responses:
+      '200':
+        description: Bounded catalog result or safe market selection.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/ProductAnalysisFiltersResponse' }
+            examples:
+              bounded: { $ref: './examples.yaml#/ProductAnalysisFilters' }
+      <<: *errors
+
+dashboard:
+  parameters: *pathParameters
+  get:
+    <<: *contract
+    x-implementation-status: active
+    tags: [serenity]
+    operationId: getSerenityProductAnalysisDashboard
+    x-abv-operation-id: getProductAnalysisDashboard
+    x-input-schema: { $ref: './schemas.yaml#/ProductAnalysisDashboardInput' }
+    x-request-example: { $ref: './examples.yaml#/ProductAnalysisDashboardRequest' }
+    summary: Product Analysis dashboard and lazy section reads
+    description: |
+      All fetches M1-M6, including both performance views,
+      with five-row table previews, seven displayed trend products and ten
+      scatter points. Main scope defaults to all brands/products in the project.
+      Section reads fetch only the selected legs. Paging/sorting cannot apply
+      implicitly to all tables. Trend/displayProducts and conceptColumns are
+      presentation controls; they never change market denominators.
+      Failed blocks are null with bounded errors; successful empty blocks remain empty.
+    parameters:
+      - *paProject
+      - *paModels
+      - *paModelScope
+      - *paBrand
+      - *paProduct
+      - *paTags
+      - *paDatePreset
+      - *paStartDate
+      - *paEndDate
+      - *paComparisonStartDate
+      - *paComparisonEndDate
+      - *paAdvancedFilters
+      - *paLimit
+      - *paOffset
+      - *paSortBy
+      - *paSortDirection
+      - *paBucket
+      - *paMetric
+      - name: section
+        in: query
+        schema: { $ref: './schemas.yaml#/ProductAnalysisDashboardInput/properties/section' }
+      - name: view
+        in: query
+        description: Required for a selected performance section; forbidden elsewhere.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisDashboardInput/properties/view' }
+      - name: displayProducts
+        in: query
+        style: form
+        explode: true
+        description: Changes/trend presentation selection, separate from the global product filter.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisDashboardInput/properties/displayProducts' }
+      - name: conceptColumns
+        in: query
+        style: form
+        explode: true
+        description: Concepts section only; IDs from the returned ordered dictionary. All 50 captured concepts remain accessible.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisDashboardInput/properties/conceptColumns' }
+    responses:
+      '200':
+        description: Normalized result. Unrequested blocks are omitted, never failed nulls.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/ProductAnalysisDashboardResponse' }
+            examples:
+              performance: { $ref: './examples.yaml#/ProductAnalysisDashboard' }
+      <<: *errors
+
+product-details:
+  parameters: *pathParameters
+  get:
+    <<: *contract
+    x-implementation-status: active
+    tags: [serenity]
+    operationId: getSerenityProductAnalysisProductDetails
+    x-abv-operation-id: getProductAnalysisProductDetails
+    x-input-schema: { $ref: './schemas.yaml#/ProductAnalysisProductDetailsInput' }
+    x-request-example: { $ref: './examples.yaml#/ProductAnalysisProductDetailsRequest' }
+    summary: Single-product metrics, rankings and trend
+    description: |
+      One resolved product is mandatory in every dispatch
+      mode. All fetches D1-D6; metrics fetches D1-D4; rankings/trend fetches only
+      D5/D6 respectively. Keep singular/plural upstream date prefixes distinct.
+      Days with mention and Responses are different fields. Rankings visibility
+      is on a 0-100 scale, unlike the fractional visibility KPI/trend.
+      Product resolution uses F6, not the dashboard F2 catalog. Legacy tags
+      resolve through F7 and are accepted only by section=trend.
+      Rankings previews and selected rankings pages publish exact prompt/model
+      actions to prompt-details. Inherited unsupported advanced conditions omit
+      these actions with an explicit reason, without weakening the conditions.
+    parameters:
+      - *paProject
+      - *paModels
+      - *paModelScope
+      - *paBrand
+      - <<: *paProduct
+        required: true
+      - *paTags
+      - *paDatePreset
+      - *paStartDate
+      - *paEndDate
+      - *paComparisonStartDate
+      - *paComparisonEndDate
+      - *paAdvancedFilters
+      - *paLimit
+      - *paOffset
+      - *paSortBy
+      - *paSortDirection
+      - *paBucket
+      - *paMetric
+      - name: section
+        in: query
+        schema: { $ref: './schemas.yaml#/ProductAnalysisProductDetailsInput/properties/section' }
+      - name: legacyTag
+        in: query
+        description: D6 trend only; F7 legacy contains control, separate from hierarchical F4 equality.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisProductDetailsInput/properties/legacyTag' }
+    responses:
+      '200':
+        description: Selected-product result with validated, compatible prompt drill-down actions.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/ProductAnalysisProductDetailsResponse' }
+            examples:
+              metrics: { $ref: './examples.yaml#/ProductAnalysisProductDetails' }
+              rankings: { $ref: './examples.yaml#/ProductAnalysisProductRankings' }
+              trend: { $ref: './examples.yaml#/ProductAnalysisProductTrend' }
+      <<: *errors
+
+prompt-details:
+  parameters: *pathParameters
+  get:
+    <<: *contract
+    x-implementation-status: active
+    tags: [serenity]
+    operationId: getSerenityProductAnalysisPromptDetails
+    x-abv-operation-id: getProductAnalysisPromptDetails
+    x-input-schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsInput' }
+    x-request-example: { $ref: './examples.yaml#/ProductAnalysisPromptDetailsRequest' }
+    summary: Exact-prompt details and explicit response text
+    description: |
+      All fetches P1/P3/P4/P5/P7 only. Latest sources,
+      monthly visibility and full response text are lazy P2/P6/P8 reads.
+      Exact prompt is mandatory. Response text additionally requires one selected
+      model and responseDate; no eager full text or silently truncated full response.
+      responseBrand is the F8 Responses selector, not the main brand filter.
+      Report actual per-section filter coverage: fan-out supports dates only;
+      other prompt elements do not map advanced prompt conditions or CBF_product.
+      Unsupported advanced conditions are rejected before catalog/data calls.
+      Product navigation context needs no product-catalog resolution.
+      Closest-date metadata and annotation availability remain explicit.
+    parameters:
+      - *paProject
+      - *paModels
+      - *paModelScope
+      - *paBrand
+      - *paProduct
+      - *paTags
+      - *paDatePreset
+      - *paStartDate
+      - *paEndDate
+      - *paComparisonStartDate
+      - *paComparisonEndDate
+      - *paAdvancedFilters
+      - *paLimit
+      - *paOffset
+      - *paSortBy
+      - *paSortDirection
+      - name: prompt
+        in: query
+        required: true
+        schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsInput/properties/prompt' }
+      - name: section
+        in: query
+        schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsInput/properties/section' }
+      - name: view
+        in: query
+        description: Required for the sources section only.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsInput/properties/view' }
+      - name: autoBucketing
+        in: query
+        description: Visibility only; selects P5 week or P6 month. Omitted defaults to week.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsInput/properties/autoBucketing' }
+      - name: responseBrand
+        in: query
+        description: All/responses only; one resolved F8 value. Omission applies no response-brand filter and needs no F8 read (approved S08 decision).
+        schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsInput/properties/responseBrand' }
+      - name: responseDate
+        in: query
+        description: Mandatory for response only; exact selected date, never a whole-window text read.
+        schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsInput/properties/responseDate' }
+    responses:
+      '200':
+        description: Requested prompt blocks, previews or deliberately requested complete text.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/ProductAnalysisPromptDetailsResponse' }
+            examples:
+              fullResponse: { $ref: './examples.yaml#/ProductAnalysisPromptDetails' }
+      <<: *errors

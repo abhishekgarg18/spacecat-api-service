@@ -223,6 +223,48 @@ The mocks live in **`adobe/spacecat-shared`**, inside each client package (`pack
 - Source: `mock/` (`run.js`, `seeds.js`, `factories.js`, `stateful.js`, `store.js`, `quota.js`).
 - CI: `.github/workflows/{project-engine,user-manager}-client-mock-image.yaml` (publish on release), `*-mock-image-smoke.yaml` (PR smoke), `*-mock-e2e.yaml`.
 
+### Product Analysis: Elements fixture ownership and acceptance
+
+`shared/tests/serenity-product-analysis.js`, wired in
+`postgres/serenity-product-analysis.test.js`, extends the existing HTTP/PostgreSQL
+harness. The upstream Counterfact handlers belong to the two client packages'
+`mock/counterfact/routes/` trees in `adobe/spacecat-shared`. Those images serve
+Project Engine and User Manager, **not** either Elements gateway. Do not add
+Elements fixtures to those packages or assume `__seed` configures Elements.
+
+Elements responses here reuse `test/support/elements/product-analysis-fixtures.js`
+and frozen `test/fixtures/product-analysis/` captures. The adapter constructs
+explicitly synthetic complete catalogs; captured catalog excerpts are not proof
+of complete live sources. Mutable page/error/large-text fixtures belong to the
+test case, not the frozen captures. The exact existing Elements `globalThis.fetch`
+seam records and checks gateway paths, API-key/Bearer headers, v4 `render_data`
+wrapping, bodies and selected data legs. Other HTTP/DB requests remain real.
+The suite rejects unexpected vendor/notes requests.
+
+Interactive sessions use signed harness JWTs plus an encoded promise header.
+The existing promise helper and IMS client factory run; only the vendor
+`exchangeToken` method is simulated. The test disables the non-IMS escape hatch
+and internal-org FACS exception, and simulates only LaunchDarkly rollout
+evaluation on the **FACS wrapper's actual SDK instance** (which can have a
+different installed version from the root SDK). The real wrapper evaluates JWT
+`llmo/can_view` and PostgreSQL brand grants, including removal through the existing
+state-management endpoint. S2S retains its intentional internal-identity FACS
+bypass and must pass `brand:read` plus controller tenancy. All fakes, environment
+overrides and short-lived resolver caches are isolated per test.
+
+Run only the scoped acceptance suite:
+
+```bash
+npx mocha --require test/it/postgres/harness.js --timeout 60000 \
+  test/it/postgres/serenity-product-analysis.test.js
+```
+
+The suite checks all four active response contracts, selector/bucket/catalog
+dispatch, ownership, lazy views/text, executable actions, paging, partial errors
+and exact complete-output byte boundaries. These are simulated acceptance
+checks, **not** evidence of live IMS exchange, deployed FACS, CDN behavior or ABV
+consumer acceptance. The deployed-auth e2e suite and S17 live gates remain separate.
+
 ## Market Discovery: Brand24 vendor mock
 
 The Market Discovery routes read a brand's mention corpus from Brand24. The suite points the

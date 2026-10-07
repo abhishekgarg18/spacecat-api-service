@@ -13,6 +13,7 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
+import { createProductAnalysisService } from './product-analysis-service.js';
 import { ErrorWithStatusCode } from '../utils.js';
 import { SEP } from './constants.js';
 import { createConcurrencyLimiter, mapWithConcurrency } from './concurrency.js';
@@ -391,6 +392,7 @@ export function createElementsService(transport, log) {
   }
 
   return {
+    ...createProductAnalysisService(transport, log),
     /**
      * Fetches filter dimensions for the URL Inspector dashboard. Topic options come
      * from PROMPTS_BY_TOPIC; other tag dimensions continue to come from the TOPICS

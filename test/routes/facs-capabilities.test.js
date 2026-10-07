@@ -77,6 +77,16 @@ function loadAllDeclaredRoutes() {
  * product maps. The invariant applies once for the union, not per product.
  */
 describe('routeFacsCapabilities', () => {
+  it('guards product-details with llmo/can_view on the existing brand resource', () => {
+    const route = 'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/product-details';
+    expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
+    expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route.replace('product-details', 'prompt-details')])
+      .to.equal('llmo/can_view');
+    expect(routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES.LLMO.brand)
+      .to.include('brandId');
+    expect(routeFacsCapabilities.FACS_NON_RESOURCE_PARAMS).to.include('spaceCatId');
+  });
+
   const METHOD_PATH_RE = /^(GET|HEAD|POST|PATCH|PUT|DELETE) \/.+$/;
   const CAPABILITY_RE = /^[a-z][a-z0-9_-]*\/[a-z][a-z0-9_-]*$/;
 

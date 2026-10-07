@@ -405,6 +405,10 @@ const routeRequiredCapabilities = {
   // brand-presence routes above.
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/filters': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/dashboard': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/product-details': 'brand:read',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/prompt-details': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'brand:read',
   // Sentiment Analysis (LLMO-7837) - same brand:read pattern as the sibling

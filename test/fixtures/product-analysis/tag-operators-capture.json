@@ -1,0 +1,735 @@
+{
+  "capturedAt": "2026-10-05T10:22:37.509Z",
+  "transport": "public-v4-api-key",
+  "source": "production Vault credential held only in memory",
+  "requests": [
+    {
+      "ref": "operator-neq",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "neq",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    },
+    {
+      "ref": "operator-eq",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "eq",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    },
+    {
+      "ref": "operator-begins_with",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "begins_with",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    },
+    {
+      "ref": "operator-ends_with",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "ends_with",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    },
+    {
+      "ref": "operator-not_begins_with",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "not_begins_with",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    },
+    {
+      "ref": "operator-not_ends_with",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "not_ends_with",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    },
+    {
+      "ref": "operator-regexp_contains",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "regexp_contains",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    },
+    {
+      "ref": "operator-contains",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "contains",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions": 1684,
+              "negative_sentiment": 179,
+              "position": 1.9947972102851983,
+              "positive_sentiment": 7125,
+              "product_name": "Sactional",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 1684,
+              "sov": 0.1466334680407133,
+              "visibility": 0.28302521008403364
+            },
+            {
+              "mentions": 822,
+              "negative_sentiment": 5,
+              "position": 3.570971742895843,
+              "positive_sentiment": 1395,
+              "product_name": "West Elm",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:West Elm",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 822,
+              "sov": 0.08905287020971069,
+              "visibility": 0.13815126050420168
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 753
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "operator-not_contains",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "not_contains",
+                "col": "tags",
+                "val": "Commercial"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions": 6517,
+              "negative_sentiment": 593,
+              "position": 1.8326817204850392,
+              "positive_sentiment": 22574,
+              "product_name": "Sactional",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 6517,
+              "sov": 0.1608819448160526,
+              "visibility": 0.22433734939759037
+            },
+            {
+              "mentions": 2165,
+              "negative_sentiment": 62,
+              "position": 2.2658612760995065,
+              "positive_sentiment": 2820,
+              "product_name": "Pottery Barn",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Pottery Barn",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 2165,
+              "sov": 0.04578081625493112,
+              "visibility": 0.07452667814113598
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 1789
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "operator-url_match",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              },
+              {
+                "op": "url_match",
+                "col": "tags",
+                "val": "*Commercial*"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "failure",
+      "status": 400,
+      "error": "Elements API POST https://api.semrush.com/apis/v4-raw/external-api/v1/workspaces/[redacted]/products/ai/elements/270f25d4-795c-4ba5-b58a-10ce577d6ca6 failed: 400"
+    }
+  ]
+}

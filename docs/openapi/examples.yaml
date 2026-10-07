@@ -1,3 +1,271 @@
+ProductAnalysisFiltersRequest:
+  summary: Parsed GET query for a bounded brand search
+  value: { projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc, dimension: brands, search: Example, limit: 5 }
+
+ProductAnalysisDashboardRequest:
+  summary: Parsed GET query for one performance view
+  value: { projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc, section: performance, view: date-range, limit: 5 }
+
+ProductAnalysisProductDetailsRequest:
+  summary: Parsed GET query for exact-product KPI cards
+  value: { projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc, product: Example Product, section: metrics }
+
+ProductAnalysisPromptDetailsRequest:
+  summary: Parsed GET query for deliberately requested full text
+  value:
+    projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+    prompt: Which modular sofa suits a small room?
+    section: response
+    models: [search-gpt]
+    responseDate: '2026-10-05'
+
+ProductAnalysisFilters:
+  summary: Bounded main-brand catalog (synthetic identity)
+  value:
+    scope: &paExampleScope
+      organizationId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+      brand: { id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb, name: Example Brand }
+      projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+      market: { projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc, geoTargetId: 2840, languageCode: en }
+    selection: { endpoint: filters, section: all, dimension: brands }
+    effectiveContext:
+      orgId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+      brandId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+      projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+      models: [search-gpt]
+      modelScope: selected
+      tags: []
+      window: { startDate: '2026-09-06', endDate: '2026-10-05' }
+      comparisonWindow: { startDate: '2026-08-07', endDate: '2026-09-05' }
+      sources: { models: default, window: default, comparisonWindow: default }
+    markets:
+      - { projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc, geoTargetId: 2840, languageCode: en }
+    catalogs:
+      brands:
+        items: [{ value: Example Brand, label: Example Brand, count: 100 }]
+        returned: 1
+        limit: 5
+        offset: 0
+        hasMore: true
+        nextOffset: 1
+        total: null
+        totalAvailable: 300
+        reportedTotal: null
+        paginationMode: local-bounded
+        complete: false
+    filterCoverage:
+      brands: { applied: [projectId], notApplied: [window, comparisonWindow, modelScope, models] }
+    actions:
+      context:
+        orgId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        brandId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+        projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+        models: [search-gpt]
+        modelScope: selected
+        startDate: '2026-09-06'
+        endDate: '2026-10-05'
+        comparisonStartDate: '2026-08-07'
+        comparisonEndDate: '2026-09-05'
+      items:
+        - operationId: getProductAnalysisFilters
+          label: More brands
+          bodyOverrides: { dimension: brands, limit: 5, offset: 1 }
+    partial: false
+    errors: []
+
+ProductAnalysisDashboard:
+  summary: Selected performance view (synthetic identity and values)
+  value:
+    scope: *paExampleScope
+    effectiveContext: &paExampleContext
+      orgId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+      brandId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+      projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+      models: [search-gpt]
+      modelScope: selected
+      tags: []
+      window: { startDate: '2026-09-06', endDate: '2026-10-05' }
+      comparisonWindow: { startDate: '2026-08-07', endDate: '2026-09-05' }
+      sources: { models: default, window: default, comparisonWindow: default }
+    selection: { endpoint: dashboard, section: performance, view: date-range }
+    tables:
+      performanceDateRange:
+        items:
+          - product: { name: Example Product, value: Example Product }
+            mentions: 100
+            rawMentions: 120
+            shareOfVoice: 0.15
+            visibility: 0.25
+            averagePosition: 1.9
+            positiveSentiment: null
+            negativeSentiment: 0
+        returned: 1
+        limit: 5
+        offset: 0
+        hasMore: false
+        nextOffset: null
+        total: 1
+        totalAvailable: 1
+        paginationMode: upstream
+        complete: true
+    filterCoverage:
+      performanceDateRange: { applied: [projectId, window, comparisonWindow, modelScope, models], notApplied: [] }
+    actions:
+      context: &paExampleActionContext
+        orgId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        brandId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+        projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+        models: [search-gpt]
+        modelScope: selected
+        startDate: '2026-09-06'
+        endDate: '2026-10-05'
+        comparisonStartDate: '2026-08-07'
+        comparisonEndDate: '2026-09-05'
+      items:
+        - operationId: getProductAnalysisDashboard
+          label: Start/end performance
+          bodyOverrides: { section: performance, view: start-end, limit: 5, offset: 0 }
+    partial: false
+    errors: []
+
+ProductAnalysisProductDetails:
+  summary: Active single-product KPI cards (synthetic values)
+  value:
+    scope: *paExampleScope
+    effectiveContext:
+      <<: *paExampleContext
+      product: Example Product
+    selection: { endpoint: product-details, section: metrics }
+    metrics: { shareOfVoice: 0.15, mentions: 100, visibility: 0.25, averagePosition: 1.9 }
+    filterCoverage:
+      shareOfVoice: { applied: [projectId, window, comparisonWindow, modelScope, models, product], notApplied: [] }
+      mentions: { applied: [projectId, window, comparisonWindow, modelScope, models, product], notApplied: [] }
+      visibility: { applied: [projectId, window, comparisonWindow, modelScope, models, product], notApplied: [] }
+      averagePosition: { applied: [projectId, window, comparisonWindow, modelScope, models, product], notApplied: [] }
+    actions:
+      context:
+        <<: *paExampleActionContext
+        product: Example Product
+      items:
+        - operationId: getProductAnalysisDashboard
+          label: Product dashboard
+          bodyOverrides: { section: all }
+        - operationId: getProductAnalysisFilters
+          label: Detail product catalog
+          bodyOverrides: { dimension: detail-products, limit: 5, offset: 0 }
+    partial: false
+    errors: []
+
+ProductAnalysisProductRankings:
+  summary: Selected rankings with exact prompt and decoded-model drill-down
+  value:
+    scope: *paExampleScope
+    effectiveContext:
+      <<: *paExampleContext
+      product: Example Product
+    selection: { endpoint: product-details, section: rankings }
+    tables:
+      productRankings:
+        items:
+          - product: { name: Example Product, value: Example Product }
+            prompt: Which modular sofa suits a small room?
+            model: search-gpt
+            modelLabel: Chat GPT
+            daysWithMention: 7
+            responses: 30
+            visibilityPercent: 23.333333333333332
+            averagePosition: 2.7
+            topic: Modular sofas
+            volume: 7589
+        returned: 1
+        limit: 5
+        offset: 0
+        hasMore: true
+        nextOffset: 1
+        total: 100
+        totalAvailable: 100
+        paginationMode: upstream
+        complete: true
+    filterCoverage:
+      productRankings: { applied: [projectId, window, comparisonWindow, modelScope, models, product], notApplied: [] }
+    actions:
+      context:
+        <<: *paExampleActionContext
+        product: Example Product
+      items:
+        - operationId: getProductAnalysisProductDetails
+          label: More product rankings
+          bodyOverrides: { section: rankings, limit: 5, offset: 1 }
+        - operationId: getProductAnalysisPromptDetails
+          label: Prompt details
+          bodyOverrides: { section: all, prompt: Which modular sofa suits a small room?, models: [search-gpt], modelScope: selected }
+        - operationId: getProductAnalysisDashboard
+          label: Product dashboard
+          bodyOverrides: { section: all }
+        - operationId: getProductAnalysisFilters
+          label: Detail product catalog
+          bodyOverrides: { dimension: detail-products, limit: 5, offset: 0 }
+    partial: false
+    errors: []
+
+ProductAnalysisProductTrend:
+  summary: Selected-product weekly trend with retained Elements notes
+  value:
+    scope: *paExampleScope
+    effectiveContext:
+      <<: *paExampleContext
+      product: Example Product
+      legacyTag: $abv_tags$intent
+    selection: { endpoint: product-details, section: trend, autoBucketing: week, metric: visibility }
+    charts:
+      historicalTrend:
+        fields: [date, mentions, averagePosition, shareOfVoice, visibility]
+        series:
+          - label: Example Product
+            points:
+              - ['2026-09-07', 100, 1.9, 0.15, 0.25]
+              - ['2026-09-21', 0, null, 0, 0]
+        bucket: week
+        metric: visibility
+        units: fraction
+        lowerIsBetter: false
+    notes:
+      - { date: '2026-09-07', title: Backfill, description: Historical gap, source: elements }
+    annotationAvailability:
+      elements: available
+      separateApi: unverified
+      reason: Separate notes API omitted under the approved delivery exception; transport/non-empty schema remains unverified.
+    filterCoverage:
+      historicalTrend: { applied: [projectId, window, comparisonWindow, modelScope, models, product, legacyTag], notApplied: [] }
+    actions:
+      context:
+        <<: *paExampleActionContext
+        product: Example Product
+        legacyTag: $abv_tags$intent
+      items: []
+    partial: false
+    errors: []
+
+ProductAnalysisPromptDetails:
+  summary: Explicitly selected complete response
+  value:
+    scope: *paExampleScope
+    effectiveContext:
+      <<: *paExampleContext
+      prompt: Which modular sofa suits a small room?
+      sources: { models: caller, window: default, comparisonWindow: default, prompt: caller }
+    selection: { endpoint: prompt-details, section: response, responseDate: '2026-10-05' }
+    response: { text: Example response text., date: '2026-10-05', model: search-gpt, truncated: false }
+    filterCoverage:
+      response: { applied: [projectId, prompt, window, comparisonWindow, models, modelScope, responseDate], notApplied: [] }
+    actions:
+      context:
+        <<: *paExampleActionContext
+        prompt: Which modular sofa suits a small room?
+      items: []
+    partial: false
+    errors: []
+
 BotBlockerResultBlocked:
   description: Example for a site that is bot blocked
   value:

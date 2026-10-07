@@ -1,4 +1,6 @@
 openapi: 3.1.0
+x-product-analysis-contract:
+  $ref: './product-analysis-contract.yaml'
 info:
   version:
     $ref: '../../package.json#/version'
@@ -264,6 +266,14 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-source-analysis-filters'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/dashboard:
     $ref: './serenity-api.yaml#/v2-serenity-source-analysis-dashboard'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/filters:
+    $ref: './product-analysis-api.yaml#/filters'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/dashboard:
+    $ref: './product-analysis-api.yaml#/dashboard'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/product-details:
+    $ref: './product-analysis-api.yaml#/product-details'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/product-analysis/prompt-details:
+    $ref: './product-analysis-api.yaml#/prompt-details'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/citations:
     $ref: './serenity-api.yaml#/v2-serenity-source-analysis-citations'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/performance:

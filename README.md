@@ -12,6 +12,17 @@ Server-side proxy in front of the Semrush AIO API. See [docs/serenity.md](docs/s
 for the operator guide (auth flow, workspace resolution, error envelopes, smoke
 runbook).
 
+The [Product Analysis S00 contract](docs/specs/2026-10-05-product-analysis-s00.md)
+defines the read-only surface and sanitized vendor evidence.
+S06-S08 activate all four GETs: `filters`, `dashboard`, exact-product
+`product-details`, and exact-prompt `prompt-details`. Compatible rankings actions
+now target prompt-details; full response text remains an explicit, lazy read. See the
+[Product Analysis operator guide](docs/serenity.md#product-analysis-s08) for
+authorization, selectors, bounds, dates and the approved separate-notes omission.
+S09's [mock-backed PostgreSQL acceptance](test/it/README.md#product-analysis-elements-fixture-ownership-and-acceptance)
+covers both transport paths and real local FACS enforcement. Live deployment
+acceptance remains separate.
+
 ### Build documentation locally
 
 ```bash

@@ -22,6 +22,9 @@
   },
   "include": [
     "src/support/serenity/**/*.js",
+    "src/support/elements/definitions/product-analysis.js",
+    "src/support/elements/product-analysis-query.js",
+    "src/support/elements/product-analysis-service.js",
     "src/support/url-utils.js",
     "src/controllers/serenity.js",
     "src/controllers/brands.js",

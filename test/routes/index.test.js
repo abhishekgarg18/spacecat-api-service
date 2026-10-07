@@ -625,6 +625,10 @@ describe('getRouteHandlers', () => {
 
   const mockElementsController = {
     listUrlInspectorFilterDimensions: sinon.stub(),
+    getSerenityProductAnalysisFilters: () => undefined,
+    getSerenityProductAnalysisDashboard: () => undefined,
+    getSerenityProductAnalysisProductDetails: () => undefined,
+    getSerenityProductAnalysisPromptDetails: () => undefined,
     listResponseFeed: sinon.stub(),
     headResponseFeed: sinon.stub(),
   };
@@ -1099,6 +1103,10 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/source-visibility-headline',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/filters',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/dashboard',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/filters',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/dashboard',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/product-details',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/prompt-details',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters',
@@ -1549,6 +1557,16 @@ describe('getRouteHandlers', () => {
       'GET /organizations/:organizationId/task-management/connections/:connectionId/issue-types',
     ];
     expect(Object.keys(dynamicRoutes)).to.have.members(expectedDynamicRouteKeys);
+    for (const [endpoint, suffix] of [
+      ['Filters', 'filters'], ['Dashboard', 'dashboard'], ['ProductDetails', 'product-details'],
+      ['PromptDetails', 'prompt-details'],
+    ]) {
+      const path = `GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/${
+        suffix}`;
+      expect(dynamicRoutes[path].handler)
+        .to.equal(mockElementsController[`getSerenityProductAnalysis${endpoint}`]);
+      expect(dynamicRoutes[path].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    }
 
     const feedPath = '/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses';
     expect(dynamicRoutes[`GET ${feedPath}`].handler).to.equal(mockElementsController.listResponseFeed);

@@ -47,6 +47,11 @@ import AccessControlUtil from '../support/access-control-util.js';
 import { ErrorWithStatusCode, resolveSemrushImsToken } from '../support/utils.js';
 import { X_PROMISE_TOKEN_HEADER, PROMISE_TOKEN_REQUIRED_ERROR_CODE } from '../utils/constants.js';
 import { isYmdDate } from '../utils/date-utils.js';
+import {
+  parseProductAnalysisQuery, productAnalysisOutputFits, resolveProductAnalysisDates,
+  isProductAnalysisUUID,
+} from '../support/elements/product-analysis-query.js';
+import { ProductAnalysisSelectionError } from '../support/elements/product-analysis-service.js';
 
 const MAX_ERR_MSG_LEN = 500;
 const BEARER_PREFIX = 'Bearer ';
@@ -3861,6 +3866,315 @@ export default function ElementsController(context, log, env) {
   };
   /* c8 ignore stop */
 
+  const productAnalysisRead = async (ctx, endpoint) => {
+    let scope;
+    let query;
+    try {
+      query = parseProductAnalysisQuery(ctx.request.url, endpoint);
+      if (!isProductAnalysisUUID(ctx.params?.spaceCatId)
+        || !isProductAnalysisUUID(ctx.params?.brandId)) {
+        return badRequest('Organization and brand IDs must be UUIDv4');
+      }
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const { workspaceId, brand } = auth;
+      const { BrandSemrushProject } = ctx.dataAccess;
+      if (!BrandSemrushProject) {
+        return createResponse({ error: 'configurationError', message: 'Brand project catalog is unavailable' }, 503);
+      }
+      const projects = await fetchBrandSemrushProjects(BrandSemrushProject, [brand]);
+      const markets = projects.filter((project) => project.brandId === brand.id
+        && project.deletedAt === null && isProductAnalysisUUID(project.semrushProjectId))
+        .map((project) => ({
+          projectId: project.semrushProjectId,
+          geoTargetId: project.geoTargetId,
+          languageCode: project.languageCode,
+        }));
+      let market = markets.length === 1 ? markets[0] : undefined;
+      if (query.projectId !== undefined) {
+        market = markets.find(({ projectId }) => projectId === query.projectId);
+      }
+      if (query.projectId !== undefined && !market) {
+        return forbidden('projectId not owned by this brand');
+      }
+      if (!markets.length) {
+        return notFound('This brand has no Semrush market projects');
+      }
+      if (!market) {
+        const choices = endpoint === 'filters'
+          ? ok({
+            needsProjectSelection: true,
+            markets,
+            note: 'Choose one market projectId, then call this endpoint again.',
+          })
+          : sourceAnalysisProjectIdRequiredResponse(markets);
+        if (productAnalysisOutputFits(await choices.clone().json(), query)) {
+          return choices;
+        }
+        return createResponse({
+          error: 'outputBudgetExceeded',
+          message: 'Market choices exceed the output budget. Supply an authorized projectId explicitly.',
+          actions: {
+            context: {
+              orgId: ctx.params.spaceCatId,
+              brandId: brand.id,
+              projectId: markets[0].projectId,
+              modelScope: 'all',
+              ...resolveProductAnalysisDates({ ...query, datePreset: undefined }),
+            },
+            items: [],
+          },
+        }, 400);
+      }
+      scope = {
+        organizationId: ctx.params.spaceCatId,
+        brand: { id: brand.id, name: brand.name },
+        projectId: market.projectId,
+        market,
+      };
+      const service = await buildService(ctx);
+      const resolved = await service.resolveProductAnalysisContext(
+        workspaceId,
+        market.projectId,
+        query,
+        endpoint,
+      );
+      const { filters } = resolved;
+      query = resolved.query;
+      const readers = {
+        filters: service.getProductAnalysisFilters,
+        dashboard: service.getProductAnalysisDashboard,
+        'product-details': service.getProductAnalysisProductDetails,
+        'prompt-details': service.getProductAnalysisPromptDetails,
+      };
+      const result = await readers[endpoint](workspaceId, filters, query);
+      const { actionItems, actionOmissionReason, ...data } = result;
+      const actionContext = {
+        orgId: ctx.params.spaceCatId,
+        brandId: brand.id,
+        projectId: market.projectId,
+        modelScope: filters.modelScope ?? 'selected',
+        ...(filters.models ? { models: filters.models } : {}),
+        ...(filters.brand !== undefined ? { brand: filters.brand } : {}),
+        ...(filters.product !== undefined ? { product: filters.product } : {}),
+        ...(filters.tags ? { tags: filters.tags } : {}),
+        ...(filters.legacyTag !== undefined ? { legacyTag: filters.legacyTag } : {}),
+        ...(filters.prompt !== undefined ? { prompt: filters.prompt } : {}),
+        ...(filters.advancedFilters ? { advancedFilters: filters.advancedFilters } : {}),
+        startDate: filters.startDate,
+        endDate: filters.endDate,
+        comparisonStartDate: filters.comparisonStartDate,
+        comparisonEndDate: filters.comparisonEndDate,
+      };
+      // Validate merged actions using the same canonical GET validator before publishing them.
+      const actions = {
+        context: actionContext,
+        items: actionItems,
+        ...(actionOmissionReason ? { omittedReason: actionOmissionReason } : {}),
+      };
+      if (endpoint === 'product-details' && filters.legacyTag === undefined) {
+        actions.items.push(
+          { operationId: 'getProductAnalysisDashboard', label: 'Product dashboard', bodyOverrides: { section: 'all' } },
+          { operationId: 'getProductAnalysisFilters', label: 'Detail product catalog', bodyOverrides: { dimension: 'detail-products', limit: 5, offset: 0 } },
+        );
+      }
+      if (endpoint === 'dashboard' && filters.product !== undefined) {
+        actions.items.push({
+          operationId: 'getProductAnalysisProductDetails',
+          label: 'Selected product details',
+          bodyOverrides: { section: 'all' },
+        });
+      }
+      const budgetChoices = {
+        filters: {
+          operationId: 'getProductAnalysisFilters',
+          label: 'Load a one-row model catalog',
+          bodyOverrides: { dimension: 'models', limit: 1, offset: 0 },
+        },
+        'product-details': {
+          operationId: 'getProductAnalysisProductDetails',
+          label: filters.legacyTag === undefined ? 'Load a one-row rankings section' : 'Load monthly product trend',
+          bodyOverrides: filters.legacyTag === undefined
+            ? { section: 'rankings', limit: 1, offset: 0 }
+            : { section: 'trend', autoBucketing: 'month' },
+        },
+        'prompt-details': {
+          operationId: 'getProductAnalysisPromptDetails',
+          label: 'Load a one-row sources section',
+          bodyOverrides: {
+            section: 'sources', view: 'date-range', limit: 1, offset: 0,
+          },
+        },
+        dashboard: {
+          operationId: 'getProductAnalysisDashboard',
+          label: 'Load a one-row concepts section',
+          bodyOverrides: { section: 'concepts', limit: 1, offset: 0 },
+        },
+      };
+      const budgetChoice = budgetChoices[endpoint];
+      const destinations = {
+        getProductAnalysisFilters: 'filters',
+        getProductAnalysisDashboard: 'dashboard',
+        getProductAnalysisProductDetails: 'product-details',
+        getProductAnalysisPromptDetails: 'prompt-details',
+      };
+      // Actions can carry upstream row values (prompt, model, date). An action that the
+      // destination would reject as caller input is omitted; it never fails the parent read.
+      const isPublishable = (action) => {
+        const destination = destinations[action.operationId];
+        if (!destination) {
+          throw new Error('Unimplemented Product Analysis action');
+        }
+        const parameters = { ...actionContext, ...action.bodyOverrides };
+        delete parameters.orgId;
+        delete parameters.brandId;
+        const search = new URLSearchParams();
+        for (const [key, value] of Object.entries(parameters)) {
+          if (value !== undefined) {
+            if (Array.isArray(value)) {
+              value.forEach((entry) => search.append(key, entry));
+            } else {
+              search.set(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+            }
+          }
+        }
+        try {
+          parseProductAnalysisQuery(`https://actions.invalid/?${search}`, destination);
+          return true;
+        } catch (error) {
+          if (error instanceof ErrorWithStatusCode && error.status === 400) {
+            return false;
+          }
+          throw error;
+        }
+      };
+      const invalidActionReason = (count) => `${count} action(s) omitted: the destination request would fail input validation, for example a blank or oversized upstream prompt.`;
+      const publishable = actions.items.filter(isPublishable);
+      const omittedActions = actions.items.length - publishable.length;
+      actions.items = publishable;
+      if (omittedActions > 0) {
+        actions.omittedReason = [actions.omittedReason, invalidActionReason(omittedActions)]
+          .filter(Boolean).join(' ');
+      }
+      const budgetActions = isPublishable(budgetChoice)
+        ? { context: actionContext, items: [budgetChoice] }
+        : { context: actionContext, items: [], omittedReason: invalidActionReason(1) };
+      const selection = {
+        endpoint,
+        section: endpoint === 'filters' ? 'all' : query.section ?? 'all',
+        ...(endpoint === 'filters' ? { dimension: query.dimension ?? 'all' } : {}),
+        ...Object.fromEntries(['view', 'autoBucketing', 'metric', 'displayProducts', 'conceptColumns', 'responseDate']
+          .filter((key) => query[key] !== undefined).map((key) => [key, query[key]])),
+      };
+      const response = {
+        scope,
+        effectiveContext: {
+          orgId: actionContext.orgId,
+          brandId: actionContext.brandId,
+          projectId: market.projectId,
+          models: filters.models ?? [],
+          modelScope: filters.modelScope ?? 'selected',
+          brand: filters.brand ?? null,
+          product: filters.product ?? null,
+          tags: filters.tags ?? [],
+          ...(filters.legacyTag !== undefined ? { legacyTag: filters.legacyTag } : {}),
+          ...(filters.prompt !== undefined ? { prompt: filters.prompt } : {}),
+          ...(filters.responseBrand !== undefined ? { responseBrand: filters.responseBrand } : {}),
+          window: { startDate: filters.startDate, endDate: filters.endDate },
+          comparisonWindow: {
+            startDate: filters.comparisonStartDate, endDate: filters.comparisonEndDate,
+          },
+          ...(filters.advancedFilters ? { advancedFilters: filters.advancedFilters } : {}),
+          sources: {
+            models: query.modelScope === 'all' || query.models ? 'caller' : 'default',
+            window: query.startDate || query.datePreset ? 'caller' : 'default',
+            comparisonWindow: query.comparisonStartDate ? 'caller' : 'default',
+            ...(query.brand ? { brand: 'catalog' } : {}),
+            ...(query.product ? { product: endpoint === 'prompt-details' ? 'caller' : 'catalog' } : {}),
+            ...(query.tags ? { tags: 'catalog' } : {}),
+            ...(query.legacyTag ? { legacyTag: 'catalog' } : {}),
+            ...(query.prompt ? { prompt: 'caller' } : {}),
+            ...(query.responseBrand ? { responseBrand: 'catalog' } : {}),
+            ...(query.advancedFilters ? { advancedFilters: 'caller' } : {}),
+          },
+        },
+        selection,
+        ...(endpoint === 'filters' ? { markets } : {}),
+        ...data,
+        actions,
+      };
+      const trend = response.charts?.historicalTrend;
+      if (!productAnalysisOutputFits(response, query) && endpoint === 'dashboard'
+        && selection.section === 'all' && trend && trend.fields.length > 2) {
+        // Reported fallback: keep the selected trend metric and offer the full trend.
+        const metricIndex = trend.fields.indexOf(trend.metric);
+        const fullTrend = {
+          operationId: 'getProductAnalysisDashboard',
+          label: 'Load all trend metrics',
+          bodyOverrides: { section: 'trend' },
+        };
+        response.charts = {
+          ...response.charts,
+          historicalTrend: {
+            ...trend,
+            fields: ['date', trend.metric],
+            series: trend.series.map((series) => ({
+              ...series,
+              points: series.points.map((point) => [point[0], point[metricIndex]]),
+            })),
+          },
+        };
+        response.trimmed = { historicalTrend: 'metrics' };
+        if (isPublishable(fullTrend)) {
+          actions.items.push(fullTrend);
+        }
+      }
+      if (!productAnalysisOutputFits(response, query)) {
+        return createResponse({
+          error: 'outputBudgetExceeded',
+          message: 'Complete response exceeds its byte budget. Request one smaller section, fewer display products, or a smaller table/catalog page.',
+          actions: budgetActions,
+        }, 400);
+      }
+      return ok(response);
+    } catch (error) {
+      if (error instanceof ProductAnalysisSelectionError && scope) {
+        const response = {
+          error: 'ambiguousSelection',
+          message: safeError(error.message),
+          scope,
+          dimension: error.dimension,
+          choices: error.choices,
+        };
+        if (!productAnalysisOutputFits(response, query)) {
+          return createResponse({
+            error: 'outputBudgetExceeded',
+            message: 'Selection choices exceed the output budget; narrow the catalog search.',
+            actions: {
+              context: {
+                orgId: scope.organizationId,
+                brandId: scope.brand.id,
+                projectId: scope.projectId,
+                modelScope: 'all',
+                ...resolveProductAnalysisDates({ ...query, datePreset: undefined }),
+              },
+              items: [],
+            },
+          }, 400);
+        }
+        return createResponse(response, 400);
+      }
+      return mapError(error, log, reqCtxOf(ctx));
+    }
+  };
+
+  const getSerenityProductAnalysisFilters = (ctx) => productAnalysisRead(ctx, 'filters');
+  const getSerenityProductAnalysisDashboard = (ctx) => productAnalysisRead(ctx, 'dashboard');
+  const getSerenityProductAnalysisProductDetails = (ctx) => productAnalysisRead(ctx, 'product-details');
+  const getSerenityProductAnalysisPromptDetails = (ctx) => productAnalysisRead(ctx, 'prompt-details');
+
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters
    * Returns markets (from this brand's authoritative BrandSemrushProject rows), plus
@@ -4189,6 +4503,10 @@ export default function ElementsController(context, log, env) {
     listSourceAnalysisCitations,
     listSourceAnalysisPerformance,
     getSentimentAnalysisFilters,
+    getSerenityProductAnalysisFilters,
+    getSerenityProductAnalysisDashboard,
+    getSerenityProductAnalysisProductDetails,
+    getSerenityProductAnalysisPromptDetails,
     getSentimentAnalysisDashboard,
     listSentimentChanges,
     listProductSentiment,

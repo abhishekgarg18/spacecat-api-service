@@ -1434,7 +1434,14 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   this.timeout(30000);
 
   const spec = loadBundledSpec();
-  const ops = operationsForTag(spec, 'serenity');
+  // Product Analysis's composed responses use JSON Schema 2020 and are validated
+  // through the real controller in elements.product-analysis.test.js and its contract suite.
+  const ops = operationsForTag(spec, 'serenity')
+    .filter(({ operationId }) => ![
+      'getSerenityProductAnalysisFilters', 'getSerenityProductAnalysisDashboard',
+      'getSerenityProductAnalysisProductDetails',
+      'getSerenityProductAnalysisPromptDetails',
+    ].includes(operationId));
   const opsByOperationId = new Map(ops.map((o) => [o.operationId, o]));
 
   it('every operationId in serenity-api.yaml has a fixture in this test file', () => {

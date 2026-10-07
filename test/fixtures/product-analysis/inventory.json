@@ -1,0 +1,66 @@
+{
+  "provenance": {
+    "source": "Semrush Get API Request exports in the user-approved plan; published-page mappings rechecked on 2026-10-05",
+    "date": "2026-10-05",
+    "workspaceId": "3cbb3c36-4985-4650-8b0a-bd87969af6f2",
+    "projectId": "cb4f6443-e01f-4075-a586-85511f136e31",
+    "product": "Sactional",
+    "prompt": "What modular sectional options from Lovesac are best for my upcoming client staging project?",
+    "window": ["2026-09-06", "2026-10-05"],
+    "comparisonWindow": ["2026-08-07", "2026-09-05"]
+  },
+  "data": [
+    { "ref": "M1", "id": "9d6a022d-e8dd-45f3-9690-4c7926f9dfbe", "endpoint": "dashboard", "section": "concepts", "type": "table", "format": "join", "datePrefix": "CBF_date", "sort": ["mentions desc", "product_name asc"] },
+    { "ref": "M2", "id": "e40822e4-5934-4edc-9a5a-240e99fbe1e8", "endpoint": "dashboard", "section": "changes", "type": "scatter", "format": null, "datePrefix": "CBF_date", "simpleDates": true },
+    { "ref": "M3", "id": "dca82de1-8cc9-43cf-a0c6-8d665468070b", "endpoint": "dashboard", "section": "trend", "type": "line", "format": "union", "datePrefix": "CBF_date", "bucket": "date" },
+    { "ref": "M4", "id": "a1dc0007-5b83-4ffc-bd45-f9f9021cb997", "endpoint": "dashboard", "section": "leaderboard", "type": "table", "format": "join", "datePrefix": "CBF_date", "sort": ["sov desc", "product_name asc"], "brandPlacement": "simple", "productPlacement": "unsupported", "fixedTotalAvailable": 10 },
+    { "ref": "M5", "id": "270f25d4-795c-4ba5-b58a-10ce577d6ca6", "endpoint": "dashboard", "section": "performance", "view": "date-range", "type": "table", "format": "join", "datePrefix": "CBF_date", "sort": ["responses_with_mentions desc", "product_name asc"] },
+    { "ref": "M6", "id": "8bd9f1b2-74a7-42bd-b91f-4c2060a405c8", "endpoint": "dashboard", "section": "performance", "view": "start-end", "type": "table", "format": "join", "datePrefix": "CBF_date", "simpleDates": true, "sort": ["responses_with_mentions_end desc", "product_name asc"] },
+    { "ref": "D1", "id": "897a776f-9bd1-46c8-afce-6a7816b858d2", "endpoint": "product-details", "section": "metrics", "type": "simpleNumeric", "format": "union", "datePrefix": "CBF_date", "productPlacement": "advanced", "metric": "shareOfVoice" },
+    { "ref": "D2", "id": "4ae434f4-090c-4776-99fe-adb90b7654ea", "endpoint": "product-details", "section": "metrics", "type": "simpleNumeric", "format": "union", "datePrefix": "CBF_date", "productPlacement": "advanced", "metric": "mentions" },
+    { "ref": "D3", "id": "c0ba2445-cb8b-470d-ab1e-ad8957ffdc26", "endpoint": "product-details", "section": "metrics", "type": "simpleNumeric", "format": "union", "datePrefix": "CBF_dates", "productPlacement": "advanced", "metric": "visibility" },
+    { "ref": "D4", "id": "7cfab24a-0372-468a-a720-7e3884844461", "endpoint": "product-details", "section": "metrics", "type": "simpleNumeric", "format": "union", "datePrefix": "CBF_date", "productPlacement": "advanced", "metric": "averagePosition" },
+    { "ref": "D5", "id": "9645b59a-3d2d-4f99-a96a-17d9f0aed784", "endpoint": "product-details", "section": "rankings", "type": "table", "format": "join", "datePrefix": "CBF_dates", "productPlacement": "simple", "sort": ["volume desc", "prompt asc", "model asc"] },
+    { "ref": "D6", "id": "def3e865-f1f2-4d63-95d7-db47ff35d984", "endpoint": "product-details", "section": "trend", "type": "line", "format": "union", "datePrefix": "CBF_dates", "productPlacement": "advanced", "bucket": "date" },
+    { "ref": "P1", "id": "7db0df5c-6679-4495-8ea8-ef2dfd7e5251", "endpoint": "prompt-details", "section": "sources", "view": "date-range", "type": "table", "format": "join", "datePrefix": "CBF_date", "keyword": true, "sort": ["citations desc", "source_url asc"], "reuse": "PROMPT_SOURCES" },
+    { "ref": "P2", "id": "5def0ec1-3723-4858-982e-60f6ba8b7a14", "endpoint": "prompt-details", "section": "sources", "view": "latest", "type": "table", "format": "join", "datePrefix": "CBF_date", "keyword": true, "endOperator": "eq", "sort": ["position asc", "source_url asc"] },
+    { "ref": "P3", "id": "810c5ebb-9e85-4ef8-873b-afbe29f3ff0c", "endpoint": "prompt-details", "section": "query-fanout", "type": "table", "format": "join", "datePrefix": "CBF_date", "keyword": true, "datesOnly": true, "sort": ["count desc", "query asc"] },
+    { "ref": "P4", "id": "45d6251f-15cd-4b33-a7f6-de97925e900e", "endpoint": "prompt-details", "section": "responses", "type": "table", "format": "join", "datePrefix": "CBF_date", "keyword": true, "responseBrand": "Lovesac", "sort": ["date desc", "model asc"], "reuse": "PROMPT_AI_ANSWERS" },
+    { "ref": "P5", "id": "f5230e00-b14f-4a52-bf89-2952ef7fe39b", "endpoint": "prompt-details", "section": "visibility", "type": "line", "format": "union", "datePrefix": "CBF_date", "keyword": true, "bucket": "week", "reuse": "PROMPT_VISIBILITY" },
+    { "ref": "P6", "id": "e90c2cfe-ec37-436d-b19e-564c59b17d7a", "endpoint": "prompt-details", "section": "visibility", "type": "line", "format": "union", "datePrefix": "CBF_date", "keyword": true, "bucket": "month" },
+    { "ref": "P7", "id": "2ae2f9ee-8159-4ec4-a293-63fbc766e7fc", "endpoint": "prompt-details", "section": "rankings", "type": "table", "format": "join", "datePrefix": "CBF_date", "simpleDates": true, "keyword": true, "sort": ["position_end_sort_col asc", "brand_name asc", "product asc"] },
+    { "ref": "P8", "id": "6f6f3ff0-1e39-4840-a052-b804df1f6083", "endpoint": "prompt-details", "section": "response", "type": "dataText", "format": null, "datePrefix": "CBF_date", "keyword": true, "endOperator": "eq" }
+  ],
+  "filters": [
+    { "ref": "F1", "id": "c945a48b-da1f-44ed-ad94-007c87b62fa1", "dimension": "brands", "advancedDependencies": ["prompt"], "countField": "brand_count" },
+    { "ref": "F2", "id": "8994a0a5-1e64-48ea-a9d7-6e22980910e1", "dimension": "products", "advancedDependencies": ["CBF_brand", "CBF_date__start", "CBF_date__end", "CBF_model", "prompt"], "countField": "product_count" },
+    { "ref": "F3", "id": "810aed33-3521-4a76-a1de-b64f800ab894", "dimension": "models", "advancedDependencies": [], "reuse": "SENTIMENT_ANALYSIS_MODEL_FILTER" },
+    { "ref": "F4", "id": "9ac64203-5e9b-4dea-9895-587a0dcd800e", "dimension": "tags", "advancedDependencies": [], "reuse": "SOURCE_ANALYSIS_TAGS_FILTER" },
+    { "ref": "F5", "id": "31bf2ad6-8af8-4558-ae62-aea34c252109", "dimension": "dates", "advancedDependencies": ["prompt"], "reuse": "SENTIMENT_ANALYSIS_DATES_FILTER" },
+    { "ref": "F6", "id": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0", "dimension": "detail-products", "advancedDependencies": ["CBF_date__start", "CBF_date__end", "CBF_model", "prompt"], "countField": "product_count" },
+    { "ref": "F7", "id": "86faf5a4-75b2-413a-978e-af777292fe0a", "dimension": "legacy-tags", "advancedDependencies": ["CBF_model", "prompt"] },
+    { "ref": "F8", "id": "b7db694c-be9a-4f6e-a6a8-e32ef5f38b2e", "dimension": "response-brands", "advancedDependencies": [], "countField": "brand_count", "reuse": "SENTIMENT_ANALYSIS_BRAND_FILTER" }
+  ],
+  "wrappers": [
+    { "id": "3a0ffb16-8f97-4828-8896-45444892b5e4", "children": ["M5", "M6"] },
+    { "id": "84acc06a-40cb-4218-8bb7-d0c0fa222176", "children": ["P1", "P2"] },
+    { "id": "a1c0a97f-5fe7-497f-9356-c1b033de242e", "children": ["P5", "P6"] }
+  ],
+  "operators": [
+    { "label": "=", "wire": "eq" },
+    { "label": "!=", "wire": "neq" },
+    { "label": "Begins with", "wire": "begins_with" },
+    { "label": "Does not begin with", "wire": "not_begins_with" },
+    { "label": "Ends with", "wire": "ends_with" },
+    { "label": "Does not end with", "wire": "not_ends_with" },
+    { "label": "Contains", "wire": "contains" },
+    { "label": "Does not contain", "wire": "not_contains" },
+    { "label": "RegExp contains", "wire": "regexp_contains" },
+    { "label": "URL match", "wire": "url_match" }
+  ],
+  "approvedOperatorCoverage": {
+    "prompt": ["eq", "neq", "begins_with", "not_begins_with", "ends_with", "not_ends_with", "contains", "not_contains", "regexp_contains", "url_match"],
+    "tags": ["contains", "not_contains"],
+    "tagsExceptionApproved": "2026-10-05"
+  }
+}

@@ -1,0 +1,273 @@
+{
+  "capturedAt": "2026-10-05T10:16:18.969Z",
+  "transport": "public-v4-api-key",
+  "source": "production Vault credential held only in memory",
+  "requests": [
+    {
+      "ref": "unequal-custom-comparison",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-06",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-09-01",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-03",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions": 8201,
+              "negative_sentiment": 772,
+              "position": 1.875573022303008,
+              "positive_sentiment": 29699,
+              "product_name": "Sactional",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 8201,
+              "sov": 0.15822388010091337,
+              "visibility": 0.23431428571428572
+            },
+            {
+              "mentions": 2967,
+              "negative_sentiment": 71,
+              "position": 3.0242583383056436,
+              "positive_sentiment": 4273,
+              "product_name": "West Elm",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:West Elm",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 2967,
+              "sov": 0.06191478282433424,
+              "visibility": 0.08477142857142857
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 2153
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "available-date-boundaries",
+      "elementId": "31bf2ad6-8af8-4558-ae62-aea34c252109",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          }
+        },
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "columnBasedDatePicker",
+        "blocks": {
+          "comparison": [
+            {
+              "value": "2026-10-05"
+            },
+            {
+              "value": "2026-10-04"
+            }
+          ],
+          "comparison_statistics": [
+            {
+              "executionTimeMs": 11,
+              "rowCount": 127
+            }
+          ],
+          "value": [
+            {
+              "value": "2026-10-05"
+            },
+            {
+              "value": "2026-10-04"
+            }
+          ],
+          "value_statistics": [
+            {
+              "executionTimeMs": 9,
+              "rowCount": 127
+            }
+          ]
+        },
+        "rowCounts": {
+          "comparison": 127,
+          "comparison_statistics": 1,
+          "value": 127,
+          "value_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    },
+    {
+      "ref": "all-available-dates",
+      "elementId": "270f25d4-795c-4ba5-b58a-10ce577d6ca6",
+      "payload": {
+        "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+        "filters": {
+          "simple": {
+            "project_id": "cb4f6443-e01f-4075-a586-85511f136e31"
+          },
+          "advanced": {
+            "op": "and",
+            "filters": [
+              {
+                "op": "eq",
+                "val": "search-gpt",
+                "col": "CBF_model"
+              },
+              {
+                "op": "gte",
+                "val": "2026-06-01",
+                "col": "CBF_date__start"
+              },
+              {
+                "op": "lte",
+                "val": "2026-10-05",
+                "col": "CBF_date__end"
+              },
+              {
+                "op": "gte",
+                "val": "2026-08-07",
+                "col": "CBF_date__start_comparison"
+              },
+              {
+                "op": "lte",
+                "val": "2026-09-05",
+                "col": "CBF_date__end_comparison"
+              }
+            ]
+          }
+        },
+        "comparison_data_formatting": "join",
+        "statistics": {
+          "rowCount": {
+            "col": "*",
+            "func": "count"
+          }
+        },
+        "pagination": {
+          "limit": 2,
+          "offset": 0,
+          "sort_columns": [
+            "responses_with_mentions desc",
+            "product_name asc"
+          ]
+        }
+      },
+      "outcome": "success",
+      "responseExcerpt": {
+        "type": "table",
+        "blocks": {
+          "data": [
+            {
+              "mentions": 29976,
+              "negative_sentiment": 4140,
+              "position": 1.7105968652127055,
+              "positive_sentiment": 114534,
+              "product_name": "Sactional",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Sactional",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 29974,
+              "sov": 0.16871677856945574,
+              "visibility": 0.23867310050483334
+            },
+            {
+              "mentions": 12363,
+              "negative_sentiment": 1239,
+              "position": 1.8087814047889827,
+              "positive_sentiment": 35765,
+              "product_name": "Lovesac",
+              "product_name_cbf_value": "229e0f30-bcf4-45aa-81d0-d2ebf88c1bf0:eq:Lovesac",
+              "project_id": "cb4f6443-e01f-4075-a586-85511f136e31",
+              "responses_with_mentions": 12350,
+              "sov": 0.060018188533359086,
+              "visibility": 0.09833898682974217
+            }
+          ],
+          "data_statistics": [
+            {
+              "rowCount": 3147
+            }
+          ]
+        },
+        "rowCounts": {
+          "data": 2,
+          "data_statistics": 1
+        },
+        "textExcerpts": []
+      }
+    }
+  ],
+  "availableDateBounds": {
+    "startDate": "2026-06-01",
+    "endDate": "2026-10-05",
+    "returned": 127
+  }
+}
