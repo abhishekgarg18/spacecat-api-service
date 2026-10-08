@@ -1,3 +1,10 @@
+## [1.848.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.0...v1.848.1) (2026-10-08)
+
+
+### Bug Fixes
+
+* **suggestions:** allow NEW -> REJECTED in patchSuggestionsStatus ([#121](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/121)) ([68cd81d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/68cd81dfd0311cb4044f7afafd93aeec2bf23550)), closes [adobe/spacecat-shared#1970](https://github.com/adobe/spacecat-shared/issues/1970)
+
 # [1.848.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.847.2...v1.848.0) (2026-10-08)
 
 
