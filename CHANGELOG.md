@@ -1,3 +1,11 @@
+## [1.847.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.847.1...v1.847.2) (2026-10-08)
+
+
+### Bug Fixes
+
+* choose Akamai routing hostname for the selected property ([#112](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/112)) ([2d826b0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2d826b017f36da96948be0f41b5d464588677fd0))
+* migrate Adobe Post Office auth to Bearer + x-api-key (LLMO-7021) ([#124](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/124)) ([1f35819](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1f35819dc7a9a0963d232018591e99c82dcbc85f))
+
 ## [1.847.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.847.0...v1.847.1) (2026-10-08)
 
 
