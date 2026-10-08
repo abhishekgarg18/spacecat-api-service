@@ -643,6 +643,93 @@ describe('cdn-detection', () => {
       expect(result).to.equal('byocdn-other');
     });
 
+    it('rejects Case 0 when x-aem-debug reports byocdn=true even if host matches (Case 1 priority)', async () => {
+      const log = { info: sinon.stub(), warn: sinon.stub() };
+      let n = 0;
+      aemcsWafSimpleProxyFetchStub.callsFake((url) => {
+        n += 1;
+        const { hostname } = new URL(url);
+        return Promise.resolve(aemcsWafSimpleProxyResponse(n, {
+          'x-aem-debug': `byocdn=true,edge=false,x-aem-edge-key=set,host=${hostname},x-forwarded-host=${hostname}`,
+        }));
+      });
+
+      const result = await detectCdnForDomain('example.com', log);
+      expect(result).to.equal('byocdn-other');
+      expect(log.info).to.have.been.calledWith(
+        '[cdn-detection] Phase 1.5: x-aem-debug reports byocdn=true — Case 1 BYOCDN, not Case 0',
+        { domain: 'www.example.com' },
+      );
+      expect(log.info).to.have.been.calledWith(
+        '[cdn-detection] Phase 1.5: x-aem-debug reports byocdn=true — Case 1 BYOCDN, not Case 0',
+        { domain: 'example.com' },
+      );
+    });
+
+    it('rejects Case 0 when only one probe reports byocdn=true', async () => {
+      let n = 0;
+      aemcsWafSimpleProxyFetchStub.callsFake((url) => {
+        n += 1;
+        const { hostname } = new URL(url);
+        // Second probe of each round (www + bare) reports byocdn=true.
+        const debug = n % 3 === 2
+          ? `host=${hostname},x-forwarded-host=${hostname},byocdn=true`
+          : `host=${hostname},x-forwarded-host=${hostname}`;
+        return Promise.resolve(aemcsWafSimpleProxyResponse(n, { 'x-aem-debug': debug }));
+      });
+
+      const result = await detectCdnForDomain('example.com');
+      expect(result).to.equal('byocdn-other');
+    });
+
+    it('still detects Case 0 when x-aem-debug reports byocdn=false and host matches', async () => {
+      let n = 0;
+      aemcsWafSimpleProxyFetchStub.callsFake((url) => {
+        n += 1;
+        const { hostname } = new URL(url);
+        return Promise.resolve(aemcsWafSimpleProxyResponse(n, {
+          'x-aem-debug': `byocdn=false,host=${hostname},x-forwarded-host=${hostname}`,
+        }));
+      });
+
+      const result = await detectCdnForDomain('example.com');
+      expect(result).to.equal('aem-cs-fastly');
+    });
+
+    it('does not treat adobe_unlocked_byocdn=true as the byocdn=true token', async () => {
+      let n = 0;
+      aemcsWafSimpleProxyFetchStub.callsFake((url) => {
+        n += 1;
+        const { hostname } = new URL(url);
+        return Promise.resolve(aemcsWafSimpleProxyResponse(n, {
+          'x-aem-debug': `X-AEM-Edge-Key="not set",host=${hostname},x-forwarded-host=${hostname},adobe_unlocked_byocdn=true`,
+        }));
+      });
+
+      const result = await detectCdnForDomain('example.com');
+      expect(result).to.equal('aem-cs-fastly');
+    });
+
+    it('falls through when x-aem-debug header is absent from all responses', async () => {
+      let n = 0;
+      aemcsWafSimpleProxyFetchStub.callsFake(() => {
+        n += 1;
+        const headers = new Map([
+          ['x-correlation-id', 'adobeedgetest'],
+          ['x-edgeoptimize-request-id', `ereq-${n}`],
+          ['x-request-id', `xreq-${n}`],
+        ]);
+        return Promise.resolve({
+          ok: true,
+          headers: { forEach: (cb) => headers.forEach((v, k) => cb(v, k)) },
+          body: { cancel: () => {} },
+        });
+      });
+
+      const result = await detectCdnForDomain('example.com');
+      expect(result).to.equal('byocdn-other');
+    });
+
     it('falls through to Phase 2 when probe network fails entirely', async () => {
       // aemcsWafSimpleProxyFetchStub rejects by default (set in beforeEach) → Phase 1.5 cannot
       // make probes → falls through. Phase 2 DNS chain succeeds → byocdn-other.

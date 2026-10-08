@@ -180,6 +180,10 @@ async function detectAdobeManagedCdn(domain, log) {
  *   3. x-request-id unique across all AEMCS_WAF_SIMPLE_PROXY_PROBE_COUNT responses (no caching)
  *   4. x-aem-debug response header contains host=<probed-domain>
  *
+ * Case 1 (proper BYOCDN) takes priority over Case 0: if x-aem-debug reports
+ * byocdn=true in any response, the site is not Case 0 even when host= equals the
+ * probed domain, and null is returned.
+ *
  * AEMCS_WAF_SIMPLE_PROXY_PROBE_COUNT sequential probes (default 3). All four signals must hold
  * across every response; any failure returns null.
  * ========================================================================== */
@@ -193,6 +197,8 @@ const AEM_DEBUG_VALUE = 'edge=true';
 const HEADER_AEM_DEBUG = 'x-aem-debug';
 const HEADER_CORRELATION_ID = 'x-correlation-id';
 const HEADER_REQUEST_ID = 'x-request-id';
+// Matches the standalone byocdn=true token (not e.g. adobe_unlocked_byocdn=true).
+const AEM_DEBUG_BYOCDN_TRUE = /(?:^|[^\w-])byocdn=true(?:$|[^\w-])/;
 
 // Number of sequential probes sent to verify all Case 0: WAF Simple Proxy signals.
 // Increase to raise the false-positive bar; decrease to reduce latency.
@@ -269,11 +275,18 @@ export async function detectAemCsFastlyWafSimpleProxy(domain, log) {
     return null;
   }
 
+  // Case 1 precedence: byocdn=true means a verified BYOCDN setup (Case 1), which takes
+  // priority over the host= match below — Case 1 sites can also report host=<public domain>.
+  if (allResponses.some((r) => AEM_DEBUG_BYOCDN_TRUE.test(r[HEADER_AEM_DEBUG] || ''))) {
+    log?.info?.('[cdn-detection] Phase 1.5: x-aem-debug reports byocdn=true — Case 1 BYOCDN, not Case 0', { domain });
+    return null;
+  }
+
   // Signal 4: x-aem-debug host= field equals the probed domain.
-  // Must match the host= field exactly, not x-forwarded-host= (Case 1 sites have the AEM
-  // origin in host= but the public domain in x-forwarded-host=, so substring includes()
-  // would produce a false positive for Case 1). The host token can appear anywhere
-  // in the debug header, separated by spaces, semicolons, commas, or other text.
+  // Must match the host= field exactly, not x-forwarded-host= (Case 1/2 sites may carry the
+  // public domain in x-forwarded-host= only, so substring includes() would produce a false
+  // positive). The host token can appear anywhere in the debug header, separated by
+  // spaces, semicolons, commas, or other text.
   const signal4 = allResponses.every((r) => {
     const hostField = (r[HEADER_AEM_DEBUG] || '').match(/(?:^|[^\w-])host=([^,\s;]+)/)?.[1] ?? '';
     return hostField === domain;
