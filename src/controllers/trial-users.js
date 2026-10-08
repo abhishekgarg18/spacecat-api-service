@@ -146,13 +146,34 @@ function TrialUsersController(ctx) {
         return createResponse({ message: `Trial user with this email already exists ${existingTrialUser.getId()}` }, 409);
       }
 
-      env.IMS_CLIENT_ID = env.EMAIL_IMS_CLIENT_ID;
-      env.IMS_CLIENT_SECRET = env.EMAIL_IMS_CLIENT_SECRET;
-      env.IMS_CLIENT_CODE = env.EMAIL_IMS_CLIENT_CODE;
-      env.IMS_SCOPE = env.EMAIL_IMS_SCOPE;
-      const imsClient = ImsClient.createFrom(context);
+      if (!env.EMAIL_IMS_CLIENT_ID) {
+        context.log.error('[trial-users] EMAIL_IMS_CLIENT_ID is not configured');
+        return internalServerError('Email service is not configured');
+      }
+      // Use a local env copy for the email-specific IMS credentials.
+      // Do NOT mutate context.env: it is reused across warm Lambda invocations,
+      // so writing IMS_CLIENT_ID here would leak the email client's credentials
+      // into later requests that expect the default client.
+      const emailEnv = {
+        ...env,
+        IMS_CLIENT_ID: env.EMAIL_IMS_CLIENT_ID,
+        IMS_CLIENT_SECRET: env.EMAIL_IMS_CLIENT_SECRET,
+        IMS_CLIENT_CODE: env.EMAIL_IMS_CLIENT_CODE,
+        IMS_SCOPE: env.EMAIL_IMS_SCOPE,
+      };
+      const imsClient = ImsClient.createFrom({ ...context, env: emailEnv });
       const imsTokenPayload = await imsClient.getServiceAccessToken();
+      if (!imsTokenPayload?.access_token) {
+        context.log.error('[trial-users] IMS returned no access token');
+        return internalServerError('Email service is not configured');
+      }
+
       const postOfficeEndpoint = env.ADOBE_POSTOFFICE_ENDPOINT;
+      if (!postOfficeEndpoint?.startsWith('https://')) {
+        context.log.error('[trial-users] ADOBE_POSTOFFICE_ENDPOINT is missing or does not use HTTPS');
+        return internalServerError('Email service is not configured');
+      }
+
       const emailTemplateName = env.EMAIL_LLMO_TEMPLATE;
       const emailPayload = buildEmailPayload(emailId);
       // Send email using Adobe Post Office API
@@ -160,7 +181,8 @@ function TrialUsersController(ctx) {
         method: 'POST',
         headers: {
           Accept: 'application/xml',
-          Authorization: `IMS ${imsTokenPayload.access_token}`,
+          Authorization: `Bearer ${imsTokenPayload.access_token}`,
+          'x-api-key': env.EMAIL_IMS_CLIENT_ID,
           'Content-Type': 'application/xml',
         },
         body: emailPayload,
@@ -176,6 +198,9 @@ function TrialUsersController(ctx) {
         });
         return created(TrialUserDto.toJSON(trialUser));
       } else {
+        const responseText = await emailSentResponse.text?.().catch(() => '(unable to read response body)') ?? '';
+        const truncated = responseText.length > 200 ? `${responseText.slice(0, 200)}…` : responseText;
+        context.log.error(`[trial-users] Post Office returned ${emailSentResponse.status} for template ${emailTemplateName}: ${truncated}`);
         return badRequest('Some Error Occured while sending email to the user');
       }
     } catch (e) {

@@ -114,6 +114,7 @@ describe('Trial User Controller', () => {
   };
 
   let trialUserController;
+  let mockImsClient;
 
   beforeEach(async () => {
     sandbox.restore();
@@ -129,7 +130,7 @@ describe('Trial User Controller', () => {
     sandbox.stub(AccessControlUtil, 'fromContext').returns(mockAccessControlUtilInstance);
 
     // Mock IMS client
-    const mockImsClient = {
+    mockImsClient = {
       createFrom: sandbox.stub().returns({
         getServiceAccessToken: sandbox.stub().resolves({ access_token: 'mock-access-token' }),
       }),
@@ -485,6 +486,170 @@ describe('Trial User Controller', () => {
       expect(body).to.have.property('emailId', 'newuser@example.com');
     });
 
+    it('should send Bearer auth and x-api-key headers to Post Office', async () => {
+      const context = {
+        params: { organizationId },
+        data: { emailId: 'newuser@example.com' },
+        dataAccess: mockDataAccess,
+        log: mockLogger,
+        env: {
+          EMAIL_IMS_CLIENT_ID: 'test-client-id',
+          EMAIL_IMS_CLIENT_SECRET: 'test-client-secret',
+          EMAIL_IMS_CLIENT_CODE: 'test-client-code',
+          EMAIL_IMS_SCOPE: 'test-scope',
+          ADOBE_POSTOFFICE_ENDPOINT: 'https://test-postoffice.adobe.com',
+          EMAIL_LLMO_TEMPLATE: 'expdev_xwalk_trial_confirm',
+        },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ is_admin: true })
+            .withAuthenticated(true),
+        },
+      };
+
+      mockDataAccess.TrialUser.create.resolves({
+        ...mockTrialUser,
+        getEmailId: () => 'newuser@example.com',
+      });
+
+      const result = await trialUserController.createTrialUserForEmailInvite(context);
+
+      expect(result.status).to.equal(201);
+
+      const [url, opts] = global.fetch.firstCall.args;
+      expect(url).to.contain('https://test-postoffice.adobe.com/po-server/message');
+      expect(opts.headers.Authorization).to.equal('Bearer mock-access-token');
+      expect(opts.headers['x-api-key']).to.equal('test-client-id');
+    });
+
+    it('should not mutate the shared context.env when building the IMS client', async () => {
+      const env = {
+        EMAIL_IMS_CLIENT_ID: 'test-client-id',
+        EMAIL_IMS_CLIENT_SECRET: 'test-client-secret',
+        EMAIL_IMS_CLIENT_CODE: 'test-client-code',
+        EMAIL_IMS_SCOPE: 'test-scope',
+        ADOBE_POSTOFFICE_ENDPOINT: 'https://test-postoffice.adobe.com',
+        EMAIL_LLMO_TEMPLATE: 'expdev_xwalk_trial_confirm',
+      };
+      const context = {
+        params: { organizationId },
+        data: { emailId: 'newuser@example.com' },
+        dataAccess: mockDataAccess,
+        log: mockLogger,
+        env,
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ is_admin: true })
+            .withAuthenticated(true),
+        },
+      };
+
+      mockDataAccess.TrialUser.create.resolves({
+        ...mockTrialUser,
+        getEmailId: () => 'newuser@example.com',
+      });
+
+      await trialUserController.createTrialUserForEmailInvite(context);
+
+      // The email-specific credentials must be passed on a copy...
+      const [ctxArg] = mockImsClient.createFrom.firstCall.args;
+      expect(ctxArg.env.IMS_CLIENT_ID).to.equal('test-client-id');
+      expect(ctxArg.env.IMS_CLIENT_SECRET).to.equal('test-client-secret');
+      expect(ctxArg.env.IMS_CLIENT_CODE).to.equal('test-client-code');
+      expect(ctxArg.env.IMS_SCOPE).to.equal('test-scope');
+
+      // ...and must never leak onto the context reused across warm invocations.
+      expect(ctxArg.env).to.not.equal(env);
+      expect(context.env).to.not.have.property('IMS_CLIENT_ID');
+      expect(context.env).to.not.have.property('IMS_CLIENT_SECRET');
+      expect(context.env).to.not.have.property('IMS_CLIENT_CODE');
+      expect(context.env).to.not.have.property('IMS_SCOPE');
+    });
+
+    it('should return internal server error when IMS returns no access token', async () => {
+      mockImsClient.createFrom.returns({
+        getServiceAccessToken: sandbox.stub().resolves({}),
+      });
+
+      const context = {
+        params: { organizationId },
+        data: { emailId: 'newuser@example.com' },
+        dataAccess: mockDataAccess,
+        log: mockLogger,
+        env: {
+          EMAIL_IMS_CLIENT_ID: 'test-client-id',
+          ADOBE_POSTOFFICE_ENDPOINT: 'https://test-postoffice.adobe.com',
+          EMAIL_LLMO_TEMPLATE: 'expdev_xwalk_trial_confirm',
+        },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ is_admin: true })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await trialUserController.createTrialUserForEmailInvite(context);
+
+      expect(result.status).to.equal(500);
+      expect(global.fetch).to.not.have.been.called;
+    });
+
+    it('should return internal server error when the Post Office endpoint is not HTTPS', async () => {
+      const context = {
+        params: { organizationId },
+        data: { emailId: 'newuser@example.com' },
+        dataAccess: mockDataAccess,
+        log: mockLogger,
+        env: {
+          EMAIL_IMS_CLIENT_ID: 'test-client-id',
+          ADOBE_POSTOFFICE_ENDPOINT: 'http://test-postoffice.adobe.com',
+          EMAIL_LLMO_TEMPLATE: 'expdev_xwalk_trial_confirm',
+        },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ is_admin: true })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await trialUserController.createTrialUserForEmailInvite(context);
+
+      expect(result.status).to.equal(500);
+      expect(global.fetch).to.not.have.been.called;
+    });
+
+    it('should return internal server error when EMAIL_IMS_CLIENT_ID is not configured', async () => {
+      const context = {
+        params: { organizationId },
+        data: { emailId: 'newuser@example.com' },
+        dataAccess: mockDataAccess,
+        log: mockLogger,
+        env: {
+          EMAIL_IMS_CLIENT_SECRET: 'test-client-secret',
+          EMAIL_IMS_CLIENT_CODE: 'test-client-code',
+          EMAIL_IMS_SCOPE: 'test-scope',
+          ADOBE_POSTOFFICE_ENDPOINT: 'https://test-postoffice.adobe.com/po-server/message',
+          EMAIL_LLMO_TEMPLATE: 'expdev_xwalk_trial_confirm',
+        },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withProfile({ is_admin: true })
+            .withAuthenticated(true),
+        },
+      };
+
+      const result = await trialUserController.createTrialUserForEmailInvite(context);
+
+      expect(result.status).to.equal(500);
+      const body = await result.json();
+      expect(body.message).to.equal('Email service is not configured');
+    });
+
     it('should return bad request for invalid organization ID', async () => {
       const context = {
         params: { organizationId: 'invalid-uuid' },
@@ -759,7 +924,10 @@ describe('Trial User Controller', () => {
         data: { emailId: 'existing@example.com' },
         dataAccess: mockDataAccess,
         log: mockLogger,
-        env: {},
+        env: {
+          EMAIL_IMS_CLIENT_ID: 'test-client-id',
+          ADOBE_POSTOFFICE_ENDPOINT: 'https://test-postoffice.adobe.com',
+        },
         attributes: {
           authInfo: new AuthInfo()
             .withType('jwt')
@@ -784,7 +952,10 @@ describe('Trial User Controller', () => {
         data: { emailId: 'newuser@example.com' },
         dataAccess: mockDataAccess,
         log: mockLogger,
-        env: {},
+        env: {
+          EMAIL_IMS_CLIENT_ID: 'test-client-id',
+          ADOBE_POSTOFFICE_ENDPOINT: 'https://test-postoffice.adobe.com',
+        },
         attributes: {
           authInfo: new AuthInfo()
             .withType('jwt')
