@@ -545,6 +545,40 @@ describe('edge-routing-utils', () => {
       expect(log.info).to.have.been.calledWithMatch('exceeded 20ms');
     });
 
+    it('confirms an apex-canonical redirect when strict probing is requested', async () => {
+      calculateForwardedHostStub.returns('www.example.com');
+      fetchStub.onCall(0).resolves(response({ status: 301, location: 'https://example.com/' }));
+      fetchStub.onCall(1).resolves(response({ status: 200 }));
+      const resolved = await edgeUtilsResolve.resolveCanonicalHost('https://example.com', log, {
+        deadlineMs: 1000, requireConfirmed: true,
+      });
+      expect(resolved).to.equal('example.com');
+    });
+
+    it('does not guess www on a failed or non-2xx strict canonical probe', async () => {
+      calculateForwardedHostStub.returns('www.example.com');
+      fetchStub.rejects(new Error('ENOTFOUND'));
+      const failed = await edgeUtilsResolve.resolveCanonicalHost('https://example.com', log, {
+        deadlineMs: 1000, requireConfirmed: true,
+      });
+      expect(failed).to.equal(undefined);
+      fetchStub.resolves(response({ status: 403 }));
+      const blocked = await edgeUtilsResolve.resolveCanonicalHost('https://example.com', log, {
+        deadlineMs: 1000, requireConfirmed: true,
+      });
+      expect(blocked).to.equal(undefined);
+    });
+
+    it('probes a www base URL in strict mode and follows its redirect to apex', async () => {
+      calculateForwardedHostStub.returns('www.example.com');
+      fetchStub.onCall(0).resolves(response({ status: 301, location: 'https://example.com/' }));
+      fetchStub.onCall(1).resolves(response({ status: 200 }));
+      const resolved = await edgeUtilsResolve.resolveCanonicalHost('https://www.example.com', log, {
+        deadlineMs: 1000, requireConfirmed: true,
+      });
+      expect(resolved).to.equal('example.com');
+    });
+
     it('still falls back to the candidate when the probe fails before deadlineMs', async () => {
       calculateForwardedHostStub.returns('www.example.com');
       fetchStub.rejects(new Error('ENOTFOUND'));

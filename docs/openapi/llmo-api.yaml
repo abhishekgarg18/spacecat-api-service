@@ -7165,8 +7165,12 @@ site-llmo-akamai-plan:
       Fetches the property's latest version and rule tree, merges the managed Edge Optimize rules
       in memory, and returns the before/after top-level rule names plus the full merged tree for the
       UI to preview and diff. No mutation — no new property version is created. The managed rules
-      (origin, cache-key, headers, failover) are derived server-side from the site's hostname and
-      LLMO API key.
+      (origin, cache-key, headers, failover) are derived server-side from the site's LLMO API key
+      and a hostname found on the selected Akamai property. For an apex site, prefer `www` when it
+      is the confirmed canonical host; if both variants exist but `www` redirects to apex, use
+      apex. An inconclusive redirect probe retains the site's hostname. If only one variant exists,
+      use it; subdomains require an exact hostname match. As with property discovery, hostname
+      selection is at the property level, not a check of the selected version's hostname list.
 
       **Note:** This endpoint requires LLMO administrator access for the site.
     tags:
@@ -7187,6 +7191,11 @@ site-llmo-akamai-plan:
               properties:
                 propertyId:
                   type: string
+                routingHostname:
+                  type: string
+                  description: >-
+                    The request hostname selected for the new wrapper's Hostname condition. Show
+                    this in Review so the customer can verify which hostname receives bot routing.
                 latestVersion:
                   type: integer
                   description: The property's latest (highest-numbered) version.
@@ -7239,6 +7248,9 @@ site-llmo-akamai-plan:
       '401':
         $ref: './responses.yaml#/401'
       '403':
+        description: >-
+          The caller lacks access or Akamai hostname search found no matching hostname on the
+          selected property.
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404'
@@ -7268,9 +7280,10 @@ site-llmo-akamai-deploy:
       Optimize rules into it, and PUTs the rule tree with Akamai-side validation. Only supported for
       properties whose default origin uses "Choose Your Own" (CUSTOM) SSL verification; a property on
       "Use Platform Settings" is rejected with `400`. Does NOT activate — activation is a
-      separate, explicit step. Guarded so the target property must serve the site's own domain on an
-      active hostname. Idempotent by rule name: the merge replaces any previously-managed rules
-      rather than duplicating them.
+      separate, explicit step. Akamai's hostname search must find the selected routing hostname
+      on the property (the site's canonical host wins when both apex and `www` are configured);
+      an existing Optimize at Edge wrapper blocks creation of a duplicate. Hostname selection does
+      not require a match to the selected base-version number in Akamai's search results.
 
       If Akamai rejects the rule tree, the response is `422` with the PAPI `papiErrors` (and any
       `warnings`).
@@ -7286,7 +7299,9 @@ site-llmo-akamai-deploy:
             $ref: '#/akamai-property-ref'
     responses:
       '200':
-        description: The new property version and applied managed rules
+        description: >-
+          The new property version and applied managed rules, or an already-configured no-op if an
+          Optimize at Edge wrapper was found on the base or retry version.
         content:
           application/json:
             schema:
@@ -7300,6 +7315,14 @@ site-llmo-akamai-deploy:
                 newVersion:
                   type: integer
                   description: The newly-created property version carrying the managed rules.
+                routingHostname:
+                  type: string
+                  description: >-
+                    The request hostname used in the newly deployed wrapper; absent when
+                    alreadyConfigured is true (no wrapper was written).
+                alreadyConfigured:
+                  type: boolean
+                  description: True if an existing Optimize at Edge rule prevented a duplicate deploy.
                 managedRules:
                   type: array
                   items:
@@ -7377,7 +7400,7 @@ site-llmo-akamai-activate:
       Activates a property version (the given `version`, or the latest when omitted) to `STAGING`
       or `PRODUCTION`. Akamai requires at least one address to notify about activation progress; it
       is derived server-side from the authenticated caller's IMS profile and is never
-      client-supplied. Guarded so the target property must serve the site's own domain on an active
+      client-supplied. Guarded so the target property must serve the site's domain on an active
       hostname. Returns the activation id/link the UI polls with the activation-status endpoint.
 
       **Note:** This endpoint requires LLMO administrator access for the site.

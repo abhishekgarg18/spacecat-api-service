@@ -107,9 +107,10 @@ export function getHostnameWithoutWww(url, log) {
  * @param {string} rootHost - The site's apex hostname (lowercased); every hop must match this or
  *   its www variant, or it's treated as off-domain.
  * @param {object} [log] - Logger.
+ * @param {boolean} [requireSuccess] - Require a 2xx final response (strict canonical probe).
  * @returns {Promise<string|null>} The final serving host, or null when undetermined.
  */
-async function followToServingHost(probeURL, rootHost, log) {
+async function followToServingHost(probeURL, rootHost, log, requireSuccess = false) {
   let currentURL = probeURL;
   let currentHost = new URL(probeURL).hostname.toLowerCase();
 
@@ -129,6 +130,9 @@ async function followToServingHost(probeURL, rootHost, log) {
     }
 
     if (!REDIRECT_STATUSES.has(res.status)) {
+      if (requireSuccess && (res.status < 200 || res.status >= 300)) {
+        return null;
+      }
       log?.info(`[edge-routing-utils] ${probeURL} resolves to ${currentHost}`);
       return currentHost;
     }
@@ -161,8 +165,8 @@ async function followToServingHost(probeURL, rootHost, log) {
 
 /**
  * Resolves the canonical origin host: calculateForwardedHost's www candidate, corrected for
- * compound TLDs via the PSL, then confirmed by following its redirect chain (falls back to the
- * candidate itself if the probe fails or lands off-domain).
+ * compound TLDs via the PSL, then confirmed by following its redirect chain (normally falls back
+ * to the candidate itself if the probe fails or lands off-domain).
  *
  * @param {string} baseURL - Site base URL (must include scheme).
  * @param {object} log - Logger.
@@ -173,11 +177,14 @@ async function followToServingHost(probeURL, rootHost, log) {
  *   returns undefined rather than the unprobed candidate: the candidate is a synthesized `www`
  *   host that may not serve the site at all, and an unprobed guess must not be presented to the
  *   caller as if it were confirmed.
- * @returns {Promise<string|undefined>} The canonical origin host, or undefined if `deadlineMs`
- *   elapsed before the probe completed.
+ * @param {boolean} [options.requireConfirmed] - When true, probe even an existing www host and
+ *   return undefined rather than guessing on a failed probe or non-2xx destination.
+ * @returns {Promise<string|undefined>} The canonical origin host, or undefined if the deadline
+ *   elapsed or strict confirmation could not resolve the serving host.
  * @throws {Error} If the base URL is unparseable.
  */
-export async function resolveCanonicalHost(baseURL, log, { deadlineMs } = {}) {
+export async function resolveCanonicalHost(baseURL, log, options = {}) {
+  const { deadlineMs, requireConfirmed = false } = options;
   const originalHost = new URL(baseURL).hostname.toLowerCase();
 
   let candidate = calculateForwardedHost(baseURL, log).toLowerCase();
@@ -189,13 +196,14 @@ export async function resolveCanonicalHost(baseURL, log, { deadlineMs } = {}) {
   }
 
   // Already www, or a real subdomain — nothing to probe.
-  if (candidate === originalHost) {
+  if (candidate === originalHost && !requireConfirmed) {
     return candidate;
   }
 
   const candidateURL = new URL(baseURL);
   candidateURL.hostname = candidate;
-  const probe = followToServingHost(candidateURL.toString(), originalHost, log);
+  const rootHost = originalHost.startsWith('www.') ? originalHost.slice(4) : originalHost;
+  const probe = followToServingHost(candidateURL.toString(), rootHost, log, requireConfirmed);
 
   let served;
   if (deadlineMs > 0) {
@@ -222,7 +230,7 @@ export async function resolveCanonicalHost(baseURL, log, { deadlineMs } = {}) {
   } else {
     served = await probe;
   }
-  return served || candidate;
+  return served || (requireConfirmed ? undefined : candidate);
 }
 
 /**

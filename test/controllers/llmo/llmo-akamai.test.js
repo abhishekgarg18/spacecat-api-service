@@ -14,6 +14,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { hasSubpath } from '../../../src/support/edge-routing-utils.js';
 
 use(sinonChai);
 
@@ -23,6 +24,10 @@ const CONTRACT_ID = 'ctr_1-ABC123';
 const GROUP_ID = 'grp_18385';
 const LLMO_API_KEY = 'llmo-api-key-xyz';
 const CALLER_EMAIL = 'onboarder@adobe.com';
+
+const wrapperHostnames = (tree) => tree.rules.children
+  .find((rule) => rule.name === 'ABV - Optimize at Edge')
+  .criteria.find((criterion) => criterion.name === 'hostname').options.values;
 
 // A minimal but valid PAPI rule tree the client returns from getRuleTree. The default rule has a
 // CUSTOM origin (passes the onboarding scope gate) and its own Caching behavior (so the OAE rule is
@@ -48,6 +53,7 @@ describe('LlmoAkamaiController', () => {
   let mockAccessControlUtil;
   let mockAkamaiClient;
   let mockTokowakaClient;
+  let canonicalHostStub;
   let capturedClientConfig;
 
   before(async () => {
@@ -77,6 +83,10 @@ describe('LlmoAkamaiController', () => {
       '../../../src/support/access-control-util.js': {
         default: { fromContext: () => mockAccessControlUtil },
       },
+      '../../../src/support/edge-routing-utils.js': {
+        hasSubpath,
+        resolveCanonicalHost: (...args) => canonicalHostStub(...args),
+      },
     });
     LlmoAkamaiController = mod.default;
   });
@@ -84,11 +94,19 @@ describe('LlmoAkamaiController', () => {
   beforeEach(() => {
     sandbox = sinon.createSandbox();
     capturedClientConfig = undefined;
+    canonicalHostStub = sandbox.stub().resolves('www.example.com');
 
     mockAkamaiClient = {
       findPropertiesByDomain: sandbox.stub().resolves([
         { propertyId: PROPERTY_ID, propertyName: 'example', matchedOn: ['hostname'] },
       ]),
+      searchBy: sandbox.stub().callsFake(async (key, host) => (
+        key === 'hostname' && host === 'www.example.com'
+          ? [{
+            propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 6,
+          }]
+          : []
+      )),
       getLatestVersion: sandbox.stub().resolves(7),
       getRuleTree: sandbox.stub().resolves({ ruleTree: RULE_TREE, ruleFormat: 'v2024-01-01', etag: 'etag-7' }),
       createVersion: sandbox.stub().resolves(8),
@@ -280,6 +298,212 @@ describe('LlmoAkamaiController', () => {
       expect(body.validated).to.equal(false);
       expect(body.errors).to.deep.equal([]);
       expect(body.warnings).to.deep.equal([]);
+      expect(body.routingHostname).to.equal('www.example.com');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['www.example.com']);
+    });
+
+    it('chooses www when the Adobe site is apex and Akamai serves only www', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('www.example.com');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['www.example.com']);
+      expect(mockAkamaiClient.searchBy).to.have.been.calledWith('hostname', 'www.example.com');
+      expect(mockAkamaiClient.searchBy).to.have.been.calledWith('hostname', 'example.com');
+      expect(canonicalHostStub).to.not.have.been.called;
+      expect(mockTokowakaClient.fetchMetaconfig).to.have.been.calledWith('https://example.com');
+    });
+
+    it('falls back to apex when www search returns PAPI 404, even if the site URL has www', async () => {
+      mockAkamaiClient.searchBy.callsFake(async (key, host) => (
+        host === 'example.com'
+          ? [{
+            propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+          }]
+          : Promise.reject(new Error('PAPI POST /papi/v1/search/find-by-value -> 404: not found'))
+      ));
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('example.com');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['example.com']);
+      expect(mockAkamaiClient.searchBy.firstCall.args).to.deep.equal(['hostname', 'www.example.com']);
+      expect(mockAkamaiClient.searchBy.secondCall.args).to.deep.equal(['hostname', 'example.com']);
+      expect(canonicalHostStub).to.not.have.been.called;
+    });
+
+    it('uses the confirmed www hostname when the apex search returns PAPI 404', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockAkamaiClient.searchBy.callsFake(async (key, host) => (
+        host === 'www.example.com'
+          ? [{
+            propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+          }]
+          : Promise.reject(new Error('PAPI POST /papi/v1/search/find-by-value -> 404: not found'))
+      ));
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('www.example.com');
+      expect(canonicalHostStub).to.not.have.been.called;
+    });
+
+    it('prefers www when both are served and its canonical probe confirms www', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockAkamaiClient.searchBy.resolves([{
+        propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+      }]);
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('www.example.com');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['www.example.com']);
+      expect(canonicalHostStub).to.have.been.calledOnce;
+      expect(canonicalHostStub.firstCall.args).to.deep.equal([
+        'https://example.com', mockContext.log, { deadlineMs: 1500, requireConfirmed: true },
+      ]);
+    });
+
+    it('keeps an apex-canonical site on apex when both hostnames are served', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockAkamaiClient.searchBy.resolves([{
+        propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+      }]);
+      canonicalHostStub.resolves('example.com');
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('example.com');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['example.com']);
+    });
+
+    it('retains the site host on an inconclusive canonical probe with both variants present', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockAkamaiClient.searchBy.resolves([{
+        propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+      }]);
+      canonicalHostStub.resolves(undefined);
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('example.com');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['example.com']);
+    });
+
+    it('treats example.co.uk as an apex and prefers its www hostname', async () => {
+      mockSite.getBaseURL = () => 'https://example.co.uk';
+      mockAkamaiClient.searchBy.callsFake(async (key, host) => (
+        host === 'www.example.co.uk'
+          ? [{
+            propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+          }]
+          : []
+      ));
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('www.example.co.uk');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['www.example.co.uk']);
+    });
+
+    ['dev.slalom.com', 'data.worldbank.org'].forEach((host) => {
+      it(`uses only the exact subdomain ${host}, never inventing www`, async () => {
+        mockSite.getBaseURL = () => `https://${host}`;
+        mockAkamaiClient.searchBy.callsFake(async (key, candidate) => (
+          candidate === host
+            ? [{
+              propertyId: PROPERTY_ID,
+              contractId: CONTRACT_ID,
+              groupId: GROUP_ID,
+              propertyVersion: 7,
+            }]
+            : []
+        ));
+        const res = await controller.plan(withData(propertyRef));
+        const body = await res.json();
+        expect(res.status).to.equal(200);
+        expect(body.routingHostname).to.equal(host);
+        expect(wrapperHostnames(body.merged)).to.deep.equal([host]);
+        expect(mockAkamaiClient.searchBy).to.have.been.calledOnceWith('hostname', host);
+      });
+    });
+
+    it('does not present a deployable plan for a subdomain served only under an invented www', async () => {
+      mockSite.getBaseURL = () => 'https://data.worldbank.org';
+      const res = await controller.plan(withData(propertyRef));
+      expect(res.status).to.equal(403);
+      expect(mockAkamaiClient.searchBy).to.have.been.calledOnceWith('hostname', 'data.worldbank.org');
+      expect(mockAkamaiClient.getRuleTree).to.not.have.been.called;
+    });
+
+    it('reports no matching property when an exact subdomain lookup returns PAPI 404', async () => {
+      mockSite.getBaseURL = () => 'https://data.worldbank.org';
+      mockAkamaiClient.searchBy.rejects(
+        new Error('PAPI POST /papi/v1/search/find-by-value -> 404: not found'),
+      );
+      const res = await controller.plan(withData(propertyRef));
+      expect(res.status).to.equal(403);
+      expect(mockAkamaiClient.searchBy).to.have.been.calledOnceWith('hostname', 'data.worldbank.org');
+    });
+
+    it('selects the property hostname regardless of which version PAPI search returns', async () => {
+      mockAkamaiClient.searchBy.resolves([
+        {
+          propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 6,
+        },
+      ]);
+      const res = await controller.plan(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('www.example.com');
+      expect(wrapperHostnames(body.merged)).to.deep.equal(['www.example.com']);
+      expect(mockAkamaiClient.getRuleTree).to.have.been.calledWith(PROPERTY_ID, 7);
+    });
+
+    it('rejects a hostname found only on a different property or contract', async () => {
+      mockAkamaiClient.searchBy.resolves([
+        {
+          propertyId: 'prp_other', contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+        },
+        {
+          propertyId: PROPERTY_ID, contractId: 'ctr_other', groupId: GROUP_ID, propertyVersion: 7,
+        },
+      ]);
+      const res = await controller.plan(withData(propertyRef));
+      expect(res.status).to.equal(403);
+      expect(mockAkamaiClient.getRuleTree).to.not.have.been.called;
+    });
+
+    it('surfaces a hostname lookup failure rather than guessing apex', async () => {
+      mockAkamaiClient.searchBy.rejects(new Error('PAPI POST /papi/v1/search -> 401: denied'));
+      const res = await controller.plan(withData(propertyRef));
+      expect(res.status).to.equal(401);
+      expect(mockAkamaiClient.getRuleTree).to.not.have.been.called;
+    });
+
+    it('does not swallow an unrelated 404 when querying the hostname', async () => {
+      mockAkamaiClient.searchBy.rejects(new Error('PAPI GET /papi/v1/properties/x -> 404: gone'));
+      const res = await controller.plan(withData(propertyRef));
+      expect(res.status).to.equal(404);
+    });
+
+    it('reports an invalid hostname-search response rather than treating it as a miss', async () => {
+      mockAkamaiClient.searchBy.resolves(null);
+      const res = await controller.plan(withData(propertyRef));
+      expect(res.status).to.equal(502);
+    });
+
+    it('accepts an older selected base version when the property serves the hostname', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockAkamaiClient.searchBy.resolves([{
+        propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+      }]);
+      const res = await controller.plan(withData({ ...propertyRef, baseVersion: 3 }));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('www.example.com');
+      expect(mockAkamaiClient.getRuleTree).to.have.been.calledWith(PROPERTY_ID, 3);
     });
 
     it('injects the x-edgeoptimize-fetcher-key header in the preview with its value redacted', async () => {
@@ -382,7 +606,54 @@ describe('LlmoAkamaiController', () => {
       expect(version).to.equal(8);
       const parent = ops.find((o) => o.op === 'add' && o.path.startsWith('/rules/children')).value;
       expect(parent.name).to.equal('ABV - Optimize at Edge');
+      expect(body.routingHostname).to.equal('www.example.com');
+      expect(parent.criteria.find((criterion) => criterion.name === 'hostname').options.values)
+        .to.deep.equal(['www.example.com']);
       expect(mockAkamaiClient.updateRuleTree).to.not.have.been.called;
+    });
+
+    it('deploys to www for an apex site when Akamai serves only www', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      const res = await controller.deploy(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('www.example.com');
+      const ops = mockAkamaiClient.patchRuleTree.firstCall.args[4];
+      const parent = ops.find((op) => op.op === 'add' && op.path.startsWith('/rules/children')).value;
+      expect(parent.criteria.find((criterion) => criterion.name === 'hostname').options.values)
+        .to.deep.equal(['www.example.com']);
+    });
+
+    it('deploys an apex-canonical site to apex when both variants are served', async () => {
+      mockSite.getBaseURL = () => 'https://example.com';
+      mockAkamaiClient.searchBy.resolves([{
+        propertyId: PROPERTY_ID, contractId: CONTRACT_ID, groupId: GROUP_ID, propertyVersion: 7,
+      }]);
+      canonicalHostStub.resolves('example.com');
+      const res = await controller.deploy(withData(propertyRef));
+      const body = await res.json();
+      expect(res.status).to.equal(200);
+      expect(body.routingHostname).to.equal('example.com');
+      const ops = mockAkamaiClient.patchRuleTree.firstCall.args[4];
+      const parent = ops.find((op) => op.op === 'add' && op.path.startsWith('/rules/children')).value;
+      expect(parent.criteria.find((criterion) => criterion.name === 'hostname').options.values)
+        .to.deep.equal(['example.com']);
+    });
+
+    it('blocks when no exact site hostname is configured on the selected property', async () => {
+      mockSite.getBaseURL = () => 'https://dev.slalom.com';
+      const res = await controller.deploy(withData(propertyRef));
+      expect(res.status).to.equal(403);
+      expect(mockAkamaiClient.searchBy).to.have.been.calledWith('hostname', 'dev.slalom.com');
+      expect(mockAkamaiClient.createVersion).to.not.have.been.called;
+      expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
+    });
+
+    it('blocks deploy when hostname search fails rather than relying on broad property discovery', async () => {
+      mockAkamaiClient.searchBy.rejects(new Error('PAPI POST /papi/v1/search -> 503: unavailable'));
+      const res = await controller.deploy(withData(propertyRef));
+      expect(res.status).to.equal(502);
+      expect(mockAkamaiClient.createVersion).to.not.have.been.called;
     });
 
     it('blocks deploy when the property does not serve the site domain', async () => {
@@ -460,6 +731,7 @@ describe('LlmoAkamaiController', () => {
         },
       };
       mockAkamaiClient.getRuleTree.resolves({ ruleTree: oaeTree, ruleFormat: 'v2024-01-01', etag: 'e' });
+      mockAkamaiClient.searchBy.rejects(new Error('should not be called for existing OAE'));
       const res = await controller.deploy(withData({ ...propertyRef }));
       expect(res.status).to.equal(200);
       const body = await res.json();
@@ -470,6 +742,7 @@ describe('LlmoAkamaiController', () => {
       expect(body.newVersion).to.equal(7);
       expect(mockAkamaiClient.createVersion).to.not.have.been.called;
       expect(mockAkamaiClient.patchRuleTree).to.not.have.been.called;
+      expect(mockAkamaiClient.searchBy).to.not.have.been.called;
     });
 
     it('reports "already configured" even when the metaconfig/api-key is unavailable '
@@ -844,6 +1117,15 @@ describe('LlmoAkamaiController', () => {
       // notifyEmails is derived server-side from the caller's trial_email.
       expect(mockAkamaiClient.activate)
         .to.have.been.calledWith(PROPERTY_ID, 7, CONTRACT_ID, GROUP_ID, 'STAGING');
+    });
+
+    it('does not require a newly created version to appear in hostname search before activation', async () => {
+      mockAkamaiClient.searchBy.rejects(new Error('new version not indexed'));
+      mockAkamaiClient.getRuleTree.rejects(new Error('PAPI GET /papi/v1/properties/x -> 503: down'));
+      const res = await controller.activate(withData(propertyRef));
+      expect(res.status).to.equal(200);
+      expect(mockAkamaiClient.searchBy).to.not.have.been.called;
+      expect(mockAkamaiClient.getRuleTree).to.not.have.been.called;
     });
 
     it('passes an activation note attributing the caller', async () => {

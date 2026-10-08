@@ -11,6 +11,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { getDomain } from 'tldts';
 import {
   ok, badRequest, notFound, forbidden, unauthorized, internalServerError, createResponse,
 } from '@adobe/spacecat-shared-http-utils';
@@ -27,7 +28,7 @@ import {
   redactSecrets, redactPapiErrors, detectManagedRuleNames, estimateRuleTreeComplexity,
   getManagedFetcherKey, detectExistingOaeRule,
 } from './llmo-akamai-utils.js';
-import { hasSubpath } from '../../support/edge-routing-utils.js';
+import { hasSubpath, resolveCanonicalHost } from '../../support/edge-routing-utils.js';
 
 // EdgeGrid credentials are CLIENT-SUPPLIED per request (never persisted, never logged): the caller
 // passes them as headers, mirroring the Cloudflare controller's x-cloudflare-token model, and we
@@ -89,6 +90,8 @@ const ACCOUNT_SWITCH_KEY_RE = /^[A-Za-z0-9:_-]+$/;
 // Numeric fields from the JSON body must be decimal-integer strings/numbers. Number() alone accepts
 // true->1, "0x10"->16, "1e3"->1000, ["5"]->5, so gate on this before converting.
 const DECIMAL_INT_RE = /^[0-9]+$/;
+const PAPI_HOSTNAME_NOT_FOUND_RE = /^PAPI POST \/papi\/v1\/search\/find-by-value -> 404:/;
+const CANONICAL_PROBE_DEADLINE_MS = 1500;
 
 /**
  * Identifies the API caller for audit logging. profile.email is an IMS user GUID (see
@@ -280,6 +283,76 @@ function LlmoAkamaiController(ctx) {
     }
   };
 
+  // Only the registrable domain has a www/apex choice. In particular, never search for an
+  // invented www.data.worldbank.org or www.dev.slalom.com.
+  const routingHostCandidates = (host) => {
+    const bare = host.startsWith('www.') ? host.slice(4) : host;
+    return getDomain(bare) === bare ? [`www.${bare}`, bare] : [host];
+  };
+
+  /**
+   * Check which candidate hostname the selected property serves. Do not use
+   * findPropertiesByDomain's matchedValues: they combine hostname and property-name matches.
+   * As in property discovery, this checks the property, not a particular property version.
+   */
+  const selectRoutingHost = async (client, ref, site, context, action) => {
+    const siteHost = siteHostname(site);
+    if (!siteHost) {
+      return { error: badRequest('Unable to derive a hostname from the site base URL') };
+    }
+    const candidates = routingHostCandidates(siteHost);
+    let searches;
+    try {
+      searches = await Promise.all(candidates.map(async (host) => {
+        let matches;
+        try {
+          matches = await client.searchBy('hostname', host);
+        } catch (e) {
+          if (PAPI_HOSTNAME_NOT_FOUND_RE.test(e?.message || '')) {
+            return [];
+          }
+          throw e;
+        }
+        if (!Array.isArray(matches)) {
+          throw new TypeError('Akamai hostname search returned an invalid result');
+        }
+        return matches;
+      }));
+    } catch (e) {
+      return {
+        error: papiErrorResponse(e, 'hostname lookup', context, {
+          siteId: site.getId(), propertyId: ref.propertyId,
+        }),
+      };
+    }
+    const confirmed = candidates.filter((host, index) => searches[index].some(
+      (match) => match.propertyId === ref.propertyId
+        && match.contractId === ref.contractId
+        && match.groupId === ref.groupId,
+    ));
+    if (confirmed.length === 2) {
+      // www can redirect to the apex: routing only www would skip all canonical apex bot traffic.
+      // Probe only when BOTH hostnames are served, and retain the site's host when inconclusive.
+      const canonical = await resolveCanonicalHost(site.getBaseURL(), log, {
+        deadlineMs: CANONICAL_PROBE_DEADLINE_MS,
+        requireConfirmed: true,
+      });
+      return { host: confirmed.includes(canonical) ? canonical : siteHost };
+    }
+    if (confirmed.length === 1) {
+      return { host: confirmed[0] };
+    }
+    log.info(auditLine(context, action, 'hostname-not-confirmed', {
+      siteId: site.getId(), propertyId: ref.propertyId, siteHost,
+    }));
+    return {
+      error: forbidden(cleanupHeaderValue(
+        `Akamai hostname search did not find ${candidates.join(' or ')} for property `
+        + `${ref.propertyId}. Check the property's configured hostnames before onboarding.`,
+      )),
+    };
+  };
+
   /**
    * Validates the (propertyId, contractId, groupId) triple present in the request body/query.
    * @returns {{ ref: {propertyId, contractId, groupId} } | { error: Response }}
@@ -365,9 +438,9 @@ function LlmoAkamaiController(ctx) {
   };
 
   /**
-   * Resolves the site's onboarding inputs (normalized hostname + LLMO API key), or a response when
-   * either is unavailable. The final rule config is built later (buildCfgFromTree) — it depends on
-   * the property's rule tree (SSL scope gate + whether to add a Caching behavior).
+   * Validates the site's base hostname and resolves its LLMO API key, or returns a response when
+   * either is unavailable. The actual routing hostname is selected from the Akamai property
+   * separately; buildCfgFromTree then applies the property's SSL and caching scope gates.
    * @returns {Promise<{ host: string, apiKey: string } | { error: Response }>}
    */
   const resolveRuleConfig = async (site, context) => {
@@ -512,7 +585,7 @@ function LlmoAkamaiController(ctx) {
       return refError;
     }
 
-    const { host, apiKey, error: cfgError } = await resolveRuleConfig(site, context);
+    const { apiKey, error: cfgError } = await resolveRuleConfig(site, context);
     if (cfgError) {
       return cfgError;
     }
@@ -540,14 +613,18 @@ function LlmoAkamaiController(ctx) {
       // caller previews a specific baseVersion.
       const latestVersion = await client.getLatestVersion(propertyId, contractId, groupId);
       const version = hasBaseVersion ? Number(rawBaseVersion) : latestVersion;
-      const {
-        ruleTree, ruleFormat,
-      } = await client.getRuleTree(propertyId, version, contractId, groupId);
+      const selectedHost = await selectRoutingHost(client, ref, site, context, 'plan');
+      if (selectedHost.error) {
+        return selectedHost.error;
+      }
+      const routingHost = selectedHost.host;
+      const tree = await client.getRuleTree(propertyId, version, contractId, groupId);
+      const { ruleTree, ruleFormat } = tree;
 
       // Enforce the CUSTOM-default scope gate and decide the caching behavior from the actual tree.
       const edgeDomain = context.env?.EDGE_OPTIMIZE_EDGE_DOMAIN;
       const { cfg, error: gateError } = buildCfgFromTree(
-        host,
+        routingHost,
         apiKey,
         ruleTree,
         edgeDomain,
@@ -567,10 +644,11 @@ function LlmoAkamaiController(ctx) {
       // the CUSTOM-SSL scope gate — the only common failure detectable before deploy — is already
       // enforced above, in memory, with no Akamai round-trip. So the preview stays honest and fast.
       log.info(auditLine(context, 'plan', 'ok', {
-        siteId: site.getId(), host: auditHostname(site), propertyId, version,
+        siteId: site.getId(), host: auditHostname(site), routingHost, propertyId, version,
       }));
       return ok({
         propertyId,
+        routingHostname: routingHost,
         // The property's latest (highest-numbered) version.
         latestVersion,
         // The version the plan was built against: the chosen baseVersion, else the latest.
@@ -733,22 +811,26 @@ function LlmoAkamaiController(ctx) {
         });
       }
 
-      // Only a fresh deploy that WILL write needs the LLMO api-key + public host. Resolving it
-      // here, after the OAE-present guard, keeps the already-configured path independent of the
-      // metaconfig. resolveRuleConfig returns a Response on failure (never throws), so a direct
-      // return is safe inside this try.
-      const { host, apiKey, error: cfgError } = await resolveRuleConfig(site, context);
+      // Only a fresh deploy that WILL write needs the Akamai routing host and LLMO API key.
+      // Resolve both after the OAE-present guard so already-configured properties remain no-ops
+      // even when hostname search or metaconfig is unavailable.
+      const selectedHost = await selectRoutingHost(client, ref, site, context, 'deploy');
+      if (selectedHost.error) {
+        return selectedHost.error;
+      }
+      const routingHost = selectedHost.host;
+      const { apiKey, error: cfgError } = await resolveRuleConfig(site, context);
       if (cfgError) {
         return cfgError;
       }
 
       log.info(auditLine(context, 'deploy', 'started', {
-        siteId, host: auditHostname(site), propertyId,
+        siteId, host: auditHostname(site), routingHost, propertyId,
       }));
 
       const edgeDomain = context.env?.EDGE_OPTIMIZE_EDGE_DOMAIN;
       const { cfg, error: gateError } = buildCfgFromTree(
-        host,
+        routingHost,
         apiKey,
         ruleTree,
         edgeDomain,
@@ -812,6 +894,7 @@ function LlmoAkamaiController(ctx) {
       log.info(auditLine(context, 'deploy', 'deployed', {
         siteId,
         host: auditHostname(site),
+        routingHost,
         propertyId,
         baseVersion,
         newVersion,
@@ -825,6 +908,7 @@ function LlmoAkamaiController(ctx) {
         propertyId,
         baseVersion,
         newVersion,
+        routingHostname: routingHost,
         managedRules: managedRuleNames(cfg),
         managedRuleTree: managedRuleTree(cfg),
         warnings,
