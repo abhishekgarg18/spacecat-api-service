@@ -1,3 +1,10 @@
+## [1.847.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.847.0...v1.847.1) (2026-10-08)
+
+
+### Bug Fixes
+
+* **serenity:** add scoped type-only prompt repair ([#125](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/125)) ([a6b2a8a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a6b2a8afb693e2fe9a53ea59b5c87e57f4e4e413)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.847.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.846.1...v1.847.0) (2026-10-08)
 
 
