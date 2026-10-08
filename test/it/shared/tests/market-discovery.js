@@ -163,6 +163,7 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
             isNonSocialMediaAnomaly: true,
           }],
           total: 1,
+          filteredCount: 0,
         });
       });
     });

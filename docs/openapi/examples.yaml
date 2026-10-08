@@ -1860,6 +1860,7 @@ market-discovery-project-events:
         isSocialMediaAnomaly: false
         isNonSocialMediaAnomaly: true
     total: 1
+    filteredCount: 0
 
 market-discovery-ai-summary:
   summary: A generated summary

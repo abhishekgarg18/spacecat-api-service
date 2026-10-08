@@ -12,6 +12,7 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
+import esmock from 'esmock';
 
 import MarketDiscoveryController from '../../src/controllers/market-discovery.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
@@ -341,8 +342,237 @@ describe('Market Discovery Controller', () => {
 
       const events = await controller.getProjectEvents(requestFor('project-events'));
       expect(events.status).to.equal(200);
-      expect(await events.json()).to.deep.equal({ events: [], total: 0 });
+      expect(await events.json()).to.deep.equal({ events: [], total: 0, filteredCount: 0 });
       expect(fetchStub.getCall(2).args[0]).to.include(`/project/${PROJECT_ID}/project_events`);
+    });
+  });
+  describe('getProjectEvents relevance filter', () => {
+    const RAW_ANOMALIES = [
+      { anomaly_date: '2026-09-01', description: 'Kellogg\'s named in <b>sugar-tax</b> petition' },
+      { anomaly_date: '2026-09-02', description: 'Keith Kellogg meets officials' },
+    ];
+
+    let filterStub;
+    let createFilterStub;
+    let getBrandIdentityStub;
+    let siteFindById;
+
+    /** Loads the controller with the filter factory and brand lookup replaced. */
+    async function loadController({ filterEnabled = true } = {}) {
+      filterStub = sandbox.stub().callsFake(async (events) => ({ events, droppedCount: 0 }));
+      createFilterStub = sandbox.stub().returns(filterEnabled ? filterStub : null);
+      getBrandIdentityStub = sandbox.stub().resolves({
+        id: BRAND_ID, name: 'WK Kellogg Co', baseSiteId: 'site-1',
+      });
+      siteFindById = sandbox.stub().resolves({ getBaseURL: () => 'https://www.wkkellogg.com' });
+      reqCtx.dataAccess.Site = { findById: siteFindById };
+      const Controller = await esmock('../../src/controllers/market-discovery.js', {
+        '../../src/support/market-discovery/events-relevance-filter.js': {
+          createEventsRelevanceFilter: createFilterStub,
+        },
+        '../../src/support/brands-storage.js': { getBrandIdentity: getBrandIdentityStub },
+      });
+      return Controller(baseCtx, log, ENV);
+    }
+
+    const dropFirst = async (events) => ({ events: events.slice(1), droppedCount: 1 });
+
+    async function eventsBody(ctrl, data, query = '') {
+      stubUpstream({ status: 'success', data });
+      const response = await ctrl.getProjectEvents(requestFor('project-events', query));
+      expect(response.status).to.equal(200);
+      return response.json();
+    }
+
+    it('serves the kept events and reports total and filteredCount for the window', async () => {
+      const ctrl = await loadController();
+      filterStub.callsFake(dropFirst);
+
+      const body = await eventsBody(ctrl, { anomalies: RAW_ANOMALIES, total: 2 });
+
+      expect(body.total).to.equal(1);
+      expect(body.filteredCount).to.equal(1);
+      expect(body.events).to.have.length(1);
+      expect(body.events[0].description).to.equal('Keith Kellogg meets officials');
+      const [events, brand] = filterStub.firstCall.args;
+      expect(events).to.have.length(2);
+      expect(brand).to.deep.equal({ id: BRAND_ID, name: 'WK Kellogg Co', domain: 'www.wkkellogg.com' });
+    });
+
+    it('reads the whole window upstream, whatever limit the caller asks for', async () => {
+      const ctrl = await loadController();
+
+      await eventsBody(ctrl, { anomalies: RAW_ANOMALIES }, '?limit=1');
+
+      expect(fetchStub.firstCall.args[0]).to.include('limit=500');
+    });
+
+    it('applies the caller limit after filtering, so a small limit cannot come back empty', async () => {
+      const ctrl = await loadController();
+      // The first event (by sort order) is dropped; a page cut upstream to limit=1 would have held
+      // only that one and come back empty.
+      filterStub.callsFake(dropFirst);
+      const anomalies = [...RAW_ANOMALIES, { anomaly_date: '2026-09-03', description: 'Third' }];
+
+      const body = await eventsBody(ctrl, { anomalies, total: 3 }, '?limit=1');
+
+      expect(body.events.map((e) => e.date)).to.deep.equal(['2026-09-02']);
+      expect(body.total).to.equal(2);
+      expect(body.filteredCount).to.equal(1);
+    });
+
+    it('applies the caller limit locally, with the vendor total, when the filter is off', async () => {
+      const ctrl = await loadController({ filterEnabled: false });
+
+      const body = await eventsBody(ctrl, { anomalies: RAW_ANOMALIES, total: 2 }, '?limit=1');
+
+      expect(body.events).to.have.length(1);
+      expect(body.total).to.equal(2);
+      expect(body.filteredCount).to.equal(0);
+      expect(fetchStub.firstCall.args[0]).to.include('limit=500');
+    });
+
+    it('rejects an invalid caller limit before calling upstream', async () => {
+      const ctrl = await loadController();
+      stubUpstream({ status: 'success', data: { anomalies: RAW_ANOMALIES } });
+
+      for (const limit of ['0', '501', 'abc']) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await ctrl.getProjectEvents(requestFor('project-events', `?limit=${limit}`));
+        expect(response.status, limit).to.equal(400);
+      }
+      expect(fetchStub.called).to.equal(false);
+    });
+
+    it('never reports a negative total when the vendor total is smaller than the page', async () => {
+      const ctrl = await loadController();
+      filterStub.callsFake(async () => ({ events: [], droppedCount: 2 }));
+
+      const body = await eventsBody(ctrl, { anomalies: RAW_ANOMALIES, total: 1 });
+
+      expect(body.total).to.equal(0);
+      expect(body.filteredCount).to.equal(2);
+    });
+
+    it('creates the filter only when project-events is served, once per controller', async () => {
+      const ctrl = await loadController();
+      // One payload both endpoints can map, since `fetch` can only be stubbed once per test.
+      stubUpstream({ status: 'success', data: { summary: 's', anomalies: RAW_ANOMALIES } });
+
+      await ctrl.getAiSummary(requestFor('ai-summary'));
+      expect(createFilterStub.called).to.equal(false);
+
+      await ctrl.getProjectEvents(requestFor('project-events'));
+      await ctrl.getProjectEvents(requestFor('project-events'));
+      expect(createFilterStub.calledOnce).to.equal(true);
+    });
+
+    it('passes events through untouched when the filter is not configured', async () => {
+      const ctrl = await loadController({ filterEnabled: false });
+
+      const body = await eventsBody(ctrl, { anomalies: RAW_ANOMALIES, total: 2 });
+
+      expect(body.events).to.have.length(2);
+      expect(body.total).to.equal(2);
+      expect(body.filteredCount).to.equal(0);
+      expect(getBrandIdentityStub.called).to.equal(false);
+    });
+
+    it('does not call the filter for an empty window', async () => {
+      const ctrl = await loadController();
+
+      const body = await eventsBody(ctrl, { anomalies: [] });
+
+      expect(body).to.deep.equal({ events: [], total: 0, filteredCount: 0 });
+      expect(filterStub.called).to.equal(false);
+    });
+
+    it('skips the filter for a brand with no name', async () => {
+      const ctrl = await loadController();
+      getBrandIdentityStub.resolves({ id: BRAND_ID, name: '' });
+
+      const body = await eventsBody(ctrl, { anomalies: RAW_ANOMALIES });
+
+      expect(body.events).to.have.length(2);
+      expect(filterStub.called).to.equal(false);
+    });
+
+    it('skips the filter, and serves the vendor events, when the brand lookup throws', async () => {
+      const ctrl = await loadController();
+      getBrandIdentityStub.rejects(new Error('Failed to get brand'));
+
+      const body = await eventsBody(ctrl, { anomalies: RAW_ANOMALIES, total: 2 });
+
+      expect(body.events).to.have.length(2);
+      expect(filterStub.called).to.equal(false);
+      expect(log.warn).to.have.been.calledWithMatch(/could not read brand/);
+    });
+
+    it('filters without a domain when the brand has no primary site', async () => {
+      const ctrl = await loadController();
+      getBrandIdentityStub.resolves({ id: BRAND_ID, name: 'WK Kellogg Co', baseSiteId: null });
+
+      await eventsBody(ctrl, { anomalies: RAW_ANOMALIES });
+
+      expect(filterStub.firstCall.args[1].domain).to.equal(undefined);
+      expect(siteFindById.called).to.equal(false);
+    });
+
+    it('filters without a domain when the site read fails', async () => {
+      const ctrl = await loadController();
+      siteFindById.rejects(new Error('db down'));
+
+      await eventsBody(ctrl, { anomalies: RAW_ANOMALIES });
+
+      expect(filterStub.firstCall.args[1].domain).to.equal(undefined);
+      expect(log.warn).to.have.been.calledWithMatch(/could not read site/);
+    });
+
+    it('filters without a domain when the site is not found', async () => {
+      const ctrl = await loadController();
+      siteFindById.resolves(null);
+
+      await eventsBody(ctrl, { anomalies: RAW_ANOMALIES });
+
+      expect(filterStub.firstCall.args[1].domain).to.equal(undefined);
+    });
+
+    it('filters without a domain when Site is not in the data layer', async () => {
+      const ctrl = await loadController();
+      delete reqCtx.dataAccess.Site;
+
+      await eventsBody(ctrl, { anomalies: RAW_ANOMALIES });
+
+      expect(filterStub.firstCall.args[1].domain).to.equal(undefined);
+    });
+
+    it('filters without a domain when the site has an empty base URL', async () => {
+      const ctrl = await loadController();
+      siteFindById.resolves({ getBaseURL: () => '' });
+
+      await eventsBody(ctrl, { anomalies: RAW_ANOMALIES });
+
+      expect(filterStub.firstCall.args[1].domain).to.equal(undefined);
+    });
+
+    it('filters without a domain, and without a site-read warning, when the base URL does not parse', async () => {
+      const ctrl = await loadController();
+      siteFindById.resolves({ getBaseURL: () => 'not a url' });
+
+      await eventsBody(ctrl, { anomalies: RAW_ANOMALIES });
+
+      expect(filterStub.firstCall.args[1].domain).to.equal(undefined);
+      expect(log.warn).not.to.have.been.calledWithMatch(/could not read site/);
+    });
+
+    it('does not filter other endpoints', async () => {
+      const ctrl = await loadController();
+      stubUpstream({ status: 'success', data: { summary: 's' } });
+
+      await ctrl.getAiSummary(requestFor('ai-summary'));
+
+      expect(filterStub.called).to.equal(false);
+      expect(getBrandIdentityStub.called).to.equal(false);
     });
   });
 });

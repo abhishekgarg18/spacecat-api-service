@@ -32,7 +32,10 @@
  *     `startDate`/`endDate` by the client (see `rangeParamNames` in
  *     `support/market-discovery/endpoints.js`);
  *   - unusable mentions are dropped on the way through (see
- *     `support/market-discovery/mentions-filter.js`).
+ *     `support/market-discovery/mentions-filter.js`);
+ *   - events not about the brand (name collisions, unrelated entities) are dropped by an LLM
+ *     pass when Azure OpenAI is configured — best-effort, never fails the read (see
+ *     `support/market-discovery/events-relevance-filter.js`).
  *
  * The five actions are thin wrappers over `fetchEndpoint`, each fixing the Brand24 endpoint key
  * the registry in `support/market-discovery/endpoints.js` dispatches on. Wired in src/index.js +
@@ -49,8 +52,12 @@ import AccessControlUtil from '../support/access-control-util.js';
 import { cachedOk } from '../support/cached-response.js';
 import { requirePostgrest } from '../support/postgrest-availability.js';
 import { resolveBrandUuid } from '../support/prompts-storage.js';
+import { getBrandIdentity } from '../support/brands-storage.js';
 import { callBrand24Endpoint } from '../support/market-discovery/client.js';
+import { getBrand24Endpoint } from '../support/market-discovery/endpoints.js';
+import { validateLimit } from '../support/market-discovery/validation.js';
 import { resolveBrand24ProjectId } from '../support/market-discovery/project-resolver.js';
+import { createEventsRelevanceFilter } from '../support/market-discovery/events-relevance-filter.js';
 import {
   normalizeMarketDiscoveryData,
   validateMarketDiscoveryShape,
@@ -100,6 +107,16 @@ function MarketDiscoveryController(context, log, env) {
   }
 
   const accessControlUtil = AccessControlUtil.fromContext(context);
+  // Built on first use, not here: the controller is constructed on every request for every route,
+  // and only `project-events` needs it. Null when Azure OpenAI is not configured (or the filter is
+  // switched off): events then pass through unfiltered and the brand lookup below is skipped.
+  let eventsFilter;
+  const getEventsFilter = () => {
+    if (eventsFilter === undefined) {
+      eventsFilter = createEventsRelevanceFilter({ env, log });
+    }
+    return eventsFilter;
+  };
 
   /**
    * Validates the org/brand path params, authorizes the caller against the organization, and
@@ -154,8 +171,99 @@ function MarketDiscoveryController(context, log, env) {
     return { projectId: projectResult.projectId, brandUuid };
   };
 
-  /** Shared by the five actions below — they differ only in `endpointKey`. */
-  const fetchEndpoint = async (endpointKey, reqContext) => {
+  /** The hostname of a site base URL, or undefined when there is none or it does not parse. */
+  const hostnameOf = (baseUrl) => {
+    if (!hasText(baseUrl)) {
+      return undefined;
+    }
+    try {
+      return new URL(baseUrl).hostname;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * The brand's name and primary-site hostname, for the events relevance filter. Never rejects:
+   * null (filter skipped) when the filter is off, the brand has no name or the lookup fails, and
+   * the domain is simply omitted when the site cannot be read — a missing hint must not cost the
+   * user their events. Started alongside the Brand24 call (see `prefetch` in `fetchEndpoint`), so
+   * its latency hides behind the vendor's.
+   */
+  const resolveBrandForFilter = async (reqContext, brandUuid) => {
+    if (!getEventsFilter()) {
+      return null;
+    }
+    const { spaceCatId } = reqContext.params;
+    const { postgrestClient } = reqContext.dataAccess.services;
+    let identity;
+    try {
+      identity = await getBrandIdentity(spaceCatId, brandUuid, postgrestClient);
+    } catch (error) {
+      log.warn(`[market-discovery] could not read brand for events relevance filter brand=${brandUuid}: ${error.message}`);
+      return null;
+    }
+    if (!hasText(identity?.name)) {
+      return null;
+    }
+    let site;
+    if (identity.baseSiteId) {
+      try {
+        site = await reqContext.dataAccess.Site?.findById(identity.baseSiteId);
+      } catch (error) {
+        log.warn(`[market-discovery] could not read site for brand=${brandUuid}: ${error.message}`);
+      }
+    }
+    return { id: brandUuid, name: identity.name, domain: hostnameOf(site?.getBaseURL?.()) };
+  };
+
+  // Brand24's `total` counts the events it returned, not the window, so a page cut by `limit`
+  // would both under-report `total` and leave the filter only that page to work on — a small
+  // `limit` could come back empty while the window holds kept events. project-events therefore
+  // always reads the whole window (up to the endpoint's ceiling) and applies `limit` here.
+  const PROJECT_EVENTS_MAX_LIMIT = getBrand24Endpoint('project-events').maxLimit;
+
+  /** Validates the caller's `limit` (the client never sees it) and asks upstream for the window. */
+  const prepareProjectEventsQuery = (query) => {
+    const limitError = validateLimit(query.limit, PROJECT_EVENTS_MAX_LIMIT);
+    if (limitError) {
+      return { error: limitError };
+    }
+    return { query: { ...query, limit: String(PROJECT_EVENTS_MAX_LIMIT) } };
+  };
+
+  /**
+   * Drops events the LLM judges are not about the brand, then applies the caller's `limit`.
+   * `total` and `filteredCount` describe the whole window: `total` is the number of events in it
+   * after filtering, `filteredCount` how many the filter removed from it.
+   */
+  const filterProjectEvents = async (body, { prefetched, query }) => {
+    const limit = query.limit ? Number(query.limit) : undefined;
+    const page = (events) => (limit ? events.slice(0, limit) : events);
+    const filter = getEventsFilter();
+    const brand = await prefetched;
+    if (!filter || !brand || body.events.length === 0) {
+      return { events: page(body.events), total: body.total, filteredCount: 0 };
+    }
+    const { events, droppedCount } = await filter(body.events, brand);
+    return { events: page(events), total: events.length, filteredCount: droppedCount };
+  };
+
+  /**
+   * Shared by the five actions below — they differ only in `endpointKey`, plus three optional
+   * hooks:
+   * - `prepareQuery(query)` may rewrite the caller's query before it goes upstream, or reject it
+   *   with `{ error }` (a 400);
+   * - `prefetch(reqContext, brandUuid)` is started alongside the Brand24 call and must never
+   *   reject;
+   * - `transform(body, { prefetched, query })` is applied to the mapped body before it is
+   *   returned, with `prefetched` the promise `prefetch` returned and `query` the caller's own.
+   */
+  const fetchEndpoint = async (
+    endpointKey,
+    reqContext,
+    { prepareQuery, prefetch, transform } = {},
+  ) => {
     try {
       const { projectId, brandUuid, response } = await resolveBrandProject(reqContext);
       if (response) {
@@ -163,12 +271,18 @@ function MarketDiscoveryController(context, log, env) {
       }
 
       const params = new URL(reqContext.request.url).searchParams;
+      const callerQuery = Object.fromEntries(params);
+      const prepared = prepareQuery ? prepareQuery(callerQuery) : { query: callerQuery };
+      if (prepared.error) {
+        return badRequest(safeError(prepared.error));
+      }
+      const prefetched = prefetch?.(reqContext, brandUuid);
       const result = await callBrand24Endpoint({
         endpointKey,
         pathValues: { project_id: projectId },
         // The client forwards only this endpoint's own `allowedQuery` keys, so passing the whole
         // query string here cannot smuggle an unexpected param upstream.
-        query: Object.fromEntries(params),
+        query: prepared.query,
         // Empty is absent, not invalid: a UI serializing an unset date filter sends `startDate=`,
         // which must fall back to the default window rather than 400.
         range: {
@@ -196,8 +310,9 @@ function MarketDiscoveryController(context, log, env) {
         });
       }
 
+      const body = normalizeMarketDiscoveryData(endpointKey, result.data);
       return cachedOk(
-        normalizeMarketDiscoveryData(endpointKey, result.data),
+        transform ? await transform(body, { prefetched, query: callerQuery }) : body,
         { 'Cache-Control': CACHE_CONTROL },
       );
     } catch (error) {
@@ -211,7 +326,11 @@ function MarketDiscoveryController(context, log, env) {
   const getAiSummary = (reqContext) => fetchEndpoint('ai-summary', reqContext);
   const getAiInsights = (reqContext) => fetchEndpoint('ai-insights', reqContext);
   const getDailyMetrics = (reqContext) => fetchEndpoint('daily-metrics', reqContext);
-  const getProjectEvents = (reqContext) => fetchEndpoint('project-events', reqContext);
+  const getProjectEvents = (reqContext) => fetchEndpoint('project-events', reqContext, {
+    prepareQuery: prepareProjectEventsQuery,
+    prefetch: resolveBrandForFilter,
+    transform: filterProjectEvents,
+  });
   const getMentions = (reqContext) => fetchEndpoint('mentions', reqContext);
 
   return {

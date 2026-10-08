@@ -222,6 +222,15 @@ market-discovery-project-events:
       Returns anomaly events — unusual movements in mentions or reach —
       detected in the requested window, each flagged with the anomaly types
       that fired. The window is capped at **31 days**.
+
+
+      Events that are not about the brand itself (e.g. a person or another
+      company sharing the brand's name, or financial/investor news such as
+      earnings or stock moves) are removed by a best-effort LLM relevance
+      pass over the whole window, before `limit` is applied, and
+      `filteredCount` reports how many were removed. Events are returned
+      unfiltered (`filteredCount: 0`) when that pass is unavailable or
+      fails, or when the window holds more than 100 events.
     operationId: getMarketDiscoveryProjectEvents
     responses:
       '200':

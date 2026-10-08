@@ -20155,6 +20155,7 @@ MarketDiscoveryEvents:
   required:
     - events
     - total
+    - filteredCount
   properties:
     events:
       type: array
@@ -20162,7 +20163,16 @@ MarketDiscoveryEvents:
         $ref: '#/MarketDiscoveryEvent'
     total:
       type: integer
-      description: Total number of anomalies in the window, ignoring `limit`.
+      description: >-
+        Number of anomalies in the window, ignoring `limit`, after the brand
+        relevance filter has removed any. The window is read up to 500
+        anomalies.
+    filteredCount:
+      type: integer
+      minimum: 0
+      description: >-
+        Number of anomalies in the window removed by the brand relevance
+        filter. `0` when nothing was removed or the filter did not run.
 
 MarketDiscoveryAiSummary:
   type: object
