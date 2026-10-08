@@ -1,3 +1,10 @@
+## [1.846.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.846.0...v1.846.1) (2026-10-08)
+
+
+### Bug Fixes
+
+* **llmo:** [LLMO-7720] prioritize byocdn=true (Case 1) over host match in AEM CS WAF simple proxy detection ([#73](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/73)) ([b6f7252](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b6f72526a049506a97c62844487af067161291a5)), closes [#2426](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2426)
+
 # [1.846.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.845.0...v1.846.0) (2026-10-07)
 
 
