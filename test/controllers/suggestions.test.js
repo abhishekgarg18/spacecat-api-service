@@ -4906,8 +4906,8 @@ describe('Suggestions Controller', () => {
       expect(bulkPatchResponse.suggestions[0].suggestion).to.not.exist;
     });
 
-    it('should return 400 when trying to reject a suggestion that is not PENDING_VALIDATION', async () => {
-      // Create a suggestion with NEW status (not PENDING_VALIDATION)
+    it('should successfully reject a suggestion with NEW status (SITES-53247)', async () => {
+      // SITES-53247: pre-validation gate retired, ESEs reject directly from NEW
       const newSuggestion = {
         id: SUGGESTION_IDS[0],
         opportunityId: OPPORTUNITY_ID,
@@ -4917,7 +4917,8 @@ describe('Suggestions Controller', () => {
         data: { info: 'sample data' },
       };
 
-      mockSuggestion.findById.withArgs(SUGGESTION_IDS[0]).resolves(mockSuggestionEntity(newSuggestion, removeStub));
+      const suggestionEntity = mockSuggestionEntity(newSuggestion, removeStub);
+      mockSuggestion.findById.withArgs(SUGGESTION_IDS[0]).resolves(suggestionEntity);
       mockOpportunity.findById.withArgs(OPPORTUNITY_ID).resolves(opportunity);
       mockSite.findById.withArgs(SITE_ID).resolves(site);
 
@@ -4937,10 +4938,11 @@ describe('Suggestions Controller', () => {
 
       expect(response.status).to.equal(207);
       const bulkPatchResponse = await response.json();
-      expect(bulkPatchResponse.suggestions[0]).to.have.property('statusCode', 400);
-      expect(bulkPatchResponse.suggestions[0]).to.have.property('uuid', SUGGESTION_IDS[0]);
-      expect(bulkPatchResponse.suggestions[0]).to.have.property('message', 'Can only reject suggestions with status PENDING_VALIDATION');
-      expect(bulkPatchResponse.suggestions[0].suggestion).to.not.exist;
+      expect(bulkPatchResponse.suggestions[0]).to.have.property('suggestion');
+      expect(bulkPatchResponse.suggestions[0].suggestion).to.have.property('status', 'REJECTED');
+      expect(bulkPatchResponse.suggestions[0].suggestion).to.have.property('id', SUGGESTION_IDS[0]);
+      expect(bulkPatchResponse.metadata).to.have.property('success', 1);
+      expect(bulkPatchResponse.metadata).to.have.property('failed', 0);
     });
 
     it('should successfully reject a suggestion with PENDING_VALIDATION status when user has admin access', async () => {
@@ -5015,7 +5017,7 @@ describe('Suggestions Controller', () => {
       const bulkPatchResponse = await response.json();
       expect(bulkPatchResponse.suggestions[0]).to.have.property('statusCode', 400);
       expect(bulkPatchResponse.suggestions[0]).to.have.property('uuid', SUGGESTION_IDS[0]);
-      expect(bulkPatchResponse.suggestions[0]).to.have.property('message', 'Can only reject suggestions with status PENDING_VALIDATION');
+      expect(bulkPatchResponse.suggestions[0]).to.have.property('message', 'Can only reject suggestions with status NEW or PENDING_VALIDATION');
       expect(bulkPatchResponse.suggestions[0].suggestion).to.not.exist;
     });
 

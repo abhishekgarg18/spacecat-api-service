@@ -1409,12 +1409,14 @@ function SuggestionsController(ctx, sqs, env) {
               };
             }
 
-            // Only allow REJECTED from PENDING_VALIDATION
-            if (currentStatus !== SuggestionModel.STATUSES.PENDING_VALIDATION) {
+            // SITES-53247: pre-validation gate retired. ESEs reject directly from
+            // NEW now; PENDING_VALIDATION still allowed for historical/V2 rows.
+            if (currentStatus !== SuggestionModel.STATUSES.NEW
+              && currentStatus !== SuggestionModel.STATUSES.PENDING_VALIDATION) {
               return {
                 index,
                 uuid: id,
-                message: 'Can only reject suggestions with status PENDING_VALIDATION',
+                message: 'Can only reject suggestions with status NEW or PENDING_VALIDATION',
                 statusCode: 400,
               };
             }
