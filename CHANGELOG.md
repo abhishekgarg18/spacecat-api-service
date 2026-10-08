@@ -1,3 +1,10 @@
+# [1.848.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.847.2...v1.848.0) (2026-10-08)
+
+
+### Features
+
+* **market-signals:** drop project-events not about the brand via LLM relevance pass ([#111](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/111)) ([2a69bef](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2a69befe3777ceb094f771454988b8a85f926f78))
+
 ## [1.847.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.847.1...v1.847.2) (2026-10-08)
 
 
