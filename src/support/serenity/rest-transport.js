@@ -833,13 +833,15 @@ export function createSerenityTransport({ env, imsToken }) {
      * @param {object} [opts]
      * @param {number} [opts.page]
      * @param {number} [opts.limit]
+     * @param {boolean} [opts.draft] - false reads the published layer; omitted keeps the
+     *   upstream default.
      */
-    async listAiModels(semrushWorkspaceId, projectId, { page = 1, limit = 100 } = {}) {
+    async listAiModels(semrushWorkspaceId, projectId, { page = 1, limit = 100, draft } = {}) {
       return projects.listAiModels(
         {
           params: {
             path: { id: semrushWorkspaceId, project_id: projectId },
-            query: { page, limit },
+            query: { page, limit, ...(draft === undefined ? {} : { draft }) },
           },
         },
       );

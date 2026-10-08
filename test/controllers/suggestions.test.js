@@ -8563,10 +8563,12 @@ describe('Suggestions Controller', () => {
           }),
         };
 
-        const deployWith = async (includeChatgptPaid) => {
-          const isChatgptPaidEligible = sandbox.stub().resolves(includeChatgptPaid);
+        const deployWithEligibility = async (evaluateChatgptPaidEligibility) => {
+          mockConfiguration.findLatest.resolves({
+            getQueues: () => ({ imports: 'https://imports-queue' }),
+          });
           const Controller = await esmock('../../src/controllers/suggestions.js', {
-            '../../src/support/chatgpt-paid-eligibility.js': { isChatgptPaidEligible },
+            '../../src/support/chatgpt-paid-eligibility.js': { evaluateChatgptPaidEligibility },
           });
           const controller = Controller({
             dataAccess: mockSuggestionDataAccess,
@@ -8583,9 +8585,19 @@ describe('Suggestions Controller', () => {
             env: chatgptPaidEnv,
           });
           expect(response.status).to.equal(207);
-          expect(isChatgptPaidEligible).to.have.been.calledOnce;
-          return mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0]
-            .metadata.scheduleConfig;
+          expect(evaluateChatgptPaidEligibility).to.have.been.calledOnce;
+          return response;
+        };
+
+        const deployWith = async (includeChatgptPaid) => {
+          const evidence = { include: includeChatgptPaid, reason: 'test', brands: [] };
+          await deployWithEligibility(
+            sandbox.stub().resolves({ include: includeChatgptPaid, evidence }),
+          );
+          const { metadata } = mockSuggestionDataAccess.GeoExperiment.create.firstCall.args[0];
+          expect(metadata.chatgptPaidEligibility).to.deep.equal(evidence);
+          expect(mockSqs.sendMessage).to.have.been.calledWith('https://imports-queue');
+          return metadata.scheduleConfig;
         };
 
         it('drops openai_web_search when the site should not run ChatGPT Paid', async () => {
@@ -8602,6 +8614,21 @@ describe('Suggestions Controller', () => {
             expect(scheduleConfig[phase].platforms).to.deep.equal(['chatgpt_free', 'perplexity']);
             expect(scheduleConfig[phase].providerIds).to.deep.equal(['brightdata', 'openai_web_search']);
           }
+        });
+
+        it('fails the deploy with an edge-deploy-failed log when eligibility cannot be determined', async () => {
+          const response = await deployWithEligibility(sandbox.stub().rejects(
+            new Error('Semrush lookup failed for brand b1 (Project Engine: 403; Elements: 429)'),
+          ));
+          const body = await response.json();
+          expect(body.metadata).to.deep.include({ success: 0, failed: 2 });
+          expect(body.suggestions[0].statusCode).to.equal(500);
+          expect(body.suggestions[0].message).to.include('Semrush lookup failed for brand b1');
+          expect(mockSuggestionDataAccess.GeoExperiment.create).to.not.have.been.called;
+          expect(mockSqs.sendMessage).to.not.have.been.calledWith('https://imports-queue');
+          expect(context.log.error).to.have.been.calledWithMatch(
+            /\[edge-deploy-failed\] site: .*could not determine ChatGPT Paid eligibility: Semrush lookup failed for brand b1/,
+          );
         });
       });
 

@@ -1195,6 +1195,17 @@ describe('Semrush REST transport', () => {
       const call = await callOf(fetchStub);
       expect(call.url).to.include('page=3');
       expect(call.url).to.include('limit=25');
+      expect(call.url).to.not.include('draft');
+    });
+
+    it('passes draft=false to read the published layer', async () => {
+      fetchStub.resolves(fetchOk({ items: [] }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+
+      await transport.listAiModels(WORKSPACE_ID, PROJECT_ID, { draft: false });
+
+      const call = await callOf(fetchStub);
+      expect(call.url).to.include('draft=false');
     });
   });
 

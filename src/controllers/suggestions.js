@@ -63,7 +63,10 @@ import {
   SUGGESTION_CLAIM_LOOKUP,
 } from '../support/lookup-by-topic.js';
 import { requirePostgrestClient } from '../support/postgrest-availability.js';
-import { isChatgptPaidEligible } from '../support/chatgpt-paid-eligibility.js';
+import {
+  CHATGPT_PAID_ELIGIBILITY_METADATA_KEY,
+  evaluateChatgptPaidEligibility,
+} from '../support/chatgpt-paid-eligibility.js';
 import {
   getScheduleParams,
   buildExperimentMetadata,
@@ -2557,6 +2560,15 @@ function SuggestionsController(ctx, sqs, env) {
           ];
         }
 
+        // Before any side effects (e.g. the validation job below), so a failure leaves none.
+        let chatgptPaid;
+        try {
+          chatgptPaid = await evaluateChatgptPaidEligibility(site, context);
+        } catch (eligibilityError) {
+          context.log.error(`[edge-deploy-failed] site: ${apexBaseUrl}, could not determine ChatGPT Paid eligibility: ${eligibilityError.message}`);
+          throw eligibilityError;
+        }
+
         // Best-effort: queue a routing-validation job for every non-pattern (concrete,
         // fetchable-URL) suggestion actually deploying, and record its jobId on the experiment
         // so a future consumer (llmo-experimentation-engine's ROUTING_VALIDATION phase) can poll
@@ -2599,7 +2611,6 @@ function SuggestionsController(ctx, sqs, env) {
         }
 
         const experimentName = context.data?.name || getExperimentName(opportunity.getType());
-        const includeChatgptPaid = await isChatgptPaidEligible(site, context);
 
         geoExperiment = await GeoExperiment.create({
           geoExperimentId,
@@ -2612,10 +2623,10 @@ function SuggestionsController(ctx, sqs, env) {
           suggestionIds: validSuggestionIds,
           metadata: buildExperimentMetadata(
             context,
-            metadataBase,
+            { ...metadataBase, [CHATGPT_PAID_ELIGIBILITY_METADATA_KEY]: chatgptPaid.evidence },
             GeoExperimentModel.TYPES.ONSITE_OPPORTUNITY_DEPLOYMENT,
             opportunity.getType(),
-            { includeChatgptPaid },
+            { includeChatgptPaid: chatgptPaid.include },
           ),
           updatedBy: profile?.email || 'geo-experiment',
         });
