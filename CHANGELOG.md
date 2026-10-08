@@ -1,3 +1,10 @@
+# [1.847.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.846.1...v1.847.0) (2026-10-08)
+
+
+### Features
+
+* exclude chatgpt_paid from geo-experiment schedules unless the site is paid and tracks it ([#102](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/102)) ([35bd412](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/35bd4127ec65ad587cbd2d567520bf9910e40997)), closes [#117](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/117) [#117](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/117) [#117](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/117) [#117](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/117)
+
 ## [1.846.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.846.0...v1.846.1) (2026-10-08)
 
 
