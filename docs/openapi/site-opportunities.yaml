@@ -2611,8 +2611,9 @@ site-suggestions-by-claims:
       Suggestions of `IGNORED` opportunities are never returned. Each match and each returned
       suggestion carries its `opportunityId`; with `includeOpportunities: true` the response also
       maps each parent opportunity to its `id`, `type`, `status`, `title` and `updatedAt` (S2S
-      consumers also need `opportunity:read` for that, otherwise `403`). Claims match each suggestion's
-      title (`matchFieldTypes: [title]`) and topics (`[topic]`); omitted searches both. Claims with no match
+      consumers also need `opportunity:read` for that, otherwise `403`). `matchFieldTypes` narrows the
+      search to the fields indexed under those identifiers, which the team indexing each opportunity
+      type chooses (for example `title`); omitted, every indexed field is searched. Claims with no match
       are listed in `unmatchedClaims` instead of `results`. On a Summit-PLG-enabled site,
       only granted suggestions of the PLG opportunity types (`cwv`, `alt-text`,
       `broken-backlinks`) are returned, as on the other suggestion read endpoints; none of

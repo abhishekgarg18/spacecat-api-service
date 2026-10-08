@@ -17193,8 +17193,8 @@ LookupByTopicRequest:
       type: [array, 'null']
       maxItems: 100
       description: >
-        Optional indexed fields to narrow the search to (free-form identifiers set by each
-        opportunity's writer, e.g. `topic` for the offsite types). Omitted, `null`, or an empty
+        Optional indexed fields to narrow the search to (free-form identifiers chosen by the team
+        indexing each opportunity type, e.g. `topic`). Omitted, `null`, or an empty
         array searches every field any writer indexes, so results can change when a new writer
         starts indexing; pass this filter for stable results. Duplicates are ignored. A non-array, more than 100 values, or
         a value that is not a 1-64 character string is a 400.
@@ -17387,8 +17387,8 @@ SuggestionsByTopicRequest:
       type: [array, 'null']
       maxItems: 100
       description: >
-        Optional indexed fields to narrow the search to (free-form identifiers set by each
-        writer, e.g. `topic` for the offsite types). Omitted, `null`, or an empty array searches
+        Optional indexed fields to narrow the search to (free-form identifiers chosen by the team
+        indexing each opportunity type, e.g. `topic`). Omitted, `null`, or an empty array searches
         every field any writer indexes, so results can change when a new writer starts indexing;
         pass this filter for stable results. Duplicates are ignored. A non-array, more than 100
         values, or a value that is not a 1-64 character string is a 400.
@@ -17456,8 +17456,8 @@ SuggestionsByClaimRequest:
       type: [array, 'null']
       maxItems: 100
       description: >
-        Optional claim fields to narrow the search to (free-form identifiers set by each writer;
-        the offsite types index `title`, the suggestion title, and `topic`, its topics). Omitted,
+        Optional claim fields to narrow the search to (free-form identifiers chosen by the team
+        indexing each opportunity type, e.g. `title`). Omitted,
         `null`, or an empty array searches every field. Duplicates are ignored. A non-array, more
         than 100 values, or a value that is not a 1-64 character string is a 400.
       items:

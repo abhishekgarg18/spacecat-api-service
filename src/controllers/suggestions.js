@@ -4270,7 +4270,7 @@ function SuggestionsController(ctx, sqs, env) {
 
   /**
    * Suggestions semantically matching each claim. POST body as `getByTopic`, with `claims`
-   * instead of `topics`; `matchFieldTypes` narrows to `title` and/or `topic`.
+   * instead of `topics`; `matchFieldTypes` narrows to writer-defined fields (e.g. `title`).
    * @param {Object} context of the request
    * @returns {Promise<Response>} results + suggestions map + unmatchedClaims.
    */
