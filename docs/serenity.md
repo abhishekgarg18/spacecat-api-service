@@ -2,6 +2,16 @@
 
 This document is the runtime reference for the `/v2/orgs/:spaceCatId/brands/:brandId/serenity/*` endpoints. The OpenAPI contract is in [`docs/openapi/serenity-api.yaml`](./openapi/serenity-api.yaml); this file covers what an operator needs to verify a deploy and onboard a customer.
 
+## Scoped prompt type repair
+
+For a preservation-only repair of existing branded/non-branded selections, use
+[`serenity-retype-repair.mjs`](../scripts/serenity-retype-repair.mjs) and its
+[operator runbook](../scripts/serenity-retype-repair.md). It defaults to dry-run,
+requires explicit complete workspace scope and exclusive maintenance for writes,
+and verifies Project Engine preservation before Elements membership. Use this
+entry point rather than the fleet-oriented `serenity-retype-backfill.mjs` when
+prompt metadata and all non-type tags must remain unchanged.
+
 ## Architecture in one paragraph
 
 api-service exposes the Serenity endpoint surface documented in OpenAPI and fronts the Adobe-hosted Semrush AIO API at `https://www.semrush.com`. Authentication is IMS-bearer-only: the client sends an `Authorization: Bearer <ims_user_token>`, api-service forwards that header verbatim to Semrush, and the Adobe gateway exchanges the IMS token for Semrush's internal credential server-side. There are no Semrush cookies, API keys, or service accounts in api-service — every outbound request carries the caller's IMS user token. The brand-to-project mapping lives in the `brand_to_semrush_projects` table in mysticat-data-service; the Semrush workspace per org is read from `organizations.semrush_workspace_id` (already in place since PR #2403).
