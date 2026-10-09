@@ -14,6 +14,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { llmoConfig } from '@adobe/spacecat-shared-utils';
 import { testDetermineOverrideBaseURL } from './test-helpers.js';
 
 use(sinonChai);
@@ -35,6 +36,7 @@ describe('LLMO Onboarding Functions', () => {
     // Create mock data access
     mockDataAccess = {
       Site: {
+        findById: sinon.stub(),
         findByBaseURL: sinon.stub(),
         create: sinon.stub(),
         // Mode resolution defaults to v2. Tests that need v1 mode set
@@ -181,6 +183,15 @@ describe('LLMO Onboarding Functions', () => {
     toDynamoItem: sandbox.stub().returns({ config: 'dynamo-item' }),
   });
 
+  const createMockLlmoS3 = () => ({
+    s3Bucket: 'test-bucket',
+    s3Client: {
+      send: sinon.stub().resolves({
+        Body: { transformToString: async () => JSON.stringify(llmoConfig.defaultConfig()) },
+      }),
+    },
+  });
+
   const createMockComposeBaseURL = (sandbox = sinon) => sandbox.stub().callsFake((domain) => `https://${domain}`);
 
   const createMockSharePointClient = (sandbox = sinon, options = {}) => {
@@ -320,25 +331,15 @@ describe('LLMO Onboarding Functions', () => {
     return deps;
   };
 
-  // The tier-gated prompt-suggestion helpers (isPayingLlmoSite,
-  // ensurePromptSuggestionSchedules) moved to src/support/prompt-suggestion-schedules.js,
-  // a TRANSITIVE dep of the onboarding controller. esmock's 2nd-arg (local) mocks
-  // only reach the target's direct imports, so the tier-client/entitlement doubles
-  // would NOT reach the shared module. Rather than mock tree-wide with esmock's 3rd
-  // (global) arg — whose per-call cost and cross-test accumulation in
-  // `global.mockKeys` slowed every later esmock in this file past its mocha timeout
-  // (the 25-test hang) — we mock the shared module AT ITS OWN BOUNDARIES (TierClient
-  // + Entitlement) via a nested esmock, then inject that mocked module as a LOCAL dep
-  // of the onboarding controller. The real isPayingLlmoSite / ensurePromptSuggestionSchedules
-  // logic still runs (so createSchedule/submitJob assertions hold), but against the
-  // doubles — and no global esmock state leaks between tests.
+  // Shared schedule helpers are transitive dependencies. Mock their own tier,
+  // entitlement and brand-storage boundaries with a nested esmock,
+  // then inject that module as a local controller dependency. The real schedule
+  // logic still runs without tree-wide global mocks accumulating between tests.
   const SHARED_SCHEDULES_MODULE = '../../../src/support/prompt-suggestion-schedules.js';
   const TIER_CLIENT_MODULE = '@adobe/spacecat-shared-tier-client';
   const ENTITLEMENT_MODULE = '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
-  const esmockOnboarding = async (deps) => {
-    // Forward only the shared module's own imports (TierClient + Entitlement) to
-    // the nested mock; anything else in `deps` (drs-client, storages, ...) reaches
-    // the onboarding controller directly as a local mock below.
+  const esmockOnboarding = async (deps, { mockGetBrandBySite } = {}) => {
+    // Forward the tier/entitlement doubles to their shared-module boundary.
     const sharedDeps = {};
     if (deps[TIER_CLIENT_MODULE]) {
       sharedDeps[TIER_CLIENT_MODULE] = deps[TIER_CLIENT_MODULE];
@@ -346,6 +347,9 @@ describe('LLMO Onboarding Functions', () => {
     if (deps[ENTITLEMENT_MODULE]) {
       sharedDeps[ENTITLEMENT_MODULE] = deps[ENTITLEMENT_MODULE];
     }
+    sharedDeps['../../../src/support/brands-storage.js'] = {
+      getBrandBySite: mockGetBrandBySite || sinon.stub().resolves({ id: 'brand-123', status: 'active' }),
+    };
     const sharedModule = await esmock(SHARED_SCHEDULES_MODULE, sharedDeps);
     return esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
       ...deps,
@@ -1879,6 +1883,7 @@ describe('LLMO Onboarding Functions', () => {
       // Mock site
       const mockSite = {
         getId: sinon.stub().returns('site123'),
+        getOrganizationId: sinon.stub().returns('org123'),
         getConfig: sinon.stub().returns({
           updateLlmoBrand: sinon.stub(),
           updateLlmoDataFolder: sinon.stub(),
@@ -1908,6 +1913,7 @@ describe('LLMO Onboarding Functions', () => {
       mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
       mockDataAccess.Site.findByBaseURL.resolves(null); // No existing site
       mockDataAccess.Site.create.resolves(mockSite);
+      mockDataAccess.Site.findById.resolves(mockSite);
       mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
 
       // Stub postgrestClient for feature flag read (resolveLlmoOnboardingMode)
@@ -1968,6 +1974,7 @@ describe('LLMO Onboarding Functions', () => {
         dataAccess: mockDataAccess,
         log: mockLog,
         env: mockEnv,
+        s3: createMockLlmoS3(),
         sqs: {
           sendMessage: sinon.stub().resolves(),
         },
@@ -2109,6 +2116,7 @@ describe('LLMO Onboarding Functions', () => {
       };
       const mockSite = {
         getId: sinon.stub().returns('site123'),
+        getOrganizationId: sinon.stub().returns('org123'),
         getConfig: sinon.stub().returns({
           updateLlmoBrand: sinon.stub(),
           updateLlmoDataFolder: sinon.stub(),
@@ -2133,6 +2141,7 @@ describe('LLMO Onboarding Functions', () => {
       mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
       mockDataAccess.Site.findByBaseURL.resolves(null);
       mockDataAccess.Site.create.resolves(mockSite);
+      mockDataAccess.Site.findById.resolves(mockSite);
       mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
 
       // Feature flag postgrest mock
@@ -2185,6 +2194,7 @@ describe('LLMO Onboarding Functions', () => {
         dataAccess: mockDataAccess,
         log: mockLog,
         env: mockEnv,
+        s3: createMockLlmoS3(),
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
@@ -2228,6 +2238,7 @@ describe('LLMO Onboarding Functions', () => {
       };
       const mockSite = {
         getId: sinon.stub().returns('site123'),
+        getOrganizationId: sinon.stub().returns('org123'),
         getConfig: sinon.stub().returns({
           updateLlmoBrand: sinon.stub(),
           updateLlmoDataFolder: sinon.stub(),
@@ -2252,6 +2263,7 @@ describe('LLMO Onboarding Functions', () => {
       mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
       mockDataAccess.Site.findByBaseURL.resolves(null);
       mockDataAccess.Site.create.resolves(mockSite);
+      mockDataAccess.Site.findById.resolves(mockSite);
       mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
 
       // Feature flag postgrest mock
@@ -2315,6 +2327,7 @@ describe('LLMO Onboarding Functions', () => {
         dataAccess: mockDataAccess,
         log: mockLog,
         env: mockEnv,
+        s3: createMockLlmoS3(),
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
@@ -2349,6 +2362,7 @@ describe('LLMO Onboarding Functions', () => {
       };
       const mockSite = {
         getId: sinon.stub().returns('site123'),
+        getOrganizationId: sinon.stub().returns('org123'),
         getConfig: sinon.stub().returns({
           updateLlmoBrand: sinon.stub(),
           updateLlmoDataFolder: sinon.stub(),
@@ -2373,6 +2387,7 @@ describe('LLMO Onboarding Functions', () => {
       mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
       mockDataAccess.Site.findByBaseURL.resolves(null);
       mockDataAccess.Site.create.resolves(mockSite);
+      mockDataAccess.Site.findById.resolves(mockSite);
       mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
 
       const eqFlag = sinon.stub().resolves({ data: [], error: null });
@@ -2435,6 +2450,7 @@ describe('LLMO Onboarding Functions', () => {
         dataAccess: mockDataAccess,
         log: mockLog,
         env: mockEnv,
+        s3: createMockLlmoS3(),
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
@@ -2473,6 +2489,7 @@ describe('LLMO Onboarding Functions', () => {
       };
       const mockSite = {
         getId: sinon.stub().returns('site123'),
+        getOrganizationId: sinon.stub().returns('org123'),
         getConfig: sinon.stub().returns({
           updateLlmoBrand: sinon.stub(),
           updateLlmoDataFolder: sinon.stub(),
@@ -2497,6 +2514,7 @@ describe('LLMO Onboarding Functions', () => {
       mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
       mockDataAccess.Site.findByBaseURL.resolves(null);
       mockDataAccess.Site.create.resolves(mockSite);
+      mockDataAccess.Site.findById.resolves(mockSite);
       mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
 
       const eqFlag = sinon.stub().resolves({ data: [], error: null });
@@ -2560,6 +2578,7 @@ describe('LLMO Onboarding Functions', () => {
         dataAccess: mockDataAccess,
         log: mockLog,
         env: mockEnv,
+        s3: createMockLlmoS3(),
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
@@ -2595,6 +2614,7 @@ describe('LLMO Onboarding Functions', () => {
       };
       const mockSite = {
         getId: sinon.stub().returns('site123'),
+        getOrganizationId: sinon.stub().returns('org123'),
         getConfig: sinon.stub().returns({
           updateLlmoBrand: sinon.stub(),
           updateLlmoDataFolder: sinon.stub(),
@@ -2672,12 +2692,18 @@ describe('LLMO Onboarding Functions', () => {
           mockUpsertBrand,
           mockIsSerenityActiveForBrand,
         }),
+        {
+          mockGetBrandBySite: sinon.stub().callsFake(async () => (
+            mockUpsertBrand.called ? { id: 'brand-123', status: 'active' } : null
+          )),
+        },
       );
 
       const context = {
         dataAccess: mockDataAccess,
         log: mockLog,
         env: mockEnv,
+        s3: createMockLlmoS3(),
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
@@ -2710,7 +2736,10 @@ describe('LLMO Onboarding Functions', () => {
 
       expect(result.message).to.equal('LLMO onboarding completed successfully');
       expect(result.brandActivation.requiredWorkFailed).to.equal(false);
+      expect(result.brandActivation.promptSuggestionSchedulesSkipped)
+        .to.equal('no-active-primary-brand');
       expect(result.brandActivation.brandalfTriggered).to.equal(true);
+      expect(say).not.to.have.been.calledWithMatch(/Required onboarding schedules skipped/);
       expect(mockIsSerenityActiveForBrand).to.have.been.calledOnceWith(
         context,
         'org123',
@@ -2719,9 +2748,9 @@ describe('LLMO Onboarding Functions', () => {
         { failClosed: true },
       );
       expect(mockUpsertBrand).to.not.have.been.called;
-      expect(mockLog.warn).to.have.been.calledWithMatch('is a pending Serenity brand');
+      expect(mockLog.info).to.have.been.calledWithMatch('is a pending Serenity brand');
       expect(say).to.have.been.calledWith(
-        ':warning: Brand existing-brand-1 is a pending Serenity brand and stays pending; '
+        ':information_source: Brand existing-brand-1 is a pending Serenity brand and stays pending; '
         + 'activate it via POST /v2/orgs/org123/brands/existing-brand-1/serenity/activate',
       );
     });
@@ -2735,7 +2764,12 @@ describe('LLMO Onboarding Functions', () => {
         say,
       });
 
-      expect(result.message).to.equal('LLMO onboarding completed successfully');
+      expect(result.message).to.equal(
+        'LLMO onboarding completed with warnings: required brand/prompt-generation work failed',
+      );
+      expect(result.brandActivation.requiredWorkFailed).to.equal(true);
+      expect(result.brandActivation.promptSuggestionSchedulesSkipped)
+        .to.equal('no-active-primary-brand');
       expect(mockUpsertBrand).to.not.have.been.called;
       expect(mockLog.warn).to.have.been.calledWithMatch(
         'Skipping initial brand write: could not read the serenity flag for pending brand '
@@ -2756,6 +2790,9 @@ describe('LLMO Onboarding Functions', () => {
       });
 
       expect(result.message).to.equal('LLMO onboarding completed successfully');
+      expect(result.brandActivation.requiredWorkFailed).to.equal(false);
+      expect(result.brandActivation.promptSuggestionSchedulesSkipped)
+        .to.equal('no-active-primary-brand');
       expect(mockIsSerenityActiveForBrand).to.not.have.been.called;
       expect(mockUpsertBrand).to.not.have.been.called;
     });
@@ -2785,6 +2822,7 @@ describe('LLMO Onboarding Functions', () => {
       };
       const mockSite = {
         getId: sinon.stub().returns('site123'),
+        getOrganizationId: sinon.stub().returns('org123'),
         getConfig: sinon.stub().returns({
           updateLlmoBrand: sinon.stub(),
           updateLlmoDataFolder: sinon.stub(),
@@ -2809,6 +2847,7 @@ describe('LLMO Onboarding Functions', () => {
       mockDataAccess.Organization.findByImsOrgId.resolves(mockOrganization);
       mockDataAccess.Site.findByBaseURL.resolves(null);
       mockDataAccess.Site.create.resolves(mockSite);
+      mockDataAccess.Site.findById.resolves(mockSite);
       mockDataAccess.Configuration.findLatest.resolves(mockConfiguration);
 
       const eqFlag = sinon.stub().resolves({ data: [], error: null });
@@ -2872,6 +2911,7 @@ describe('LLMO Onboarding Functions', () => {
         dataAccess: mockDataAccess,
         log: mockLog,
         env: mockEnv,
+        s3: createMockLlmoS3(),
         sqs: { sendMessage: sinon.stub().resolves() },
       };
 
@@ -6645,16 +6685,35 @@ describe('LLMO Onboarding Functions', () => {
   describe('prompt-suggestion schedule registration (Phase 3)', () => {
     let onboardingModule;
     let sandbox;
+    let context;
 
     before(async function loadOnboardingModule() {
       // Cold esmock load of the onboarding module (which pulls in many deps) can
       // exceed the 2000ms default on a first, un-warmed run.
       this.timeout(30000);
-      onboardingModule = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {});
+      onboardingModule = await esmockOnboarding(createCommonEsmockDependencies());
     });
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();
+      context = {
+        dataAccess: {
+          Site: { findById: sandbox.stub().resolves({ getOrganizationId: () => 'org-123' }) },
+          services: { postgrestClient: { from: sandbox.stub() } },
+        },
+        s3: {
+          s3Bucket: 'llmo-config',
+          s3Client: {
+            send: sandbox.stub().resolves({
+              Body: {
+                transformToString: async () => JSON.stringify({
+                  ...llmoConfig.defaultConfig(), cdnBucketConfig: { cdnProvider: 'fastly' },
+                }),
+              },
+            }),
+          },
+        },
+      };
     });
 
     afterEach(() => {
@@ -6692,7 +6751,13 @@ describe('LLMO Onboarding Functions', () => {
       it(`registerPromptSuggestionSchedule registers a ${cadence} schedule for ${providerId} with an immediate first run (paying)`, async () => {
         const drsClient = buildDrsClient();
         const result = await onboardingModule.registerPromptSuggestionSchedule({
-          drsClient, providerId, cadence, siteId: 'site-123', isPaying: true, log: buildLog(), say: sandbox.stub(),
+          drsClient,
+          providerId,
+          cadence,
+          siteId: 'site-123',
+          isPaying: true,
+          log: buildLog(),
+          say: sandbox.stub(),
         });
 
         expect(drsClient.createSchedule).to.have.been.calledOnce;
@@ -6796,6 +6861,7 @@ describe('LLMO Onboarding Functions', () => {
         sandbox.stub().resolves({ scheduleId: 'sched-1', alreadyExisted: false }),
       );
       const result = await onboardingModule.ensurePromptSuggestionSchedules({
+        context,
         drsClient,
         siteId: 'site-123',
         isPaying: true,
@@ -6812,6 +6878,7 @@ describe('LLMO Onboarding Functions', () => {
     it('ensurePromptSuggestionSchedules submits one-time runs (no schedules) for a trial site', async () => {
       const drsClient = buildDrsClient();
       const result = await onboardingModule.ensurePromptSuggestionSchedules({
+        context,
         drsClient,
         siteId: 'site-123',
         isPaying: false,
@@ -6825,13 +6892,15 @@ describe('LLMO Onboarding Functions', () => {
       expect(drsClient.createSchedule).to.not.have.been.called;
     });
 
-    it('ensurePromptSuggestionSchedules short-circuits (empty results) when DRS is not configured', async () => {
+    it('ensurePromptSuggestionSchedules reports failure when DRS is not configured', async () => {
       const drsClient = buildDrsClient(sandbox.stub());
       drsClient.isConfigured = sandbox.stub().returns(false);
       const result = await onboardingModule.ensurePromptSuggestionSchedules({
-        drsClient, siteId: 'site-123', isPaying: true, log: buildLog(), say: sandbox.stub(),
+        context, drsClient, siteId: 'site-123', isPaying: true, log: buildLog(), say: sandbox.stub(),
       });
-      expect(result).to.deep.equal({ results: [], allSucceeded: true });
+      expect(result.allSucceeded).to.equal(false);
+      expect(result.results).to.have.length(3);
+      expect(result.results.every((r) => r.status === 'failed')).to.equal(true);
       expect(drsClient.createSchedule).to.not.have.been.called;
       expect(drsClient.submitJob).to.not.have.been.called;
     });
@@ -6859,14 +6928,32 @@ describe('LLMO Onboarding Functions', () => {
       };
       return {
         log,
-        dataAccess: { services: { postgrestClient } },
+        dataAccess: {
+          services: { postgrestClient },
+          Site: { findById: sandbox.stub().resolves({ getOrganizationId: () => 'org-123' }) },
+        },
+        s3: {
+          s3Bucket: 'llmo-config',
+          s3Client: {
+            send: sandbox.stub().resolves({
+              Body: {
+                transformToString: async () => JSON.stringify({
+                  ...llmoConfig.defaultConfig(), cdnBucketConfig: { cdnProvider: 'fastly' },
+                }),
+              },
+            }),
+          },
+        },
       };
     };
 
     const buildV2Params = (context) => ({
       onboardingMode: 'v2',
       organization: { getId: sandbox.stub().returns('org-123') },
-      site: { getId: sandbox.stub().returns('site-123') },
+      site: {
+        getId: sandbox.stub().returns('site-123'),
+        getOrganizationId: sandbox.stub().returns('org-123'),
+      },
       siteConfig: { getFetchConfig: sandbox.stub().returns({}) },
       brandName: 'Test Brand',
       imsOrgId: 'ABC123@AdobeOrg',
@@ -6890,6 +6977,9 @@ describe('LLMO Onboarding Functions', () => {
       const instance = mockDrsClient.createFrom();
       expect(instance.submitJob).to.have.been.calledOnce; // Brandalf fired first
       expect(instance.createSchedule).to.have.been.calledThrice;
+      instance.createSchedule.getCalls().forEach((call) => {
+        expect(call.args[0].triggerImmediately).to.equal(true);
+      });
       // Schedules register AFTER the Brandalf submit (not in parallel before it).
       expect(instance.createSchedule).to.have.been.calledAfter(instance.submitJob);
       const providerIds = instance.createSchedule.getCalls().map((c) => c.args[0].providerIds[0]);
@@ -7259,9 +7349,43 @@ describe('LLMO Onboarding Functions', () => {
       const failed = result.promptSuggestionSchedules.filter((r) => r.status === 'failed');
       expect(failed).to.have.lengthOf(1);
       expect(failed[0].providerId).to.equal('prompt_generation_agentic_traffic');
-      expect(failed[0].error).to.equal('DRS POST /schedules failed');
+      expect(failed[0].error).to.equal('registration-failed');
       // requiredWorkFailed is driven by the `.some(r => r.status === 'failed')` branch.
       expect(result.requiredWorkFailed).to.be.true;
+    });
+
+    [
+      { name: 'brand write failure', lookup: { data: null, error: null }, fails: true },
+      { name: 'brand lookup failure', lookup: { data: null, error: new Error('PostgREST down') }, fails: true },
+      { name: 'intentional different-primary collision', lookup: { data: { site_id: 'other-site' }, error: null }, fails: false },
+    ].forEach(({ name, lookup, fails }) => {
+      it(`v2 paid onboarding preserves the schedule skip after ${name}`, async () => {
+        const mockDrsClient = createMockDrsClient(sandbox);
+        const mockUpsertBrand = sandbox.stub().rejects(new Error('Brand write failed'));
+        const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+          createCommonEsmockDependencies({
+            mockDrsClient,
+            mockUpsertBrand,
+            mockTierClient: createMockTierClientForTier('PAID', sandbox),
+          }),
+          { mockGetBrandBySite: sandbox.stub().resolves(null) },
+        );
+        const context = buildV2Context();
+        context.dataAccess.services.postgrestClient.from('brands')
+          .select().eq().eq().maybeSingle.resolves(lookup);
+        const result = await activateBrandAndGeneratePrompts(buildV2Params(context));
+        expect(result.brandalfTriggered).to.be.true;
+        expect(result.promptSuggestionSchedules).to.deep.equal([]);
+        expect(result.promptSuggestionSchedulesSkipped).to.equal('no-active-primary-brand');
+        expect(result.requiredWorkFailed).to.equal(fails);
+        expect(mockDrsClient.createFrom().createSchedule).not.to.have.been.called;
+        if (fails) {
+          expect(context.log.error).to.have.been.calledWithMatch(/Required onboarding schedules skipped/);
+        } else {
+          expect(context.log.error).not.to.have.been.called;
+          expect(mockUpsertBrand).not.to.have.been.called;
+        }
+      });
     });
 
     it('v1 success: returns promptGenerationJobId, no Brandalf, requiredWorkFailed false', async () => {

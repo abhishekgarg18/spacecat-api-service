@@ -1,5 +1,6 @@
 # Prompt-Suggestion Schedules at Onboarding — spacecat-api-service
 
+**Status:** Superseded by `docs/specs/2026-10-08-active-brand-prompt-suggestion-schedules.md`
 **Date:** 2026-07-16
 **Related:** spacecat-shared `createSchedule` (spec: `docs/specs/prompt-suggestion-schedules/spec.md` in spacecat-shared) · DRS PR #2714 (server authority) · DRS PR #2719 (cross-run SR merge)
 

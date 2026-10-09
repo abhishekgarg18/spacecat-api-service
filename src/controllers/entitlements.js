@@ -59,14 +59,19 @@ async function reactToLlmoTrialToPaid(context, siteId, log) {
       log.debug(`[prompt-suggestion-schedules] DRS not configured, skipping trial→paid reaction for site ${siteId}`);
       return;
     }
-    const { results, allSucceeded } = await ensurePromptSuggestionSchedules({
+    const {
+      results, allSucceeded, skipped, reason,
+    } = await ensurePromptSuggestionSchedules({
+      context,
       drsClient,
       siteId,
       isPaying: true,
       log,
     });
     const summary = results.map((r) => `${r.providerId}:${r.status}`).join(',');
-    if (allSucceeded) {
+    if (skipped) {
+      log.info(`[prompt-suggestion-schedules] trial→paid skipped site_id=${siteId} reason=${reason}`);
+    } else if (allSucceeded) {
       log.info(`[prompt-suggestion-schedules] trial→paid provisioned recurring schedules site_id=${siteId} results=${summary}`);
     } else {
       log.error(`[prompt-suggestion-schedules] trial→paid: one or more pipelines failed site_id=${siteId} results=${summary}`);

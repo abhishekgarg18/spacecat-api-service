@@ -11666,6 +11666,9 @@ describe('Brands Controller', () => {
       expect(args.siteId).to.equal(SITE_ID);
       expect(args.isPaying).to.equal(false);
       expect(args.drsClient).to.exist;
+      expect(args.site.getId()).to.equal(SITE_ID);
+      expect(args.context.dataAccess).to.exist;
+      expect(args.context.log).to.exist;
       const body = await response.json();
       expect(body.promptSuggestionSchedules).to.have.lengthOf(3);
     });
@@ -11708,6 +11711,29 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body.status).to.equal('active');
+      expect(loggerStub.error).to.have.been.calledWith(
+        sinon.match('one or more prompt-suggestion pipelines failed to provision'),
+      );
+    });
+
+    it('warns when prompt-suggestion provisioning skips right after activation', async () => {
+      const { controller } = await buildActivateController({
+        ensurePromptSuggestionSchedulesStub: sinon.stub().resolves({
+          results: [],
+          allSucceeded: true,
+          skipped: true,
+          reason: 'no-active-primary-brand',
+        }),
+      });
+
+      const response = await controller.activateBrandForOrg(
+        buildActivateRequest({ generatePrompts: true }),
+      );
+
+      expect(response.status).to.equal(200);
+      expect(loggerStub.warn).to.have.been.calledWith(
+        sinon.match('provisioning skipped for site').and(sinon.match('reason=no-active-primary-brand')),
+      );
     });
 
     // -------------------------------------------------------------------------

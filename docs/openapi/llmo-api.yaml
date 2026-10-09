@@ -1412,10 +1412,16 @@ llmo-prompt-suggestion-schedules:
     description: |
       (Re)provisions the recurring DRS prompt-suggestion pipelines for a site,
       keyed off the site's CURRENT LLMO tier (re-derived server-side — the caller
-      cannot supply a tier). Only PAID sites get recurring schedules; a non-paying
-      site is a no-op (skipped), because the trial one-shot run is an
+      cannot supply a tier). Recurring eligibility also requires an active brand
+      in the site's organization whose primary site is this site; secondary
+      associations are not targets. Ineligible sites are skipped. Trial one-shot runs are an
       onboarding-only behavior. The underlying schedule creation is idempotent, so
       repeat calls are safe and already-existing schedules count as success.
+      A failed tier lookup returns HTTP 503 with code `llmo_tier_lookup_failed`,
+      without attempting provisioning or claiming that the site is non-paying.
+      All three providers are independent of CDN configuration. A newly
+      created recurring schedule also runs immediately; an existing schedule is
+      reused without another run.
 
       Admin-or-S2S: reachable by admin `x-api-key` callers and by S2S consumers
       holding the `promptSuggestionSchedule:write` capability (used by the
@@ -1425,10 +1431,11 @@ llmo-prompt-suggestion-schedules:
     responses:
       '200':
         description: >-
-          Provisioning completed. For a paying site the per-pipeline results are
-          returned; for a non-paying site the response indicates it was skipped.
-          `allSucceeded` reflects whether every pipeline succeeded (already-existing
-          schedules count as success); inspect `results` for per-pipeline status.
+          Provisioning completed. For an eligible active primary the per-pipeline results are
+          returned; for an ineligible site the response indicates it was skipped.
+          `allSucceeded` reflects whether any pipeline failed; existing
+          schedules are successful outcomes. Inspect
+          `results` for per-pipeline status. A whole-request skip is not coverage.
         content:
           application/json:
             schema:
@@ -1443,6 +1450,12 @@ llmo-prompt-suggestion-schedules:
         $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
+      '503':
+        description: LLMO eligibility could not be determined; the caller may retry.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/PromptSuggestionEligibilityError'
     security:
       - api_key: [ ]
 

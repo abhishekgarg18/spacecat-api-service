@@ -18,6 +18,7 @@ import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import TierClient from '@adobe/spacecat-shared-tier-client';
 import DrsClient from '@adobe/spacecat-shared-drs-client';
+import { llmoConfig } from '@adobe/spacecat-shared-utils';
 
 import EntitlementsController from '../../src/controllers/entitlements.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
@@ -1073,13 +1074,39 @@ describe('Entitlements Controller', () => {
         sandbox.stub(DrsClient, 'createFrom').returns(fakeDrsClient);
       });
 
-      const buildContext = () => ({
-        params: { siteId },
-        data: { productCode: 'LLMO', tier: 'PAID' },
-        log: {
-          info: sinon.stub(), debug: sinon.stub(), warn: sinon.stub(), error: sinon.stub(),
-        },
-      });
+      const buildContext = () => {
+        const query = {
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          order: sandbox.stub().resolves({
+            data: [{ id: 'brand-123', status: 'active', site_id: siteId }],
+            error: null,
+          }),
+        };
+        return {
+          params: { siteId },
+          data: { productCode: 'LLMO', tier: 'PAID' },
+          dataAccess: {
+            ...mockDataAccess,
+            services: { postgrestClient: { from: sandbox.stub().returns(query) } },
+          },
+          s3: {
+            s3Bucket: 'llmo-config',
+            s3Client: {
+              send: sandbox.stub().resolves({
+                Body: {
+                  transformToString: async () => JSON.stringify({
+                    ...llmoConfig.defaultConfig(), cdnBucketConfig: { cdnProvider: 'fastly' },
+                  }),
+                },
+              }),
+            },
+          },
+          log: {
+            info: sinon.stub(), debug: sinon.stub(), warn: sinon.stub(), error: sinon.stub(),
+          },
+        };
+      };
 
       it('fires recurring-schedule provisioning on a trial→paid transition', async () => {
         mockTierClient.checkValidEntitlement.resolves({ entitlement: buildEntitlement('FREE_TRIAL') });
@@ -1093,6 +1120,9 @@ describe('Entitlements Controller', () => {
         expect(result.status).to.equal(201);
         // One recurring schedule per prompt-suggestion pipeline.
         expect(fakeDrsClient.createSchedule).to.have.been.calledThrice;
+        expect(fakeDrsClient.createSchedule.getCalls().every(
+          ({ args }) => args[0].triggerImmediately === true,
+        )).to.equal(true);
         expect(fakeDrsClient.submitJob).to.not.have.been.called;
       });
 
@@ -1107,6 +1137,23 @@ describe('Entitlements Controller', () => {
 
         expect(result.status).to.equal(201);
         expect(fakeDrsClient.createSchedule).to.not.have.been.called;
+      });
+
+      it('logs an ineligible primary-site skip without claiming schedules were provisioned', async () => {
+        mockTierClient.checkValidEntitlement.resolves({ entitlement: buildEntitlement('FREE_TRIAL') });
+        mockTierClient.createEntitlement.resolves({
+          entitlement: buildEntitlement('PAID'),
+          siteEnrollment: mockCreatedSiteEnrollment,
+        });
+        const context = buildContext();
+        context.dataAccess.services.postgrestClient.from('brands').order.resolves({
+          data: [], error: null,
+        });
+        const result = await entitlementController.createSiteEntitlement(context);
+        expect(result.status).to.equal(201);
+        expect(fakeDrsClient.createSchedule).not.to.have.been.called;
+        expect(context.log.info).to.have.been.calledWithMatch(/skipped.*reason=no-active-primary-brand/);
+        expect(context.log.info).not.to.have.been.calledWithMatch(/provisioned recurring schedules/);
       });
 
       it('does not fire for a non-LLMO product even on trial→paid', async () => {

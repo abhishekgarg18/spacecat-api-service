@@ -46,6 +46,8 @@ import {
   registerPromptSuggestionSchedule,
   ensurePromptSuggestionSchedules,
   isPayingLlmoSite,
+  SCHEDULE_REGISTRATION_TIMEOUT_MS,
+  settleWithin,
 } from '../../support/prompt-suggestion-schedules.js';
 
 // The tier-gated prompt-suggestion schedule helpers moved to a reusable support
@@ -57,6 +59,7 @@ export {
   registerPromptSuggestionSchedule,
   ensurePromptSuggestionSchedules,
   isPayingLlmoSite,
+  settleWithin,
 };
 
 // LLMO Constants
@@ -102,13 +105,6 @@ const LLMO_ONBOARDING_PUBLISH_TRIGGER = 'trigger:llmo-onboarding-publish';
 // client gets a 503 even though onboarding succeeded. (LLMO-5606 follow-up.)
 const OVERRIDE_DETECT_TIMEOUT_MS = 5000;
 
-// Cap for the best-effort recurring prompt-suggestion schedule registration. The
-// three createSchedule calls are awaited on the synchronous onboarding response
-// path, so a slow/hung DRS under partial outage could otherwise stall onboarding
-// past the CDN first-byte timeout. createSchedule is idempotent and the durable
-// outcome is the server-side schedule row, so on timeout we stop waiting.
-const SCHEDULE_REGISTRATION_TIMEOUT_MS = 8000;
-
 // Cap for the best-effort paying-tier lookup (isPayingLlmoSite). It runs on the
 // synchronous onboarding path, before the schedule-registration step, and hits the
 // tier service — a slow/hung tier service would otherwise stall onboarding past
@@ -124,30 +120,6 @@ const TIER_LOOKUP_TIMEOUT_MS = 5000;
 // first-byte timeout. The durable outcome is the persisted overrideBaseURL; the alert
 // is advisory, so on timeout we stop waiting.
 const ALERT_POST_TIMEOUT_MS = 2000;
-
-/**
- * Awaits `promise`, but resolves to `fallback` if it rejects or doesn't settle
- * within `timeoutMs`. The underlying promise is left running and any late
- * rejection is swallowed, so a slow/flaky best-effort step can neither block past
- * the cap nor surface as an unhandled rejection.
- * @param {Promise<*>} promise - The in-flight work.
- * @param {number} timeoutMs - Max time to wait before giving up.
- * @param {*} fallback - Value to resolve to on timeout or rejection.
- * @returns {Promise<*>} The promise's value, or `fallback`.
- */
-export async function settleWithin(promise, timeoutMs, fallback) {
-  let timer;
-  try {
-    return await Promise.race([
-      Promise.resolve(promise).catch(() => fallback),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(fallback), timeoutMs);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 function resolveUpdatedBy(context) {
   return context.attributes?.authInfo?.profile?.email
@@ -1438,6 +1410,8 @@ export async function activateBrandAndGeneratePrompts({
   let promptGenerationError = null;
   let promptSuggestionSchedules = null;
   let promptSuggestionSchedulesTimedOut = false;
+  let promptSuggestionSchedulesSkipped = null;
+  let initialBrandWriteIntentionallySkipped = false;
 
   if (onboardingMode === LLMO_ONBOARDING_MODE_V2) {
     const postgrestClient = context.dataAccess?.services?.postgrestClient;
@@ -1471,6 +1445,7 @@ export async function activateBrandAndGeneratePrompts({
           + `(org ${organization.getId()}): ${lookupError.message}`);
         say(':warning: Initial brand write skipped: the existing-brand lookup failed. Check the onboarding logs.');
       } else if (existingBrand?.site_id && existingBrand.site_id !== site.getId()) {
+        initialBrandWriteIntentionallySkipped = true;
         log.warn(`Skipping initial brand write: brand "${brandName.trim()}" `
           + `(org ${organization.getId()}) already exists with a different primary site `
           + `(existing=${existingBrand.site_id}, onboarding=${site.getId()}). `
@@ -1493,13 +1468,14 @@ export async function activateBrandAndGeneratePrompts({
             + `"${brandName.trim()}" (org ${organization.getId()}): ${flagError.message}`);
           say(`:warning: Initial brand write skipped: the serenity flag could not be read for pending brand ${existingBrand.id}. Check the onboarding logs.`);
         } else {
+          initialBrandWriteIntentionallySkipped = true;
           // The anchored upsert below would promote this pending Serenity brand
           // to active without provisioning its Semrush sub-workspace. Such a
           // brand is activated only by the serenity activation route.
           const activatePath = `POST /v2/orgs/${organization.getId()}/brands/${existingBrand.id}/serenity/activate`;
-          log.warn(`Skipping initial brand write: brand "${brandName.trim()}" `
+          log.info(`Skipping initial brand write: brand "${brandName.trim()}" `
             + `(org ${organization.getId()}) is a pending Serenity brand; activate it via ${activatePath}.`);
-          say(`:warning: Brand ${existingBrand.id} is a pending Serenity brand and stays pending; activate it via ${activatePath}`);
+          say(`:information_source: Brand ${existingBrand.id} is a pending Serenity brand and stays pending; activate it via ${activatePath}`);
         }
       } else {
         // Proceed with upsert: a new brand, an existing brand with a null
@@ -1578,22 +1554,9 @@ export async function activateBrandAndGeneratePrompts({
         brandalfError = drsError.message;
       }
 
-      // Run the "prompt suggestion" pipelines, tier-gated (LLMO prompt-suggestion
-      // tier gate): PAYING sites get a recurring schedule with an immediate first
-      // run; TRIAL / non-paying (or an indeterminate tier — isPayingLlmoSite fails
-      // safe to trial) get a single on-demand run per pipeline, no recurring
-      // schedule. These fire right after we SUBMIT the async Brandalf job above
-      // (submit, not completion), so they race Brandalf: for a genuinely new site
-      // the immediate first run typically no-ops because base-prompt/brand data
-      // does not exist yet. For a paying site that is acceptable — the durable
-      // outcome is the recurring schedule row, and the next scheduled run
-      // self-heals once brand data exists. Cold-start latency is worst for
-      // synthetic_personas (quarterly): if its immediate run no-ops, the first real
-      // output can be up to a quarter out. Chaining registration off
-      // base-prompt-generation completion is cross-repo (DRS owns the
-      // Brandalf→prompt-gen chain) and out of scope here.
-      // TODO(LLMO-4258 follow-up): have DRS trigger these once base prompt
-      // generation completes, instead of racing the Brandalf submit.
+      // PAID active primary sites receive recurring schedules and an immediate
+      // first run. Trial onboarding retains one-shot submissions. All three
+      // providers are independent of CDN configuration.
       // Bound by settleWithin: isPayingLlmoSite hits the tier service and is
       // awaited on the synchronous response path. Its own try/catch handles
       // rejections but NOT a hang, so cap it and fall back to `false` (trial) on
@@ -1613,7 +1576,9 @@ export async function activateBrandAndGeneratePrompts({
       // ensurePromptSuggestionSchedules stays deterministic.
       const scheduleResult = await settleWithin(
         ensurePromptSuggestionSchedules({
+          context,
           drsClient,
+          site,
           siteId: site.getId(),
           isPaying,
           log,
@@ -1634,6 +1599,13 @@ export async function activateBrandAndGeneratePrompts({
         promptSuggestionSchedulesTimedOut = true;
       } else {
         promptSuggestionSchedules = scheduleResult.results;
+        if (scheduleResult.skipped) {
+          promptSuggestionSchedulesSkipped = scheduleResult.reason;
+          if (!initialBrandWriteIntentionallySkipped) {
+            log.error(`Required onboarding schedules skipped for site ${site.getId()}: ${scheduleResult.reason}`);
+            say(`:warning: Required onboarding schedules skipped for site ${site.getId()}: ${scheduleResult.reason}`);
+          }
+        }
       }
     }
   } else {
@@ -1702,6 +1674,8 @@ export async function activateBrandAndGeneratePrompts({
   // also ends this onboarding with zero prompts, so the same signal applies.
   const requiredWorkFailed = onboardingMode === LLMO_ONBOARDING_MODE_V2
     ? !brandalfTriggered || promptSuggestionSchedulesTimedOut
+      || (promptSuggestionSchedulesSkipped === 'no-active-primary-brand'
+        && !initialBrandWriteIntentionallySkipped)
       || Boolean(promptSuggestionSchedules?.some((r) => r.status === 'failed'))
     : promptGenerationJobId === null;
 
@@ -1712,6 +1686,7 @@ export async function activateBrandAndGeneratePrompts({
     promptGenerationError,
     promptSuggestionSchedules,
     promptSuggestionSchedulesTimedOut,
+    ...(promptSuggestionSchedulesSkipped ? { promptSuggestionSchedulesSkipped } : {}),
     requiredWorkFailed,
   };
 }

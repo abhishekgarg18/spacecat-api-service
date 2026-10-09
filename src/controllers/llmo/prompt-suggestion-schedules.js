@@ -16,6 +16,7 @@ import {
   notFound,
   forbidden,
   internalServerError,
+  createResponse,
 } from '@adobe/spacecat-shared-http-utils';
 import { isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
 import DrsClient from '@adobe/spacecat-shared-drs-client';
@@ -126,7 +127,18 @@ function PromptSuggestionSchedulesController(ctx) {
       }
 
       // Re-derive the tier server-side; never trust a caller-supplied tier.
-      const isPaying = await isPayingLlmoSite(site, context);
+      let isPaying;
+      try {
+        isPaying = await isPayingLlmoSite(site, context, { throwOnError: true });
+      } catch (tierError) {
+        log.error(`[prompt-suggestion-schedules] Tier lookup failed site_id=${siteId} clientId=${clientId}: ${tierError.message}`);
+        const message = 'LLMO eligibility could not be determined. Retry the request.';
+        return createResponse(
+          { code: 'llmo_tier_lookup_failed', message },
+          503,
+          { 'x-error': message },
+        );
+      }
       if (!isPaying) {
         log.info(`[prompt-suggestion-schedules] Skipped (site not paying) site_id=${siteId} clientId=${clientId}`);
         return ok({
@@ -139,7 +151,11 @@ function PromptSuggestionSchedulesController(ctx) {
         });
       }
 
-      const { results, allSucceeded } = await ensurePromptSuggestionSchedules({
+      const {
+        results, allSucceeded, skipped = false, reason,
+      } = await ensurePromptSuggestionSchedules({
+        context,
+        site,
         drsClient,
         siteId,
         isPaying: true,
@@ -147,7 +163,9 @@ function PromptSuggestionSchedulesController(ctx) {
       });
 
       const summary = results.map((r) => `${r.providerId}:${r.status}`).join(',');
-      if (allSucceeded) {
+      if (skipped) {
+        log.info(`[prompt-suggestion-schedules] Skipped site_id=${siteId} clientId=${clientId} reason=${reason}`);
+      } else if (allSucceeded) {
         log.info(`[prompt-suggestion-schedules] Provisioned recurring schedules site_id=${siteId} clientId=${clientId} results=${summary}`);
       } else {
         log.error(`[prompt-suggestion-schedules] One or more pipelines failed site_id=${siteId} clientId=${clientId} results=${summary}`);
@@ -156,7 +174,8 @@ function PromptSuggestionSchedulesController(ctx) {
       return ok({
         siteId,
         isPaying: true,
-        skipped: false,
+        skipped,
+        ...(reason ? { reason } : {}),
         allSucceeded,
         results,
       });

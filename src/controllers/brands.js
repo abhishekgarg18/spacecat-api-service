@@ -3639,10 +3639,26 @@ function BrandsController(ctx, log, env) {
         if (drsConfigured) {
           if (activatedSite) {
             // isPaying already resolved once, above, alongside the schedule's tier param.
-            const { results, allSucceeded } = await ensurePromptSuggestionSchedules({
-              drsClient, siteId: baseSiteId, isPaying, log,
+            const {
+              results, allSucceeded, skipped, reason,
+            } = await ensurePromptSuggestionSchedules({
+              drsClient,
+              siteId: baseSiteId,
+              isPaying,
+              context: { ...context, log },
+              site: activatedSite,
+              log,
             });
             promptSuggestionResults = results;
+            if (skipped) {
+              // The brand was just written active for this site, so a skip here means the
+              // primary-brand lookup found no active brand for the site: the activation
+              // write is not visible to it, or the brand's status changed concurrently.
+              log.warn(
+                `Brand ${brandUuid}: prompt-suggestion provisioning skipped for site `
+                + `${baseSiteId} right after activation (reason=${reason})`,
+              );
+            }
             if (!allSucceeded) {
               log.error(
                 `Brand ${brandUuid}: one or more prompt-suggestion pipelines failed to `

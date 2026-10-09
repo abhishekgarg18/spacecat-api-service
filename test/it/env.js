@@ -55,6 +55,8 @@ export function buildEnv(publicKeyB64) {
     AWS_SESSION_TOKEN: '',
     AWS_ENDPOINT_URL_S3: `http://localhost:${process.env.IT_MINIO_PORT || '9100'}`,
     S3_BUCKET_NAME: 'spacecat-it-test',
+    DRS_API_URL: '',
+    DRS_API_KEY: '',
     ABV_LEARNING_DATA_BUCKET: 'spacecat-it-test',
     ABV_ID_HASH_SALT: 'it-shared-abv-hash-salt',
 

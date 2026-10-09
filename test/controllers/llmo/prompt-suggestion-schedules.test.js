@@ -137,6 +137,51 @@ describe('PromptSuggestionSchedulesController', () => {
   });
 
   describe('tier gate', () => {
+    it('returns a known tier-service error without a false skip and permits retry', async () => {
+      isPayingLlmoSite.rejects(Object.assign(new Error('tier service down'), { status: 500 }));
+      const controller = build();
+      const response = await controller.createSchedules(mockContext);
+      expect(response.status).to.equal(503);
+      expect(await response.json()).to.deep.equal({
+        code: 'llmo_tier_lookup_failed',
+        message: 'LLMO eligibility could not be determined. Retry the request.',
+      });
+      expect(response.headers.get('x-error')).not.to.include('tier service down');
+      expect(isPayingLlmoSite).to.have.been.calledWithExactly(
+        mockSite,
+        mockContext,
+        { throwOnError: true },
+      );
+      expect(ensurePromptSuggestionSchedules).not.to.have.been.called;
+      expect(mockContext.log.error).to.have.been.calledOnce;
+      expect(mockContext.log.error).to.have.been.calledWithMatch('tier service down');
+      expect(mockContext.log.info).not.to.have.been.calledWithMatch('site not paying');
+      isPayingLlmoSite.resolves(true);
+      const retried = await controller.createSchedules(mockContext);
+      expect(retried.status).to.equal(200);
+      expect(ensurePromptSuggestionSchedules).to.have.been.calledOnce;
+    });
+
+    it('reports a PAID secondary or inactive-primary site as skipped', async () => {
+      ensurePromptSuggestionSchedules.resolves({
+        results: [],
+        allSucceeded: true,
+        skipped: true,
+        reason: 'no-active-primary-brand',
+      });
+      const response = await build().createSchedules(mockContext);
+      const body = await response.json();
+      expect(response.status).to.equal(200);
+      expect(body).to.include({
+        isPaying: true, skipped: true, reason: 'no-active-primary-brand',
+      });
+      expect(body.results).to.deep.equal([]);
+      expect(ensurePromptSuggestionSchedules.firstCall.args[0].context).to.equal(mockContext);
+      expect(ensurePromptSuggestionSchedules.firstCall.args[0].site).to.equal(mockSite);
+      expect(mockContext.log.info).to.have.been.calledWithMatch('reason=no-active-primary-brand');
+      expect(mockContext.log.info).not.to.have.been.calledWithMatch('Provisioned recurring');
+    });
+
     it('provisions recurring schedules for a paying site and returns per-pipeline results', async () => {
       const res = await build().createSchedules(mockContext);
       const body = await res.json();
@@ -182,7 +227,7 @@ describe('PromptSuggestionSchedulesController', () => {
       ensurePromptSuggestionSchedules.resolves({
         results: [
           { providerId: 'prompt_generation_semrush', status: 'created' },
-          { providerId: 'prompt_generation_agentic_traffic', status: 'failed', error: 'DRS 500' },
+          { providerId: 'prompt_generation_agentic_traffic', status: 'failed', error: 'registration-failed' },
           { providerId: 'prompt_generation_synthetic_personas', status: 'already-existed' },
         ],
         allSucceeded: false,
@@ -195,7 +240,7 @@ describe('PromptSuggestionSchedulesController', () => {
       expect(body.allSucceeded).to.equal(false);
       const failed = body.results.find((r) => r.status === 'failed');
       expect(failed.providerId).to.equal('prompt_generation_agentic_traffic');
-      expect(failed.error).to.equal('DRS 500');
+      expect(failed.error).to.equal('registration-failed');
     });
   });
 

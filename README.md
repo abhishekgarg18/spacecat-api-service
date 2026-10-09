@@ -220,6 +220,12 @@ $ npx mocha --require test/it/postgres/harness.js --timeout 30000 'test/it/postg
 
 The PostgreSQL suite runs automatically in CI as a GitHub Actions job. For the full guide on structure, extending tests, and troubleshooting, see [test/it/README.md](test/it/README.md).
 
+### Prompt-Suggestion Schedule Provisioning
+
+The [active-brand provisioning spec](docs/specs/2026-10-08-active-brand-prompt-suggestion-schedules.md)
+defines API eligibility, provisioning callers, execution intent, retry behavior
+and validation gates. It supersedes the historical onboarding schedule spec.
+
 ## Required ENV Variables
 
 Currently, audit worker requires two env variables:

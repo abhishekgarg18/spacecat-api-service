@@ -12,8 +12,31 @@
 
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
 import TierClient from '@adobe/spacecat-shared-tier-client';
+import { getBrandBySite } from './brands-storage.js';
 
 const LLMO_PRODUCT_CODE = EntitlementModel.PRODUCT_CODES.LLMO;
+export const SCHEDULE_REGISTRATION_TIMEOUT_MS = 8000;
+
+/**
+ * Stops waiting on best-effort work without cancelling its idempotent side effects.
+ * @param {Promise<*>} promise - The in-flight work.
+ * @param {number} timeoutMs - Max response wait.
+ * @param {*} fallback - Value to resolve to on timeout or rejection.
+ * @returns {Promise<*>} The work's result or fallback.
+ */
+export async function settleWithin(promise, timeoutMs, fallback) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise).catch(() => fallback),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallback), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Cadence labels accepted by DRS `createSchedule` for the recurring
 // "prompt suggestion" pipelines (the `SCHEDULE_CADENCES` enum in the drs-client).
@@ -26,12 +49,13 @@ const LLMO_PRODUCT_CODE = EntitlementModel.PRODUCT_CODES.LLMO;
 // Kept as local literals (matching SCHEDULE_CADENCES values) so this module loads
 // against the currently-installed client; can be swapped for the imported
 // SCHEDULE_CADENCES const once drs-client 1.14.0 is installed.
-// See local/drs-prompt-suggestions-schedules-onboarding-plan.md ("Cadence expression").
+// See docs/specs/2026-10-08-active-brand-prompt-suggestion-schedules.md ("Outcome").
 const DRS_CADENCE_TWICE_MONTHLY = 'twice_monthly';
 const DRS_CADENCE_QUARTERLY = 'quarterly';
 
-// The recurring "prompt suggestion" pipelines registered for every paying LLMO
-// site. Each providerId+cadence pair is declared exactly once here and iterated
+// The recurring "prompt suggestion" pipelines registered for eligible primary
+// sites, independent of CDN configuration.
+// Each providerId+cadence pair is declared exactly once here and iterated
 // by ensurePromptSuggestionSchedules, so adding a pipeline is a one-line change
 // and no per-provider code can drift out of sync.
 //
@@ -49,32 +73,36 @@ export const PROMPT_SUGGESTION_PIPELINES = [
 ];
 
 /**
- * Reports whether a site is on the paying (PAID) LLMO tier, which decides the
- * prompt-suggestion behavior: PAID → a recurring schedule; anything else
- * (FREE_TRIAL, or an entitlement that cannot be read) → a single on-demand run
- * (onboarding path only) / skipped (re-provision endpoint).
+ * Reports whether a site is on the paying (PAID) LLMO tier. Non-paying sites receive
+ * one-time runs during onboarding and are skipped by recurring re-provisioning.
  *
- * Fails safe to trial: if the current LLMO entitlement is absent or the lookup
- * throws, this returns `false` (and logs a WARN) rather than assuming PAID, so a
- * site whose paying status is unknown never gets a recurring, fleet-wide Fargate
- * schedule.
+ * An absent entitlement returns false with a WARN. Lookup failures are rethrown
+ * with throwOnError; otherwise they log at ERROR and return false for onboarding's
+ * one-time fallback. Unknown eligibility never creates recurring schedules.
  *
  * @param {object} site - The SpaceCat site model.
  * @param {object} context - The request context (passed to TierClient).
+ * @param {object} [options]
+ * @param {boolean} [options.throwOnError] - Report eligibility lookup failures to the caller.
  * @returns {Promise<boolean>} True only when the current LLMO tier is PAID.
  */
-export async function isPayingLlmoSite(site, context) {
+export async function isPayingLlmoSite(site, context, { throwOnError = false } = {}) {
   const { log } = context;
   try {
     const tierClient = await TierClient.createForSite(context, site, LLMO_PRODUCT_CODE);
     const { entitlement } = await tierClient.checkValidEntitlement();
     if (!entitlement) {
-      log.warn(`Could not determine LLMO tier for site ${site.getId()} `
-        + '(no entitlement found); defaulting to one-time (trial) prompt-suggestion runs');
+      log.warn(`Could not determine LLMO tier for site ${site.getId()} ${
+        throwOnError
+          ? '(no entitlement found); skipping recurring prompt-suggestion schedules'
+          : '(no entitlement found); defaulting to one-time (trial) prompt-suggestion runs'}`);
       return false;
     }
     return entitlement.getTier() === EntitlementModel.TIERS.PAID;
   } catch (error) {
+    if (throwOnError) {
+      throw error;
+    }
     // log.error (not .warn): unlike the "no entitlement found" branch above (a normal,
     // expected state for many orgs), a THROWN lookup failure is a real operational
     // problem -- and since activateBrandForOrg also uses this result to decide the
@@ -93,17 +121,16 @@ export async function isPayingLlmoSite(site, context) {
  * {@link ensurePromptSuggestionSchedules}.
  *
  * - **Paying (`isPaying === true`)**: registers a recurring DRS schedule
- *   (`createSchedule`) with an immediate first run.
+ *   (`createSchedule`) with an immediate first run. DRS fires that run only when it
+ *   creates the schedule; an idempotent repeat create returns the existing schedule
+ *   without running it again.
  * - **Trial / non-paying (any other value)**: submits a single on-demand run
  *   (`submitJob`) with NO recurring schedule. These three providers are
  *   on-demand-capable, so a one-shot job is valid and gives a trial site its
  *   first suggestions without committing recurring Fargate load.
  *
- * Split error semantics: the immediate first run is best-effort — if it produces
- * nothing (e.g. brand/base-prompt data not present yet) the next scheduled run
- * (paying) self-heals. A `createSchedule` (schedule REGISTRATION) failure is NOT
- * best-effort: the site would never get a recurring schedule and nothing
- * self-heals, so it propagates to the caller. This helper therefore does not
+ * A `createSchedule` registration failure propagates to the caller: a missing
+ * durable schedule cannot self-heal on a future scheduled run. This helper does not
  * swallow the failure itself; {@link ensurePromptSuggestionSchedules} catches it
  * per-pipeline and records a 'failed' status. The one-shot `submitJob` failure is
  * handled the same way (propagated, recorded by the caller) so both paths share
@@ -150,7 +177,6 @@ export async function registerPromptSuggestionSchedule({
     return job;
   }
 
-  // Paying (PAID): register the recurring schedule with an immediate first run.
   // Default enable_brand_presence off (plan Phase 0.4): these prompt-suggestion
   // pipelines must not push unexpected load into the brand-presence pipeline / SNS
   // allowlist unless a site is explicitly BP-enabled. `providerIds` is an array
@@ -178,8 +204,8 @@ export async function registerPromptSuggestionSchedule({
 /**
  * Idempotently ensures every prompt-suggestion pipeline (see
  * {@link PROMPT_SUGGESTION_PIPELINES}) is provisioned for a site, tier-gated:
- * paying sites get a recurring schedule (immediate first run), trial/non-paying
- * sites get a single on-demand run per pipeline (no recurring schedule). See
+ * paying active primary sites get recurring schedules (with an immediate first run
+ * on creation); trial/non-paying sites get one on-demand run per pipeline. See
  * {@link registerPromptSuggestionSchedule}.
  *
  * Error ownership is single-layer: each pipeline is wrapped in its own try/catch
@@ -196,30 +222,68 @@ export async function registerPromptSuggestionSchedule({
  *   {
  *     results: [{ providerId, status, error? }],
  *     allSucceeded: boolean,
+ *     skipped?: boolean,
+ *     reason?: string,
  *   }
  *
+ * `skipped` with `reason: 'no-active-primary-brand'` means the site has no active
+ * primary brand yet, so nothing was provisioned.
  * `status` is one of: 'created' (new recurring schedule), 'already-existed'
  * (idempotent no-op — treated as success), 'submitted' (trial one-shot run), or
- * 'failed' (with `error`). `allSucceeded` is true iff no pipeline failed. A
- * not-configured DRS client short-circuits to `{ results: [], allSucceeded: true }`.
+ * 'failed' (with `error`). All three providers are independent of CDN configuration.
+ * `allSucceeded` is true iff no pipeline failed.
+ * An unconfigured DRS client returns failures rather than registration evidence.
  *
  * @param {object} params
  * @param {object} params.drsClient - Configured DRS client.
  * @param {string} params.siteId - SpaceCat site UUID.
  * @param {boolean} params.isPaying - True → recurring schedules; else one-shot runs.
+ * @param {object} params.context - Request context for primary identity.
+ * @param {object} [params.site] - Already-resolved site model.
  * @param {object} params.log - Logger.
  * @param {Function} [params.say] - Optional Slack say callback.
- * @returns {Promise<{results: Array<object>, allSucceeded: boolean}>} Per-pipeline
- *   results ({providerId, status, error?}) and an aggregate success flag.
+ * @returns {Promise<{results: Array<object>, allSucceeded: boolean, skipped?: boolean,
+ *   reason?: string}>} Per-pipeline results ({providerId, status, error?}), an
+ *   aggregate success flag, and the skip marker when nothing was provisioned.
  */
 export async function ensurePromptSuggestionSchedules({
-  drsClient, siteId, isPaying, log, say = () => {},
+  drsClient, siteId, isPaying, context, site, log, say = () => {},
 }) {
   // Short-circuit once for an unconfigured client instead of letting each
   // per-pipeline registerPromptSuggestionSchedule log "not configured" N times.
   if (!drsClient.isConfigured()) {
-    log.debug(`DRS client not configured, skipping prompt-suggestion schedules for site ${siteId}`);
-    return { results: [], allSucceeded: true };
+    log.error(`DRS client not configured for prompt-suggestion schedules for site ${siteId}`);
+    return {
+      results: PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => ({
+        providerId, status: 'failed', error: 'drs-client-not-configured',
+      })),
+      allSucceeded: false,
+    };
+  }
+
+  if (isPaying) {
+    try {
+      const primarySite = site ?? await context.dataAccess.Site.findById(siteId);
+      const client = context.dataAccess.services?.postgrestClient;
+      if (!primarySite || !client?.from) {
+        throw new Error('Primary site or PostgREST client unavailable');
+      }
+      const brand = await getBrandBySite(primarySite.getOrganizationId(), siteId, client, log);
+      if (!brand) {
+        log.info(`Skipping recurring prompt suggestions for non-primary site ${siteId}`);
+        return {
+          results: [], allSucceeded: true, skipped: true, reason: 'no-active-primary-brand',
+        };
+      }
+    } catch (error) {
+      log.error(`Failed to resolve active primary brand for prompt suggestions site ${siteId}: ${error.message}`);
+      return {
+        results: PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => ({
+          providerId, status: 'failed', error: 'active-primary-brand-lookup-failed',
+        })),
+        allSucceeded: false,
+      };
+    }
   }
 
   const results = await Promise.all(
@@ -240,8 +304,8 @@ export async function ensurePromptSuggestionSchedules({
         }
         return { providerId, status };
       } catch (scheduleError) {
-        // Pipeline REGISTRATION/SUBMIT failure (distinct from the best-effort
-        // immediate run): on the paying path the site would never get a recurring
+        // Pipeline REGISTRATION/SUBMIT failure: on the paying path the site would
+        // never get a recurring
         // schedule and nothing self-heals; on the trial path the one-shot run
         // never fires. Either way, surface it loudly with full context. The batch
         // still completes, mirroring the brand-activation side-effect handling in
@@ -256,7 +320,11 @@ export async function ensurePromptSuggestionSchedules({
           + `provider_id=${providerId} site_id=${siteId} status=${status}: ${scheduleError.message}`);
         say(`:warning: Failed to run/register DRS ${name} prompt-suggestion (${mode}) `
           + `for site ${siteId} (will need manual trigger)`);
-        return { providerId, status: 'failed', error: scheduleError.message };
+        return {
+          providerId,
+          status: 'failed',
+          error: isPaying ? 'registration-failed' : 'submission-failed',
+        };
       }
     }),
   );

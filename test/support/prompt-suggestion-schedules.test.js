@@ -21,22 +21,9 @@ describe('prompt-suggestion-schedules support module', () => {
   let sandbox;
   let module;
   let tierClientStub;
-
-  before(async () => {
-    module = await esmock('../../src/support/prompt-suggestion-schedules.js', {
-      '@adobe/spacecat-shared-tier-client': {
-        default: { createForSite: async () => tierClientStub },
-      },
-    });
-  });
-
-  beforeEach(() => {
-    sandbox = sinon.createSandbox();
-  });
-
-  afterEach(() => {
-    sandbox.restore();
-  });
+  let getBrandBySite;
+  let drsClient;
+  let context;
 
   const buildLog = () => ({
     info: sandbox.stub(), debug: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(),
@@ -47,6 +34,44 @@ describe('prompt-suggestion-schedules support module', () => {
     createSchedule: sandbox.stub().resolves({ scheduleId: 'sched-1', alreadyExisted: false }),
     submitJob: sandbox.stub().resolves({ job_id: 'job-1' }),
     ...overrides,
+  });
+
+  before(async () => {
+    module = await esmock('../../src/support/prompt-suggestion-schedules.js', {
+      '@adobe/spacecat-shared-tier-client': {
+        default: { createForSite: async () => tierClientStub },
+      },
+      '../../src/support/brands-storage.js': {
+        getBrandBySite: (...args) => getBrandBySite(...args),
+      },
+    });
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    getBrandBySite = sandbox.stub().resolves({ id: 'brand-1', status: 'active' });
+    drsClient = buildDrsClient();
+    tierClientStub = {
+      checkValidEntitlement: sandbox.stub().resolves({
+        entitlement: { getTier: () => EntitlementModel.TIERS.PAID },
+      }),
+    };
+    context = {
+      log: buildLog(),
+      s3: { s3Client: {}, s3Bucket: 'llmo-config' },
+      dataAccess: {
+        services: { postgrestClient: { from: sandbox.stub() } },
+        Site: {
+          findById: sandbox.stub().resolves({
+            getId: () => SITE_ID, getOrganizationId: () => 'org-1',
+          }),
+        },
+      },
+    };
+  });
+
+  afterEach(() => {
+    sandbox.restore();
   });
 
   describe('PROMPT_SUGGESTION_PIPELINES', () => {
@@ -63,9 +88,8 @@ describe('prompt-suggestion-schedules support module', () => {
 
   describe('ensurePromptSuggestionSchedules', () => {
     it('creates a recurring schedule per pipeline (paying) and reports created', async () => {
-      const drsClient = buildDrsClient();
       const { results, allSucceeded } = await module.ensurePromptSuggestionSchedules({
-        drsClient, siteId: SITE_ID, isPaying: true, log: buildLog(),
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: buildLog(),
       });
 
       expect(allSucceeded).to.equal(true);
@@ -80,15 +104,16 @@ describe('prompt-suggestion-schedules support module', () => {
         const [{ providerIds, providerParameters }] = call.args;
         const [providerId] = providerIds;
         expect(providerParameters).to.deep.equal({ [providerId]: { site_id: SITE_ID } });
+        expect(call.args[0].triggerImmediately).to.equal(true);
       });
     });
 
     it('reports already-existed as success (idempotent)', async () => {
-      const drsClient = buildDrsClient({
+      drsClient = buildDrsClient({
         createSchedule: sandbox.stub().resolves({ scheduleId: 's', alreadyExisted: true }),
       });
       const { results, allSucceeded } = await module.ensurePromptSuggestionSchedules({
-        drsClient, siteId: SITE_ID, isPaying: true, log: buildLog(),
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: buildLog(),
       });
 
       expect(allSucceeded).to.equal(true);
@@ -96,9 +121,8 @@ describe('prompt-suggestion-schedules support module', () => {
     });
 
     it('submits a one-shot run per pipeline (trial) and reports submitted', async () => {
-      const drsClient = buildDrsClient();
       const { results, allSucceeded } = await module.ensurePromptSuggestionSchedules({
-        drsClient, siteId: SITE_ID, isPaying: false, log: buildLog(),
+        context, drsClient, siteId: SITE_ID, isPaying: false, log: buildLog(),
       });
 
       expect(allSucceeded).to.equal(true);
@@ -120,30 +144,106 @@ describe('prompt-suggestion-schedules support module', () => {
       // First pipeline fails, the rest succeed.
       createSchedule.onCall(0).rejects(err);
       createSchedule.resolves({ scheduleId: 's', alreadyExisted: false });
-      const drsClient = buildDrsClient({ createSchedule });
+      drsClient = buildDrsClient({ createSchedule });
       const log = buildLog();
 
       const { results, allSucceeded } = await module.ensurePromptSuggestionSchedules({
-        drsClient, siteId: SITE_ID, isPaying: true, log,
+        context, drsClient, siteId: SITE_ID, isPaying: true, log,
       });
 
       expect(allSucceeded).to.equal(false);
       const failed = results.filter((r) => r.status === 'failed');
       expect(failed).to.have.length(1);
       expect(failed[0].providerId).to.equal('prompt_generation_semrush');
-      expect(failed[0].error).to.equal('DRS POST /schedules failed: 500');
+      expect(failed[0].error).to.equal('registration-failed');
       // The other two still succeeded.
       expect(results.filter((r) => r.status === 'created')).to.have.length(2);
       expect(log.error).to.have.been.calledWithMatch(/status=500/);
     });
 
-    it('short-circuits to empty results when DRS is not configured', async () => {
-      const drsClient = buildDrsClient({ isConfigured: sandbox.stub().returns(false) });
+    it('reports failed provisioning when DRS is not configured', async () => {
+      drsClient = buildDrsClient({ isConfigured: sandbox.stub().returns(false) });
       const result = await module.ensurePromptSuggestionSchedules({
-        drsClient, siteId: SITE_ID, isPaying: true, log: buildLog(),
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: buildLog(),
       });
-      expect(result).to.deep.equal({ results: [], allSucceeded: true });
+      expect(result.allSucceeded).to.equal(false);
+      expect(result.results.every((r) => r.status === 'failed')).to.equal(true);
+      expect(result.results.map((r) => r.error)).to.deep.equal(
+        Array(3).fill('drs-client-not-configured'),
+      );
       expect(drsClient.createSchedule).to.not.have.been.called;
+    });
+
+    it('creates all three recurring schedules without CDN or S3 configuration', async () => {
+      delete context.s3;
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: context.log,
+      });
+      expect(result.allSucceeded).to.equal(true);
+      expect(result.results.map((r) => r.status)).to.deep.equal(['created', 'created', 'created']);
+      expect(drsClient.createSchedule).to.have.been.calledThrice;
+      expect(drsClient.createSchedule.getCalls().map(({ args }) => args[0].providerIds[0]))
+        .to.deep.equal(module.PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => providerId));
+    });
+
+    it('submits all three trial runs without CDN or S3 configuration', async () => {
+      delete context.s3;
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: false, log: context.log,
+      });
+      expect(result.allSucceeded).to.equal(true);
+      expect(result.results.map((r) => r.status)).to.deep.equal(['submitted', 'submitted', 'submitted']);
+      expect(drsClient.createSchedule).not.to.have.been.called;
+      expect(drsClient.submitJob.getCalls().map(({ args }) => args[0])).to.deep.equal(
+        module.PROMPT_SUGGESTION_PIPELINES.map(({ providerId }) => ({
+          provider_id: providerId,
+          source: 'onboarding',
+          priority: 'HIGH',
+          parameters: { site_id: SITE_ID },
+        })),
+      );
+    });
+
+    it('never schedules a secondary association without an active primary brand', async () => {
+      getBrandBySite.resolves(null);
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: context.log,
+      });
+      expect(result.reason).to.equal('no-active-primary-brand');
+      expect(getBrandBySite.firstCall.args.slice(0, 2)).to.deep.equal(['org-1', SITE_ID]);
+      expect(drsClient.createSchedule).not.to.have.been.called;
+    });
+
+    it('reports primary identity lookup failures rather than an eligibility skip', async () => {
+      getBrandBySite.rejects(new Error('PostgREST down'));
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: context.log,
+      });
+      expect(result.allSucceeded).to.equal(false);
+      expect(result.results.map((r) => r.error)).to.deep.equal(
+        Array(3).fill('active-primary-brand-lookup-failed'),
+      );
+      expect(drsClient.createSchedule).not.to.have.been.called;
+      expect(context.log.error).to.have.been.calledWithMatch(/PostgREST down/);
+    });
+
+    it('reports missing primary-site infrastructure as failure', async () => {
+      context.dataAccess.services.postgrestClient = null;
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: context.log,
+      });
+      expect(result.allSucceeded).to.equal(false);
+      expect(drsClient.createSchedule).not.to.have.been.called;
+    });
+
+    it('reports a deleted primary site as failure', async () => {
+      context.dataAccess.Site.findById.resolves(null);
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: context.log,
+      });
+      expect(result.allSucceeded).to.equal(false);
+      expect(context.log.error).to.have.been.calledWithMatch(/Primary site/);
+      expect(drsClient.createSchedule).not.to.have.been.called;
     });
   });
 
@@ -191,6 +291,27 @@ describe('prompt-suggestion-schedules support module', () => {
       const result = await module.isPayingLlmoSite(buildSite(), { log });
       expect(result).to.equal(false);
       expect(log.error).to.have.been.calledWithMatch(/tier service down/);
+    });
+
+    it('reports a missing entitlement as not paying without a trial fallback when throwOnError is set', async () => {
+      tierClientStub = {
+        checkValidEntitlement: sandbox.stub().resolves({ entitlement: null }),
+      };
+      const log = buildLog();
+      const result = await module.isPayingLlmoSite(buildSite(), { log }, { throwOnError: true });
+      expect(result).to.equal(false);
+      expect(log.warn).to.have.been.calledWithMatch(/skipping recurring prompt-suggestion schedules/);
+    });
+
+    it('rethrows a failed lookup when throwOnError is set', async () => {
+      tierClientStub = {
+        checkValidEntitlement: sandbox.stub().rejects(new Error('tier service down')),
+      };
+      const log = buildLog();
+      await expect(
+        module.isPayingLlmoSite(buildSite(), { log }, { throwOnError: true }),
+      ).to.be.rejectedWith('tier service down');
+      expect(log.error).not.to.have.been.called;
     });
   });
 });

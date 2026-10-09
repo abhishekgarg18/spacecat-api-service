@@ -5129,18 +5129,39 @@ PromptSuggestionScheduleResult:
       example: 'created'
     error:
       type: string
-      description: Failure message, present only when `status` is `failed`.
-      example: 'DRS POST /schedules failed: 500'
+      enum:
+        - drs-client-not-configured
+        - active-primary-brand-lookup-failed
+        - registration-failed
+        - submission-failed
+      description: Sanitized failure reason, present only when `status` is `failed`.
+      example: 'registration-failed'
   required:
     - providerId
     - status
+
+PromptSuggestionEligibilityError:
+  type: object
+  description: LLMO eligibility lookup failed; no prompt-suggestion provisioning was attempted.
+  properties:
+    code:
+      type: string
+      enum: ['llmo_tier_lookup_failed']
+      description: Stable error identifier for callers.
+    message:
+      type: string
+      description: Safe error message without upstream details.
+  required:
+    - code
+    - message
 
 PromptSuggestionSchedulesResult:
   type: object
   description: >-
     Result of (re)provisioning a site's recurring prompt-suggestion schedules.
-    When the site is not on the paying tier, `skipped` is true and no schedules
-    are created.
+    Recurring eligibility requires a PAID site that is the primary site of an
+    active brand in the site's organization. Otherwise `skipped` is true and no
+    schedules are created.
   properties:
     siteId:
       type: string
@@ -5153,15 +5174,18 @@ PromptSuggestionSchedulesResult:
       example: true
     skipped:
       type: boolean
-      description: True when no work was done because the site is not on the paying tier.
+      description: True when no work was required because the site is not an eligible active primary.
       example: false
     reason:
       type: string
+      enum: ['not-paying', 'no-active-primary-brand']
       description: Why provisioning was skipped, present only when `skipped` is true.
       example: 'not-paying'
     allSucceeded:
       type: boolean
-      description: True iff every pipeline succeeded (already-existing schedules count as success).
+      description: |
+        True iff no pipeline failed. Already-existing schedules are successful
+        outcomes. A whole-request skip is not evidence of schedule coverage.
       example: true
     results:
       type: array
