@@ -1169,6 +1169,7 @@ describe('brands-storage', () => {
         id: BRAND_ID,
         name: 'TestBrand',
         baseSiteId: 'site-1',
+        status: null,
       });
     });
 
@@ -1183,6 +1184,24 @@ describe('brands-storage', () => {
         id: BRAND_ID,
         name: 'TestBrand',
         baseSiteId: null,
+        status: null,
+      });
+    });
+
+    it('surfaces the soft-delete status so callers can reject deleted brands', async () => {
+      const query = createChainableQuery({
+        data: {
+          id: BRAND_ID, name: 'TestBrand_deleted', site_id: 'site-1', status: 'deleted',
+        },
+        error: null,
+      });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+
+      expect(await getBrandIdentity(ORG_ID, BRAND_ID, postgrestClient)).to.deep.equal({
+        id: BRAND_ID,
+        name: 'TestBrand_deleted',
+        baseSiteId: 'site-1',
+        status: 'deleted',
       });
     });
 

@@ -17,6 +17,8 @@ import {
   ORG_2_ID, // has no entitlements
   ORG_3_ID, // has a PAID LLMO entitlement
   NON_EXISTENT_ORG_ID,
+  BRAND_1_ID,
+  NON_EXISTENT_BRAND_ID,
 } from '../seed-ids.js';
 
 /**
@@ -76,6 +78,27 @@ export default function onboardSiteOnlyTests(getHttpClient, resetData) {
         domain: 'it-onboard-site.example.com',
       });
       expect(res.status).to.equal(400);
+    });
+
+    it('returns 400 for a malformed existing brand id before provisioning', async () => {
+      const res = await getHttpClient().admin.post(onboardPath(ORG_3_ID), {
+        ...validBody, brandId: 'not-a-uuid',
+      });
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns 404 for a real brand belonging to another organization', async () => {
+      const res = await getHttpClient().admin.post(onboardPath(ORG_3_ID), {
+        ...validBody, brandId: BRAND_1_ID,
+      });
+      expect(res.status).to.equal(404);
+    });
+
+    it('returns 404 for an unknown brand id before provisioning', async () => {
+      const res = await getHttpClient().admin.post(onboardPath(ORG_3_ID), {
+        ...validBody, brandId: NON_EXISTENT_BRAND_ID,
+      });
+      expect(res.status).to.equal(404);
     });
   });
 }

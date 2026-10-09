@@ -36,8 +36,13 @@ import TokowakaClient, {
   calculateForwardedHost,
 } from '@adobe/spacecat-shared-tokowaka-client';
 import { ImsClient } from '@adobe/spacecat-shared-ims-client';
-import AccessControlUtil from '../../support/access-control-util.js';
+import AccessControlUtil, { X_PRODUCT_HEADER } from '../../support/access-control-util.js';
 import { getBrandIdentity } from '../../support/brands-storage.js';
+import { requirePostgrest } from '../../support/postgrest-availability.js';
+import {
+  listResourceIdsWithCapability,
+  resolveSubjectGroupIds,
+} from '../../support/state-access-mapping-utils.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
 import { cachedOk } from '../../support/cached-response.js';
 import {
@@ -1103,8 +1108,10 @@ function LlmoController(ctx) {
    * @param {string} context.params.spaceCatId - SpaceCat organization ID (UUID).
    * @param {string} context.data.domain - Domain to onboard (normalized via composeBaseURL).
    * @param {string} context.data.brandName - Brand label (siteConfig LLMO brand, not an entity).
+   * @param {string} [context.data.brandId] - Existing org-owned brand for scoped Onboard.
    * @param {string} [context.data.deliveryType] - Optional delivery type for site creation.
-   * @returns {Promise<Response>} 201 with site details, or 400/403/404 on failure.
+   * @returns {Promise<Response>} 201 with site details, or 400/403/404 on failure,
+   *   or 503 when the brand authorization store cannot be read.
    */
   const onboardSiteOnly = async (context) => {
     const { log, env, dataAccess } = context;
@@ -1130,14 +1137,16 @@ function LlmoController(ctx) {
         return notFound('Organization not found');
       }
 
-      // --- Auth gate: org membership + explicit PAID entitlement ---
-      // Mirrors the v2 brand-management routes (brands.js), which gate on
-      // hasAccess(organization) alone. This is a paid-customer self-serve
-      // endpoint, so it deliberately does NOT require a platform-admin /
-      // LLMO-admin claim: those are never set on a real customer IMS token
-      // (the IMS handler grants the admin scope only for @adobe.com platform
-      // admins), so requiring them would 403 every paying customer. The
-      // explicit PAID check below is the additional, stricter gate.
+      // Non-onboarded products bypass FACS before the wrapper checks route membership.
+      const productCode = context.pathInfo?.headers?.[X_PRODUCT_HEADER]?.toUpperCase();
+      if (productCode && productCode !== EntitlementModel.PRODUCT_CODES.LLMO) {
+        log.info('Site-only onboarding denied: x-product does not match LLMO', {
+          tag: 'llmo-domain-onboarding-authorization', reason: 'product-mismatch', spaceCatId, productCode: productCode.slice(0, 32),
+        });
+        return forbidden('x-product must be LLMO for domain onboarding');
+      }
+
+      // Membership and PAID remain required independently of Onboard.
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('Only members of the organization can onboard a site');
       }
@@ -1160,7 +1169,9 @@ function LlmoController(ctx) {
       if (!data || typeof data !== 'object') {
         return badRequest('Onboarding data is required');
       }
-      const { domain, brandName, deliveryType } = data;
+      const {
+        domain, brandName, deliveryType, brandId,
+      } = data;
       if (!hasText(domain) || !hasText(brandName)) {
         return badRequest('domain and brandName are required and must be non-empty strings');
       }
@@ -1171,6 +1182,85 @@ function LlmoController(ctx) {
       }
       if (brandName.trim().length > 256) {
         return badRequest('brandName is too long');
+      }
+
+      let brand;
+      const postgrestClient = dataAccess.services?.postgrestClient;
+      if (brandId !== undefined && !isValidUUID(brandId)) {
+        return badRequest('brandId must be a valid UUID');
+      }
+      // Resolved before the try so the catch below covers only the two storage
+      // reads. A programming error in either of these must reach the outer
+      // handler (500 + ops alert), not be reported as a retryable outage.
+      const imsOrgId = organization.getImsOrgId();
+      const subjectGroupIds = resolveSubjectGroupIds(context);
+      try {
+        if (brandId !== undefined) {
+          const postgrestGuard = requirePostgrest(context, {
+            errorMessage: 'Brand authorization temporarily unavailable',
+          });
+          if (postgrestGuard) {
+            log.warn('Site-only onboarding cannot resolve brand: PostgREST unavailable', {
+              tag: 'llmo-domain-onboarding-authorization', reason: 'authorization-unavailable', spaceCatId, brandId,
+            });
+            return postgrestGuard;
+          }
+          brand = await getBrandIdentity(spaceCatId, brandId, postgrestClient);
+          if (!brand) {
+            return notFound('Brand not found in this organization');
+          }
+          // Brand deletion is a soft delete: the row survives with status
+          // 'deleted' and a renamed label, and FACS access mappings are not
+          // cascaded. A surviving scoped grant must not authorize provisioning
+          // a domain under a deleted brand's renamed label. Pending brands
+          // (null / 'pending' status) stay eligible.
+          if (brand.status === 'deleted') {
+            log.info('Site-only onboarding denied: brand is deleted', {
+              tag: 'llmo-domain-onboarding-authorization', reason: 'brand-deleted', spaceCatId, brandId,
+            });
+            return notFound('Brand not found in this organization');
+          }
+          if (typeof brand.name !== 'string' || !hasText(brand.name.trim())) {
+            // A permanent data problem, not an outage. It is logged under its own
+            // reason so a retry loop and an on-call outage hunt are not triggered
+            // by a brand row that will never become valid on its own.
+            log.warn('Site-only onboarding rejected: resolved brand has no stored name', {
+              tag: 'llmo-domain-onboarding-authorization', reason: 'invalid-brand-metadata', spaceCatId, brandId,
+            });
+            return createResponse({ message: 'Brand authorization temporarily unavailable' }, 503);
+          }
+        }
+
+        // The installed wrapper defers this org-scoped route when the caller lacks
+        // federal Onboard. It cannot use body brandId on a path carrying spaceCatId.
+        // Only an explicitly resolved org-owned brand can satisfy that deferred check.
+        const facs = context.attributes?.facs;
+        if (facs?.enabled) {
+          const capable = brand ? await listResourceIdsWithCapability(postgrestClient, {
+            imsOrgId,
+            product: EntitlementModel.PRODUCT_CODES.LLMO,
+            resourceType: 'brand',
+            resourceId: brand.id,
+            subjectId: facs.subjectId,
+            subjectGroupIds,
+            capability: 'llmo/can_onboard',
+          }) : new Set();
+          if (!brand || !capable.has(brand.id)) {
+            log.info('Site-only onboarding denied: missing Onboard', {
+              tag: 'llmo-domain-onboarding-authorization', reason: 'missing-onboard', spaceCatId, brandId,
+            });
+            return forbidden('Onboard capability is required to onboard a domain');
+          }
+        }
+      } catch (error) {
+        log.warn('Site-only onboarding brand authorization failed', {
+          tag: 'llmo-domain-onboarding-authorization',
+          reason: 'authorization-unavailable',
+          spaceCatId,
+          brandId,
+          error: error.message,
+        });
+        return createResponse({ message: 'Brand authorization temporarily unavailable' }, 503);
       }
 
       const baseURL = composeBaseURL(domain.trim());
@@ -1190,7 +1280,6 @@ function LlmoController(ctx) {
       }
 
       const dataFolder = generateDataFolder(baseURL, env.ENV);
-      const imsOrgId = organization.getImsOrgId();
 
       log.info(`Starting site-only LLMO onboarding for org ${spaceCatId} (IMS ${imsOrgId}), domain ${domain}`);
 
@@ -1206,7 +1295,7 @@ function LlmoController(ctx) {
       const result = await performLlmoOnboarding(
         {
           domain,
-          brandName,
+          brandName: brand ? brand.name : brandName,
           imsOrgId,
           deliveryType,
           siteOnly: true,

@@ -5016,8 +5016,18 @@ LlmoOnboardSiteRequest:
       type: string
       description: |
         The brand label for the site's LLMO config (set via
-        `siteConfig.updateLlmoBrand`). This is NOT a brand entity.
+        `siteConfig.updateLlmoBrand`). This is NOT an authorization identity.
+        When brandId is supplied, the stored brand name is used instead.
       example: "Example Brand"
+    brandId:
+      type: string
+      format: uuid
+      example: "22222222-2222-4222-8222-222222222222"
+      description: |
+        Existing brand in the requested organization. Required to use
+        brand-scoped Onboard with ReBAC enforcement enabled. Omit for
+        organization/new-brand registration, which requires federal Onboard.
+        Does not assign the Site to the brand or create a market.
     deliveryType:
       type: string
       description: Optional delivery type forwarded to site creation.

@@ -208,19 +208,21 @@ export async function listFacsAccessMappings(postgrestClient, filters = {}) {
  * `subjectId` is known (a missing subjectId must NOT widen the query — without
  * the `subject_id` filter PostgREST would return every user's bindings). Bounded
  * by `MAX_LIST_LIMIT` per subject scope, mirroring the list endpoints.
+ * Pass `resourceId` when authorizing one resource to filter before that limit.
  *
  * @param {object} postgrestClient
  * @param {object} args
  * @param {string} args.imsOrgId      - REQUIRED. Canonical caller org id.
  * @param {string} args.product       - REQUIRED. Uppercase product code.
  * @param {string} args.resourceType  - REQUIRED. e.g. 'site' | 'brand'.
+ * @param {string} [args.resourceId]  - Optional exact resource filter.
  * @param {string} args.capability    - REQUIRED. Fully-qualified `<product>/<cap>`.
  * @param {string} [args.subjectId]   - Caller's canonical user id (JWT sub).
  * @param {string[]} [args.subjectGroupIds] - Caller's IMS group ids.
  * @returns {Promise<Set<string>>} resource_ids on which the caller holds `capability`.
  */
 export async function listResourceIdsWithCapability(postgrestClient, {
-  imsOrgId, product, resourceType, subjectId, subjectGroupIds, capability,
+  imsOrgId, product, resourceType, resourceId, subjectId, subjectGroupIds, capability,
 }) {
   const subjectScopes = [{ subjectType: 'org', subjectId: imsOrgId }];
   if (subjectId) {
@@ -239,6 +241,7 @@ export async function listResourceIdsWithCapability(postgrestClient, {
       imsOrgId,
       product,
       resourceType,
+      resourceId,
       subjectType: scope.subjectType,
       subjectId: scope.subjectId,
       subjectIds: scope.subjectIds,

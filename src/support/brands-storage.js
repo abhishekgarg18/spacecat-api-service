@@ -1232,7 +1232,7 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
 
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('id, name, site_id')
+    .select('id, name, site_id, status')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -1244,6 +1244,10 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
     id: data.id,
     name: data.name,
     baseSiteId: hasText(data.site_id) ? data.site_id : null,
+    // Soft-delete marker. Deletion keeps the row (renamed, status 'deleted'),
+    // so callers that must not act on a deleted brand can check this. Live
+    // brands may legitimately carry a null status.
+    status: data.status ?? null,
   } : null;
 }
 

@@ -1020,6 +1020,35 @@ describe('state-access-mapping-utils helpers', () => {
     });
   });
 
+  describe('listResourceIdsWithCapability', () => {
+    it('applies an exact resource filter to every capability subject scope', async () => {
+      const client = fakePostgrestClient({ readResult: { data: [], error: null } });
+      await listResourceIdsWithCapability(client, {
+        imsOrgId: 'ORG@AdobeOrg',
+        product: 'LLMO',
+        resourceType: 'brand',
+        resourceId: 'selected-brand',
+        subjectId: 'user@AdobeID',
+        subjectGroupIds: ['123'],
+        capability: 'llmo/can_onboard',
+      });
+      expect(client.fromCalls).to.have.lengthOf(3);
+      expect(client.readBuilder.eq.withArgs('resource_id', 'selected-brand').callCount).to.equal(3);
+    });
+
+    it('leaves the resource filter optional for existing collection callers', async () => {
+      const client = fakePostgrestClient({ readResult: { data: [], error: null } });
+      await listResourceIdsWithCapability(client, {
+        imsOrgId: 'ORG@AdobeOrg',
+        product: 'LLMO',
+        resourceType: 'brand',
+        capability: 'llmo/can_onboard',
+      });
+      expect(client.fromCalls).to.have.lengthOf(1);
+      expect(client.readBuilder.eq.calledWith('resource_id')).to.be.false;
+    });
+  });
+
   describe('listViewableResourceIds', () => {
     it('returns resource_ids granted can_view, skipping rows without it', async () => {
       const client = fakePostgrestClient({

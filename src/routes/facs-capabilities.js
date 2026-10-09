@@ -137,8 +137,6 @@ const routeFacsCapabilities = {
   INTERNAL_ROUTES: [
     // ASO redirect overlay — authenticated by X-ASO-API-Key, not a FACS user.
     'GET /config/:service/redirects.txt',
-    // LLMO onboarding — internal/manual provisioning flow, not a customer FACS surface.
-    'POST /v2/orgs/:spaceCatId/llmo/onboard-site',
     // Semrush onboarding notification — org-membership gated only (hasAccess(org),
     // no product capability check), fires a Slack webhook; not a product-scoped
     // FACS surface today.
@@ -591,6 +589,9 @@ const routeFacsCapabilities = {
       // facsWrapper's admin bypass.
       'POST /sites/:siteId/brand-profile': 'llmo/can_onboard',
       'POST /v2/orgs/:spaceCatId/brands': 'llmo/can_onboard',
+      // Org-scoped route: controller validates optional body brandId and enforces
+      // the deferred scoped grant. No brandId requires federal Onboard.
+      'POST /v2/orgs/:spaceCatId/llmo/onboard-site': 'llmo/can_onboard',
       'POST /plg/onboard': 'llmo/can_onboard',
       'PATCH /sites/:siteId/config/cdn-logs': 'llmo/can_onboard',
 

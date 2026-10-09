@@ -1304,9 +1304,23 @@ llmo-onboard-site:
       asynchronously — the UI reflects completion by polling site/audit readiness.
 
       Access requires organization membership and an explicit **PAID** LLMO
-      entitlement (a FREE_TRIAL org is rejected) — mirroring the v2 brand-management
-      routes; no platform-admin claim is required. Customer-facing failures are
-      generic; the internal reason is logged and posted to the ops alerts channel.
+      entitlement (a FREE_TRIAL org is rejected). With ReBAC enforcement enabled,
+      `llmo/can_onboard` is also required: federal Onboard permits org/new-brand
+      registration; brand-scoped Onboard requires an explicit `brandId` belonging
+      to this organization. A supplied `brandId` must resolve to an org-owned
+      brand even for federal/admin callers; its stored name supplies the site's
+      label. ReBAC-governed customer requests must send `x-product: llmo`.
+      Explicit non-LLMO product headers are rejected, including products not
+      yet onboarded to ReBAC enforcement, even for admins or rollout-disabled
+      callers. Headerless admin/internal bypasses remain supported.
+      Configure is not required for domain registration. Existing admin and
+      ReBAC rollout bypasses are preserved; the PAID entitlement remains required.
+      Registration returns a Site; the existing market flow associates its
+      `siteId` in a separate request with unchanged market-creation permissions.
+      Customer-facing orchestration failures are generic; the internal reason is
+      logged and posted to the ops alerts channel.
+      Unavailable brand authorization reads or invalid stored brand metadata
+      return 503 before provisioning, with a distinct authorization warning.
 
       **Note — domain ownership is not yet verified.** This endpoint does not prove
       the caller controls the submitted domain (a brand-new domain is accepted; only
@@ -1334,9 +1348,11 @@ llmo-onboard-site:
       '403':
         $ref: './responses.yaml#/403'
       '404':
-        $ref: './responses.yaml#/404-organization-not-found-with-id'
+        $ref: './responses.yaml#/404'
       '500':
         $ref: './responses.yaml#/500'
+      '503':
+        $ref: './responses.yaml#/503'
     security:
       - session_token: []
       - api_key: []
