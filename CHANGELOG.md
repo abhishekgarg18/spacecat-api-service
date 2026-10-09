@@ -1,3 +1,10 @@
+## [1.848.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.2...v1.848.3) (2026-10-09)
+
+
+### Bug Fixes
+
+* **llmo:** enforce scoped Onboard for domain registration (LLMO-8146) ([#120](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/120)) ([eb000c7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/eb000c73f77edea12aa65af92a2245f3de840366))
+
 ## [1.848.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.1...v1.848.2) (2026-10-09)
 
 
