@@ -1,3 +1,10 @@
+# [1.849.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.3...v1.849.0) (2026-10-09)
+
+
+### Features
+
+* **market-discovery:** log dropped events text alongside the filter reason ([#128](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/128)) ([44d985d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/44d985d7db734bde347440de06405ac245aff956)), closes [#111](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/111)
+
 ## [1.848.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.2...v1.848.3) (2026-10-09)
 
 
