@@ -37,6 +37,48 @@ x-tag-filter-mode-parameter: &tagFilterModeParameter
     Required when tagPath is supplied. This token selects the Elements path
     filter engine and is intentionally distinct from native prompt-id faceting.
 
+v2-serenity-prompts-import-reports:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  post:
+    tags: [serenity]
+    summary: Report a prompt CSV import outcome
+    description: |
+      Accepts a bounded, secret-free report for a Serenity CSV import attempt.
+      The report is authorized against the addressed organization and brand.
+      `started` and `succeeded` reports are log-only. Async `pending` reports are
+      log-only; sync `publishPending` and retryable `serverBusy` reports are posted
+      as immediate alerts but remain non-terminal. Failed reports are logged and may be posted to the
+      configured internal Slack channel. The endpoint
+      never calls Semrush and does not accept prompt text, CSV contents, or a file name.
+      Client-reported failure outcomes never include an engineering-group mention;
+      client claims of `jobFailed`, `stuck`, and `publishUnconfirmed` are rejected
+      with 400. In-memory Slack deduplication and rate limits are best-effort per runtime.
+      Async alerts use a durable at-most-once claim; a post failure is logged for
+      operational follow-up and is not reclaimed by the periodic sweep.
+    operationId: reportSerenityPromptCsvImport
+    security:
+      - session_token: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: './schemas.yaml#/SerenityCsvImportReport' }
+    responses:
+      '202': { description: Report accepted }
+      '400': { $ref: './responses.yaml#/400' }
+      '413': { description: Report body exceeds 4 KB }
+      '403': { description: Caller is not authorized for the organization }
+      '404': { description: 'Organization, brand, or Serenity feature not found' }
+      '500': { $ref: './responses.yaml#/500' }
+
 v2-serenity-prompts:
   parameters:
     - name: spaceCatId
@@ -187,6 +229,9 @@ v2-serenity-prompts:
 
       Legacy JSON callers that omit both `Idempotency-Key` and `async: true`
       retain the synchronous 200 behavior.
+      The optional `serenityImportOperation` query parameter is correlation
+      metadata for synchronous CSV writes only; it is ignored for prompt
+      creation and does not affect import or idempotency behavior.
     operationId: createSerenityPrompts
     security:
       - session_token: []
@@ -208,6 +253,13 @@ v2-serenity-prompts:
         schema:
           type: string
           maxLength: 256
+      - name: serenityImportOperation
+        in: query
+        required: false
+        description: Opaque operation ID used only to correlate a synchronous CSV write's server logs.
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9-]{8,64}$'
     requestBody:
       required: true
       content:
@@ -301,9 +353,17 @@ v2-serenity-prompts-finalize:
       The project for each slice is resolved through the same org/brand/workspace
       authorization used by prompt creation. The body carries only
       (geoTargetId, languageCode), never a caller-supplied project or workspace id.
+      The optional `serenityImportOperation` query parameter is correlation-only
+      metadata for a synchronous CSV publication attempt; it does not affect
+      publication or idempotency behavior.
     operationId: finalizeSerenityPrompts
     security:
       - session_token: []
+    parameters:
+      - name: serenityImportOperation
+        in: query
+        required: false
+        schema: { type: string, pattern: '^[A-Za-z0-9-]{8,64}$' }
     requestBody:
       required: true
       content:
@@ -938,6 +998,11 @@ v2-serenity-tags:
       schema:
         type: string
         format: uuid
+    - name: serenityImportOperation
+      in: query
+      required: false
+      description: Correlation-only operation ID for a synchronous CSV import; ignored by tag behavior.
+      schema: { type: string, pattern: '^[A-Za-z0-9-]{8,64}$' }
   get:
     tags: [serenity]
     summary: List tags for one slice

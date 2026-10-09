@@ -38,6 +38,7 @@ import { hasText, isValidUUID, logWrapper } from '@adobe/spacecat-shared-utils';
 import { traceIdResponseWrapper } from './support/trace-id-response-wrapper.js';
 import { ensureFetchResponseWrapper } from './support/ensure-fetch-response-wrapper.js';
 import { brandClaimsHeadResponseWrapper } from './support/brand-claims-head-response-wrapper.js';
+import { serenityCsvImportReportBodyLimit } from './support/serenity-csv-import-report-body-limit.js';
 
 import dataAccess from './support/data-access.js';
 import sqs from './support/sqs.js';
@@ -538,6 +539,7 @@ export const main = wrappedMain
   .with(logWrapper)
   .with(dataAccess)
   .with(bodyData)
+  .with(serenityCsvImportReportBodyLimit)
   .with(multipartFormData)
   // Runs immediately after enrichPathInfo (so context.pathInfo.headers is populated) and
   // before multipartFormData/bodyData (so the request body is still unread). Verifies the

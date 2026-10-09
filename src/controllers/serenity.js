@@ -63,6 +63,9 @@ import { collectAliasNames } from '../support/serenity/brand-aliases.js';
 import { ORIGIN_VALUE } from '../support/serenity/prompt-tags.js';
 import { readFeatureFlag } from '../support/feature-flags-storage.js';
 import {
+  isServerOwnedCsvImportOutcome, logCsvImportStatus, reportCsvImport,
+} from '../support/serenity/csv-import-alerts.js';
+import {
   BULK_TAGS_JOB_TYPE,
   BULK_TAGS_PUBLIC_JOB_TYPE,
   handleBulkTags,
@@ -181,6 +184,130 @@ const SERENITY_ASYNC_CLASSIFICATION_FLAG = 'serenity_async_classification';
 // upstream create+publish calls in the request thread, so an unbounded array
 // could pin the Lambda (same rationale as MAX_MODEL_IDS on PUT /serenity/models).
 const MAX_MARKETS = 50;
+const CSV_IMPORT_REPORT_MAX_BYTES = 4096;
+const CSV_IMPORT_IDEMPOTENCY_PREFIX = 'serenity-csv-import-';
+const CSV_IMPORT_OUTCOMES = new Set([
+  'prepareFailed', 'prepareLocal', 'batchFailed', 'partialFailure', 'serverBusy',
+  'workspaceBusy', 'authExpired', 'publishFailed', 'publishPending', 'quotaExceeded',
+  'submitFailed', 'serverRejected', 'jobFailed', 'publishUnconfirmed', 'publishUnknown', 'stuck',
+]);
+const CSV_IMPORT_CALLS = new Set([
+  'tagCreate', 'tagList', 'local', 'promptWrite', 'finalize', 'submit', 'submitTimeout',
+]);
+const CSV_IMPORT_PATHS = new Set(['sync', 'async']);
+const CSV_IMPORT_KINDS = new Set(['started', 'pending', 'succeeded', 'failed']);
+const CSV_IMPORT_ENUM = /^[A-Za-z0-9_.-]{1,64}$/;
+const CSV_IMPORT_LOG_ONLY_EVENTS = new Map();
+
+function safeCsvReportToken(value) {
+  return CSV_IMPORT_ENUM.test(value) ? value : '[invalid]';
+}
+
+function trustedProfileCallerId(ctx) {
+  const authInfo = ctx?.attributes?.authInfo;
+  const profile = authInfo?.getProfile?.() ?? authInfo?.getTokenClaims?.() ?? {};
+  const callerId = profile.user_id ?? profile.sub;
+  return typeof callerId === 'string' && callerId.length > 0
+    ? callerId.slice(0, 100)
+    : undefined;
+}
+
+function sanitizeCsvImportReport(data, log) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return null;
+  }
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized, 'utf8') > CSV_IMPORT_REPORT_MAX_BYTES) {
+    return null;
+  }
+  const allowed = new Set([
+    'schemaVersion', 'kind', 'operationId', 'path', 'occurredAt', 'outcome', 'batchOutcome', 'finalizeOutcome',
+    'geoTargetId', 'languageCode', 'rowsTotal', 'rowsWritten', 'rowsFailed', 'rowsSkipped',
+    'tagsToCreate', 'tagsCreated', 'httpStatus', 'errorCode', 'failedCall', 'uiVersion',
+  ]);
+  const unknownKeys = Object.keys(data).filter((key) => !allowed.has(key))
+    .map((key) => key.replace(/[^A-Za-z0-9_.-]/g, '?').slice(0, 64));
+  if (unknownKeys.length) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_KEYS', { keys: unknownKeys.slice(0, 20) });
+  }
+  const invalidKeys = [];
+  const report = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (allowed.has(key)) {
+      if (['rowsTotal', 'rowsWritten', 'rowsFailed', 'rowsSkipped', 'tagsToCreate', 'tagsCreated', 'geoTargetId', 'httpStatus', 'schemaVersion'].includes(key)) {
+        if (!Number.isInteger(value) || value < 0) {
+          invalidKeys.push(key);
+        } else {
+          report[key] = value;
+        }
+      } else if (['operationId', 'languageCode', 'uiVersion', 'errorCode', 'kind', 'path', 'occurredAt', 'outcome', 'batchOutcome', 'finalizeOutcome', 'failedCall'].includes(key)) {
+        if (typeof value !== 'string') {
+          invalidKeys.push(key);
+        } else {
+          report[key] = value.slice(0, 64);
+        }
+      }
+    }
+  }
+  if (invalidKeys.length) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_INVALID', { keys: invalidKeys });
+    return null;
+  }
+  if (!Number.isInteger(report.schemaVersion)
+    || typeof report.kind !== 'string'
+    || typeof report.path !== 'string'
+    || typeof report.operationId !== 'string'
+    || !/^[A-Za-z0-9-]{8,64}$/.test(report.operationId)
+    || (report.kind === 'failed' && typeof report.outcome !== 'string')) { return null; }
+  if (report.schemaVersion !== 1) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_SCHEMA', { schemaVersion: report.schemaVersion });
+  }
+  if (!CSV_IMPORT_KINDS.has(report.kind)) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_ENUM', {
+      key: 'kind', value: CSV_IMPORT_ENUM.test(report.kind) ? report.kind : 'invalid',
+    });
+    report.kind = 'unknown';
+  }
+  if (!CSV_IMPORT_PATHS.has(report.path)) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_ENUM', {
+      key: 'path', value: CSV_IMPORT_ENUM.test(report.path) ? report.path : 'invalid',
+    });
+    report.path = 'unknown';
+  }
+  for (const key of ['outcome', 'batchOutcome', 'finalizeOutcome']) {
+    if (report[key] && !CSV_IMPORT_OUTCOMES.has(report[key])) {
+      log.warn('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_ENUM', {
+        key,
+        value: safeCsvReportToken(report[key]),
+      });
+      report[key] = 'unknown';
+    }
+  }
+  if (report.failedCall && !CSV_IMPORT_CALLS.has(report.failedCall)) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_ENUM', {
+      key: 'failedCall',
+      value: safeCsvReportToken(report.failedCall),
+    });
+    report.failedCall = 'unknown';
+  }
+  if (report.errorCode && !CSV_IMPORT_ENUM.test(report.errorCode)) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_ENUM', {
+      key: 'errorCode',
+      value: safeCsvReportToken(report.errorCode),
+    });
+    report.errorCode = 'unknown';
+  }
+  if (report.uiVersion && !/^[A-Za-z0-9_.-]{1,32}$/.test(report.uiVersion)) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_INVALID', { keys: ['uiVersion'] });
+    delete report.uiVersion;
+  }
+  if (report.occurredAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(report.occurredAt)
+    || !Number.isFinite(Date.parse(report.occurredAt)))) {
+    log.warn('SERENITY_CSV_IMPORT_REPORT_INVALID', { keys: ['occurredAt'] });
+    delete report.occurredAt;
+  }
+  return report;
+}
 
 /**
  * Strips characters HTTP headers can't carry (CR/LF/non-ASCII) and caps length.
@@ -228,7 +355,7 @@ function extractQuery(context) {
         // tagIds is multi-value — collected below via getAll(); excluded here
         // to avoid last-write-wins clobbering the array. Any future multi-value
         // param should follow the same pattern.
-        if (k !== 'tagIds') {
+        if (k !== 'tagIds' && k !== 'serenityImportOperation') {
           out[k] = v;
         }
       }
@@ -246,6 +373,8 @@ function parsedQuery(context) {
   const raw = extractQuery(context);
   /** @type {Record<string, string | string[] | number | null>} */
   const out = { ...raw };
+  // Internal correlation only; never expose this telemetry parameter to a domain handler.
+  delete out.serenityImportOperation;
   if (raw.geoTargetId !== undefined) {
     const n = parseInt(raw.geoTargetId, 10);
     out.geoTargetId = Number.isFinite(n) ? n : null;
@@ -948,6 +1077,7 @@ function SerenityController(context, log, env) {
           parentWorkspaceId: auth.parentWorkspaceId,
           authMode: auth.mode,
           callerId: resolveCallerId(ctx),
+          csvImportCallerId: isCsvImport ? trustedProfileCallerId(ctx) : undefined,
           originValue,
           idempotencyKey,
           promiseToken: { promise_token: rawPromiseToken },
@@ -1004,6 +1134,82 @@ function SerenityController(context, log, env) {
       return createResponse(result, 200);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
+    }
+  };
+
+  const reportPromptCsvImport = async (ctx) => {
+    const rawData = ctx.data || {};
+    const requestLength = Number(ctx?.pathInfo?.headers?.['content-length']);
+    if (Number.isFinite(requestLength) && requestLength > CSV_IMPORT_REPORT_MAX_BYTES) {
+      return createResponse({ error: 'payloadTooLarge', message: 'Report body exceeds 4 KB' }, 413);
+    }
+    let rawSize = 0;
+    try {
+      rawSize = Buffer.byteLength(JSON.stringify(rawData), 'utf8');
+    } catch {
+      return createResponse({ error: 'invalidRequest', message: 'Invalid report body' }, 400);
+    }
+    if (rawSize > CSV_IMPORT_REPORT_MAX_BYTES) {
+      return createResponse({ error: 'payloadTooLarge', message: 'Report body exceeds 4 KB' }, 413);
+    }
+    const report = sanitizeCsvImportReport(rawData, log);
+    if (!report) {
+      log.warn('SERENITY_CSV_IMPORT_REPORT_REJECTED', { keys: Object.keys(rawData).slice(0, 20) });
+      return createResponse({ error: 'invalidRequest', message: 'Invalid CSV import report' }, 400);
+    }
+    let auth;
+    try {
+      auth = await authorize(ctx);
+      if (auth.error) {
+        return auth.error;
+      }
+      if (report.kind === 'failed' && isServerOwnedCsvImportOutcome(report.outcome)) {
+        log.warn('SERENITY_CSV_IMPORT_REPORT_REJECTED', {
+          reason: 'client_outcome_is_server_owned',
+          operationId: report.operationId,
+        });
+        return createResponse({ error: 'invalidRequest', message: 'Invalid CSV import report' }, 400);
+      }
+      const organization = await ctx.dataAccess.Organization.findById(ctx.params.spaceCatId);
+      const brand = await loadBrand(ctx, auth.brandUuid);
+      const enrichment = {
+        orgId: ctx.params.spaceCatId,
+        orgName: organization?.getName?.() || 'unknown',
+        brandId: auth.brandUuid,
+        brandName: brand?.getName?.() || 'unknown',
+        workspaceMode: auth.mode,
+        callerId: trustedProfileCallerId(ctx) || 'unknown',
+        source: 'client',
+      };
+      if (report.kind === 'failed' || report.kind === 'pending') {
+        await reportCsvImport(report, enrichment, ctx.env || env, log);
+      } else {
+        const eventKey = `${enrichment.orgId}:${enrichment.brandId}:${report.operationId}:${report.kind}`;
+        const now = Date.now();
+        const alreadyLoggedAt = CSV_IMPORT_LOG_ONLY_EVENTS.get(eventKey);
+        const dedupWindowMs = 30 * 60 * 1000;
+        const duplicate = Number.isFinite(alreadyLoggedAt)
+          && now - alreadyLoggedAt < dedupWindowMs;
+        if (!duplicate) {
+          CSV_IMPORT_LOG_ONLY_EVENTS.set(eventKey, now);
+          if (CSV_IMPORT_LOG_ONLY_EVENTS.size > 1000) {
+            for (const [key, timestamp] of CSV_IMPORT_LOG_ONLY_EVENTS) {
+              if (now - timestamp >= dedupWindowMs) {
+                CSV_IMPORT_LOG_ONLY_EVENTS.delete(key);
+              }
+            }
+          }
+          logCsvImportStatus(report, enrichment, log);
+        } else {
+          log.info('SERENITY_CSV_IMPORT_ALERT', {
+            result: 'deduped',
+            operationId: report.operationId,
+          });
+        }
+      }
+      return new Response(null, { status: 202 });
+    } catch (error) {
+      return mapError(error, log, reqCtxOf(ctx, auth));
     }
   };
 
@@ -2995,9 +3201,10 @@ function SerenityController(context, log, env) {
     }
   };
 
-  return {
+  const handlers = {
     listPrompts,
     createPrompts,
+    reportPromptCsvImport,
     finalizePrompts,
     getPromptsJobStatus,
     getSemrushMarketGenerationJobStatus,
@@ -3022,6 +3229,62 @@ function SerenityController(context, log, env) {
     activate,
     deactivate,
   };
+  const wrapCsvImportCorrelation = (name, handler) => async (ctx) => {
+    const isCsvSubmit = name === 'createPrompts' && ctx?.multipartFormData?.file;
+    const idempotencyKey = headerValue(ctx?.pathInfo?.headers, 'idempotency-key');
+    let queryOperationId;
+    try {
+      queryOperationId = new URL(ctx?.request?.url).searchParams.get('serenityImportOperation') || undefined;
+    } catch { /* requests without an absolute URL simply do not carry query correlation */ }
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(queryOperationId || '')) {
+      queryOperationId = undefined;
+    }
+    const prefixedOperationId = name !== 'createPrompts'
+      && idempotencyKey?.startsWith(CSV_IMPORT_IDEMPOTENCY_PREFIX)
+      ? idempotencyKey.slice(CSV_IMPORT_IDEMPOTENCY_PREFIX.length)
+      : undefined;
+    const operationId = queryOperationId
+      || (isCsvSubmit ? idempotencyKey : prefixedOperationId);
+    const hasOperationId = typeof operationId === 'string'
+      && /^[A-Za-z0-9-]{8,64}$/.test(operationId);
+    const response = await handler(ctx);
+    if (hasOperationId && response?.status >= 200 && response.status < 400) {
+      log.info('SERENITY_CSV_IMPORT_REQUEST', {
+        operationId,
+        route: name,
+        orgId: ctx?.params?.spaceCatId,
+        brandId: ctx?.params?.brandId,
+        status: response.status,
+        callerId: trustedProfileCallerId(ctx) || 'unknown',
+      });
+    }
+    if (hasOperationId && response?.status >= 500) {
+      await reportCsvImport({
+        schemaVersion: 1,
+        kind: 'failed',
+        operationId,
+        path: ctx?.multipartFormData?.file ? 'async' : 'sync',
+        outcome: 'serverBusy',
+        httpStatus: response.status,
+      }, {
+        orgId: ctx?.params?.spaceCatId,
+        brandId: ctx?.params?.brandId,
+        orgName: 'unknown',
+        brandName: 'unknown',
+        workspaceMode: 'unknown',
+        callerId: 'unknown',
+        source: 'server',
+      }, ctx?.env || env, log);
+    }
+    return response;
+  };
+  const csvImportCorrelationHandlers = new Set([
+    'createPrompts', 'finalizePrompts', 'listTags', 'searchTags', 'createTag',
+  ]);
+  return Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [
+    name,
+    csvImportCorrelationHandlers.has(name) ? wrapCsvImportCorrelation(name, handler) : handler,
+  ]));
 }
 
 export default SerenityController;

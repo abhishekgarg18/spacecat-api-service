@@ -110,11 +110,16 @@ export async function claimJobLease(context, job, {
     + `metadata->lease->>expiresAt.lt.${nowIso},`
     + `metadata->lease->>token.eq.${leaseToken}`;
 
-  const { data, error, status } = await postgrestClient
-    .from(ASYNC_JOBS_TABLE)
+  let claim = postgrestClient.from(ASYNC_JOBS_TABLE)
     .update({ metadata: nextMeta })
     .eq('id', jobId)
-    .eq('status', 'IN_PROGRESS')
+    .eq('status', 'IN_PROGRESS');
+  // Compare-and-set the alert-marker snapshot. A claimed job must remain
+  // reclaimable for terminal cleanup; a concurrent claim may not be erased.
+  claim = currentMeta.csvFailureAlertedAt == null
+    ? claim.is('metadata->>csvFailureAlertedAt', null)
+    : claim.eq('metadata->>csvFailureAlertedAt', currentMeta.csvFailureAlertedAt);
+  const { data, error, status } = await claim
     // Free lease = absent/expired. Repeating this invocation's unguessable token
     // reconciles an ambiguous committed claim without admitting another worker.
     .or(claimableLeaseFilter)

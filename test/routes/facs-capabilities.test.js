@@ -180,6 +180,11 @@ describe('routeFacsCapabilities', () => {
   });
 
   describe('FACS_ONBOARDED_PRODUCTS', () => {
+    it('requires llmo/can_configure to report prompt CSV import outcomes', () => {
+      const route = 'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports';
+      expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_configure');
+    });
+
     it('is an array of unique uppercase product codes', () => {
       const onboarded = routeFacsCapabilities.FACS_ONBOARDED_PRODUCTS;
       expect(onboarded).to.be.an('array');

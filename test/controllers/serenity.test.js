@@ -704,6 +704,270 @@ describe('SerenityController', () => {
   });
 
   describe('routing to handlers', () => {
+    it('accepts a scoped CSV report without making an upstream Serenity call or logging email', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'prepareFailed',
+        },
+      });
+      ctx.attributes.authInfo.getProfile = () => ({ email: 'private@example.com' });
+
+      const response = await controller.reportPromptCsvImport(ctx);
+
+      expect(response.status).to.equal(202);
+      expect(await response.text()).to.equal('');
+      expect(createTransportStub).to.not.have.been.called;
+      const [, record] = log.error.firstCall.args;
+      expect(record.callerId).to.equal('unknown');
+      expect(JSON.stringify(record)).not.to.contain('private@example.com');
+    });
+
+    it('keeps started and succeeded reports log-only', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'succeeded',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+        },
+      });
+
+      const response = await controller.reportPromptCsvImport(ctx);
+
+      expect(response.status).to.equal(202);
+      const statusRecord = log.info.getCalls()
+        .find((call) => call.args[0] === 'SERENITY_CSV_IMPORT');
+      expect(statusRecord.args[1]).to.include({ kind: 'succeeded', path: 'sync' });
+      const alertResult = log.info.getCalls()
+        .find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_ALERT');
+      expect(alertResult.args[1].result).to.equal('log_only');
+    });
+
+    it('accepts pending reports with an outcome timestamp as log-only', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const occurredAt = '2026-10-07T12:00:00.000Z';
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'pending',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'publishPending',
+          occurredAt,
+        },
+      });
+
+      const response = await controller.reportPromptCsvImport(ctx);
+
+      expect(response.status).to.equal(202);
+      const reportLog = log.warn.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_PENDING');
+      expect(reportLog.args[1]).to.include({ kind: 'pending', outcome: 'publishPending', occurredAt });
+    });
+
+    it('routes async pending reports through the non-terminal pending logger', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'pending',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'async',
+          outcome: 'submitFailed',
+        },
+      });
+
+      expect((await controller.reportPromptCsvImport(ctx)).status).to.equal(202);
+      expect(log.warn.getCalls().some((call) => call.args[0] === 'SERENITY_CSV_IMPORT_PENDING')).to.equal(true);
+      expect(log.info.getCalls().some((call) => call.args[0] === 'SERENITY_CSV_IMPORT')).to.equal(false);
+    });
+
+    it('rejects client reports that claim server-owned outcomes', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'async',
+          outcome: 'stuck',
+        },
+      });
+
+      const response = await controller.reportPromptCsvImport(ctx);
+
+      expect(response.status).to.equal(400);
+      expect(log.warn.calledWith('SERENITY_CSV_IMPORT_REPORT_REJECTED', sinon.match({
+        reason: 'client_outcome_is_server_owned',
+      }))).to.equal(true);
+      expect(log.error).not.to.have.been.called;
+    });
+
+    it('returns forbidden for an unauthorized CSV report', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      accessControlHasAccessStub.returns(false);
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'batchFailed',
+        },
+      });
+
+      expect((await controller.reportPromptCsvImport(ctx)).status).to.equal(403);
+      expect(log.error).not.to.have.been.called;
+    });
+
+    it('accepts a client-reported serverBusy outcome for an immediate non-mention alert', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'serverBusy',
+        },
+      });
+
+      const response = await controller.reportPromptCsvImport(ctx);
+
+      expect(response.status).to.equal(202);
+      const failure = log.error.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_FAILED');
+      expect(failure.args[1]).to.include({ source: 'client', outcome: 'serverBusy' });
+    });
+
+    it('accepts the UI publication-unknown terminal outcome', async () => {
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'publishUnknown',
+          finalizeOutcome: 'publishUnknown',
+        },
+      });
+
+      expect((await controller.reportPromptCsvImport(ctx)).status).to.equal(202);
+    });
+
+    it('uses a correlated server fallback only after an import handler returns a 5xx', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      handlers.handleCreatePrompts.rejects(new Error('database failure'));
+      const ctx = fakeContext({
+        data: { prompts: [{ text: 'CSV-correlated prompt' }] },
+      });
+      ctx.request = {
+        url: `https://api.example/v2/orgs/${ORG}/brands/${BRAND}/serenity/prompts?serenityImportOperation=12345678-1234-1234-1234-123456789012`,
+      };
+
+      const response = await controller.createPrompts(ctx);
+
+      expect(response.status).to.equal(500);
+      const failure = log.error.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_FAILED');
+      expect(failure).not.to.equal(undefined);
+      expect(failure.args[1]).to.include({
+        operationId: '12345678-1234-1234-1234-123456789012',
+        outcome: 'serverBusy',
+        source: 'server',
+      });
+      const requestLog = log.info.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_REQUEST');
+      expect(requestLog).to.equal(undefined);
+    });
+
+    it('correlates sync tag-list requests from the query without passing telemetry to the tag handler', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      handlers.handleListTags.resolves({ items: [] });
+      const ctx = fakeContext();
+      ctx.request = {
+        url: `https://api.example/v2/orgs/${ORG}/brands/${BRAND}/serenity/tags?geoTargetId=2840&languageCode=en&serenityImportOperation=12345678-1234-1234-1234-123456789012`,
+      };
+
+      const response = await controller.listTags(ctx);
+
+      expect(response.status).to.equal(200);
+      expect(handlers.handleListTags.firstCall.args[4]).not.to.have.property('serenityImportOperation');
+      const requestLog = log.info.getCalls().find((call) => call.args[0] === 'SERENITY_CSV_IMPORT_REQUEST');
+      expect(requestLog.args[1]).to.include({
+        operationId: '12345678-1234-1234-1234-123456789012',
+        route: 'listTags',
+        status: 200,
+      });
+    });
+
+    it('does not label a manual JSON create carrying Idempotency-Key as a CSV import', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      readFeatureFlagStub.resolves(false);
+      handlers.handleCreatePrompts.resolves({ created: [{ text: 'Manual prompt' }], updated: [], failed: [] });
+      const ctx = fakeContext({
+        headers: { 'idempotency-key': '12345678-1234-1234-1234-123456789012' },
+        data: { prompts: [{ text: 'Manual prompt' }] },
+      });
+
+      const response = await controller.createPrompts(ctx);
+
+      expect(response.status).to.be.lessThan(500);
+      expect(log.info.getCalls().map((call) => call.args[0])).not.to.include('SERENITY_CSV_IMPORT_REQUEST');
+      expect(log.error.getCalls().map((call) => call.args[0])).not.to.include('SERENITY_CSV_IMPORT_FAILED');
+    });
+
+    it('returns 400 for structurally invalid reports and 413 before parsing oversized requests', async () => {
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const invalid = fakeContext({ data: { schemaVersion: 1, kind: 'failed' } });
+      const invalidResponse = await controller.reportPromptCsvImport(invalid);
+      expect(invalidResponse.status).to.equal(400);
+
+      const oversized = fakeContext({
+        headers: { 'content-length': '4097' },
+        data: { schemaVersion: 1 },
+      });
+      const oversizedResponse = await controller.reportPromptCsvImport(oversized);
+      expect(oversizedResponse.status).to.equal(413);
+    });
+
+    it('accepts unknown enums as unknown and drops unrecognized body keys', async () => {
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+      const ctx = fakeContext({
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId: '12345678-1234-1234-1234-123456789012',
+          path: 'sync',
+          outcome: 'futureFailure',
+          unrecognized: 'must-not-be-logged',
+        },
+      });
+
+      const response = await controller.reportPromptCsvImport(ctx);
+
+      expect(response.status).to.equal(202);
+      expect(log.warn.getCalls().map((call) => call.args[0])).to.include('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_ENUM');
+      expect(log.warn.getCalls().map((call) => call.args[0])).to.include('SERENITY_CSV_IMPORT_REPORT_UNKNOWN_KEYS');
+      const [, record] = log.error.firstCall.args;
+      expect(record.outcome).to.equal('unknown');
+      expect(record).not.to.have.property('unrecognized');
+    });
+
     it('listPrompts forwards parsed query (geoTargetId as int, page as int) to handleListPrompts', async () => {
       handlers.handleListPrompts.resolves({
         items: [], total: 0, page: 1, limit: 50,

@@ -260,6 +260,29 @@ export default function serenityTests(
       expect(res.body.error).to.equal('invalidRequest');
     });
 
+    it('POST /serenity/prompts/import-reports accepts a scoped report without a promise token', async () => {
+      const res = await getHttpClient().admin.post(`${base}/prompts/import-reports`, {
+        schemaVersion: 1,
+        kind: 'failed',
+        operationId: '12345678-1234-1234-1234-123456789012',
+        path: 'sync',
+        outcome: 'prepareFailed',
+        failedCall: 'tagCreate',
+      });
+      expect(res.status).to.equal(202);
+    });
+
+    it('POST /serenity/prompts/import-reports 400s when operationId is missing', async () => {
+      const res = await getHttpClient().admin.post(`${base}/prompts/import-reports`, {
+        schemaVersion: 1,
+        kind: 'failed',
+        path: 'sync',
+        outcome: 'prepareFailed',
+      });
+      expect(res.status).to.equal(400);
+      expect(res.body.error).to.equal('invalidRequest');
+    });
+
     it('POST /serenity/prompts/bulk-delete 400s on an empty body', async () => {
       const res = await getHttpClient().admin.post(`${base}/prompts/bulk-delete`, {});
       expect(res.status).to.equal(400);

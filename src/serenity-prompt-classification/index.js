@@ -32,6 +32,13 @@ import {
   safeErrorLogFields,
 } from '../support/serenity/async-job-runner.js';
 import {
+  claimPromptImportAlert,
+  classifyPromptImportOutcome,
+  logCsvImportStatus,
+  reportCsvImport,
+  resolveCsvImportEnrichment,
+} from '../support/serenity/csv-import-alerts.js';
+import {
   claimJobLease,
   clearJobLease,
   newLeaseToken,
@@ -345,10 +352,103 @@ function logPromptImportTerminalSaveFailure(context, jobId, result) {
   });
 }
 
+/** Notify only after the terminal job state has been durably saved. */
+async function notifyPromptImportTerminal(context, job) {
+  const metadata = job.getMetadata?.() ?? {};
+  if (!isPromptImportJob(metadata.jobType, metadata) || metadata.input?.kind !== 'csv') {
+    return;
+  }
+  const result = job.getResult?.() ?? {};
+  const status = job.getStatus();
+  const failed = Array.isArray(result.failed) ? result.failed : [];
+  const mapped = classifyPromptImportOutcome({
+    status,
+    error: job.getError?.(),
+    result,
+  });
+  const { outcome } = mapped;
+  if (!outcome) {
+    const enrichment = await resolveCsvImportEnrichment(context, metadata, 'runner');
+    logCsvImportStatus({
+      schemaVersion: 1,
+      kind: 'succeeded',
+      path: 'async',
+      operationId: metadata.operationId || job.getId(),
+      jobId: job.getId(),
+      outcome: result.outcome || 'SUCCEEDED',
+      geoTargetId: metadata.input?.geoTargetId,
+      languageCode: metadata.input?.languageCode,
+      rowsTotal: (result.created?.length || 0) + (result.updated?.length || 0)
+        + failed.length + (result.skipped?.length || 0),
+      rowsWritten: (result.created?.length || 0) + (result.updated?.length || 0),
+      rowsFailed: failed.length,
+      rowsSkipped: result.skipped?.length || 0,
+    }, enrichment, context.log);
+    return;
+  }
+  if (outcome === 'publishUnconfirmed') {
+    const enrichment = await resolveCsvImportEnrichment(context, metadata, 'runner');
+    logCsvImportStatus({
+      schemaVersion: 1,
+      kind: 'pending',
+      path: 'async',
+      jobId: job.getId(),
+      operationId: metadata.operationId || job.getId(),
+      outcome,
+      publishCheckDeferredUntil: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      geoTargetId: metadata.input?.geoTargetId,
+      languageCode: metadata.input?.languageCode,
+      rowsWritten: (result.created?.length || 0) + (result.updated?.length || 0),
+      rowsFailed: failed.length,
+      rowsSkipped: result.skipped?.length || 0,
+    }, enrichment, context.log);
+    return;
+  }
+  let claimed;
+  try {
+    claimed = await claimPromptImportAlert(context, job);
+  } catch (error) {
+    context.log.error('SERENITY_CSV_IMPORT_ALERT_CLAIM_FAILED', {
+      jobId: job.getId(),
+      error: String(error?.message || error).slice(0, 200),
+    });
+    context.log.info('SERENITY_CSV_IMPORT_ALERT', {
+      result: 'post_failed',
+      jobId: job.getId(),
+    });
+    return;
+  }
+  if (!claimed) {
+    context.log.info('SERENITY_CSV_IMPORT_ALERT', {
+      result: 'claimed_elsewhere',
+      jobId: job.getId(),
+    });
+    return;
+  }
+  const enrichment = await resolveCsvImportEnrichment(context, metadata, 'runner');
+  await reportCsvImport({
+    schemaVersion: 1,
+    kind: 'failed',
+    operationId: metadata.operationId || job.getId(),
+    jobId: job.getId(),
+    path: 'async',
+    outcome,
+    geoTargetId: metadata.input?.geoTargetId,
+    languageCode: metadata.input?.languageCode,
+    rowsTotal: (result.created?.length || 0) + (result.updated?.length || 0)
+      + failed.length + (result.skipped?.length || 0),
+    rowsWritten: (result.created?.length || 0) + (result.updated?.length || 0),
+    rowsFailed: failed.length,
+    rowsSkipped: result.skipped?.length || 0,
+    errorCode: mapped.errorCode,
+  }, enrichment, context.env || {}, context.log);
+}
+
 /** Persist a failed prompt import, logging only recovery-safe identifiers on save failure. */
 async function persistFailedPromptImport(context, job, jobId) {
+  let tokenSource;
   try {
-    return await persistPromptImportTerminal(job, () => job.save());
+    tokenSource = await persistPromptImportTerminal(job, () => job.save());
   } catch (error) {
     context.log.error('[serenity-job-runner] Prompt import failure save failed; token retained', {
       jobId,
@@ -358,6 +458,15 @@ async function persistFailedPromptImport(context, job, jobId) {
     // the outer worker failure records delivery failure and drives SQS redelivery.
     throw error;
   }
+  try {
+    await notifyPromptImportTerminal(context, job);
+  } catch (error) {
+    context.log.error('[serenity-job-runner] Prompt import failure alert failed', {
+      jobId,
+      ...safeErrorLogFields(error),
+    });
+  }
+  return tokenSource;
 }
 
 /**
@@ -605,6 +714,9 @@ export async function run(message, context) {
       : await persistFailedPromptImport(context, job, jobId);
     // A failed save keeps the token and CSV available; never revoke first.
     await invalidateJobPromiseToken(context, job, tokenSource);
+    if (handlerCompleted) {
+      await notifyPromptImportTerminal(context, job);
+    }
   } else {
     if (!tokenOwnershipTransferred) {
       await invalidateJobPromiseToken(context, job);

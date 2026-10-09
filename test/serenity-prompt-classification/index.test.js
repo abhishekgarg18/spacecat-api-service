@@ -72,6 +72,8 @@ describe('serenity-prompt-classification worker entry', () => {
   let claimJobLeaseStub;
   let clearJobLeaseStub;
   let deleteStoredCsvStub;
+  let claimPromptImportAlertStub;
+  let reportCsvImportStub;
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
@@ -84,6 +86,8 @@ describe('serenity-prompt-classification worker entry', () => {
     claimJobLeaseStub = sandbox.stub().resolves(true);
     clearJobLeaseStub = sandbox.stub();
     deleteStoredCsvStub = sandbox.stub().resolves();
+    claimPromptImportAlertStub = sandbox.stub().resolves(true);
+    reportCsvImportStub = sandbox.stub().resolves('posted');
 
     ({
       NeedsReauthError,
@@ -111,6 +115,10 @@ describe('serenity-prompt-classification worker entry', () => {
       },
       '../../src/support/serenity/prompt-import.js': {
         deleteStoredCsv: deleteStoredCsvStub,
+      },
+      '../../src/support/serenity/csv-import-alerts.js': {
+        claimPromptImportAlert: claimPromptImportAlertStub,
+        reportCsvImport: reportCsvImportStub,
       },
       '../../src/support/serenity/handlers/classify-prompts-job.js': {
         classifyPromptsHandler: classifyPromptsHandlerStub,
@@ -521,6 +529,7 @@ describe('serenity-prompt-classification worker entry', () => {
       const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
       job.setMetadata({
         ...job.getMetadata(),
+        input: { kind: 'csv' },
         deadlineAt: new Date(Date.now() + 120_000).toISOString(),
         promisePair: 'SEMRUSH',
       });
@@ -561,6 +570,139 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(classifyPromptsHandlerStub).to.have.been.calledOnce;
       expect(job.getStatus()).to.equal('COMPLETED');
       expect(job.getResult()).to.equal(result);
+      expect(claimPromptImportAlertStub).not.to.have.been.called;
+      expect(reportCsvImportStub).not.to.have.been.called;
+      const successLog = context.log.info.getCalls()
+        .find((call) => call.args[0] === 'SERENITY_CSV_IMPORT');
+      expect(successLog.args[1]).to.include({
+        jobId: job.getId(),
+        operationId: job.getId(),
+        kind: 'succeeded',
+        path: 'async',
+      });
+      expect(job.save.secondCall).to.have.been.calledBefore(successLog);
+    });
+
+    it('claims and reports a COMPLETED partial CSV failure only after the terminal save', async () => {
+      const order = [];
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({ ...job.getMetadata(), input: { kind: 'csv' } });
+      job.save.callsFake(async () => {
+        order.push('save');
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.resolves({
+        outcome: 'PARTIAL_FAILURE',
+        created: [{ text: 'accepted prompt' }],
+        updated: [],
+        skipped: [],
+        failed: [{ text: 'rejected prompt' }],
+        published: true,
+      });
+      claimPromptImportAlertStub.callsFake(async () => {
+        order.push('claim');
+        return true;
+      });
+      reportCsvImportStub.callsFake(async () => {
+        order.push('report');
+        return 'posted';
+      });
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(job.getStatus()).to.equal('COMPLETED');
+      expect(order).to.deep.equal(['save', 'claim', 'report']);
+      expect(reportCsvImportStub.firstCall.args[0]).to.include({
+        kind: 'failed', outcome: 'partialFailure', rowsWritten: 1, rowsFailed: 1,
+      });
+    });
+
+    it('claims and reports a durable CSV failure before invalidating its token', async () => {
+      const order = [];
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({ ...job.getMetadata(), input: { kind: 'csv' } });
+      job.save.callsFake(async () => {
+        order.push('save');
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(new Error('non-retryable failure'));
+      claimPromptImportAlertStub.callsFake(async () => {
+        order.push('claim');
+        return true;
+      });
+      reportCsvImportStub.callsFake(async () => {
+        order.push('report');
+        return 'posted';
+      });
+      invalidateStub.callsFake(async () => {
+        order.push('invalidate');
+      });
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(order).to.deep.equal(['save', 'claim', 'report', 'invalidate']);
+      expect(reportCsvImportStub.firstCall.args[0]).to.include({ kind: 'failed', outcome: 'jobFailed' });
+    });
+
+    it('continues token invalidation if the CSV alert notifier throws after terminal save', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({ ...job.getMetadata(), input: { kind: 'csv' } });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(new Error('non-retryable failure'));
+      reportCsvImportStub.rejects(new Error('Slack notifier failed'));
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(job.save).to.have.been.calledOnce;
+      expect(invalidateStub).to.have.been.calledOnce;
+      expect(context.log.error).to.have.been.calledWith(
+        '[serenity-job-runner] Prompt import failure alert failed',
+      );
+    });
+
+    it('logs an alert-claim failure after save but still invalidates the token', async () => {
+      const order = [];
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({ ...job.getMetadata(), input: { kind: 'csv' } });
+      job.save.callsFake(async () => {
+        order.push('save');
+      });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(new Error('non-retryable failure'));
+      claimPromptImportAlertStub.callsFake(async () => {
+        order.push('claim');
+        throw new Error('claim unavailable');
+      });
+      reportCsvImportStub.callsFake(async () => {
+        order.push('report');
+      });
+      invalidateStub.callsFake(async () => {
+        order.push('invalidate');
+      });
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(order).to.deep.equal(['save', 'claim', 'invalidate']);
+      expect(reportCsvImportStub).not.to.have.been.called;
+      expect(context.log.error).to.have.been.calledWith('SERENITY_CSV_IMPORT_ALERT_CLAIM_FAILED');
+    });
+
+    it('does not claim or report a durable manual prompt import failure', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      job.setMetadata({ ...job.getMetadata(), input: { kind: 'manual' } });
+      const context = makeContext(job);
+      exchangeAndPersistStub.resolves('access-token');
+      classifyPromptsHandlerStub.rejects(new Error('non-retryable failure'));
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimPromptImportAlertStub).not.to.have.been.called;
+      expect(reportCsvImportStub).not.to.have.been.called;
+      expect(invalidateStub).to.have.been.calledOnce;
     });
 
     it('throws and logs only result counts when terminal save retries are exhausted', async () => {
@@ -762,6 +904,31 @@ describe('serenity-prompt-classification worker entry', () => {
       expect(classifyPromptsHandlerStub).to.not.have.been.called;
       expect(job.getStatus()).to.equal('FAILED');
       expect(job.save).to.have.been.calledOnce;
+    });
+
+    it('finishes cleanup on a late delivery after the sweeper has already claimed the alert', async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-classify-prompts', 'promptImport');
+      const alertedAt = new Date(Date.now() - 60_000).toISOString();
+      job.setMetadata({
+        ...job.getMetadata(),
+        deadlineAt: new Date(Date.now() - 1000).toISOString(),
+        csvFailureAlertedAt: alertedAt,
+        promisePair: 'SEMRUSH',
+        input: { kind: 'csv', s3Key: 'serenity/prompt-imports/org/job.csv' },
+      });
+      const context = makeContext(job);
+      claimPromptImportAlertStub.resolves(false);
+
+      await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+      expect(claimJobLeaseStub).to.have.been.calledOnce;
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getMetadata().csvFailureAlertedAt).to.equal(alertedAt);
+      expect(invalidateStub).to.have.been.calledOnce;
+      expect(deleteStoredCsvStub).to.have.been.calledOnceWith(
+        context,
+        'serenity/prompt-imports/org/job.csv',
+      );
     });
 
     it('retains credentials when an expired import failure cannot be saved', async () => {

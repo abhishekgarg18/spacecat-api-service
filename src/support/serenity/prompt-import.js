@@ -425,6 +425,8 @@ export async function deleteStoredCsv(context, key) {
  * @param {string|null|undefined} options.parentWorkspaceId - Parent upstream workspace.
  * @param {string|null|undefined} options.authMode - Flat or subworkspace routing mode.
  * @param {string|undefined} options.callerId - Authenticated caller recorded on writes.
+ * @param {string|undefined} [options.csvImportCallerId]
+ *   Trusted profile `user_id` / `sub` for import alert logs only.
  * @param {string} options.originValue - Server-owned prompt origin value.
  * @param {string|null|undefined} options.idempotencyKey - Optional client replay key.
  * @param {object} options.promiseToken - Promise token carried to the worker.
@@ -441,6 +443,7 @@ export async function acceptPromptImport({
   parentWorkspaceId,
   authMode,
   callerId,
+  csvImportCallerId,
   originValue,
   idempotencyKey,
   promiseToken,
@@ -528,6 +531,7 @@ export async function acceptPromptImport({
       promisePair,
       metadata: {
         mode: 'promptImport',
+        operationId: key || jobId,
         brandId,
         orgId,
         semrushWorkspaceId: workspaceId,
@@ -535,6 +539,7 @@ export async function acceptPromptImport({
         workspaceId,
         parentWorkspaceId,
         callerId,
+        ...(input.kind === 'csv' && csvImportCallerId ? { csvImportCallerId } : {}),
         originValue,
         jobId,
         acceptedAt,

@@ -23,6 +23,11 @@ import { emitMetric, resolveEnvironment } from '../support/metrics-emf.js';
 import { METRICS_NAMESPACE } from '../support/serenity/drs-generation-client.js';
 import { SEMRUSH_MARKET_GENERATION_JOB_TYPE } from '../support/serenity/handlers/semrush-market-generation-job.js';
 import { NEEDS_REAUTH_ERROR_CODE } from '../support/serenity/async-job-runner.js';
+import {
+  claimPromptImportAlert,
+  reportCsvImport,
+  resolveCsvImportEnrichment,
+} from '../support/serenity/csv-import-alerts.js';
 
 // See the sibling worker (`src/serenity-prompt-classification/index.js`) for the
 // full rationale of this declaration-gap workaround: `@adobe/helix-shared-wrap`'s
@@ -151,6 +156,127 @@ export function countNeedsReauthBacklog(postgrestClient) {
 }
 
 /**
+ * Finds abandoned and delayed-unpublished CSV imports. This probe already runs
+ * on the Serenity market worker's five-minute schedule.
+ * @param {object} context
+ * @param {number} [now]
+ * @returns {Promise<number>} Number of alert claims won.
+ */
+export async function sweepPromptImportFailures(context, now = Date.now()) {
+  const postgrestClient = requirePostgrestClient(context);
+  const asyncJob = context?.dataAccess?.AsyncJob;
+  if (!asyncJob?.findById) {
+    throw new Error('[serenity-market-probe] AsyncJob data-access unavailable');
+  }
+  const stuckCutoff = new Date(now - 5 * 60 * 1000).toISOString();
+  const scanStart = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+  const { data: stuckRows, error: stuckError } = await postgrestClient.from(ASYNC_JOBS_TABLE)
+    .select('id')
+    .eq('status', 'IN_PROGRESS')
+    .eq('metadata->>mode', 'promptImport')
+    .eq('metadata->input->>kind', 'csv')
+    .is('metadata->>csvFailureAlertedAt', null)
+    .gte('created_at', scanStart)
+    .lt('metadata->>deadlineAt', stuckCutoff)
+    .order('created_at', { ascending: true })
+    .limit(100);
+  if (stuckError) {
+    throw new Error(`[serenity-market-probe] prompt import sweep query failed: ${stuckError.message}`);
+  }
+
+  // A terminal prompt-import record has already discarded its Semrush promise
+  // token. Recheck the durable publish result after the grace interval without
+  // making an unauthenticated upstream call.
+  const delayedCutoff = new Date(now - 15 * 60 * 1000).toISOString();
+  const { data: delayedRows, error: delayedError } = await postgrestClient.from(ASYNC_JOBS_TABLE)
+    .select('id')
+    .eq('status', 'COMPLETED')
+    .eq('metadata->>mode', 'promptImport')
+    .eq('metadata->input->>kind', 'csv')
+    .is('metadata->>csvFailureAlertedAt', null)
+    .eq('result->>outcome', 'PARTIAL_FAILURE')
+    .eq('result->>published', 'false')
+    .eq('result->>failed', '[]')
+    .gte('ended_at', scanStart)
+    .lt('ended_at', delayedCutoff)
+    .order('ended_at', { ascending: true })
+    .limit(100);
+  if (delayedError) {
+    throw new Error(`[serenity-market-probe] delayed prompt import query failed: ${delayedError.message}`);
+  }
+
+  let claimedCount = 0;
+  for (const row of [...(stuckRows || []), ...(delayedRows || [])]) {
+    // eslint-disable-next-line no-await-in-loop
+    const job = await asyncJob.findById(row.id);
+    if (job) {
+      const metadata = job.getMetadata?.() ?? {};
+      const result = job.getResult?.() ?? {};
+      const failed = Array.isArray(result.failed) ? result.failed : [];
+      let outcome = null;
+      if (job.getStatus() === 'IN_PROGRESS') {
+        outcome = 'stuck';
+      } else if (result.outcome === 'PARTIAL_FAILURE'
+        && failed.length === 0 && result.published !== true) {
+        outcome = 'publishUnconfirmed';
+      }
+      if (outcome) {
+        // eslint-disable-next-line no-await-in-loop
+        let claimed = false;
+        let claimFailed = false;
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          claimed = await claimPromptImportAlert(context, job);
+        } catch (error) {
+          context.log.error('SERENITY_CSV_IMPORT_ALERT_CLAIM_FAILED', {
+            jobId: job.getId(),
+            error: String(error?.message || error).slice(0, 200),
+          });
+          context.log.info('SERENITY_CSV_IMPORT_ALERT', {
+            result: 'claim_failed',
+            jobId: job.getId(),
+          });
+          claimFailed = true;
+        }
+        if (!claimFailed && claimed) {
+          claimedCount += 1;
+          // eslint-disable-next-line no-await-in-loop
+          const enrichment = await resolveCsvImportEnrichment(context, metadata, 'sweep');
+          // eslint-disable-next-line no-await-in-loop
+          await reportCsvImport({
+            schemaVersion: 1,
+            kind: 'failed',
+            operationId: metadata.operationId || job.getId(),
+            jobId: job.getId(),
+            path: 'async',
+            outcome,
+            geoTargetId: metadata.input?.geoTargetId,
+            languageCode: metadata.input?.languageCode,
+          }, enrichment, context.env || {}, context.log);
+        } else if (!claimFailed) {
+          const leaseExpiresAt = Date.parse(metadata.lease?.expiresAt || '');
+          const leaseHeld = job.getStatus() === 'IN_PROGRESS'
+            && Number.isFinite(leaseExpiresAt) && leaseExpiresAt > now;
+          const claimResult = leaseHeld
+            ? 'lease_held'
+            : 'claimed_elsewhere';
+          context.log.info('SERENITY_CSV_IMPORT_ALERT', {
+            result: claimResult,
+            jobId: job.getId(),
+          });
+        }
+      }
+    } else {
+      context.log.info('SERENITY_CSV_IMPORT_ALERT', {
+        result: 'job_not_found',
+        jobId: row.id,
+      });
+    }
+  }
+  return claimedCount;
+}
+
+/**
  * Scheduled EventBridge entry point (see the `build:probe`/`deploy-*:probe`
  * scripts and the infra EventBridge rule in
  * `modules/serenity_market_worker`). Deployed as a distinct Lambda from the
@@ -158,20 +284,21 @@ export function countNeedsReauthBacklog(postgrestClient) {
  * — same repo and shared `src/support/*` modules, but its own `hedy --entryFile`
  * build wired to a ~5-minute schedule instead of an event source.
  *
- * It is a read-only OBSERVABILITY probe. On each tick it counts, in the
+ * It is an OBSERVABILITY probe. On each tick it counts, in the
  * async_jobs table, (a) serenity-market jobs stuck `IN_PROGRESS` past the deadline
  * and (b) the NEEDS_REAUTH backlog, and emits each as an EMF metric matching the
  * infra alarm contract exactly (namespace {@link METRICS_NAMESPACE}, metric names
  * {@link STUCK_IN_PROGRESS_METRIC}/{@link NEEDS_REAUTH_BACKLOG_METRIC}, single
- * `Environment` dimension). It NEVER mutates a job.
+ * `Environment` dimension). Its prompt-import alert sweep conditionally claims
+ * overdue async job metadata before posting, so overlapping ticks cannot alert twice.
  *
  * Each metric is emitted only when its own count query SUCCEEDS — a failed query
  * logs and skips that metric rather than emitting a (false) 0, so a transient DB
  * error can never mask a real backlog into an all-clear. `treat_missing_data`
  * on the alarms turns a skipped tick into a gap, not a page. A successful count of
  * zero IS emitted explicitly, so the alarm leaves INSUFFICIENT_DATA and can
- * evaluate. The whole probe is best-effort: it logs and returns `ok()` rather than
- * crash-looping (it is a metrics probe, not a writer).
+ * evaluate. The metrics and alert sweep are best-effort: errors are logged and
+ * the invocation returns `ok()` so the next scheduled tick can retry.
  *
  * @param {object} request - the universal request (a scheduled invoke carries no
  *   meaningful payload; ignored).
@@ -214,6 +341,13 @@ export async function run(request, context) {
     log.info(`[serenity-market-probe] ${NEEDS_REAUTH_BACKLOG_METRIC}=${needsReauth} (env ${environment})`);
   } catch (error) {
     log.error(`[serenity-market-probe] ${NEEDS_REAUTH_BACKLOG_METRIC} scan failed; skipping emit: ${error.message}`);
+  }
+
+  try {
+    const alerted = await sweepPromptImportFailures(context, now);
+    log.info(`[serenity-market-probe] prompt import failure sweep claimed ${alerted} jobs (env ${environment})`);
+  } catch (error) {
+    log.error(`[serenity-market-probe] prompt import failure sweep failed: ${error.message}`);
   }
 
   return ok();

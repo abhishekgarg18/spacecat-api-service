@@ -685,6 +685,7 @@ const routeFacsCapabilities = {
       'POST /v2/orgs/:spaceCatId/topics': 'llmo/can_configure',
       // Serenity proxy writes — prompts / markets / models under brand
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'llmo/can_configure',
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports': 'llmo/can_configure',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/bulk-tags': 'llmo/can_configure',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/bulk-delete': 'llmo/can_configure',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/finalize': 'llmo/can_configure',

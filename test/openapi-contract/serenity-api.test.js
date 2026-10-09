@@ -200,6 +200,17 @@ const FIXTURES = {
       ],
     },
   },
+  reportSerenityPromptCsvImport: {
+    expectedStatus: 202,
+    controllerMethod: 'reportPromptCsvImport',
+    noBody: true,
+    data: {
+      schemaVersion: 1,
+      kind: 'started',
+      operationId: '12345678-1234-1234-1234-123456789012',
+      path: 'sync',
+    },
+  },
   getSerenityPromptsJobStatus: {
     expectedStatus: 200,
     controllerMethod: 'getPromptsJobStatus',
@@ -1974,7 +1985,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       }
 
       // 204 No Content → no body to validate. The contract is just the status.
-      if (fx.expectedStatus === 204) {
+      if (fx.expectedStatus === 204 || fx.noBody) {
         return;
       }
 

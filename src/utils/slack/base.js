@@ -239,8 +239,9 @@ const sendFile = async (slackContext, file, filename, title = '', initialComment
  * @param {string} message - The message to post.
  * @return {{blocks: string, channel}} The query parameters.
  */
-const getQueryParams = (channelId, message) => ({
+const getQueryParams = (channelId, message, threadTs) => ({
   channel: channelId,
+  ...(threadTs ? { thread_ts: threadTs } : {}),
   blocks: JSON.stringify([
     {
       type: 'section',
@@ -257,19 +258,21 @@ const getQueryParams = (channelId, message) => ({
  * @param {string} channelId - The channel ID to post the message to.
  * @param {string} message - The message to post.
  * @param {string} token - The Slack bot token.
+ * @param {{ threadTs?: string, signal?: AbortSignal }} [options]
  * @return {Promise<{channel, ts}>} A promise that resolves to the channel and timestamp
  * of the message.
  */
-const postSlackMessage = async (channelId, message, token) => {
+const postSlackMessage = async (channelId, message, token, options = {}) => {
   if (!hasText(token)) {
     throw new Error('Missing slack bot token');
   }
 
-  const params = getQueryParams(channelId, message);
+  const params = getQueryParams(channelId, message, options.threadTs);
   const resp = await fetch(createUrl(SLACK_API, params), {
     headers: {
       Authorization: `Bearer ${token}`,
     },
+    signal: options.signal,
   });
 
   if (resp.status !== 200) {

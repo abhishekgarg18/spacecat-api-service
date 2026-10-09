@@ -20221,6 +20221,32 @@ MarketDiscoveryAiSummary:
         - 'null'
       description: Null when the provider has generated no summary for the window.
 
+SerenityCsvImportReport:
+  type: object
+  required: [schemaVersion, kind, operationId, path]
+  properties:
+    schemaVersion: { type: integer, enum: [1] }
+    kind: { type: string, enum: [started, pending, succeeded, failed] }
+    operationId: { type: string, pattern: '^[A-Za-z0-9-]{8,64}$' }
+    path: { type: string, enum: [sync, async] }
+    occurredAt: { type: string, format: date-time }
+    outcome: { type: string, maxLength: 64 }
+    batchOutcome: { type: string, maxLength: 64 }
+    finalizeOutcome: { type: string, maxLength: 64 }
+    geoTargetId: { type: integer, minimum: 0 }
+    languageCode: { type: string, maxLength: 64 }
+    rowsTotal: { type: integer, minimum: 0 }
+    rowsWritten: { type: integer, minimum: 0 }
+    rowsFailed: { type: integer, minimum: 0 }
+    rowsSkipped: { type: integer, minimum: 0 }
+    tagsToCreate: { type: integer, minimum: 0 }
+    tagsCreated: { type: integer, minimum: 0 }
+    httpStatus: { type: integer, minimum: 0 }
+    errorCode: { type: string, pattern: '^[A-Za-z0-9_.-]{1,64}$' }
+    failedCall: { type: string, maxLength: 64 }
+    uiVersion: { type: string, pattern: '^[A-Za-z0-9_.-]{1,32}$' }
+  additionalProperties: false
+
 MarketDiscoveryAiInsights:
   type: object
   description: |

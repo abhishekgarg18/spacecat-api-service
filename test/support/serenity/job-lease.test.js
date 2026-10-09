@@ -39,6 +39,10 @@ function makeQuery(result) {
       calls.filters.push(['eq', col, val]);
       return builder;
     },
+    is(col, val) {
+      calls.filters.push(['is', col, val]);
+      return builder;
+    },
     or(expr) {
       calls.filters.push(['or', expr]);
       return builder;
@@ -91,6 +95,7 @@ describe('job-lease', () => {
       // The CAS guard accepts a free lease or this delivery's exact token.
       expect(calls.filters).to.deep.include(['eq', 'id', 'job-1']);
       expect(calls.filters).to.deep.include(['eq', 'status', 'IN_PROGRESS']);
+      expect(calls.filters).to.deep.include(['is', 'metadata->>csvFailureAlertedAt', null]);
       const leaseGuard = calls.filters.find(([op]) => op === 'or')?.[1];
       expect(leaseGuard).to.match(/metadata->lease\.is\.null/);
       expect(leaseGuard).to.match(/metadata->lease->>expiresAt\.lt\./);
@@ -128,6 +133,19 @@ describe('job-lease', () => {
       expect(leaseGuard).to.match(/metadata->lease->>token\.eq\.this-delivery$/);
       expect(leaseGuard).to.not.include('metadata->lease->>token.eq.other-delivery');
       expect(job.getMetadata().lease.token).to.equal('other-delivery');
+    });
+
+    it('reclaims an alert-claimed stuck job using the marker snapshot without clearing it', async () => {
+      const { client, calls } = makeQuery({ data: [{ id: 'job-1' }], error: null });
+      const alertedAt = '2026-10-07T12:00:00.000Z';
+      const job = makeJob({ jobType: 'serenity-classify-prompts', csvFailureAlertedAt: alertedAt });
+
+      expect(await claimJobLease(makeContext(client), job, { leaseToken: 'late-delivery', now: 2_000 })).to.equal(true);
+
+      expect(calls.filters).to.deep.include(['eq', 'metadata->>csvFailureAlertedAt', alertedAt]);
+      expect(calls.filters).not.to.deep.include(['is', 'metadata->>csvFailureAlertedAt', null]);
+      expect(job.getMetadata().csvFailureAlertedAt).to.equal(alertedAt);
+      expect(job.getMetadata().lease.token).to.equal('late-delivery');
     });
 
     it('throws (fail-closed) when there is no PostgREST client', async () => {
