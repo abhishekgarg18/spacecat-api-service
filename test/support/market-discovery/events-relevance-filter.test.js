@@ -171,6 +171,97 @@ describe('events-relevance-filter', () => {
       const line = log.info.firstCall.args[0];
       expect(line).to.match(/outcome=applied latencyMs=\d+ dropped=1\/3/);
       expect(line).to.include('not the brand 1');
+      expect(line).to.include('"event":"Keith Kellogg meets Ukrainian officials"');
+    });
+
+    it('logs a long event description cut short, marked with an ellipsis', async () => {
+      invokeStub.resolves({ content: dropping(0) });
+
+      await filter([event('x'.repeat(200))], BRAND);
+
+      const line = log.info.firstCall.args[0];
+      expect(line).to.include(`"event":"${'x'.repeat(120)}…"`);
+      expect(line).not.to.include('x'.repeat(121));
+    });
+
+    /** The parsed `reasons=[…]` value of the first info line. */
+    function loggedReasons() {
+      return JSON.parse(log.info.firstCall.args[0].split(' reasons=')[1]);
+    }
+
+    it('logs an event description of exactly 120 characters whole, and cuts the 121st', async () => {
+      invokeStub.resolves({ content: dropping(0, 1) });
+
+      await filter([event('a'.repeat(120)), event('b'.repeat(121))], BRAND);
+
+      const [exact, over] = loggedReasons();
+      expect(exact.event).to.equal('a'.repeat(120));
+      expect(over.event).to.equal(`${'b'.repeat(120)}…`);
+    });
+
+    it('caps a verbose model reason the same way as the event text', async () => {
+      invokeStub.resolves({ content: JSON.stringify({ dropped: [{ id: 0, reason: 'r'.repeat(300) }] }) });
+
+      await filter([event('one')], BRAND);
+
+      expect(loggedReasons()[0].reason).to.equal(`${'r'.repeat(120)}…`);
+    });
+
+    it('cuts by code points, so an emoji at the boundary is kept whole', async () => {
+      invokeStub.resolves({ content: dropping(0) });
+
+      await filter([event(`${'a'.repeat(119)}😀tail`)], BRAND);
+
+      expect(loggedReasons()[0].event).to.equal(`${'a'.repeat(119)}😀…`);
+    });
+
+    it('neutralises = and line separators so event text cannot fake the line\'s own fields', async () => {
+      invokeStub.resolves({ content: JSON.stringify({ dropped: [{ id: 0, reason: 'x=y' }] }) });
+
+      await filter([event('outcome=error dropped=0/1\u2028next\u2029line')], BRAND);
+
+      const reasonsPart = log.info.firstCall.args[0].split(' reasons=')[1];
+      expect(reasonsPart).not.to.include('=');
+      expect(reasonsPart).not.to.match(/[\u2028\u2029]/);
+      expect(loggedReasons()[0]).to.include({
+        event: 'outcome\uFF1Derror dropped\uFF1D0/1 next line',
+        reason: 'x\uFF1Dy',
+      });
+    });
+
+    it('logs whole entries within 3000 characters and summarises the rest as "+K more"', async () => {
+      const many = Array.from({ length: MAX_EVENTS }, (_, i) => event(`${i} ${'d'.repeat(150)}`));
+      invokeStub.resolves({
+        content: JSON.stringify({ dropped: many.map((_, id) => ({ id, reason: 'r'.repeat(150) })) }),
+      });
+
+      await filter(many, BRAND);
+
+      const reasonsPart = log.info.firstCall.args[0].split(' reasons=')[1];
+      expect(reasonsPart.length).to.be.at.most(3000);
+      const logged = JSON.parse(reasonsPart);
+      const marker = logged.pop();
+      expect(logged.length).to.be.greaterThan(0);
+      expect(logged.every((entry) => typeof entry === 'object')).to.equal(true);
+      expect(marker).to.equal(`+${MAX_EVENTS - logged.length} more`);
+    });
+
+    it('adds no marker when every dropped event fits', async () => {
+      invokeStub.resolves({ content: dropping(1, 2) });
+
+      await filter(EVENTS, BRAND);
+
+      const logged = loggedReasons();
+      expect(logged).to.have.length(2);
+      expect(logged.every((entry) => typeof entry === 'object')).to.equal(true);
+    });
+
+    it('logs an event with no description as an empty string', async () => {
+      invokeStub.resolves({ content: dropping(0) });
+
+      await filter([event(undefined)], BRAND);
+
+      expect(log.info.firstCall.args[0]).to.include('"event":""');
     });
 
     it('drops every copy of an identical event when the model lists one of them', async () => {

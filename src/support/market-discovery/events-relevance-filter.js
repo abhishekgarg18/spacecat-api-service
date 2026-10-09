@@ -81,8 +81,15 @@ export const MAX_EVENTS = 100;
 const MAX_DESCRIPTION_CHARS = 500;
 // Only dropped events are listed, each with a short reason.
 const MAX_OUTPUT_TOKENS = 2000;
-// Reasons are logged for auditability; capped so one response cannot flood a log line.
-const MAX_LOGGED_REASONS_CHARS = 1000;
+// Dropped events are logged with their reason for auditability — enough of each description to
+// recognise the event without a Brand24 lookup, the model's reason capped the same way so one
+// verbose reason cannot crowd out the rest, and the whole list capped so one response cannot
+// flood a log line.
+const MAX_LOGGED_EVENT_CHARS = 120;
+const MAX_LOGGED_REASON_CHARS = 120;
+const MAX_LOGGED_REASONS_CHARS = 3000;
+// Room kept free in that budget for the closing `,"+K more"` marker (K is at most MAX_EVENTS).
+const LOGGED_MORE_MARKER_RESERVE = 16;
 
 // Brand24 anomalies are computed daily, so a decision for a given event set stays valid for
 // hours. A failure is remembered briefly, so a brand whose call keeps failing is served
@@ -140,6 +147,49 @@ function withTimeout(promise, timeoutMs) {
  */
 function fingerprintOf(event) {
   return JSON.stringify([event.date ?? null, String(event.description ?? '')]);
+}
+
+/**
+ * Third-party or model text made safe to embed in the `key=value` log line, cut to `maxChars`.
+ *
+ * - `=` is replaced (with U+FF1D, which reads the same) so text like `outcome=error dropped=0/1`
+ *   cannot add spurious values for the line's own fields to automatic key=value extraction — the
+ *   fallback-rate measurement reads exactly those fields. JSON escaping does not cover `=`.
+ * - U+2028/U+2029 are replaced with a space: JSON leaves them unescaped, and log tooling may treat
+ *   them as line breaks.
+ * - The cut counts code points, not UTF-16 units, so an emoji at the boundary is never split into
+ *   a lone surrogate. A cut text is marked with an ellipsis.
+ */
+function sanitizeForLog(value, maxChars) {
+  const text = String(value ?? '').replace(/=/g, '\uFF1D').replace(/[\u2028\u2029]/g, ' ');
+  const chars = Array.from(text);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : text;
+}
+
+/**
+ * The dropped-events list for the log line: a JSON array of whole `{date, event, reason}` entries
+ * that fits `MAX_LOGGED_REASONS_CHARS`. Entries that do not fit are summarised by a trailing
+ * `"+K more"` element instead of being cut mid-entry, so the value always parses and the loss is
+ * visible without comparing against `dropped=N/M`.
+ */
+function formatDroppedForLog(entries) {
+  const budget = MAX_LOGGED_REASONS_CHARS - LOGGED_MORE_MARKER_RESERVE;
+  const parts = [];
+  let length = 2; // the enclosing brackets
+  for (const entry of entries) {
+    const part = JSON.stringify(entry);
+    const added = part.length + (parts.length > 0 ? 1 : 0);
+    if (length + added > budget) {
+      break;
+    }
+    parts.push(part);
+    length += added;
+  }
+  const omitted = entries.length - parts.length;
+  if (omitted > 0) {
+    parts.push(JSON.stringify(`+${omitted} more`));
+  }
+  return `[${parts.join(',')}]`;
 }
 
 /** The anomaly-type flags of a mapped `Event`, as short labels the model can read. */
@@ -338,7 +388,11 @@ export function createEventsRelevanceFilter({ env = {}, log = console } = {}) {
     const dropped = new Set([...parsed.keys()].map((id) => fingerprints[id]));
     cacheSet(key, dropped, CACHE_TTL_MS, Date.now());
     const reasons = parsed.size > 0
-      ? ` reasons=${JSON.stringify([...parsed].map(([id, reason]) => ({ date: events[id].date, reason }))).slice(0, MAX_LOGGED_REASONS_CHARS)}`
+      ? ` reasons=${formatDroppedForLog([...parsed].map(([id, reason]) => ({
+        date: events[id].date,
+        event: sanitizeForLog(events[id].description, MAX_LOGGED_EVENT_CHARS),
+        reason: sanitizeForLog(reason, MAX_LOGGED_REASON_CHARS),
+      })))}`
       : '';
     report('info', brand, 'applied', startedAt, events.length, dropped, reasons);
     return keep(dropped);
