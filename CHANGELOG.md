@@ -1,3 +1,10 @@
+# [1.850.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.849.0...v1.850.0) (2026-10-09)
+
+
+### Features
+
+* **serenity:** alert on prompt CSV import failures ([#118](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/118)) ([b638778](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b638778cca1432d720580b25205d2c2fe677dd1d)), closes [#3394](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3394)
+
 # [1.849.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.3...v1.849.0) (2026-10-09)
 
 
