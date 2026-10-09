@@ -1,3 +1,10 @@
+## [1.848.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.1...v1.848.2) (2026-10-09)
+
+
+### Bug Fixes
+
+* **llmo:** schedule prompt suggestions with an immediate run for active primary brands ([#114](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/114)) ([f6dd513](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f6dd513295514881b6da581d2511871dbaf7b022)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.848.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.848.0...v1.848.1) (2026-10-08)
 
 
