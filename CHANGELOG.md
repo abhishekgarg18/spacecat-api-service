@@ -1,3 +1,10 @@
+# [1.851.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.850.0...v1.851.0) (2026-10-11)
+
+
+### Features
+
+* add the lean Opportunity View API, one read route for all nine families ([#103](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/103)) ([8e9a67d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8e9a67dedc86339e2ca26b81fa6f4bf3e2e6523d)), closes [hi#impact](https://github.com/hi/issues/impact)
+
 # [1.850.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.849.0...v1.850.0) (2026-10-09)
 
 
