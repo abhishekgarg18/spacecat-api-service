@@ -1,3 +1,10 @@
+## [1.851.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.851.0...v1.851.1) (2026-10-11)
+
+
+### Bug Fixes
+
+* **opportunity-view:** keep prerender suggestion ids, honour the PG-migration block, cut summarization latency ([#141](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/141)) ([6aee2ab](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6aee2ab62b0e18ee1858472ac0a9317c5cf0fdf7))
+
 # [1.851.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.850.0...v1.851.0) (2026-10-11)
 
 
