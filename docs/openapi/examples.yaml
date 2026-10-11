@@ -1877,3 +1877,947 @@ market-discovery-ai-insights:
     trends: Mention volume grew 36% week over week, concentrated in news and review sites.
     insights: Comfort and reconfigurability are the two attributes reviewers name most often.
     recommendations: Address delivery-time expectations directly in post-purchase messaging.
+
+lean-opportunity-narrative-content:
+  summary: Complete content Narrative with a stored zero and an empty card
+  value:
+    type: generic-opportunity
+    variant: content-optimization
+    opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
+    asOf: '2026-10-07T08:30:00.000Z'
+    summary:
+      projectedTrafficLost: 0
+      projectedTrafficValue: 42000
+    report:
+      title: Core Web Vitals regression detected on key landing pages
+      description: Improve the largest contentful paint on landing pages.
+      tags: [isElmo, content]
+      guidance:
+        recommendations:
+          - insight: The hero image loads late.
+            recommendation: Preload the hero image.
+            rationale: Reduce the delay before the largest element renders.
+            type: CONTENT
+    rows:
+      - id: s-1
+        suggestionId: s-1
+        status: NEW
+        suggestionValue: '## Preload the hero image'
+      - id: s-2
+        suggestionId: s-2
+        status: FIXED
+        suggestionValue: ''
+
+lean-opportunity-narrative-social:
+  summary: Curated social report with role recommendations
+  value:
+    type: generic-opportunity
+    variant: social-community
+    opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
+    asOf: '2026-10-07T08:30:00.000Z'
+    summary: {}
+    report:
+      title: Social - Answer community questions
+      description: Help community members find authoritative product information.
+      tags: [social]
+      guidance:
+        recommendation: Provide a helpful, factual answer.
+      source: Community forum
+      observations: A product question lacks a factual response.
+      aiRationale: An authoritative response closes the information gap.
+      recommendationsContentAuthor: Draft a factual answer with references.
+      recommendationsPRManager: Coordinate with the community moderator.
+      recommendationsProductManager: Confirm the product details.
+      articleUrl: https://example.test/forum/product-question
+      issueType: Information gap
+      createdAt: '2026-10-01T00:00:00.000Z'
+      updatedAt: '2026-10-07T08:30:00.000Z'
+    rows: []
+
+lean-opportunity-narrative-earned:
+  summary: Curated earned report with unavailable dates and no visible cards
+  value:
+    type: backlinks-analysis
+    variant: earned-content
+    opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
+    asOf: null
+    summary: {}
+    report:
+      title: Partner - Supply accurate source material
+      description: null
+      tags: [earned]
+      guidance: null
+      source: Example journal
+      observations: The article omits relevant product facts.
+      rationale: Supply primary-source evidence.
+      recommendations: Offer the author an accurate reference.
+      articleUrl: https://example.test/article
+      issueType: Coverage gap
+      topic: Product information
+      createdAt: null
+      updatedAt: null
+    rows: []
+
+lean-opportunity-competitor:
+  summary: Stored report with seven total gaps and two visible recommendations
+  value:
+    type: offsite-competitor-analysis
+    opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
+    asOf: '2026-10-07T08:30:00.000Z'
+    summary:
+      totalGaps: 7
+      distinctCompetitors: 4
+      productLinesCovered: 3
+      visibleGaps: 2
+    report:
+      title: Competitor gaps in espresso and grinders
+      executiveSummary: You lead espresso machines but trail a rival on grinders.
+      scorecards:
+        - category: Espresso Machines
+          competitivePosition: leader
+          topics:
+            - topicName: Shot Quality
+              ourScore: 9
+              competitorScores:
+                - name: Rival Co
+                  score: 7.5
+              isEstimated: false
+              justification: Dual-boiler performance supports consistent extraction.
+              evidence:
+                - text: A review praises extraction consistency.
+                  sourceUrl: https://example.test/review
+      geoSuggestions:
+        - priority: high
+          productLine: Grinders
+          topic: Grind Consistency
+          title: Publish grind-size guidance
+          description: Add a grind chart with primary-source evidence.
+          gapType: content_gap
+          competitorReference: Rival Co
+          suggestedKeywords: [grind size, burr grinder]
+          evidence: []
+          isEstimated: false
+      productLineOverview:
+        - category: Espresso Machines
+          offering: BaristaPro
+          description: Dual-boiler home machines.
+          competitivePosition: leader
+          topics:
+            - name: Shot Quality
+              description: Extraction consistency.
+              keywords: [crema, pressure]
+      buyerPersonas:
+        - name: Home Barista
+          description: Enthusiast seeking consistent extraction.
+          primaryProductLines: [Espresso Machines]
+          topicPriorities: [Shot Quality]
+      platformPresence:
+        wikipedia: null
+        youtube: [https://www.youtube.com/@example]
+        social:
+          - name: Instagram
+            url: https://www.instagram.com/example
+        reviews: []
+      marketContext:
+        industry: Coffee Equipment
+        marketSegment: [Espresso Machines, Grinders]
+        secondaryIndustries: [Cafe Supplies]
+        gics:
+          - sector: Consumer Discretionary
+            industryGroup: Consumer Durables
+            industry: Household Durables
+            subIndustry: Housewares
+        companyContext: The brand makes home espresso machines and grinders.
+        parentCompany: null
+        associatedBrands: []
+        discoveredAliases: [Example Coffee]
+        discoveredProducts: [BaristaPro, GrindMaster]
+    rows:
+      - id: s-1
+        suggestionId: s-1
+        productLine: Espresso Machines
+        competitorName: Rival Co
+        relevance: 1.2
+        offering: RivalPro
+        website: https://rival.example.test
+      - id: s-2
+        suggestionId: s-2
+        productLine: Grinders
+        competitorName: Budget Burr
+        relevance: null
+        offering: GrindMaster
+        website: null
+
+lean-opportunity-agentic-5xx:
+  summary: Agentic 5xx errors with per-week whole-week agent attribution
+  value:
+    type: llm-error-pages-5xx
+    opportunityId: 019ee51b-6d2a-7a41-9f3e-2b7c8d9e0a1b
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      urls: 296
+      hits: 3724
+    facets:
+      period:
+        - value: '2026-W37'
+          start: '2026-09-07'
+          end: '2026-09-13'
+        - value: '2026-W38'
+          start: '2026-09-14'
+          end: '2026-09-20'
+      userAgent:
+        - value: ChatGPT-User
+          urls: 116
+        - value: ClaudeBot
+          urls: 64
+      agentType:
+        - value: Chatbots
+      category:
+        - value: product
+      country:
+        - value: GLOBAL
+    rows:
+      - id: /
+        url: /
+        category: homepage
+        country: GLOBAL
+        httpStatus: 503
+        avgTtfbMs: 15118
+        hits: 193
+        hitsByPeriod:
+          '2026-W38': 154
+          '2026-W39': 37
+          '2026-W40': 2
+        userAgents: [ChatGPT-User, ClaudeBot, GPTBot, OAI-SearchBot]
+        agentTypes: [Chatbots, Training bots]
+        suggestions:
+          - id: 01a03400-929a-7ddb-bf78-129bd2e90a4c
+            status: NEW
+
+lean-opportunity-agentic-404:
+  summary: Agentic 404 errors with per-suggestion suggested fixes
+  value:
+    type: llm-error-pages-404
+    opportunityId: 019ee51b-6d2a-7a41-9f3e-2b7c8d9e0a1c
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      urls: 2
+      hits: 58
+    facets:
+      period:
+        - value: '2026-W40'
+          start: '2026-09-28'
+          end: '2026-10-04'
+      userAgent:
+        - value: GPTBot
+          urls: 2
+      agentType:
+        - value: Training bots
+      category:
+        - value: product
+      country:
+        - value: GLOBAL
+    rows:
+      - id: /old/landing
+        url: /old/landing
+        category: product
+        country: GLOBAL
+        httpStatus: 404
+        avgTtfbMs: null
+        hits: 58
+        hitsByPeriod:
+          '2026-W40': 58
+        userAgents: [GPTBot]
+        agentTypes: [Training bots]
+        suggestions:
+          - id: 02b14511-a0ab-7eec-cf89-23acd3fa1b5d
+            status: NEW
+            suggestedUrls: [/new/landing]
+            aiRationale: The page moved to a new path after the relaunch.
+
+lean-opportunity-prerender:
+  summary: Prerender view with three row classes sharing visibility state
+  value:
+    type: prerender
+    opportunityId: 019ee602-7c1b-7b52-8a4f-3c8d9e0a1b2c
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      avgLlmVisibilityScore: 98
+      affectedPages: 3
+      estimatedContentGain: 3
+      buckets:
+        current: 3
+        fixed: 1
+        ignored: 0
+      covered: 5000
+      isDomainWideDeployed: false
+      scrapeForbidden: false
+      scrapingErrorRateHigh: false
+    report:
+      segments:
+        - pathPattern: /blog/*
+          urlCount: 120
+          traffic: 3400
+          visibility: 42
+      optimizedUrls: 90
+    rows:
+      - id: domain:https://www.example.com
+        class: domain
+        url: https://www.example.com
+        suggestionId: 019ee602-aaaa-7b52-8a4f-000000000001
+        status: NEW
+        traffic: 9999
+        visibility: null
+        contentGain: null
+        edgeDeployed: false
+        derivedFixedFrom: []
+        dateDeployed: null
+        deployed: true
+        edgeStatus: deployed
+        highImpactScore: null
+      - id: path:/seg0/*
+        class: path
+        url: /seg0/*
+        suggestionId: 019ee602-aaaa-7b52-8a4f-000000000002
+        status: NEW
+        traffic: 0
+        visibility: 0
+        contentGain: 0
+        edgeDeployed: false
+        derivedFixedFrom: []
+        dateDeployed: null
+        deployed: false
+        edgeStatus: null
+        highImpactScore: null
+        pathPattern: /seg0/*
+        urlCount: 12
+        urlCountFixed: 0
+        valuable: false
+      - id: page:https://www.example.com/a
+        class: page
+        url: https://www.example.com/a
+        suggestionId: 019ee602-aaaa-7b52-8a4f-000000000003
+        status: NEW
+        traffic: null
+        visibility: 20
+        contentGain: 4.5
+        edgeDeployed: false
+        derivedFixedFrom: [headings, faq]
+        dateDeployed: null
+        deployed: false
+        edgeStatus: null
+        highImpactScore: null
+        wordCountBefore: 120
+        wordCountAfter: 540
+        aiSummary: Prerendering this page restores the product copy for assistants.
+        buckets: [current]
+        covered: false
+        valuable: true
+    warnings: [traffic-unavailable]
+
+lean-opportunity-robots:
+  summary: Robots blocking recommendations with per-agent impact
+  value:
+    type: llm-blocked
+    opportunityId: 019ee611-8a2c-7c63-9b50-4d9e0a1b2c3d
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      blockedRecommendations: 3
+      byStatus:
+        NEW: 1
+        SKIPPED: 1
+        PENDING_VALIDATION: 1
+      affectedUrls: 4
+      blockedAgents: 3
+      impactByAgent:
+        - agent: GPTBot
+          urls: 2
+          share: 0.01
+    report:
+      title: AI assistants blocked by robots.txt
+      robotsTxt: |
+        User-agent: *
+        Disallow: /private
+
+        User-agent: GPTBot
+        Disallow: /
+      processedUrls: 200
+    rows:
+      - id: 019ee611-bbbb-7c63-9b50-000000000001
+        suggestionId: 019ee611-bbbb-7c63-9b50-000000000001
+        line: 6
+        status: NEW
+        agents: [GPTBot]
+        urls:
+          - url: https://ex.com/a
+            agent: GPTBot
+          - url: https://ex.com/b
+            agent: GPTBot
+        affectedUrls: 2
+        share: 0.01
+        rationale: null
+
+lean-opportunity-cited-v1:
+  summary: Reddit cited platforms, v1 feed
+  value:
+    type: reddit-analysis
+    variant: v1
+    opportunityId: 019ee620-9b3d-7d74-8c61-5e0a1b2c3d4e
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      brand:
+        name: Acme
+        domain: acme.example
+      period:
+        start: '2026-09-01'
+        end: '2026-09-30'
+      cards:
+        processedPosts: 1200
+        processedComments: 4300
+        brandMentionsThreads: 340
+        overallSentimentThreads: favorable
+    report:
+      title: Reddit mentions of the brand
+      sentiment:
+        - surface: threads
+          score: 0.6
+          label: favorable
+          distribution:
+            favorable: 10
+            neutral: 5
+            unfavorable: 2
+      marketLandscape:
+        - surface: threads
+          brand:
+            mentions: 340
+            percent: 0.4
+          associated:
+            mentions: 120
+            percent: 0.14
+          market:
+            mentions: 850
+            percent: 1
+      marketTracking:
+        surfaces: [threads]
+        brands:
+          - name: Acme
+            isMainBrand: true
+            surfaces:
+              threads:
+                mentions: 340
+                percent: 0.4
+      insightSources:
+        threads:
+          - id: src-1
+            title: Best espresso machines thread
+            url: https://www.reddit.com/r/espresso/comments/abc
+            citations: 12
+            parent:
+              id: r-espresso
+              title: r/espresso
+              url: https://www.reddit.com/r/espresso
+              subscribers: 120000
+            mentions:
+              brand:
+                name: Acme
+                mentions: 12
+                mentionsPercent: 0.3
+              associated:
+                brands: []
+                total:
+                  mentions: 0
+                  mentionsPercent: 0
+              market:
+                brands: []
+                total:
+                  mentions: 40
+                  mentionsPercent: 1
+            sentiment:
+              label: favorable
+              score: 0.6
+              distribution:
+                favorable: 8
+                neutral: 3
+                unfavorable: 1
+            prompts:
+              - prompt: best espresso machine
+                branded: false
+            bindings:
+              topics:
+                - id: topic-1
+                  title: Durability
+              suggestions: []
+      topics:
+        threads:
+          - title: Durability
+            count: 0
+            sentiment: neutral
+            summary: Durability questions recur without a brand answer.
+            links:
+              - label: Thread
+                url: https://www.reddit.com/r/espresso/comments/abc
+    rows:
+      - id: 019ee620-cccc-7d74-8c61-000000000001
+        suggestionId: 019ee620-cccc-7d74-8c61-000000000001
+        status: NEW
+        priority: high
+        rank: 2
+        title: Answer the durability question
+        description: Provide a factual reply with sources.
+        rationale: Durability is the most-cited unanswered question.
+        persona: Prospective buyer
+        expectedOutcome: A cited, factual answer in the thread.
+        actionItems: [Draft reply, Add two sources]
+        buckets: [current]
+        bindings:
+          - id: topic-1
+            title: Durability
+            url: null
+        evidence:
+          threads: [src-1]
+        createdAt: '2026-10-01T00:00:00.000Z'
+        updatedAt: '2026-10-05T14:40:12.000Z'
+
+lean-opportunity-cited-v2:
+  summary: Cited analysis, v2 feed with content briefs
+  value:
+    type: cited-analysis
+    variant: v2
+    opportunityId: 019ee620-9b3d-7d74-8c61-5e0a1b2c3d4f
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      brand:
+        name: Acme
+        domain: acme.example
+      period:
+        start: '2026-09-01'
+        end: '2026-09-30'
+      cards:
+        processedPages: 1200
+        pagesSkipped: 40
+        brandMentionsPages: 340
+        overallSentimentPages: favorable
+    report:
+      title: Where assistants cite the brand
+      sentiment:
+        - surface: content
+          score: 0.6
+          label: favorable
+          distribution:
+            favorable: 10
+            neutral: 5
+            unfavorable: 2
+      marketLandscape:
+        - surface: content
+          brand:
+            mentions: 340
+            percent: 0.4
+          associated:
+            mentions: 120
+            percent: 0.14
+          market:
+            mentions: 850
+            percent: 1
+      marketTracking:
+        surfaces: [content]
+        brands:
+          - name: Acme
+            isMainBrand: true
+            surfaces:
+              content:
+                mentions: 340
+                percent: 0.4
+      insightSources:
+        content:
+          - id: src-9
+            title: Comparison guide
+            url: https://example.test/guide
+            citations: 22
+      topics:
+        content:
+          - title: Value
+            count: 14
+            sentiment: favorable
+            summary: Value is discussed favorably.
+            links: []
+    rows:
+      - id: 019ee620-dddd-7d74-8c61-000000000001
+        suggestionId: 019ee620-dddd-7d74-8c61-000000000001
+        status: NEW
+        priority: high
+        rank: 2
+        hero: true
+        family: visibility
+        strategyType: comparison
+        verdict: null
+        title: Strengthen the comparison narrative
+        description: Publish an authoritative comparison with primary-source citations.
+        rationale: Comparison queries drive the most citations.
+        bindings:
+          - id: topic-9
+            title: Value
+            url: null
+        briefs:
+          - id: b1
+            briefId: b1
+            priority: high
+            title: Draft a comparison reply
+            description: Summarize the strengths with linked evidence.
+            rationale: Addresses the most-cited comparison query.
+            spec: "## Comparison\nLink three primary sources."
+            status: PENDING
+            type: community-reply
+            bindings:
+              - id: topic-9
+                title: Value
+                url: null
+
+
+lean-opportunity-page-faq:
+  summary: FAQ page suggestions with grouped per-suggestion state
+  value:
+    type: faq
+    opportunityId: 019ee633-ab4e-7e85-9d72-6f0a1b2c3d50
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      urls: 12
+      items: 31
+      buckets:
+        current: 20
+        fixed: 9
+        ignored: 2
+    rows:
+      - id: page:/pricing
+        scope: page
+        url: /pricing
+        buckets: [current, fixed]
+        edgeStatus: deployed
+        traffic: 1200
+        suggestions:
+          - id: s-1
+            status: NEW
+            buckets: [current]
+            edgeStatus: null
+            edgeDeployed: false
+            edgeDeployedAt: null
+            question: Do you offer annual billing?
+            answer: Yes, annual billing saves **20 percent** on every plan.
+            sources: [/pricing]
+            topic: Billing
+            questionRelevanceReason: high_search_volume
+            answerSuitabilityReason: answered_on_page
+            shouldOptimize: true
+            isEdited: false
+          - id: s-2
+            status: FIXED
+            buckets: [fixed]
+            edgeStatus: deployed
+            edgeDeployed: true
+            edgeDeployedAt: 1760000000000
+            question: Is there a free trial?
+            answer: Yes, a 14-day free trial is available.
+            sources: [/pricing, 'https://help.example.com/trials']
+            topic: Trials
+            questionRelevanceReason: high_search_volume
+            answerSuitabilityReason: answered_on_page
+            shouldOptimize: true
+            isEdited: true
+      - id: unscoped
+        scope: unscoped
+        url: null
+        buckets: [current]
+        edgeStatus: null
+        traffic: 0
+        suggestions:
+          - id: s-3
+            status: NEW
+            buckets: [current]
+            edgeStatus: null
+            edgeDeployed: false
+            edgeDeployedAt: null
+            question: What payment methods are supported?
+            answer: All major cards and PayPal.
+            sources: []
+            topic: Billing
+            questionRelevanceReason: null
+            answerSuitabilityReason: not_answered_on_page
+            shouldOptimize: false
+            isEdited: false
+
+lean-opportunity-page-summarization:
+  summary: Summarization page suggestions with selector facets and high-impact score
+  value:
+    type: summarization
+    opportunityId: 019ee633-ab4e-7e85-9d72-6f0a1b2c3d51
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      urls: 8
+      items: 8
+      buckets:
+        current: 6
+        fixed: 2
+        ignored: 0
+    facets:
+      platform:
+        - value: openai
+      category:
+        - value: product
+      region:
+        - value: us
+      channel:
+        - value: web
+    rows:
+      - id: page:/guide
+        scope: page
+        url: /guide
+        buckets: [current]
+        edgeStatus: null
+        traffic: 2400
+        citations: 5
+        highImpactScore: 0.72
+        suggestions:
+          - id: s-1
+            status: NEW
+            buckets: [current]
+            edgeStatus: null
+            edgeDeployed: false
+            edgeDeployedAt: null
+            section: Overview
+            summary: A concise overview improves assistant answers.
+            fullPage: false
+            keyPoints: true
+            depthLift: 0.4
+            isEdited: false
+
+lean-opportunity-page-commerce:
+  summary: Commerce product-page enrichment with exclusive bucket-split rows and store-view facet
+  value:
+    type: commerce-product-page-enrichment
+    opportunityId: 019ee633-ab4e-7e85-9d72-6f0a1b2c3d52
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      urls: 3
+      items: 3
+      buckets:
+        current: 2
+        fixed: 1
+        ignored: 0
+    facets:
+      storeView:
+        - value: https://store.example/us
+        - value: https://store.example/eu
+    rows:
+      - id: current:https://store.example/us/p/widget
+        scope: bucket-split
+        url: https://store.example/us/p/widget
+        buckets: [current]
+        edgeStatus: null
+        traffic: 540
+        bucket: current
+        product: Widget Pro
+        sku: WP-100
+        imageUrl: https://store.example/img/wp-100.jpg
+        suggestions:
+          - id: s-1
+            status: NEW
+            buckets: [current]
+            edgeStatus: null
+            edgeDeployed: false
+            edgeDeployedAt: null
+            product: Widget Pro
+            sku: WP-100
+            imageUrl: https://store.example/img/wp-100.jpg
+
+lean-opportunity-wikipedia:
+  summary: Wikipedia analysis with brand-versus-peer metrics
+  value:
+    type: wikipedia-analysis
+    opportunityId: 019ee644-bc5f-7f96-8e83-70a1b2c3d453
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      metrics:
+        citations:
+          value: 30
+          avg: 35
+        sections:
+          value: 8
+          avg: 8
+        words:
+          value: 4000
+          avg: 4000
+        images:
+          value: 5
+          avg: 4
+        categories:
+          value: 6
+          avg: 5
+    report:
+      title: Wikipedia article coverage for Acme
+      article:
+        company: Acme
+        companyWebsite: https://acme.example
+        wikipediaUrl: https://en.wikipedia.org/wiki/Acme
+        lastEdited: '2026-09-30T10:00:00.000Z'
+        totalSubsections: 12
+        sectionNames: [History, Products]
+        features:
+          hasInfobox: true
+          hasToc: true
+          hasLeadImage: true
+          hasFeaturedArticle: false
+          hasGoodArticle: false
+          hasExternalLinks: true
+          hasSeeAlso: true
+          hasNavbox: false
+        infobox:
+          Founded: '1990'
+        maintenanceWarnings:
+          - type: citation_needed
+            text: This section needs additional citations.
+        editCount30d: 3
+        priorityExplanations: Strengthen references on the history section.
+        industryAnalysis:
+          industry: Coffee Equipment
+          confidence: high
+        referenceQuality:
+          tier1Authoritative: 4
+          tier2Industry: 6
+          tier3CompanyPr: 2
+          tier4Other: 3
+          academicSources: 1
+      comparison:
+        - name: Acme
+          isBrand: true
+          citations: 30
+          sections: 8
+          words: 4000
+          images: 5
+          categories: 6
+      recommendationSource: persisted
+      aiGenerated: true
+    rows:
+      - id: s1
+        suggestionId: s1
+        reportItemId: REF_1
+        priority: CRITICAL
+        title: Add authoritative citations
+        description: Cite independent sources for the history section.
+        whyMatters: Citations improve assistant trust in the article.
+        expectedResult: Higher citation count and fewer maintenance tags.
+        dataSources: Industry press and company filings.
+        priorityNote: null
+
+lean-opportunity-info-gain:
+  summary: Info Gain report-only top-10 slice with snapshot-local ids
+  value:
+    type: info-gain
+    opportunityId: 019ee655-cd60-7fa7-9f94-81a1b2c3d454
+    asOf: '2026-10-05T14:40:12.000Z'
+    summary:
+      urls: 3
+      avgTenPointScore: 6
+      scoredUrls: 3
+    report:
+      title: Information gain against category peers
+      brand:
+        name: Fréscopa
+        category: Coffee & Equipment
+        description: A craft espresso brand.
+        brandVoice: Warm and expert.
+        uniqueValueProposition: Cafe-grade espresso at home.
+        targetAudiences: [Home baristas]
+        productsAndServices: [Espresso machines]
+        keyThemes: [Craft]
+      parseError: null
+    rows:
+      - id: '1'
+        producerKey: k-b
+        suggestionId: null
+        url: https://frescopa.coffee/k-b
+        originalContent: Original paragraph about espresso machines.
+        summary: Concise summary of the page.
+        scoreCategory: moderate
+        metrics:
+          infogainScore: 0.77
+          tenPointScore: 8
+          novelInfoItems: [Single-dose grinding]
+        traitScores:
+          - trait: specificity
+            score: 7
+            description: Good detail on extraction.
+            impactOnInfogain: high
+        weakAspects:
+          - aspect: data
+            reason: Lacks quantitative benchmarks.
+            currentScore: 4
+            traitAnalysis:
+              trait: data
+              score: 4
+              description: Missing numbers.
+              impactOnInfogain: high
+            suggestedKeywords: [extraction yield]
+            problemExamples: [No brew ratios cited]
+        variations:
+          - aspect: data
+            improvedContent: Improved paragraph with brew ratios.
+            newSummary: Updated summary.
+            newScoreCategory: strong
+            newMetrics:
+              infogainScore: 0.88
+              tenPointScore: 9
+            improvementDelta: 0.11
+            entityImprovement: 3
+            improvedContentEntityCount: 14
+            wikipediaSources:
+              - concept: Espresso
+                statement: Espresso is brewed under pressure.
+                sourceTitle: Espresso
+                sourceUrl: https://en.wikipedia.org/wiki/Espresso
+            novelSources:
+              - insight: Single-dose grinding reduces retention.
+                sourceTitle: Grinder guide
+                sourceUrl: https://example.test/grinders
+                noveltyReason: Not covered on the page.
+        projectedImpact:
+          bestAspect: data
+          totalImprovement: 0.11
+          deltas:
+            infogainDelta: 0.11
+            factDeltaPct: 12
+            compressionDeltaPct: -5
+            overallDelta: 0.09
+        discoveredOpportunities:
+          - id: opp-1
+            title: Add a brew-ratio table
+            description: Publish a table of brew ratios.
+            impact: high
+            contentType: table
+            pageKind: product
+            targetUrl: https://frescopa.coffee/k-b
+            currentInfogainScore: 0.77
+            currentTenPointScore: 8
+            projectedInfogainScore: 0.9
+            projectedTenPointScore: 9
+            contentBrief:
+              whyNovel: No competitor publishes brew ratios.
+              statisticsToResearch:
+                - title: Average brew ratio
+                  description: Typical espresso brew ratio range.
+                  sourceTags: [industry]
+              statisticsFound:
+                - fact: A 1:2 ratio is common.
+                  source: Barista Hustle
+                  contextNote: Widely cited.
+              expertQuotesFound:
+                - quote: Ratios matter more than grind.
+                  attribution: A. Barista
+              externalReferences:
+                subsectionTitle: Further reading
+                description: Links to brewing guides.
+                pills: [Brewing]
+              supportingResearchFound:
+                - title: Extraction study
+                  sourceLine: Journal of Coffee
+                  keyFinding: Yield correlates with ratio.
+                  linkLabel: Study
+                  linkUrl: https://example.test/study

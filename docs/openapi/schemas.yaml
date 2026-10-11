@@ -20275,3 +20275,3620 @@ MarketDiscoveryAiInsights:
       type:
         - string
         - 'null'
+
+LeanOpportunityView:
+  description: Complete curated view discriminated by the raw opportunity type.
+  oneOf:
+    - $ref: '#/LeanOpportunityNarrativeView'
+    - $ref: '#/LeanOpportunityCompetitorView'
+    - $ref: '#/LeanOpportunityAgenticView'
+    - $ref: '#/LeanOpportunityPrerenderView'
+    - $ref: '#/LeanOpportunityRobotsView'
+    - $ref: '#/LeanOpportunityCitedView'
+    - $ref: '#/LeanOpportunityPageView'
+    - $ref: '#/LeanOpportunityWikipediaView'
+    - $ref: '#/LeanOpportunityInfoGainView'
+
+LeanOpportunityNarrativeView:
+  description: |
+    Complete Narrative view with exactly seven root fields. Variant classification
+    uses the stored title before localization. A social tag (trimmed, case-insensitive)
+    or a `Social -` title takes precedence; otherwise backlinks-analysis, an earned
+    tag, or a `Partner -` title selects earned-content. All others use
+    content-optimization. The literal `Earned Content` tag alone does not select
+    earned-content.
+  oneOf:
+    - type: object
+      additionalProperties: false
+      required: [type, variant, opportunityId, asOf, summary, report, rows]
+      properties: &leanNarrativeViewProperties
+        type:
+          type: string
+          enum: [generic-opportunity, backlinks-analysis, hreflang, canonical]
+        variant:
+          type: string
+          enum: [content-optimization]
+        opportunityId:
+          type: string
+          minLength: 1
+        asOf:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Maximum valid recorded timestamp among opportunity updatedAt (falling
+            back to createdAt when absent or invalid) and visible NEW/SKIPPED/FIXED
+            suggestion updatedAt. Null when none is valid. Hidden or rejected
+            suggestions and the current clock never contribute.
+        summary:
+          type: object
+          additionalProperties: false
+          required: [projectedTrafficLost, projectedTrafficValue]
+          properties:
+            projectedTrafficLost:
+              type: [number, 'null']
+            projectedTrafficValue:
+              type: [number, 'null']
+          description: |
+            Finite numeric KPIs. Numeric strings are parsed; missing, null, blank,
+            boolean, or nonfinite values become null. Stored zero stays zero.
+        report:
+          $ref: '#/LeanOpportunityNarrativeReport'
+        rows:
+          type: array
+          description: |
+            Complete visible NEW, PENDING_VALIDATION, SKIPPED, FIXED feed, ordered by status
+            tier and then by suggestion id within each tier. Empty cards are retained. No rank
+            sorting or pagination.
+          items:
+            $ref: '#/LeanOpportunityNarrativeRow'
+    - type: object
+      additionalProperties: false
+      required: [type, variant, opportunityId, asOf, summary, report, rows]
+      properties:
+        <<: *leanNarrativeViewProperties
+        variant:
+          type: string
+          enum: [social-community]
+        summary:
+          type: object
+          additionalProperties: false
+          description: Empty object because social reports have no rendered headline metrics.
+        report:
+          $ref: '#/LeanOpportunityNarrativeSocialReport'
+    - type: object
+      additionalProperties: false
+      required: [type, variant, opportunityId, asOf, summary, report, rows]
+      properties:
+        <<: *leanNarrativeViewProperties
+        variant:
+          type: string
+          enum: [earned-content]
+        summary:
+          type: object
+          additionalProperties: false
+          description: Empty object because earned reports have no rendered headline metrics.
+        report:
+          $ref: '#/LeanOpportunityNarrativeEarnedReport'
+
+LeanOpportunityNarrativeReport:
+  type: object
+  additionalProperties: false
+  required: [title, description, tags, guidance]
+  properties: &leanNarrativeReportProperties
+    title:
+      type: [string, 'null']
+      description: Localized opportunity title, with stored post/article title fallback for offsite variants.
+    description:
+      type: [string, 'null']
+      description: Localized opportunity description.
+    tags:
+      type: array
+      items:
+        type: string
+      description: Stored string tags only, without display labels or category metadata.
+    guidance:
+      oneOf:
+        - $ref: '#/LeanOpportunityNarrativeGuidance'
+        - type: 'null'
+      description: Original stored guidance, never localized; null when malformed or absent.
+
+LeanOpportunityNarrativeSocialReport:
+  type: object
+  additionalProperties: false
+  required:
+    - title
+    - description
+    - tags
+    - guidance
+    - source
+    - observations
+    - articleUrl
+    - issueType
+    - createdAt
+    - updatedAt
+    - aiRationale
+    - recommendationsContentAuthor
+    - recommendationsPRManager
+    - recommendationsProductManager
+  properties:
+    <<: *leanNarrativeReportProperties
+    source:
+      type: [string, 'null']
+    observations:
+      type: [string, 'null']
+    articleUrl:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: First valid HTTP(S) article URL; unsafe or absent targets become null.
+    issueType:
+      type: [string, 'null']
+    createdAt:
+      type: [string, 'null']
+      format: date-time
+      description: Stored post date, falling back to recorded opportunity creation; null when invalid or absent.
+    updatedAt:
+      type: [string, 'null']
+      format: date-time
+      description: Opportunity update date, falling back to createdAt, for the rendered date badge.
+    aiRationale:
+      type: [string, 'null']
+    recommendationsContentAuthor:
+      type: [string, 'null']
+    recommendationsPRManager:
+      type: [string, 'null']
+    recommendationsProductManager:
+      type: [string, 'null']
+
+LeanOpportunityNarrativeEarnedReport:
+  type: object
+  additionalProperties: false
+  required:
+    - title
+    - description
+    - tags
+    - guidance
+    - source
+    - observations
+    - articleUrl
+    - issueType
+    - createdAt
+    - updatedAt
+    - topic
+    - rationale
+    - recommendations
+  properties:
+    <<: *leanNarrativeReportProperties
+    source:
+      type: [string, 'null']
+    observations:
+      type: [string, 'null']
+    articleUrl:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: First valid HTTP(S) article URL; unsafe or absent targets become null.
+    issueType:
+      type: [string, 'null']
+    createdAt:
+      type: [string, 'null']
+      format: date-time
+      description: Stored article date, falling back to recorded opportunity creation; null when invalid or absent.
+    updatedAt:
+      type: [string, 'null']
+      format: date-time
+      description: Opportunity update date, falling back to createdAt, for the rendered date badge.
+    topic:
+      type: [string, 'null']
+    rationale:
+      type: [string, 'null']
+    recommendations:
+      type: [string, 'null']
+
+LeanOpportunityNarrativeGuidance:
+  oneOf:
+    - $ref: '#/LeanOpportunityNarrativeRecommendation'
+    - type: object
+      additionalProperties: false
+      required: [recommendations]
+      properties:
+        recommendations:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityNarrativeRecommendation'
+
+LeanOpportunityNarrativeRecommendation:
+  type: object
+  additionalProperties: false
+  minProperties: 1
+  properties:
+    insight:
+      type: string
+    recommendation:
+      type: string
+    rationale:
+      type: string
+    type:
+      type: string
+
+LeanOpportunityNarrativeRow:
+  type: object
+  additionalProperties: false
+  required: [id, suggestionId, status, suggestionValue]
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Real persisted suggestion ID, identical to suggestionId.
+    suggestionId:
+      type: string
+      minLength: 1
+      description: Real persisted mutation target, never a fabricated row identity.
+    status:
+      type: string
+      enum: [NEW, PENDING_VALIDATION, SKIPPED, FIXED]
+    suggestionValue:
+      type: [string, 'null']
+      description: Stored card text. Empty text stays empty; malformed or absent text is null.
+
+LeanOpportunityCompetitorView:
+  type: object
+  additionalProperties: false
+  required: [type, opportunityId, asOf, summary, report, rows]
+  description: |
+    Complete Competitor view with exactly six root fields. Stored report content
+    and totals are independent of the suggestion feed; visibleGaps alone counts the
+    eligible visible rows. Missing, blank, N/A, and malformed scalar text becomes
+    null. Malformed list members are ignored. No pagination or server-side sorting.
+  properties:
+    type:
+      type: string
+      enum: [offsite-competitor-analysis]
+    opportunityId:
+      type: string
+      minLength: 1
+    asOf:
+      type: [string, 'null']
+      format: date-time
+      description: |
+        Maximum valid recorded timestamp among opportunity updatedAt (falling
+        back to createdAt when absent or invalid) and visible suggestion updatedAt.
+        Null when none is valid. Hidden suggestions and the clock never contribute.
+    summary:
+      $ref: '#/LeanOpportunityCompetitorSummary'
+    report:
+      $ref: '#/LeanOpportunityCompetitorReport'
+    rows:
+      type: array
+      description: |
+        All eligible visible NEW/SKIPPED/FIXED gaps, with real persisted IDs.
+        Eligibility requires a meaningful product line, competitor name, offering,
+        or safe website; relevance alone is insufficient. Ordered by finite
+        relevance descending, with nulls last (including after finite negatives),
+        then productLine-or-id by localeCompare, then the persisted suggestion id.
+        Equal content is not deduplicated. Sorting and selection are client-side.
+      items:
+        $ref: '#/LeanOpportunityCompetitorRow'
+
+LeanOpportunityCompetitorSummary:
+  type: object
+  additionalProperties: false
+  required: [totalGaps, distinctCompetitors, productLinesCovered, visibleGaps]
+  description: |
+    Stored totals are strictly finite numbers or null; numeric strings are not
+    parsed. Real zero and finite negatives are retained. No fallback counts are
+    fabricated. visibleGaps counts only eligible visible rows.
+  properties:
+    totalGaps:
+      type: [number, 'null']
+    distinctCompetitors:
+      type: [number, 'null']
+    productLinesCovered:
+      type: [number, 'null']
+    visibleGaps:
+      type: integer
+      minimum: 0
+
+LeanOpportunityCompetitorReport:
+  type: object
+  additionalProperties: false
+  required:
+    - title
+    - executiveSummary
+    - scorecards
+    - geoSuggestions
+    - productLineOverview
+    - buyerPersonas
+    - platformPresence
+    - marketContext
+  description: |
+    Seven curated sections from opportunity.data only, unchanged by the suggestion
+    feed. Producer snake_case keys are mapped to camelCase. Private confidence,
+    telemetry, provenance, and raw producer objects are not forwarded.
+  properties:
+    title:
+      type: [string, 'null']
+      description: >-
+        The opportunity's stored title, as the narrative families already carry it. Consumers
+        render it; a placeholder for a missing one is their copy, not a value.
+    executiveSummary:
+      type: [string, 'null']
+    scorecards:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorScorecard'
+    geoSuggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorGeoSuggestion'
+    productLineOverview:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorProductLine'
+    buyerPersonas:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorPersona'
+    platformPresence:
+      oneOf:
+        - $ref: '#/LeanOpportunityCompetitorPlatformPresence'
+        - type: 'null'
+    marketContext:
+      oneOf:
+        - $ref: '#/LeanOpportunityCompetitorMarketContext'
+        - type: 'null'
+
+LeanOpportunityCompetitorScorecard:
+  type: object
+  additionalProperties: false
+  required: [category, competitivePosition, topics]
+  properties:
+    category:
+      type: [string, 'null']
+    competitivePosition:
+      type: [string, 'null']
+    topics:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorScorecardTopic'
+
+LeanOpportunityCompetitorScorecardTopic:
+  type: object
+  additionalProperties: false
+  required: [topicName, ourScore, competitorScores, isEstimated, justification, evidence]
+  properties:
+    topicName:
+      type: [string, 'null']
+    ourScore:
+      type: [number, 'null']
+      description: Strict finite numeric score, unclamped; numeric strings become null.
+    competitorScores:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorScore'
+    isEstimated:
+      type: boolean
+      description: Boolean projection of the stored is_estimated flag.
+    justification:
+      type: [string, 'null']
+    evidence:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorEvidence'
+
+LeanOpportunityCompetitorScore:
+  type: object
+  additionalProperties: false
+  required: [name, score]
+  properties:
+    name:
+      type: string
+      minLength: 1
+    score:
+      type: [number, 'null']
+      description: Strict finite numeric score, unclamped; numeric strings become null.
+
+LeanOpportunityCompetitorEvidence:
+  type: object
+  additionalProperties: false
+  required: [text, sourceUrl]
+  properties:
+    text:
+      type: [string, 'null']
+    sourceUrl:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: Parseable absolute HTTP(S) source URL or null; unsafe targets are never returned.
+
+LeanOpportunityCompetitorGeoSuggestion:
+  type: object
+  additionalProperties: false
+  required:
+    - priority
+    - productLine
+    - topic
+    - title
+    - description
+    - gapType
+    - competitorReference
+    - suggestedKeywords
+    - evidence
+    - isEstimated
+  properties:
+    priority:
+      type: [string, 'null']
+    productLine:
+      type: [string, 'null']
+    topic:
+      type: [string, 'null']
+    title:
+      type: [string, 'null']
+    description:
+      type: [string, 'null']
+    gapType:
+      type: [string, 'null']
+    competitorReference:
+      type: [string, 'null']
+    suggestedKeywords:
+      type: array
+      items:
+        type: string
+    evidence:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorEvidence'
+    isEstimated:
+      type: boolean
+      description: Boolean projection of the stored is_estimated flag.
+
+LeanOpportunityCompetitorProductLine:
+  type: object
+  additionalProperties: false
+  required: [category, offering, description, competitivePosition, topics]
+  properties:
+    category:
+      type: string
+      minLength: 1
+    offering:
+      type: [string, 'null']
+    description:
+      type: [string, 'null']
+    competitivePosition:
+      type: [string, 'null']
+      description: |
+        Joined by trimmed, case-insensitive category from stored competitiveScorecard,
+        never suggestion rows. The last matching stored scorecard wins.
+    topics:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorProductTopic'
+
+LeanOpportunityCompetitorProductTopic:
+  type: object
+  additionalProperties: false
+  required: [name, description, keywords]
+  properties:
+    name:
+      type: string
+      minLength: 1
+    description:
+      type: [string, 'null']
+    keywords:
+      type: array
+      items:
+        type: string
+
+LeanOpportunityCompetitorPersona:
+  type: object
+  additionalProperties: false
+  required: [name, description, primaryProductLines, topicPriorities]
+  properties:
+    name:
+      type: string
+      minLength: 1
+    description:
+      type: [string, 'null']
+    primaryProductLines:
+      type: array
+      items:
+        type: string
+    topicPriorities:
+      type: array
+      items:
+        type: string
+
+LeanOpportunityCompetitorPlatformPresence:
+  type: object
+  additionalProperties: false
+  required: [wikipedia, youtube, social, reviews]
+  description: Null at report level when no safe platform links remain.
+  properties:
+    wikipedia:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+    youtube:
+      type: array
+      items:
+        type: string
+        format: uri
+        pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+    social:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorNamedLink'
+    reviews:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorNamedLink'
+
+LeanOpportunityCompetitorNamedLink:
+  type: object
+  additionalProperties: false
+  required: [name, url]
+  properties:
+    name:
+      type: string
+      minLength: 1
+      description: Actual stored source name, not a static UI label.
+    url:
+      type: string
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: Parseable absolute HTTP(S) URL; unsafe entries are ignored.
+
+LeanOpportunityCompetitorMarketContext:
+  type: object
+  additionalProperties: false
+  required:
+    - industry
+    - marketSegment
+    - secondaryIndustries
+    - gics
+    - companyContext
+    - parentCompany
+    - associatedBrands
+    - discoveredAliases
+    - discoveredProducts
+  description: Null at report level when no curated market content remains.
+  properties:
+    industry:
+      type: [string, 'null']
+    marketSegment:
+      type: array
+      items:
+        type: string
+    secondaryIndustries:
+      type: array
+      items:
+        type: string
+    gics:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCompetitorGics'
+    companyContext:
+      type: [string, 'null']
+    parentCompany:
+      type: [string, 'null']
+    associatedBrands:
+      type: array
+      items:
+        type: string
+    discoveredAliases:
+      type: array
+      items:
+        type: string
+    discoveredProducts:
+      type: array
+      items:
+        type: string
+
+LeanOpportunityCompetitorGics:
+  type: object
+  additionalProperties: false
+  required: [sector, industryGroup, industry, subIndustry]
+  properties:
+    sector:
+      type: [string, 'null']
+    industryGroup:
+      type: [string, 'null']
+    industry:
+      type: [string, 'null']
+    subIndustry:
+      type: [string, 'null']
+
+LeanOpportunityCompetitorRow:
+  type: object
+  additionalProperties: false
+  required: [id, suggestionId, productLine, competitorName, relevance, offering, website]
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Real persisted suggestion ID, identical to suggestionId.
+    suggestionId:
+      type: string
+      minLength: 1
+      description: Real persisted mutation target, never fabricated.
+    productLine:
+      type: [string, 'null']
+    competitorName:
+      type: [string, 'null']
+    relevance:
+      type: [number, 'null']
+      description: |
+        Finite numeric relevance, deliberately unclamped (including 1.2 or -2).
+        Numeric strings and nonfinite values become null. Default ordering places
+        null after every finite value, not at a negative numeric sentinel.
+    offering:
+      type: [string, 'null']
+    website:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: |
+        First non-nullish stored competitor_website, competitorWebsite, or website,
+        then HTTP(S) validation. An unsafe or blank chosen value becomes null;
+        there is no unsafe fallback.
+
+# ---------------------------------------------------------------------------
+# Lean Agentic Errors view (llm-error-pages-404 / -403 / -5xx)
+# ---------------------------------------------------------------------------
+LeanOpportunityAgenticView:
+  description: |
+    Complete Agentic Errors view for LLM error-page opportunities. Rows are
+    canonical URL-path groups with duplicates merged and whole-week agent
+    attribution. The server-side period/agentType/userAgent/category/country
+    filters are the one domain filter in this family: period and agent filters
+    recompute each row's hits and hitsByPeriod from the matching weeks (whole-week
+    attribution is an upper bound); category and country narrow which rows are
+    kept without re-computing hits. Column sort and URL search are client-side on
+    the returned set. The 404 type additionally carries suggestedUrls and
+    aiRationale per row; 403 and 5xx do not. The per-agent chart is URLs affected
+    per agent (facets.userAgent[].urls), which is exact; hits per agent is not
+    emitted because it is not computable from per-week agent lists.
+  oneOf:
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, facets, rows]
+      properties:
+        type:
+          type: string
+          enum: [llm-error-pages-404]
+        opportunityId:
+          type: string
+          minLength: 1
+        asOf: &leanAgenticAsOf
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Maximum valid recorded timestamp among opportunity updatedAt (falling
+            back to createdAt) and visible suggestion updatedAt. Null when none is
+            valid. Hidden suggestions and the current clock never contribute.
+        summary:
+          $ref: '#/LeanOpportunityAgenticSummary'
+        facets:
+          $ref: '#/LeanOpportunityAgenticFacets'
+        rows:
+          type: array
+          description: Canonical URL-path groups in default order (hits descending).
+          items:
+            $ref: '#/LeanOpportunityAgenticRow404'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, facets, rows]
+      properties:
+        type:
+          type: string
+          enum: [llm-error-pages-403, llm-error-pages-5xx]
+        opportunityId:
+          type: string
+          minLength: 1
+        asOf: *leanAgenticAsOf
+        summary:
+          $ref: '#/LeanOpportunityAgenticSummary'
+        facets:
+          $ref: '#/LeanOpportunityAgenticFacets'
+        rows:
+          type: array
+          description: Canonical URL-path groups in default order (hits descending).
+          items:
+            $ref: '#/LeanOpportunityAgenticRow'
+
+LeanOpportunityAgenticSummary:
+  type: object
+  additionalProperties: false
+  required: [urls, hits]
+  description: Totals over the visible, filter-applied row set.
+  properties:
+    urls:
+      type: integer
+      minimum: 0
+      description: Count of visible canonical URL-path rows after the active filters.
+    hits:
+      type: integer
+      minimum: 0
+      description: Sum of row hits after the active filters (an upper bound when an agent filter is active).
+
+LeanOpportunityAgenticFacets:
+  type: object
+  additionalProperties: false
+  required: [period, userAgent, agentType, category, country]
+  description: |
+    Server-filter dimensions, each computed excluding its own active filter.
+    period is the column axis of retained weeks. userAgent carries the exact
+    distinct URLs affected per value; agentType/category/country carry the value
+    only (per-agent hits are intentionally not exposed).
+  properties:
+    period:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityAgenticPeriodFacet'
+    userAgent:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityAgenticCountFacet'
+    agentType:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityAgenticValueFacet'
+    category:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityAgenticValueFacet'
+    country:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityAgenticValueFacet'
+
+LeanOpportunityAgenticPeriodFacet:
+  type: object
+  additionalProperties: false
+  required: [value, start, end]
+  properties:
+    value:
+      type: string
+      pattern: '^[0-9]{4}-W[0-9]{2}$'
+      description: |
+        ISO 8601 week id (YYYY-Www), normalized from the producer w{WW}-{YYYY} form
+        (2-digit-padded week, 4-digit year). Only ISO-valid weeks with a 4-digit
+        year are accepted; 2-digit-year or invalid-week ids are rejected (no century
+        invention). Ids that normalize equal collapse to a single period.
+    start:
+      type: [string, 'null']
+      format: date
+      description: ISO calendar date of the week start.
+    end:
+      type: [string, 'null']
+      format: date
+      description: ISO calendar date of the week end.
+
+LeanOpportunityAgenticCountFacet:
+  type: object
+  additionalProperties: false
+  required: [value, urls]
+  properties:
+    value:
+      type: string
+      minLength: 1
+      description: The user agent as stored.
+    urls:
+      type: integer
+      minimum: 0
+      description: Exact distinct canonical URLs affected for this agent (not hits).
+
+LeanOpportunityAgenticValueFacet:
+  type: object
+  additionalProperties: false
+  required: [value]
+  properties:
+    value:
+      type: string
+      minLength: 1
+      description: The dimension value as stored (agent type, category, or raw country code such as GLOBAL).
+
+LeanOpportunityAgenticSuggestionRef:
+  type: object
+  additionalProperties: false
+  required: [id, status]
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Real persisted suggestion id; also the mutation target.
+    status:
+      type: string
+      description: Stored suggestion status (NEW, SKIPPED, FIXED, PENDING_VALIDATION, ...).
+
+LeanOpportunityAgenticSuggestion404:
+  type: object
+  additionalProperties: false
+  required: [id, status, suggestedUrls, aiRationale]
+  description: Suggestion for llm-error-pages-404, carrying the suggested-fix fields.
+  properties:
+    id:
+      type: string
+      minLength: 1
+    status:
+      type: string
+    suggestedUrls:
+      type: array
+      items:
+        type: string
+      description: Suggested replacement URLs (404 only).
+    aiRationale:
+      type: [string, 'null']
+      description: AI rationale for the suggested fix (404 only); null when absent.
+
+LeanOpportunityAgenticRow:
+  type: object
+  additionalProperties: false
+  required: &leanAgenticRowRequired
+    - id
+    - url
+    - category
+    - country
+    - httpStatus
+    - avgTtfbMs
+    - hits
+    - hitsByPeriod
+    - userAgents
+    - agentTypes
+    - suggestions
+  properties: &leanAgenticRowProps
+    id:
+      type: string
+      minLength: 1
+      description: Canonical URL path of the merged group (for example "/"); unique within the response.
+    url:
+      type: string
+      minLength: 1
+      description: Canonical URL path as stored.
+    category:
+      type: [string, 'null']
+      description: Stored page category (for example homepage, product); null when absent.
+    country:
+      type: [string, 'null']
+      description: Stored country code as returned (for example GLOBAL); null when absent.
+    httpStatus:
+      type: [integer, 'null']
+      description: HTTP status of the newest retained period entry; null when absent or non-parseable.
+    avgTtfbMs:
+      type: [number, 'null']
+      description: |
+        Average time-to-first-byte in milliseconds (producer-confirmed: SQL
+        ROUND(SUM(time_to_first_byte*count)/NULLIF(SUM(count),0),2) AS avg_ttfb_ms).
+        A "0.0" is a real zero and is kept as 0; a blank or missing value is null,
+        never coerced to 0.
+    hits:
+      type: integer
+      minimum: 0
+      description: Total hits for the group after the active period/agent filters.
+    hitsByPeriod:
+      type: object
+      additionalProperties:
+        type: integer
+        minimum: 0
+      propertyNames:
+        pattern: '^[0-9]{4}-W[0-9]{2}$'
+      description: Hits keyed by normalized ISO week id (all retained weeks incl. zero), restricted to the visible/filtered weeks.
+    userAgents:
+      type: array
+      items:
+        type: string
+      description: Recognized, sorted-unique user agents; recomputed under an agent filter.
+    agentTypes:
+      type: array
+      items:
+        type: string
+      description: Sorted-unique agent-type classifications; recomputed under an agent filter.
+    suggestions:
+      type: array
+      description: Grouped persisted suggestions, primary first (403/5xx carry only id and status).
+      items:
+        $ref: '#/LeanOpportunityAgenticSuggestionRef'
+
+LeanOpportunityAgenticRow404:
+  type: object
+  additionalProperties: false
+  description: Agentic row for llm-error-pages-404; the suggested-fix fields live on each suggestion.
+  required: *leanAgenticRowRequired
+  properties:
+    <<: *leanAgenticRowProps
+    suggestions:
+      type: array
+      description: Grouped persisted suggestions, primary first; each carries the suggested-fix fields.
+      items:
+        $ref: '#/LeanOpportunityAgenticSuggestion404'
+
+# ---------------------------------------------------------------------------
+# Lean Prerender view (prerender)
+# ---------------------------------------------------------------------------
+LeanOpportunityPrerenderView:
+  type: object
+  additionalProperties: false
+  required: [type, opportunityId, asOf, summary, report, rows]
+  description: |
+    Complete Prerender view. summary and report.segments are computed over the
+    visible suggestion set plus status.json and legitimately change with the
+    feed. Rows belong to three classes (domain, path, page) that may
+    share a URL; the id is class:url. highImpactScore is a single global score
+    (traffic normalized against the global eligible maximum, blended with the
+    valuable tier and content gain); it is a deliberate greenfield normalization,
+    not the old per-bucket score, and the client's high-impact view is uncapped
+    for this family. buckets, deployed, and edgeDeployed are nullable where a
+    deployment source could not be evaluated. No server-side query parameters;
+    tabs, search, sort, and the high-impact view are client-side.
+  properties:
+    type:
+      type: string
+      enum: [prerender]
+    opportunityId:
+      type: string
+      minLength: 1
+    asOf:
+      type: [string, 'null']
+      format: date-time
+      description: Maximum valid recorded timestamp among the opportunity and visible inputs; null when none is valid.
+    summary:
+      $ref: '#/LeanOpportunityPrerenderSummary'
+    report:
+      $ref: '#/LeanOpportunityPrerenderReport'
+    rows:
+      type: array
+      description: |
+        Domain, path, and page rows in default order: domain to path to page, each by
+        traffic descending, with an unknown (null) traffic last and the row URL or path
+        pattern as the final tie-break.
+      items:
+        oneOf:
+          - $ref: '#/LeanOpportunityPrerenderDomainRow'
+          - $ref: '#/LeanOpportunityPrerenderPathRow'
+          - $ref: '#/LeanOpportunityPrerenderPageRow'
+    warnings:
+      type: array
+      description: |
+        One code per degraded source (`<source>-<reason>`), in a fixed source order;
+        omitted when every source is healthy. A stored source that DENIES this caller
+        fails the whole view with 403 instead, so only the live-traffic source has a
+        `-not-authorized` code.
+      items:
+        type: string
+        enum:
+          - traffic-unavailable
+          - traffic-not-authorized
+          - edge-deployment-unavailable
+          - prerender-deployment-unavailable
+          - scrape-status-unavailable
+
+LeanOpportunityPrerenderSummary:
+  type: object
+  additionalProperties: false
+  required:
+    - avgLlmVisibilityScore
+    - affectedPages
+    - estimatedContentGain
+    - buckets
+    - covered
+    - isDomainWideDeployed
+    - scrapeForbidden
+    - scrapingErrorRateHigh
+  properties:
+    avgLlmVisibilityScore:
+      type: [number, 'null']
+      description: Average LLM visibility score; null when status.json is missing.
+    affectedPages:
+      type: [number, 'null']
+      description: Count of affected pages over the visible set; null when the score is unavailable.
+    estimatedContentGain:
+      type: [number, 'null']
+      description: Estimated content gain; null when a deployment source could not be evaluated.
+    buckets:
+      type: object
+      additionalProperties: false
+      required: [current, fixed, ignored]
+      description: Page-row bucket badge counts; current/fixed null when a bucket-critical source failed, ignored always present.
+      properties:
+        current:
+          type: [integer, 'null']
+          minimum: 0
+        fixed:
+          type: [integer, 'null']
+          minimum: 0
+        ignored:
+          type: integer
+          minimum: 0
+    covered:
+      type: number
+      minimum: 0
+      description: Count of page rows already covered by a domain-wide or pattern deployment.
+    isDomainWideDeployed:
+      type: boolean
+    scrapeForbidden:
+      type: boolean
+    scrapingErrorRateHigh:
+      type: [boolean, 'null']
+      description: Null when status.json is missing.
+
+LeanOpportunityPrerenderReport:
+  type: object
+  additionalProperties: false
+  required: [segments, optimizedUrls]
+  properties:
+    segments:
+      type: array
+      description: Path-pattern segments, strongest first; empty when the opportunity is domain-wide deployed.
+      items:
+        type: object
+        additionalProperties: false
+        required: [pathPattern, urlCount, traffic, visibility]
+        properties:
+          pathPattern:
+            type: string
+            minLength: 1
+          urlCount:
+            type: [number, 'null']
+          traffic:
+            type: [number, 'null']
+          visibility:
+            type: [number, 'null']
+    optimizedUrls:
+      type: [number, 'null']
+      description: |
+        Plain count of pages already not needing prerender per status.json (count
+        only, D13); null when status.json (prerenderStatus) is unavailable.
+
+LeanOpportunityPrerenderDomainRow:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - class
+    - url
+    - suggestionId
+    - status
+    - traffic
+    - visibility
+    - contentGain
+    - edgeDeployed
+    - derivedFixedFrom
+    - dateDeployed
+    - deployed
+    - edgeStatus
+    - highImpactScore
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: class:url, for example "domain:https://www.example.com".
+    class:
+      type: string
+      enum: [domain]
+    url:
+      type: string
+      minLength: 1
+    suggestionId:
+      type: [string, 'null']
+    status:
+      type: string
+    traffic:
+      type: [number, 'null']
+      description: Stored agentic total; domain rows keep it even when the page hits source failed.
+    visibility:
+      type: 'null'
+      description: Always null for domain rows.
+    contentGain:
+      type: 'null'
+      description: Always null for domain rows.
+    edgeDeployed:
+      type: [boolean, number]
+      description: Edge-deployment flag (truthy-quirk preserved; may be a number).
+    derivedFixedFrom:
+      type: array
+      items:
+        type: string
+    dateDeployed:
+      type: [string, 'null']
+    deployed:
+      type: boolean
+    edgeStatus: &leanPrerenderEdgeStatus
+      type: [string, 'null']
+      enum: [experiment-in-progress, stale, last-mod-missing, live-stale, live-last-mod-missing, derived-fixed, deployed, marked-fixed, null]
+    highImpactScore:
+      type: 'null'
+      description: Always null for domain rows (pinned, not ranked).
+
+LeanOpportunityPrerenderPathRow:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - class
+    - url
+    - suggestionId
+    - status
+    - traffic
+    - visibility
+    - contentGain
+    - edgeDeployed
+    - derivedFixedFrom
+    - dateDeployed
+    - deployed
+    - edgeStatus
+    - highImpactScore
+    - pathPattern
+    - urlCount
+    - urlCountFixed
+    - valuable
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: class:url, for example "path:/seg0/*".
+    class:
+      type: string
+      enum: [path]
+    url:
+      type: string
+      minLength: 1
+    suggestionId:
+      type: [string, 'null']
+    status:
+      type: string
+    traffic:
+      type: [number, 'null']
+      description: Stored agentic total; path rows keep it even when the page hits source failed.
+    visibility:
+      type: [number, 'null']
+    contentGain:
+      type: [number, 'null']
+    edgeDeployed:
+      type: [boolean, number]
+    derivedFixedFrom:
+      type: array
+      items:
+        type: string
+    dateDeployed:
+      type: [string, 'null']
+    deployed:
+      type: boolean
+    edgeStatus: *leanPrerenderEdgeStatus
+    highImpactScore:
+      type: [number, 'null']
+      description: Global high-impact score for eligible rows (live traffic >= 20, global ceiling); null below the floor or when agenticHits failed.
+    pathPattern:
+      type: [string, 'null']
+    urlCount:
+      type: [number, 'null']
+    urlCountFixed:
+      type: [number, 'null']
+    valuable:
+      type: [boolean, 'null']
+
+LeanOpportunityPrerenderPageRow:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - class
+    - url
+    - suggestionId
+    - status
+    - traffic
+    - visibility
+    - contentGain
+    - edgeDeployed
+    - derivedFixedFrom
+    - dateDeployed
+    - deployed
+    - edgeStatus
+    - highImpactScore
+    - wordCountBefore
+    - wordCountAfter
+    - aiSummary
+    - buckets
+    - covered
+    - valuable
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: class:url, for example "page:https://www.example.com/a".
+    class:
+      type: string
+      enum: [page]
+    url:
+      type: string
+      minLength: 1
+    suggestionId:
+      type: [string, 'null']
+    status:
+      type: string
+    traffic:
+      type: [number, 'null']
+      description: Null when the agenticHits source failed (page rows have no stored fallback); 0 only for a real zero (D16).
+    visibility:
+      type: [number, 'null']
+    contentGain:
+      type: [number, 'null']
+      description: For page rows this is the raw content-gain ratio.
+    edgeDeployed:
+      type: [boolean, number]
+    derivedFixedFrom:
+      type: array
+      items:
+        type: string
+    dateDeployed:
+      type: [string, 'null']
+    deployed:
+      type: [boolean, 'null']
+    edgeStatus: *leanPrerenderEdgeStatus
+    highImpactScore:
+      type: [number, 'null']
+      description: Global high-impact score for eligible rows; null below the floor, for domain rows, and whenever agenticHits failed.
+    wordCountBefore:
+      type: [number, 'null']
+    wordCountAfter:
+      type: [number, 'null']
+    aiSummary:
+      type: [string, 'null']
+    buckets:
+      oneOf:
+        - type: array
+          items:
+            type: string
+            enum: [current, fixed, ignored]
+        - type: 'null'
+      description: |
+        Non-exclusive membership; an empty array for a covered row, and null when a
+        bucket-critical source failed or is unknown.
+    covered:
+      type: [boolean, 'null']
+    valuable:
+      type: [boolean, 'null']
+
+# ---------------------------------------------------------------------------
+# Lean Robots Blocking view (llm-blocked)
+# ---------------------------------------------------------------------------
+LeanOpportunityRobotsView:
+  type: object
+  additionalProperties: false
+  required: [type, opportunityId, asOf, summary, report, rows]
+  description: |
+    Complete Robots Blocking view. The UI rebuilds the highlighted robots.txt from
+    report.robotsTxt split on newlines plus each row's line number; no rendered
+    document or style classes are carried. blockedAgents is a distinct-agent count
+    and impactByAgent is distinct URLs per agent over processedUrls; byStatus
+    carries every stored status count so the client derives the badge (including
+    whether PENDING_VALIDATION is folded in). There are no server-side parameters.
+  properties:
+    type:
+      type: string
+      enum: [llm-blocked]
+    opportunityId:
+      type: string
+      minLength: 1
+    asOf:
+      type: [string, 'null']
+      format: date-time
+      description: Maximum valid recorded timestamp among the opportunity and visible suggestions; null when none is valid.
+    summary:
+      $ref: '#/LeanOpportunityRobotsSummary'
+    report:
+      $ref: '#/LeanOpportunityRobotsReport'
+    rows:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityRobotsRow'
+
+LeanOpportunityRobotsSummary:
+  type: object
+  additionalProperties: false
+  required: [blockedRecommendations, byStatus, affectedUrls, blockedAgents, impactByAgent]
+  properties:
+    blockedRecommendations:
+      type: integer
+      minimum: 0
+    byStatus:
+      type: object
+      additionalProperties:
+        type: integer
+        minimum: 0
+      propertyNames:
+        pattern: '^[A-Z_]+$'
+      description: Stored suggestion-status counts keyed by status (NEW, SKIPPED, PENDING_VALIDATION, ...).
+    affectedUrls:
+      type: integer
+      minimum: 0
+    blockedAgents:
+      type: integer
+      minimum: 0
+      description: Distinct blocked agents.
+    impactByAgent:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [agent, urls, share]
+        properties:
+          agent:
+            type: string
+            minLength: 1
+          urls:
+            type: integer
+            minimum: 0
+            description: Distinct URLs blocked for this agent.
+          share:
+            type: [number, 'null']
+            description: Exact fraction urls / processedUrls; null when processedUrls is unknown. Rounding is the client's.
+
+LeanOpportunityRobotsReport:
+  type: object
+  additionalProperties: false
+  required: [robotsTxt, processedUrls, title]
+  properties:
+    title:
+      type: [string, 'null']
+      description: >-
+        The opportunity's stored title, as the narrative families already carry it. Consumers
+        render it; a placeholder for a missing one is their copy, not a value.
+    robotsTxt:
+      type: [string, 'null']
+      description: Stored robots.txt document the UI re-highlights; null when absent.
+    processedUrls:
+      type: [number, 'null']
+      description: Total processed URLs; a real zero stays 0, null when unknown.
+
+LeanOpportunityRobotsRow:
+  type: object
+  additionalProperties: false
+  required: [id, suggestionId, line, status, agents, urls, affectedUrls, share, rationale]
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Real persisted suggestion id, identical to suggestionId.
+    suggestionId:
+      type: string
+      minLength: 1
+    line:
+      type: [integer, 'null']
+      description: 1-based line in robots.txt the recommendation targets; null when not line-anchored.
+    status:
+      type: [string, 'null']
+    agents:
+      type: array
+      items:
+        type: string
+    urls:
+      type: array
+      description: Blocked URL/agent pairs.
+      items:
+        type: object
+        additionalProperties: false
+        required: [url, agent]
+        properties:
+          url:
+            type: string
+            minLength: 1
+          agent:
+            type: [string, 'null']
+    affectedUrls:
+      type: integer
+      minimum: 0
+    share:
+      type: [number, 'null']
+      description: Exact fraction of processed URLs this recommendation affects; null when unknown.
+    rationale:
+      type: [string, 'null']
+
+# ---------------------------------------------------------------------------
+# Lean Cited Platforms view (reddit-analysis / youtube-analysis / cited-analysis)
+# ---------------------------------------------------------------------------
+LeanOpportunityCitedView:
+  description: |
+    Complete Cited Platforms view. The stored report-wide dashboard is
+    opportunity-authorized and never derived from rows. variant is the feed version computed over the full
+    visible feed: v2 when every visible suggestion is version 2.0.0 with a briefs
+    array, otherwise v1 (including an empty feed). summary.cards is a per-type key
+    set (reddit, youtube, and cited each expose different cards). Numeric cards use
+    null for absent and 0 for a stored zero; sentiment cards carry the stored label
+    or null. Family and brief-type selectors with their counts are client-side over
+    rows. There are no server-side parameters.
+  oneOf:
+    - type: object
+      additionalProperties: false
+      required: &leanCitedRequired [type, variant, opportunityId, asOf, summary, report, rows]
+      properties:
+        type:
+          type: string
+          enum: [reddit-analysis]
+        variant: &leanCitedVariant
+          type: string
+          enum: [v1, v2]
+        opportunityId: &leanCitedOpportunityId
+          type: string
+          minLength: 1
+        asOf: &leanCitedAsOf
+          type: [string, 'null']
+          format: date-time
+          description: Maximum valid recorded timestamp among the opportunity and visible suggestions; null when none is valid.
+        summary:
+          $ref: '#/LeanOpportunityCitedRedditSummary'
+        report: &leanCitedReportRef
+          oneOf:
+            - $ref: '#/LeanOpportunityCitedReport'
+            - type: 'null'
+          description: Stored dashboard; null when no dashboard is stored.
+        rows: &leanCitedRows
+          type: array
+          description: Grant-filtered strategy feed; v1 or v2 rows per the variant.
+          items:
+            oneOf:
+              - $ref: '#/LeanOpportunityCitedRowV1'
+              - $ref: '#/LeanOpportunityCitedRowV2'
+    - type: object
+      additionalProperties: false
+      required: *leanCitedRequired
+      properties:
+        type:
+          type: string
+          enum: [youtube-analysis]
+        variant: *leanCitedVariant
+        opportunityId: *leanCitedOpportunityId
+        asOf: *leanCitedAsOf
+        summary:
+          $ref: '#/LeanOpportunityCitedYoutubeSummary'
+        report: *leanCitedReportRef
+        rows: *leanCitedRows
+    - type: object
+      additionalProperties: false
+      required: *leanCitedRequired
+      properties:
+        type:
+          type: string
+          enum: [cited-analysis]
+        variant: *leanCitedVariant
+        opportunityId: *leanCitedOpportunityId
+        asOf: *leanCitedAsOf
+        summary:
+          $ref: '#/LeanOpportunityCitedCitedSummary'
+        report: *leanCitedReportRef
+        rows: *leanCitedRows
+
+LeanOpportunityCitedBrand:
+  type: object
+  additionalProperties: false
+  required: [name, domain]
+  properties:
+    name:
+      type: [string, 'null']
+    domain:
+      type: [string, 'null']
+
+LeanOpportunityCitedPeriod:
+  type: object
+  additionalProperties: false
+  required: [start, end]
+  properties:
+    start:
+      type: [string, 'null']
+      format: date
+    end:
+      type: [string, 'null']
+      format: date
+
+LeanOpportunityCitedRedditSummary:
+  type: object
+  additionalProperties: false
+  required: [brand, period, cards]
+  properties:
+    brand:
+      $ref: '#/LeanOpportunityCitedBrand'
+    period:
+      $ref: '#/LeanOpportunityCitedPeriod'
+    cards:
+      type: object
+      additionalProperties: false
+      required: [processedPosts, processedComments, brandMentionsThreads, overallSentimentThreads]
+      properties:
+        processedPosts:
+          type: [number, 'null']
+        processedComments:
+          type: [number, 'null']
+        brandMentionsThreads:
+          type: [number, 'null']
+        overallSentimentThreads: &leanCitedSentimentCard
+          type: [string, 'null']
+          enum: [favorable, neutral, unfavorable, null]
+          description: Stored overall sentiment (lowercase enum); null when absent.
+
+LeanOpportunityCitedYoutubeSummary:
+  type: object
+  additionalProperties: false
+  required: [brand, period, cards]
+  properties:
+    brand:
+      $ref: '#/LeanOpportunityCitedBrand'
+    period:
+      $ref: '#/LeanOpportunityCitedPeriod'
+    cards:
+      type: object
+      additionalProperties: false
+      required:
+        - processedVideos
+        - processedComments
+        - brandMentionsVideos
+        - brandMentionsComments
+        - overallSentimentVideos
+        - overallSentimentComments
+      properties:
+        processedVideos:
+          type: [number, 'null']
+        processedComments:
+          type: [number, 'null']
+        brandMentionsVideos:
+          type: [number, 'null']
+        brandMentionsComments:
+          type: [number, 'null']
+        overallSentimentVideos: *leanCitedSentimentCard
+        overallSentimentComments: *leanCitedSentimentCard
+
+LeanOpportunityCitedCitedSummary:
+  type: object
+  additionalProperties: false
+  required: [brand, period, cards]
+  properties:
+    brand:
+      $ref: '#/LeanOpportunityCitedBrand'
+    period:
+      $ref: '#/LeanOpportunityCitedPeriod'
+    cards:
+      type: object
+      additionalProperties: false
+      required: [processedPages, pagesSkipped, brandMentionsPages, overallSentimentPages]
+      properties:
+        processedPages:
+          type: [number, 'null']
+        pagesSkipped:
+          type: [number, 'null']
+        brandMentionsPages:
+          type: [number, 'null']
+        overallSentimentPages: *leanCitedSentimentCard
+
+LeanOpportunityCitedMentionShare:
+  type: object
+  additionalProperties: false
+  required: [mentions, percent]
+  properties:
+    mentions:
+      type: [number, 'null']
+    percent:
+      type: [number, 'null']
+
+LeanOpportunityCitedBindingRef:
+  type: object
+  additionalProperties: false
+  required: [id, title]
+  properties:
+    id:
+      type: [string, 'null']
+    title:
+      type: [string, 'null']
+
+LeanOpportunityCitedBindings:
+  type: object
+  additionalProperties: false
+  required: [topics, suggestions]
+  description: Topic and suggestion references a curated source is bound to.
+  properties:
+    topics:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCitedBindingRef'
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCitedBindingRef'
+
+LeanOpportunityCitedRowBinding:
+  type: object
+  additionalProperties: false
+  required: [id, title, url]
+  description: Flat binding reference used by strategy rows and briefs.
+  properties:
+    id:
+      type: [string, 'null']
+    title:
+      type: [string, 'null']
+    url:
+      type: [string, 'null']
+
+LeanOpportunityCitedSentimentDist3:
+  type: object
+  additionalProperties: false
+  required: [favorable, neutral, unfavorable]
+  properties:
+    favorable:
+      type: [number, 'null']
+    neutral:
+      type: [number, 'null']
+    unfavorable:
+      type: [number, 'null']
+
+LeanOpportunityCitedNamedMention:
+  type: object
+  additionalProperties: false
+  required: [name, mentions, mentionsPercent]
+  properties:
+    name:
+      type: [string, 'null']
+    mentions:
+      type: [number, 'null']
+    mentionsPercent:
+      type: [number, 'null']
+
+LeanOpportunityCitedMentionGroup:
+  type: object
+  additionalProperties: false
+  required: [brands, total]
+  properties:
+    brands:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCitedNamedMention'
+    total:
+      type: object
+      additionalProperties: false
+      required: [mentions, mentionsPercent]
+      properties:
+        mentions:
+          type: [number, 'null']
+        mentionsPercent:
+          type: [number, 'null']
+
+LeanOpportunityCitedSource:
+  type: object
+  additionalProperties: false
+  required: [id]
+  description: |
+    Curated cited source. Only id is always present; parent, mentions, sentiment,
+    prompts, and bindings appear only when the producer defines them.
+  properties:
+    id:
+      type: string
+      minLength: 1
+    title:
+      type: [string, 'null']
+    url:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: Parseable absolute HTTP(S) source URL or null.
+    citations:
+      type: [number, 'null']
+    parent:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [id, title, url, subscribers]
+          properties:
+            id:
+              type: [string, 'null']
+            title:
+              type: [string, 'null']
+            url:
+              type: [string, 'null']
+              format: uri
+              pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+            subscribers:
+              type: [number, 'null']
+        - type: 'null'
+    mentions:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [brand]
+          description: brand is always present; associated, market, and total appear only when the producer supplies them.
+          properties:
+            brand:
+              $ref: '#/LeanOpportunityCitedNamedMention'
+            associated:
+              $ref: '#/LeanOpportunityCitedMentionGroup'
+            market:
+              $ref: '#/LeanOpportunityCitedMentionGroup'
+            total:
+              type: object
+              additionalProperties: false
+              required: [mentions]
+              properties:
+                mentions:
+                  type: [number, 'null']
+        - type: 'null'
+    sentiment:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [label, score, distribution]
+          properties:
+            label:
+              type: [string, 'null']
+            score:
+              type: [number, 'null']
+            distribution:
+              $ref: '#/LeanOpportunityCitedSentimentDist3'
+        - type: 'null'
+    prompts:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [prompt, branded]
+        properties:
+          prompt:
+            type: [string, 'null']
+          branded:
+            type: boolean
+    bindings:
+      oneOf:
+        - $ref: '#/LeanOpportunityCitedBindings'
+        - type: 'null'
+
+LeanOpportunityCitedReport:
+  type: object
+  additionalProperties: false
+  required: [title, sentiment, marketLandscape, marketTracking, insightSources, topics]
+  description: |
+    Stored dashboard sections, opportunity-authorized and independent of the
+    suggestion feed. Producer snake_case keys and i18n/color metadata are not forwarded;
+    stored "0" becomes 0 and "N/A" becomes null (missing stays null, never zero).
+  properties:
+    title:
+      type: [string, 'null']
+      description: >-
+        The opportunity's stored title, as the other families carry it. Null, like the whole
+        report, when no dashboard is stored; consumers already need their own fallback for a
+        stored-null title, and this state degrades into the same one.
+    sentiment:
+      type: array
+      description: Per-surface overall sentiment (score, label, 3-way distribution).
+      items:
+        type: object
+        additionalProperties: false
+        required: [surface, score, label, distribution]
+        properties:
+          surface:
+            type: [string, 'null']
+          score:
+            type: [number, 'null']
+          label:
+            type: [string, 'null']
+          distribution:
+            $ref: '#/LeanOpportunityCitedSentimentDist3'
+    marketLandscape:
+      type: array
+      description: Per-surface brand / associated / market mention shares.
+      items:
+        type: object
+        additionalProperties: false
+        required: [surface, brand, associated, market]
+        properties:
+          surface:
+            type: [string, 'null']
+          brand:
+            $ref: '#/LeanOpportunityCitedMentionShare'
+          associated:
+            $ref: '#/LeanOpportunityCitedMentionShare'
+          market:
+            $ref: '#/LeanOpportunityCitedMentionShare'
+    marketTracking:
+      type: object
+      additionalProperties: false
+      required: [surfaces, brands]
+      description: Brand-by-surface matrix.
+      properties:
+        surfaces:
+          type: array
+          items:
+            type: string
+        brands:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, isMainBrand, surfaces]
+            properties:
+              name:
+                type: [string, 'null']
+              isMainBrand:
+                type: boolean
+              surfaces:
+                type: object
+                additionalProperties:
+                  oneOf:
+                    - $ref: '#/LeanOpportunityCitedMentionShare'
+                    - type: 'null'
+                description: Per-surface metric keyed by surface id; null when the brand is absent on that surface.
+    insightSources:
+      type: object
+      additionalProperties:
+        type: array
+        items:
+          $ref: '#/LeanOpportunityCitedSource'
+      description: Curated sources keyed by surface.
+    topics:
+      type: object
+      additionalProperties:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [title, count, sentiment, summary, links]
+          properties:
+            title:
+              type: [string, 'null']
+            count:
+              type: [number, 'null']
+              description: Brand mentions for the topic; stored "0" becomes 0 and "N/A" becomes null.
+            sentiment:
+              type: [string, 'null']
+              enum: [favorable, neutral, unfavorable, null]
+            summary:
+              type: [string, 'null']
+            links:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [label, url]
+                properties:
+                  label:
+                    type: [string, 'null']
+                  url:
+                    type: [string, 'null']
+      description: Topic rows keyed by surface.
+
+LeanOpportunityCitedEvidence:
+  type: object
+  description: Server-side evidence source ids keyed by surface.
+  additionalProperties:
+    type: array
+    items:
+      type: string
+
+LeanOpportunityCitedRowV1:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - suggestionId
+    - status
+    - priority
+    - rank
+    - title
+    - description
+    - rationale
+    - persona
+    - expectedOutcome
+    - actionItems
+    - buckets
+    - bindings
+    - evidence
+    - createdAt
+    - updatedAt
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Real persisted suggestion id, identical to suggestionId.
+    suggestionId:
+      type: string
+      minLength: 1
+    status:
+      type: string
+    priority:
+      type: [string, 'null']
+    rank:
+      type: [number, 'null']
+    title:
+      type: [string, 'null']
+    description:
+      type: [string, 'null']
+    rationale:
+      type: [string, 'null']
+    persona:
+      type: [string, 'null']
+    expectedOutcome:
+      type: [string, 'null']
+    actionItems:
+      type: array
+      items:
+        type: string
+    buckets:
+      type: array
+      items:
+        type: string
+    bindings:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCitedRowBinding'
+    evidence:
+      $ref: '#/LeanOpportunityCitedEvidence'
+    createdAt:
+      type: [string, 'null']
+      format: date-time
+    updatedAt:
+      type: [string, 'null']
+      format: date-time
+
+LeanOpportunityCitedRowV2:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - suggestionId
+    - status
+    - priority
+    - rank
+    - hero
+    - family
+    - strategyType
+    - verdict
+    - title
+    - description
+    - rationale
+    - bindings
+    - briefs
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Real persisted suggestion id, identical to suggestionId.
+    suggestionId:
+      type: string
+      minLength: 1
+    status:
+      type: string
+    priority:
+      type: [string, 'null']
+    rank:
+      type: [number, 'null']
+    hero:
+      type: boolean
+      description: True when the strategy is within the hero slice (computed over the full unfiltered feed).
+    family:
+      type: string
+      enum: [visibility, reputation, authority, mixed]
+    strategyType:
+      type: [string, 'null']
+    verdict:
+      type: [string, 'null']
+      enum: [up, down, null]
+    title:
+      type: [string, 'null']
+    description:
+      type: [string, 'null']
+    rationale:
+      type: [string, 'null']
+    bindings:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityCitedRowBinding'
+    briefs:
+      type: array
+      description: Content briefs the brief cards render.
+      items:
+        type: object
+        additionalProperties: false
+        required: [id, briefId, priority, title, description, rationale, spec, status, type, bindings]
+        properties:
+          id:
+            type: string
+            minLength: 1
+            description: Stable within-response brief key; the source ordinal when the stored brief id is missing or duplicated.
+          briefId:
+            type: [string, 'null']
+            description: Real persisted brief id, the mutation target with suggestionId; null when the stored id is missing or duplicated.
+          priority:
+            type: [string, 'null']
+          title:
+            type: [string, 'null']
+          description:
+            type: [string, 'null']
+          rationale:
+            type: [string, 'null']
+          spec:
+            type: [string, 'null']
+          status:
+            type: string
+          type:
+            type: [string, 'null']
+            description: Free-form brief playbook name (for example community-reply, video).
+          bindings:
+            type: array
+            items:
+              $ref: '#/LeanOpportunityCitedRowBinding'
+
+# ---------------------------------------------------------------------------
+# Lean Page Suggestions view (13 page-scoped types)
+# ---------------------------------------------------------------------------
+# Shared nested-suggestion state and row-base building blocks.
+# Anchor host. No view references this schema any more, because every page type now carries
+# content of its own; it stays because the `required` and `properties` anchors below are merged
+# into every typed suggestion schema. Deleting it as unused breaks all of them.
+LeanOpportunityPageSuggestionStateful:
+  type: object
+  additionalProperties: false
+  required: &leanPageSuggStateRequired [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt]
+  description: Anchor host for the per-suggestion state fields every typed suggestion merges.
+  properties: &leanPageSuggStateProps
+    id:
+      type: string
+      minLength: 1
+      description: Real persisted suggestion id; the status-update mutation target.
+    status:
+      type: string
+      description: Stored suggestion status (NEW, IN_PROGRESS, FIXED, SKIPPED, PENDING_VALIDATION, OUTDATED).
+    buckets:
+      oneOf:
+        - type: array
+          items:
+            type: string
+            enum: [current, fixed, ignored]
+        - type: 'null'
+      description: Non-exclusive membership; null when an experiment or deployment source could not evaluate it.
+    edgeStatus:
+      type: [string, 'null']
+      enum: [stale, last-mod-missing, live-stale, live-last-mod-missing, in-progress, outdated, deployed, marked-fixed, null]
+      description: Edge optimization tier, most-urgent first; null when the suggestion is not in the fixed bucket.
+    edgeDeployed:
+      type: [boolean, 'null']
+      description: |
+        Normalized edge-deployment flag, independent of the edgeStatus tier.
+        Rollback eligibility derives from this flag plus the type's membership
+        rules, not from edgeStatus === "deployed" (an edge-deployed suggestion can
+        carry a stale/live-stale/missing-last-modification tier). Null when the
+        deployment source could not be evaluated.
+    edgeDeployedAt:
+      type: [number, 'null']
+      description: >-
+        When the suggestion was deployed to the edge, as an epoch milliseconds stamp, or null
+        when it is not deployed. The deploy path stores this stamp in the same place the
+        boolean above is derived from, so both readings travel rather than one shadowing the
+        other.
+
+LeanOpportunityPageSuggestionCodeChange:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, patchValue, contentBefore, expectedContentAfter, rationale, selector, action]
+  description: >-
+    Code-change content, shared by the three types that render through one patch section.
+  properties:
+    <<: *leanPageSuggStateProps
+    patchValue:
+      type: [string, 'null']
+      description: The proposed patch. A suggestion without one has nothing to render.
+    contentBefore:
+      type: [string, 'null']
+    expectedContentAfter:
+      type: [string, 'null']
+    rationale:
+      type: [string, 'null']
+    selector:
+      type: [string, 'null']
+      description: CSS selector the patch applies to, from the suggestion's transform rules.
+    action:
+      type: [string, 'null']
+      description: >-
+        Insertion operation from the suggestion's transform rules (for example insertAfter).
+        Null when unstored; the display default is the consumer's.
+
+LeanOpportunityPageSuggestionFaq:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, question, answer, sources, topic, questionRelevanceReason, answerSuitabilityReason, shouldOptimize, isEdited]
+  properties:
+    <<: *leanPageSuggStateProps
+    question:
+      type: [string, 'null']
+    answer:
+      type: [string, 'null']
+      description: >-
+        The stored answer, untransformed. Consumers render it; flattening it to plain text is
+        the client-side export's job per the contract's export rule.
+    sources:
+      type: array
+      description: >-
+        Source references for the answer, one per entry, each an http(s) URL or a
+        root-relative path. Entries that are neither are dropped rather than passed through.
+      items:
+        type: string
+    topic:
+      type: [string, 'null']
+    questionRelevanceReason:
+      type: [string, 'null']
+      description: Stored reason code for the question's relevance; consumers localize it.
+    answerSuitabilityReason:
+      type: [string, 'null']
+      description: Stored reason code for the answer's suitability; consumers localize it.
+    shouldOptimize:
+      type: [boolean, 'null']
+      description: Whether this suggestion can be optimized at the edge rather than at the source.
+    isEdited:
+      type: boolean
+      description: Whether a customer has edited the suggestion.
+
+LeanOpportunityPageSuggestionHeadings:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkType, current, suggested, suggestedTag, explanation, isAISuggested]
+  properties:
+    <<: *leanPageSuggStateProps
+    checkType:
+      type: [string, 'null']
+      description: Heading check type (for example heading-missing-h1, heading-h1-length).
+    current:
+      type: [string, 'null']
+    suggested:
+      type: [string, 'null']
+      description: >-
+        The proposed heading. Taken from the suggestion's transform rules where it carries one
+        (heading-order-invalid), whose stored recommendedAction is one boilerplate sentence
+        shared by every occurrence of the check; otherwise the stored recommendedAction.
+    suggestedTag:
+      type: [string, 'null']
+      description: >-
+        The heading tag the suggestion proposes, for example h2. Carries the corrected level for
+        heading-order-invalid, which is the part of that fix that varies per suggestion. Null
+        when the suggestion carries no transform rule.
+    explanation:
+      type: [string, 'null']
+      description: Per-suggestion explanation, for example the specific invalid heading jump.
+    isAISuggested:
+      type: boolean
+      description: Whether the recommendation was generated by a model rather than derived.
+
+LeanOpportunityPageSuggestionMetaTags:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, tagName, issue, current, suggested, isEdited, aiRationale, seoImpact, seoRecommendation, primaryKeyword, serpPosition, searchVolume]
+  properties:
+    <<: *leanPageSuggStateProps
+    tagName:
+      type: [string, 'null']
+    issue:
+      type: [string, 'null']
+    current:
+      type: [string, 'null']
+      description: >-
+        Current tag content, exactly as stored. The multiple-H1 case stores a JSON-encoded array
+        of the page's H1 values here; rendering that as a list is the consumer's formatting.
+    suggested:
+      type: [string, 'null']
+      description: >-
+        The proposed tag content: the customer's edited value where one exists, otherwise the
+        AI-suggested one. This is the value an applied fix writes.
+    isEdited:
+      type: [boolean, 'null']
+      description: Whether a customer has edited the suggested value.
+    aiRationale:
+      type: [string, 'null']
+    seoImpact:
+      type: [string, 'null']
+    seoRecommendation:
+      type: [string, 'null']
+    primaryKeyword:
+      type: [string, 'null']
+    serpPosition:
+      type: [number, 'null']
+    searchVolume:
+      type: [number, 'null']
+
+LeanOpportunityPageSuggestionStructuredData:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, entity, rationale]
+  properties:
+    <<: *leanPageSuggStateProps
+    entity:
+      type: [string, 'null']
+      description: The structured-data entity the suggestion targets.
+    rationale:
+      type: [string, 'null']
+
+LeanOpportunityPageSuggestionToc:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, checkTitle, checkType, recommendedAction, highImpact, explanation, isEdited, isAISuggested]
+  properties:
+    <<: *leanPageSuggStateProps
+    checkTitle:
+      type: [string, 'null']
+    checkType:
+      type: [string, 'null']
+    recommendedAction:
+      type: [string, 'null']
+      description: >-
+        The proposed table of contents, as newline-separated anchor lines taken from the
+        suggestion's transform rules where it carries them; otherwise the stored
+        recommendedAction, which is a generated per-check-type sentence.
+    highImpact:
+      type: [boolean, 'null']
+      description: Stored high-impact pin flag; pinned suggestions sort ahead of scored ones.
+    explanation:
+      type: [string, 'null']
+      description: Per-suggestion explanation shown as guidance alongside the recommendation.
+    isEdited:
+      type: boolean
+      description: Whether a customer has edited the suggestion.
+    isAISuggested:
+      type: boolean
+      description: Whether the recommended action was generated by a model rather than derived.
+
+LeanOpportunityPageSuggestionSummarization:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, section, summary, fullPage, keyPoints, depthLift, isEdited]
+  properties:
+    <<: *leanPageSuggStateProps
+    section:
+      type: [string, 'null']
+    summary:
+      type: [string, 'null']
+      description: >-
+        The stored summarization output, untransformed, for the same reason as the FAQ answer.
+    fullPage:
+      type: [boolean, 'null']
+    keyPoints:
+      type: [boolean, 'null']
+    depthLift:
+      type: [number, 'null']
+    isEdited:
+      type: boolean
+      description: Whether a customer has edited the suggestion.
+
+LeanOpportunityPageSuggestionReadability:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, originalText, improvedText, readabilityImprovement, seoImpact, category, aiRationale, aiSuggestion, seoRecommendation, isEdited]
+  properties:
+    <<: *leanPageSuggStateProps
+    originalText:
+      type: [string, 'null']
+    improvedText:
+      type: [string, 'null']
+      description: Rewritten text; suggestions with an empty rewrite are dropped from the row.
+    readabilityImprovement:
+      type: [number, 'null']
+    seoImpact:
+      type: [string, 'null']
+    category:
+      type: [string, 'null']
+    aiRationale:
+      type: [string, 'null']
+    aiSuggestion:
+      type: [string, 'null']
+    seoRecommendation:
+      type: [string, 'null']
+    isEdited:
+      type: [boolean, 'null']
+      description: Whether a customer has edited the suggestion.
+
+LeanOpportunityPageSuggestionContentFreshness:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - status
+    - buckets
+    - edgeStatus
+    - edgeDeployed
+    - edgeDeployedAt
+    - originalParagraph
+    - suggestedParagraph
+    - tier
+    - needsReviewReason
+    - primaryKeyword
+    - daysSinceUpdate
+    - competitiveGapDays
+    - competitorMedianDays
+    - productLinkUrl
+    - productLinkTitle
+    - productLinkAlreadyPresent
+    - dimKeyword
+    - dimWriting
+    - dimRefresh
+    - dimLinkFit
+    - primaryKeywordRanking
+    - aiCitationCount
+  properties:
+    <<: *leanPageSuggStateProps
+    originalParagraph:
+      type: [string, 'null']
+    suggestedParagraph:
+      type: [string, 'null']
+      description: Suggested rewrite; suggestions with an empty rewrite are dropped from the row.
+    tier:
+      type: [string, 'null']
+      description: Refresh tier (for example Autofix-ready, Needs review).
+    needsReviewReason:
+      type: [string, 'null']
+    primaryKeyword:
+      type: [string, 'null']
+    daysSinceUpdate:
+      type: [number, 'null']
+    competitiveGapDays:
+      type: [number, 'null']
+    competitorMedianDays:
+      type: [number, 'null']
+    productLinkUrl:
+      type: [string, 'null']
+      description: Embedded product link the rewrite adds. Null when absent or not an http URL.
+    productLinkTitle:
+      type: [string, 'null']
+    productLinkAlreadyPresent:
+      type: boolean
+      description: >-
+        True when the product link already appears elsewhere in the page body, so applying the
+        rewrite would duplicate it.
+    dimKeyword:
+      type: [string, 'null']
+      description: Quality-routing grade for keyword fit, as stored (for example Strong).
+    dimWriting:
+      type: [string, 'null']
+    dimRefresh:
+      type: [string, 'null']
+    dimLinkFit:
+      type: [string, 'null']
+      description: >-
+        Quality-routing grade for link fit, as stored. Carries a literal "N/A" for a rewrite
+        that adds no link; suppressing that is the consumer's display rule.
+    primaryKeywordRanking:
+      type: [number, 'null']
+    aiCitationCount:
+      type: [number, 'null']
+
+LeanOpportunityPageSuggestionCommerceProduct:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, product, sku, imageUrl]
+  properties:
+    <<: *leanPageSuggStateProps
+    product:
+      type: [string, 'null']
+    sku:
+      type: [string, 'null']
+    imageUrl:
+      type: [string, 'null']
+
+LeanOpportunityPageSuggestionCommerceCatalog:
+  type: object
+  additionalProperties: false
+  required: [id, status, buckets, edgeStatus, edgeDeployed, edgeDeployedAt, sku, attribute, oldValue, newValue, isEdited]
+  properties:
+    <<: *leanPageSuggStateProps
+    sku:
+      type: [string, 'null']
+    attribute:
+      type: [string, 'null']
+      description: >-
+        The catalog attribute the suggestion changes, as the stored key (for example
+        catalog.name). Mapping it to a display label is the consumer's.
+    oldValue:
+      type: [string, 'null']
+      description: The attribute's current value.
+    newValue:
+      type: [string, 'null']
+      description: >-
+        The proposed value: the customer's edited value where one exists, otherwise the
+        AI-generated one.
+    isEdited:
+      type: [boolean, 'null']
+      description: Whether a customer has edited the proposed value.
+
+# Row-base building block: common grouped-row fields.
+# Anchor host, as above: unreferenced by any view, but `leanPageRowBaseRequired` and
+# `leanPageRowBaseProps` are merged into every typed row schema.
+LeanOpportunityPageRowStateful:
+  type: object
+  additionalProperties: false
+  required: &leanPageRowBaseRequired [id, scope, url, buckets, edgeStatus, traffic, suggestions]
+  properties: &leanPageRowBaseProps
+    id:
+      type: string
+      minLength: 1
+      description: |
+        Composed canonical row identity, unique within the response: "page:<url>",
+        "unscoped", "duplicate:<url>|<issue>|<tagContent>" (meta-tags), or a
+        commerce bucket-split "<bucket>:<url>".
+    scope:
+      type: string
+      enum: [page, unscoped, duplicate, bucket-split]
+    url:
+      type: [string, 'null']
+      description: Row URL as stored; null for an unscoped row.
+    buckets:
+      oneOf:
+        - type: array
+          items:
+            type: string
+            enum: [current, fixed, ignored]
+        - type: 'null'
+      description: Row-level aggregate of the nested suggestions' membership; null when membership could not be evaluated.
+    edgeStatus:
+      type: [string, 'null']
+      enum: [stale, last-mod-missing, live-stale, live-last-mod-missing, in-progress, outdated, deployed, marked-fixed, null]
+      description: Row-level aggregate edge tier; null when the row has no fixed member.
+    traffic:
+      type: [number, 'null']
+      description: Row traffic; null when the hits source is unavailable or denied (traffic-unavailable / traffic-not-authorized), 0 only for a real zero.
+    items:
+      type: [integer, 'null']
+      description: Generic per-row item/headline quantity in the type's unit (no per-type count-column name).
+    suggestions:
+      type: array
+      description: Grouped suggestions with per-suggestion state only (no type-specific content).
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionStateful'
+
+LeanOpportunityPageRowFaq:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionFaq'
+
+LeanOpportunityPageRowHeadings:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionHeadings'
+
+LeanOpportunityPageRowMetaTags:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionMetaTags'
+
+LeanOpportunityPageRowStructuredData:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, entity, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    entity:
+      type: [string, 'null']
+      description: Comma-joined distinct entities across the row's suggestions.
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionStructuredData'
+
+LeanOpportunityPageRowToc:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, highImpactScore, highImpactPinned, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    highImpactScore:
+      type: [number, 'null']
+      description: |
+        High-impact ranking score computed parent-first (the parent top-100
+        selection runs before any client tab narrows the set); null when the row is
+        below the eligibility floor or is a pinned high-impact row.
+    highImpactPinned:
+      type: [boolean, 'null']
+      description: |
+        True when the row is a pinned high-impact row (TOC only); the client tuples
+        pin-before-score before taking the top 100.
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionToc'
+
+LeanOpportunityPageRowSummarization:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, citations, highImpactScore, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    citations:
+      type: [number, 'null']
+      description: Citation count for the row; null when the citations source failed (citations-unavailable).
+    highImpactScore:
+      type: [number, 'null']
+      description: High-impact ranking score computed parent-first; null when below the eligibility floor.
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionSummarization'
+
+LeanOpportunityPageRowReadability:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionReadability'
+
+LeanOpportunityPageRowContentFreshness:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, productLink, staleness, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    productLink:
+      type: [string, 'null']
+      enum: [already-present, added, none, null]
+      description: Product-link disposition for the row.
+    staleness:
+      type: [number, 'null']
+      description: Days behind competitors, falling back to days since update; null when unknown.
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionContentFreshness'
+
+LeanOpportunityPageRowCommerceProductPage:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, bucket, product, sku, imageUrl, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    bucket:
+      type: [string, 'null']
+      enum: [current, fixed, ignored, null]
+      description: |
+        Exclusive bucket for this split row; commerce-product-page buckets split a
+        URL into separate rows, each carrying its bucket. Null when unevaluated.
+    product:
+      type: [string, 'null']
+    sku:
+      type: [string, 'null']
+    imageUrl:
+      type: [string, 'null']
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionCommerceProduct'
+
+LeanOpportunityPageRowCodeChange:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionCodeChange'
+
+LeanOpportunityPageRowCommerceCatalog:
+  type: object
+  additionalProperties: false
+  required: [id, scope, url, buckets, edgeStatus, traffic, suggestions]
+  properties:
+    <<: *leanPageRowBaseProps
+    suggestions:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityPageSuggestionCommerceCatalog'
+
+LeanOpportunityPageSummary:
+  type: object
+  additionalProperties: false
+  required: [urls, items, buckets]
+  properties:
+    urls:
+      type: integer
+      minimum: 0
+      description: >-
+        Row count, one per canonical row. Equal to the number of URLs for every type except
+        meta-tags, which opens a row per duplicate tag issue and so can hold several rows for
+        one page; read `pages` there.
+    pages:
+      type: integer
+      minimum: 0
+      description: >-
+        Distinct non-null row URLs. Present only for a type whose rows can split a single URL
+        (meta-tags today), where it is the page count the opportunity's own headline reports.
+    items:
+      type: integer
+      minimum: 0
+      description: Per-type headline item count (grouped, raw-loaded, or per active tab, per the type's rule).
+    buckets:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [current, fixed, ignored]
+          properties:
+            current:
+              type: integer
+              minimum: 0
+            fixed:
+              type: integer
+              minimum: 0
+            ignored:
+              type: integer
+              minimum: 0
+        - type: 'null'
+      description: Tab-badge counts in the type's unit; null when the experiment source could not be evaluated (buckets-not-evaluated).
+
+LeanOpportunityPageFacetOption:
+  type: object
+  additionalProperties: false
+  required: [value]
+  properties:
+    value:
+      type: string
+      minLength: 1
+    count:
+      type: [integer, 'null']
+      minimum: 0
+      description: Optional client-filter count for the option (summarization selectors); absent for store views.
+
+LeanOpportunityPageView:
+  description: |
+    Complete Page Suggestions view for the 13 page-scoped types. Each row groups a
+    page's suggestions and nests them in suggestions[] with per-suggestion state and
+    the content the detail pane and export render; row-level buckets and edgeStatus
+    are aggregates of that set. Per-action eligibility is client-derived from the
+    nested per-suggestion state: a status update targets every visible suggestion in
+    the row, while rollback targets only suggestions whose edgeDeployed flag is true
+    under the type's membership rules. Tabs, search, and column sort are client-side
+    over the returned rows; only commerce (storeView) and summarization (platform,
+    category, region, channel, citationWindow) take server-side parameters, and only
+    those two families expose facets, with options drawn from config or a sheet. The
+    high-impact score (toc, summarization) is emitted per row and is selected
+    parent-first with a documented top-100 cap for those two types.
+  oneOf:
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [faq]
+        opportunityId: &leanPageOpportunityId
+          type: string
+          minLength: 1
+        asOf: &leanPageAsOf
+          type: [string, 'null']
+          format: date-time
+          description: Maximum valid recorded timestamp among the opportunity and visible suggestions; null when none is valid.
+        summary: &leanPageSummaryRef
+          $ref: '#/LeanOpportunityPageSummary'
+        warnings: &leanPageWarnings
+          type: array
+          description: |
+            One code per degraded source; omitted when every source this type reads is
+            healthy. A stored source that DENIES this caller fails the whole view with
+            403 instead, so only the live-traffic source has a `-not-authorized` code.
+          items:
+            type: string
+            enum: [traffic-unavailable, traffic-not-authorized, citations-unavailable, experiments-unavailable, store-views-unavailable]
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowFaq'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [headings]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowHeadings'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [meta-tags]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowMetaTags'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [missing-structured-data]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowStructuredData'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [toc]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowToc'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [summarization]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        facets:
+          type: object
+          additionalProperties: false
+          required: [platform, category, region, channel]
+          description: Summarization selector option lists; a dimension is null when its source is unknown.
+          properties:
+            platform: &leanPageNullableFacetDim
+              oneOf:
+                - type: array
+                  items:
+                    $ref: '#/LeanOpportunityPageFacetOption'
+                - type: 'null'
+            category: *leanPageNullableFacetDim
+            region: *leanPageNullableFacetDim
+            channel: *leanPageNullableFacetDim
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowSummarization'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [readability]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowReadability'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [content-freshness]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowContentFreshness'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [commerce-product-page-enrichment]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        facets: &leanPageStoreViewFacets
+          type: object
+          additionalProperties: false
+          required: [storeView]
+          description: Commerce store-view option list from the commerce LLMO config.
+          properties:
+            storeView:
+              type: array
+              items:
+                $ref: '#/LeanOpportunityPageFacetOption'
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowCommerceProductPage'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      properties:
+        type:
+          type: string
+          enum: [commerce-product-catalog-enrichment]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        facets: *leanPageStoreViewFacets
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowCommerceCatalog'
+    - type: object
+      additionalProperties: false
+      required: [type, opportunityId, asOf, summary, rows]
+      description: Types whose suggestions carry a code change.
+      properties:
+        type:
+          type: string
+          enum: [generic-autofix-edge, semantic-value-visibility, multimedia-video]
+        opportunityId: *leanPageOpportunityId
+        asOf: *leanPageAsOf
+        summary: *leanPageSummaryRef
+        warnings: *leanPageWarnings
+        rows:
+          type: array
+          items:
+            $ref: '#/LeanOpportunityPageRowCodeChange'
+
+# ---------------------------------------------------------------------------
+# Lean Wikipedia view (wikipedia-analysis)
+# ---------------------------------------------------------------------------
+LeanOpportunityWikipediaView:
+  type: object
+  additionalProperties: false
+  required: [type, opportunityId, asOf, summary, report, rows]
+  description: |
+    Complete Wikipedia view. summary.metrics carry the brand value and peer average
+    per dimension (a real 0 stays 0; null only when the figure is missing). When the
+    stored full analysis is absent, report omits article and comparison, the metric
+    values are null, rows are still present, and the response is 200. When the feed
+    holds no suggestion, the stored report's own recommendations are served instead:
+    those embedded rows carry a null suggestionId and an "embedded-<index>" id.
+    There are no server-side parameters; priority sort is client-side.
+  properties:
+    type:
+      type: string
+      enum: [wikipedia-analysis]
+    opportunityId:
+      type: string
+      minLength: 1
+    asOf:
+      type: [string, 'null']
+      format: date-time
+      description: Maximum valid recorded timestamp among the opportunity and visible suggestions; null when none is valid.
+    summary:
+      type: object
+      additionalProperties: false
+      required: [metrics]
+      properties:
+        metrics:
+          type: object
+          additionalProperties: false
+          required: [citations, sections, words, images, categories]
+          properties:
+            citations:
+              $ref: '#/LeanOpportunityWikipediaMetric'
+            sections:
+              $ref: '#/LeanOpportunityWikipediaMetric'
+            words:
+              $ref: '#/LeanOpportunityWikipediaMetric'
+            images:
+              $ref: '#/LeanOpportunityWikipediaMetric'
+            categories:
+              $ref: '#/LeanOpportunityWikipediaMetric'
+    report:
+      $ref: '#/LeanOpportunityWikipediaReport'
+    rows:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityWikipediaRow'
+
+LeanOpportunityWikipediaMetric:
+  type: object
+  additionalProperties: false
+  required: [value, avg]
+  properties:
+    value:
+      type: [number, 'null']
+      description: Brand value; real 0 stays 0, null when the figure is missing.
+    avg:
+      type: [number, 'null']
+      description: Peer average; null when the figure is missing. Deltas and badges are the client's.
+
+LeanOpportunityWikipediaReport:
+  type: object
+  additionalProperties: false
+  required: [article, comparison, recommendationSource, aiGenerated, title]
+  description: |
+    Always-defined shape: when the stored full analysis is absent, article is null
+    and comparison is [] (explicit lean state, no availability flags).
+  properties:
+    title:
+      type: [string, 'null']
+      description: >-
+        The opportunity's stored title, as the narrative families already carry it. Consumers
+        render it; a placeholder for a missing one is their copy, not a value.
+    article:
+      oneOf:
+        - $ref: '#/LeanOpportunityWikipediaArticle'
+        - type: 'null'
+      description: Null when the stored full analysis is absent.
+    comparison:
+      type: array
+      description: Peer comparison rows in source order, brand first; empty array when the full analysis is absent.
+      items:
+        type: object
+        additionalProperties: false
+        required: [name, isBrand, citations, sections, words, images, categories]
+        properties:
+          name:
+            type: [string, 'null']
+          isBrand:
+            type: boolean
+          citations:
+            type: [number, 'null']
+          sections:
+            type: [number, 'null']
+          words:
+            type: [number, 'null']
+          images:
+            type: [number, 'null']
+          categories:
+            type: [number, 'null']
+    recommendationSource:
+      type: string
+      enum: [persisted, embedded]
+      description: |
+        Whether rows came from persisted suggestions or, on an empty feed, the stored
+        report's own embedded recommendations.
+    aiGenerated:
+      type: boolean
+
+LeanOpportunityWikipediaArticle:
+  type: object
+  additionalProperties: false
+  required:
+    - company
+    - companyWebsite
+    - wikipediaUrl
+    - lastEdited
+    - totalSubsections
+    - sectionNames
+    - features
+    - infobox
+    - maintenanceWarnings
+    - editCount30d
+    - priorityExplanations
+    - industryAnalysis
+    - referenceQuality
+  properties:
+    company:
+      type: [string, 'null']
+    companyWebsite:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: Parseable absolute HTTP(S) company URL or null.
+    wikipediaUrl:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+      description: Parseable absolute HTTP(S) Wikipedia URL or null.
+    lastEdited:
+      type: [string, 'null']
+      format: date-time
+    totalSubsections:
+      type: [integer, 'null']
+    sectionNames:
+      type: array
+      items:
+        type: string
+    features:
+      type: object
+      additionalProperties: false
+      required:
+        - hasInfobox
+        - hasToc
+        - hasLeadImage
+        - hasFeaturedArticle
+        - hasGoodArticle
+        - hasExternalLinks
+        - hasSeeAlso
+        - hasNavbox
+      properties:
+        hasInfobox:
+          type: [boolean, 'null']
+        hasToc:
+          type: [boolean, 'null']
+        hasLeadImage:
+          type: [boolean, 'null']
+        hasFeaturedArticle:
+          type: [boolean, 'null']
+        hasGoodArticle:
+          type: [boolean, 'null']
+        hasExternalLinks:
+          type: [boolean, 'null']
+        hasSeeAlso:
+          type: [boolean, 'null']
+        hasNavbox:
+          type: [boolean, 'null']
+    infobox:
+      type: object
+      additionalProperties:
+        type: [string, 'null']
+      description: Stored infobox key/value pairs (string values).
+    maintenanceWarnings:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [type, text]
+        properties:
+          type:
+            type: [string, 'null']
+          text:
+            type: [string, 'null']
+    editCount30d:
+      type: [integer, 'null']
+      description: Single normalized 30-day edit count.
+    priorityExplanations:
+      type: [string, 'null']
+    industryAnalysis:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [industry, confidence]
+          properties:
+            industry:
+              type: [string, 'null']
+            confidence:
+              type: [number, string, 'null']
+        - type: 'null'
+    referenceQuality:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [tier1Authoritative, tier2Industry, tier3CompanyPr, tier4Other, academicSources]
+          properties:
+            tier1Authoritative:
+              type: [number, 'null']
+            tier2Industry:
+              type: [number, 'null']
+            tier3CompanyPr:
+              type: [number, 'null']
+            tier4Other:
+              type: [number, 'null']
+            academicSources:
+              type: [number, 'null']
+        - type: 'null'
+
+LeanOpportunityWikipediaRow:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - suggestionId
+    - reportItemId
+    - priority
+    - title
+    - description
+    - whyMatters
+    - expectedResult
+    - dataSources
+    - priorityNote
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Persisted suggestion id, or "embedded-<index>" for an embedded fallback row.
+    suggestionId:
+      type: [string, 'null']
+      description: Real persisted mutation target; null for an embedded fallback row.
+    reportItemId:
+      type: [string, 'null']
+      description: Analysis report item id (for example REF_1); null when absent.
+    priority:
+      type: [string, 'null']
+    title:
+      type: [string, 'null']
+    description:
+      type: [string, 'null']
+    whyMatters:
+      type: [string, 'null']
+    expectedResult:
+      type: [string, 'null']
+    dataSources:
+      type: [string, 'null']
+    priorityNote:
+      type: [string, 'null']
+
+# ---------------------------------------------------------------------------
+# Lean Info Gain view (info-gain)
+# ---------------------------------------------------------------------------
+LeanOpportunityInfoGainView:
+  type: object
+  additionalProperties: false
+  required: [type, opportunityId, asOf, summary, report, rows]
+  description: |
+    Complete Info Gain view. Report-only: no suggestions are loaded, no parameters,
+    and no actions. The list is a terminal top-10 slice, not a page. Row
+    id is the entry's source ordinal in the stored suggestions (producer keys may be
+    duplicated or empty), unique per response and snapshot-local; suggestionId is
+    always null. When the brand catalog cannot be parsed, report.brand is null and
+    report.parseError carries a code/message while the response is still 200.
+  properties:
+    type:
+      type: string
+      enum: [info-gain]
+    opportunityId:
+      type: string
+      minLength: 1
+    asOf:
+      type: [string, 'null']
+      format: date-time
+      description: Maximum valid recorded timestamp among the opportunity inputs; null when none is valid.
+    summary:
+      type: object
+      additionalProperties: false
+      required: [urls, avgTenPointScore, scoredUrls]
+      properties:
+        urls:
+          type: integer
+          minimum: 0
+        avgTenPointScore:
+          type: [number, 'null']
+          description: Mean over the finite ten-point scores in the visible slice; null when none are finite.
+        scoredUrls:
+          type: integer
+          minimum: 0
+    report:
+      type: object
+      additionalProperties: false
+      required: [brand, parseError, title]
+      properties:
+        title:
+          type: [string, 'null']
+          description: >-
+            The opportunity's stored title, as the narrative families already carry it.
+        brand:
+          oneOf:
+            - $ref: '#/LeanOpportunityInfoGainBrand'
+            - type: 'null'
+          description: Null when the brand catalog is malformed.
+        parseError:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [code, message]
+              properties:
+                code:
+                  type: string
+                message:
+                  type: string
+            - type: 'null'
+          description: Set when the catalog could not be parsed; null otherwise.
+    rows:
+      type: array
+      description: Terminal top-10 slice in default order (infogainScore descending).
+      items:
+        $ref: '#/LeanOpportunityInfoGainRow'
+
+LeanOpportunityInfoGainBrand:
+  type: object
+  additionalProperties: false
+  required:
+    - name
+    - category
+    - description
+    - brandVoice
+    - uniqueValueProposition
+    - targetAudiences
+    - productsAndServices
+    - keyThemes
+  properties:
+    name:
+      type: [string, 'null']
+    category:
+      type: [string, 'null']
+    description:
+      type: [string, 'null']
+    brandVoice:
+      type: [string, 'null']
+    uniqueValueProposition:
+      type: [string, 'null']
+    targetAudiences:
+      type: array
+      items:
+        type: string
+    productsAndServices:
+      type: array
+      items:
+        type: string
+    keyThemes:
+      type: array
+      items:
+        type: string
+
+LeanOpportunityInfoGainMetrics:
+  type: object
+  additionalProperties:
+    type: [number, 'null']
+  description: |
+    Open producer metric map. Unknown keys are number|null (strings/objects never
+    leak). The named keys below are the commonly produced ones; novelInfoItems is
+    the only non-numeric named field.
+  properties:
+    infogainScore:
+      type: [number, 'null']
+    tenPointScore:
+      type: [number, 'null']
+    compressionRatio:
+      type: [number, 'null']
+    semanticSimilarity:
+      type: [number, 'null']
+    entityPreservation:
+      type: [number, 'null']
+    factCoverage:
+      type: [number, 'null']
+    entropyRatio:
+      type: [number, 'null']
+    novelInfoCount:
+      type: [number, 'null']
+    novelInfoItems:
+      type: array
+      items:
+        type: string
+
+LeanOpportunityInfoGainTrait:
+  type: object
+  additionalProperties: false
+  required: [trait, score, description, impactOnInfogain]
+  properties:
+    trait:
+      type: [string, 'null']
+    score:
+      type: [number, 'null']
+    description:
+      type: [string, 'null']
+    impactOnInfogain:
+      type: [string, 'null']
+
+LeanOpportunityInfoGainRow:
+  type: object
+  additionalProperties: false
+  required:
+    - id
+    - producerKey
+    - suggestionId
+    - url
+    - originalContent
+    - summary
+    - scoreCategory
+    - metrics
+    - traitScores
+    - weakAspects
+    - variations
+    - projectedImpact
+    - discoveredOpportunities
+  description: |
+    Flattened Info Gain entry (no report wrapper). All string fields are nullable,
+    numbers are finite-or-null, and uri fields pass only http(s) or are null.
+    llmoQuery is present only when the producer emits it.
+  properties:
+    id:
+      type: string
+      minLength: 1
+      description: Source ordinal in the stored suggestions; unique per response and snapshot-local, not a durable deep link.
+    producerKey:
+      type: [string, 'null']
+      description: Producer key label; may be duplicated or empty across rows.
+    suggestionId:
+      type: 'null'
+      description: Always null; Info Gain rows have no persisted suggestion behind them.
+    url:
+      type: [string, 'null']
+      format: uri
+      pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+    originalContent:
+      type: [string, 'null']
+    summary:
+      type: [string, 'null']
+    scoreCategory:
+      type: [string, 'null']
+    metrics:
+      $ref: '#/LeanOpportunityInfoGainMetrics'
+    traitScores:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityInfoGainTrait'
+    weakAspects:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [aspect, reason, currentScore, traitAnalysis, suggestedKeywords, problemExamples]
+        properties:
+          aspect:
+            type: [string, 'null']
+          reason:
+            type: [string, 'null']
+          currentScore:
+            type: [number, 'null']
+          traitAnalysis:
+            $ref: '#/LeanOpportunityInfoGainTrait'
+          suggestedKeywords:
+            type: array
+            items:
+              type: string
+          problemExamples:
+            type: array
+            items:
+              type: string
+    variations:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required:
+          - aspect
+          - improvedContent
+          - newSummary
+          - newScoreCategory
+          - newMetrics
+          - improvementDelta
+          - entityImprovement
+          - improvedContentEntityCount
+          - wikipediaSources
+          - novelSources
+        properties:
+          aspect:
+            type: [string, 'null']
+          improvedContent:
+            type: [string, 'null']
+          newSummary:
+            type: [string, 'null']
+          newScoreCategory:
+            type: [string, 'null']
+          newMetrics:
+            $ref: '#/LeanOpportunityInfoGainMetrics'
+          improvementDelta:
+            type: [number, 'null']
+          entityImprovement:
+            type: [number, 'null']
+          improvedContentEntityCount:
+            type: [number, 'null']
+          wikipediaSources:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [concept, statement, sourceTitle, sourceUrl]
+              properties:
+                concept:
+                  type: [string, 'null']
+                statement:
+                  type: [string, 'null']
+                sourceTitle:
+                  type: [string, 'null']
+                sourceUrl:
+                  type: [string, 'null']
+                  format: uri
+                  pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+          novelSources:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [insight, sourceTitle, sourceUrl, noveltyReason]
+              properties:
+                insight:
+                  type: [string, 'null']
+                sourceTitle:
+                  type: [string, 'null']
+                sourceUrl:
+                  type: [string, 'null']
+                  format: uri
+                  pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+                noveltyReason:
+                  type: [string, 'null']
+    llmoQuery:
+      type: string
+      description: Present only when the producer emits it.
+    projectedImpact:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [bestAspect, totalImprovement, deltas]
+          properties:
+            bestAspect:
+              type: [string, 'null']
+            totalImprovement:
+              type: [number, 'null']
+            deltas:
+              type: object
+              additionalProperties: false
+              required: [infogainDelta, factDeltaPct, compressionDeltaPct, overallDelta]
+              properties:
+                infogainDelta:
+                  type: [number, 'null']
+                factDeltaPct:
+                  type: [number, 'null']
+                compressionDeltaPct:
+                  type: [number, 'null']
+                overallDelta:
+                  type: [number, 'null']
+        - type: 'null'
+      description: |
+        Kept as an object whenever computable (including a no-variations case with
+        totalImprovement 0, bestAspect null, and zero deltas); the whole object is
+        null only when there is genuinely no computable input. No availability
+        booleans.
+    discoveredOpportunities:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required:
+          - id
+          - title
+          - description
+          - impact
+          - contentType
+          - pageKind
+          - targetUrl
+          - currentInfogainScore
+          - currentTenPointScore
+          - projectedInfogainScore
+          - projectedTenPointScore
+          - contentBrief
+        properties:
+          id:
+            type: string
+            minLength: 1
+          title:
+            type: [string, 'null']
+          description:
+            type: [string, 'null']
+          impact:
+            type: [string, 'null']
+          contentType:
+            type: [string, 'null']
+          pageKind:
+            type: [string, 'null']
+          targetUrl:
+            type: [string, 'null']
+            format: uri
+            pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+          currentInfogainScore:
+            type: [number, 'null']
+          currentTenPointScore:
+            type: [number, 'null']
+          projectedInfogainScore:
+            type: [number, 'null']
+          projectedTenPointScore:
+            type: [number, 'null']
+          contentBrief:
+            oneOf:
+              - type: object
+                additionalProperties: false
+                required:
+                  - whyNovel
+                  - statisticsToResearch
+                  - statisticsFound
+                  - expertQuotesFound
+                  - externalReferences
+                  - supportingResearchFound
+                properties:
+                  whyNovel:
+                    type: [string, 'null']
+                  statisticsToResearch:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [title, description, sourceTags]
+                      properties:
+                        title:
+                          type: [string, 'null']
+                        description:
+                          type: [string, 'null']
+                        sourceTags:
+                          type: array
+                          items:
+                            type: string
+                  statisticsFound:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [fact, source, contextNote]
+                      properties:
+                        fact:
+                          type: [string, 'null']
+                        source:
+                          type: [string, 'null']
+                        contextNote:
+                          type: [string, 'null']
+                  expertQuotesFound:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [quote, attribution]
+                      properties:
+                        quote:
+                          type: [string, 'null']
+                        attribution:
+                          type: [string, 'null']
+                  externalReferences:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [subsectionTitle, description, pills]
+                        properties:
+                          subsectionTitle:
+                            type: [string, 'null']
+                          description:
+                            type: [string, 'null']
+                          pills:
+                            type: array
+                            items:
+                              type: string
+                      - type: 'null'
+                  supportingResearchFound:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [title, sourceLine, keyFinding, linkLabel, linkUrl]
+                      properties:
+                        title:
+                          type: [string, 'null']
+                        sourceLine:
+                          type: [string, 'null']
+                        keyFinding:
+                          type: [string, 'null']
+                        linkLabel:
+                          type: [string, 'null']
+                        linkUrl:
+                          type: [string, 'null']
+                          format: uri
+                          pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+              - type: 'null'

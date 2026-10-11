@@ -30,6 +30,10 @@ export function buildEnv(publicKeyB64) {
     // Auth
     AUTH_PUBLIC_KEY_B64: publicKeyB64,
 
+    // Never inherit live flag/secrets access from the developer's .env in synthetic IT.
+    LD_SDK_KEY: '',
+    VAULT_SECRETS_DISABLED: 'true',
+
     // AWS — point S3 at the local MinIO container; other services use dummy credentials.
     // AWS_SESSION_TOKEN is cleared so that the CI configure-aws-credentials step's real
     // STS token does not leak into MinIO requests (MinIO validates or rejects STS tokens).

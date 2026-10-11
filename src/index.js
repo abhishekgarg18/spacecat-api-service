@@ -68,6 +68,7 @@ import { multipartFormData } from './support/multipart-form-data.js';
 import { abvSelfInvokeRouter } from './support/abv-onboarding/self-invoke.js';
 import ApiKeyController from './controllers/api-key.js';
 import OpportunitiesController from './controllers/opportunities.js';
+import OpportunityViewController from './controllers/opportunity-view.js';
 import PaidController from './controllers/paid.js';
 import TopPaidOpportunitiesController from './controllers/paid/top-paid-opportunities.js';
 import TrafficController from './controllers/paid/traffic.js';
@@ -263,6 +264,7 @@ async function run(request, context) {
     const apiKeyController = ApiKeyController(context);
     const sitesAuditsToggleController = SitesAuditsToggleController(context);
     const opportunitiesController = OpportunitiesController(context);
+    const opportunityViewController = OpportunityViewController(context);
     const suggestionsController = SuggestionsController(context, context.sqs, context.env);
     const brandsController = BrandsController(context, log, context.env);
     const paidController = PaidController(context);
@@ -335,6 +337,7 @@ async function run(request, context) {
       apiKeyController,
       sitesAuditsToggleController,
       opportunitiesController,
+      opportunityViewController,
       suggestionsController,
       brandsController,
       preflightController,

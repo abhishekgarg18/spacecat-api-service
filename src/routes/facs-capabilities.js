@@ -786,6 +786,7 @@ const routeFacsCapabilities = {
       'POST /sites/:siteId/suggestions/by-topics': 'llmo/can_view',
       'POST /sites/:siteId/suggestions/by-claims': 'llmo/can_view',
       'GET /sites/:siteId/opportunities/:opportunityId': 'llmo/can_view',
+      'GET /sites/:siteId/opportunity-views/:opportunityId': 'llmo/can_view',
       'GET /sites/:siteId/opportunities/:opportunityId/fixes': 'llmo/can_view',
       'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId': 'llmo/can_view',
       'GET /sites/:siteId/opportunities/:opportunityId/fixes/:fixId/suggestions': 'llmo/can_view',

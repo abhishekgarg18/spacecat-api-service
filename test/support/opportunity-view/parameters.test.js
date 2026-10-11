@@ -1,0 +1,85 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { expect } from 'chai';
+import { readViewQuery, queryForType } from '../../../src/support/opportunity-view/parameters.js';
+
+const AGENTIC = 'llm-error-pages-5xx';
+const invalid = (fn) => expect(fn).to.throw().with.property('status', 400);
+
+describe('lean view parameters', () => {
+  it('accepts absent query and native scalar locale', () => {
+    expect(readViewQuery(undefined)).to.deep.equal({});
+    expect(readViewQuery(null)).to.deep.equal({});
+    expect(queryForType('generic-opportunity', readViewQuery({ locale: 'fr_fr' })))
+      .to.deep.equal({ locale: 'fr_fr' });
+  });
+
+  it('rejects old framework controls before source reads', () => {
+    ['q', 'bucket', 'mode', 'sort', 'limit', 'cursor', 'representation', 'type',
+      'includePendingValidation', 'filter[category]'].forEach((key) => {
+      invalid(() => readViewQuery({ [key]: 'value' }));
+    });
+  });
+
+  it('rejects malformed query values and repeated scalar locale', () => {
+    [[], 'locale', { locale: ['fr_fr', 'en_us'] }, { locale: null },
+      { locale: 'fr-FR' }, { locale: '' }, { country: [] }, { userAgent: [3] },
+      { category: ' ' }, { period: [null] }].forEach((query) => {
+      invalid(() => readViewQuery(query));
+    });
+  });
+
+  it('normalizes Agentic strings to unique lists without mutating inputs', () => {
+    const query = readViewQuery({ period: ['2026-W05', '2026-W05'], userAgent: 'ClaudeBot' });
+    expect(queryForType(AGENTIC, query)).to.deep.equal({
+      period: ['2026-W05'], userAgent: ['ClaudeBot'],
+    });
+    expect(query.period).to.deep.equal(['2026-W05', '2026-W05']);
+    invalid(() => queryForType(AGENTIC, { storeView: 'https://example.test/store' }));
+  });
+
+  it('allows only real server-side input selectors for Commerce and Summarization', () => {
+    expect(queryForType('commerce-product-page-enrichment', { storeView: 'store' }))
+      .to.deep.equal({ storeView: 'store' });
+    expect(queryForType('summarization', {
+      platform: 'chatgpt',
+      category: 'Coffee',
+      region: 'US',
+      channel: 'owned',
+      citationWindow: 'last-4-weeks',
+    })).to.deep.equal({
+      platform: 'chatgpt',
+      category: 'Coffee',
+      region: 'US',
+      channel: 'owned',
+      citationWindow: 'last-4-weeks',
+    });
+    invalid(() => queryForType('commerce-product-catalog-enrichment', { storeView: ['store'] }));
+    invalid(() => queryForType('summarization', { category: ['Coffee'] }));
+    // platform and citationWindow have one value domain across every family, so they are rejected
+    // at read time, before the opportunity type is known and before any lookup.
+    invalid(() => readViewQuery({ platform: 'unknown' }));
+    invalid(() => readViewQuery({ citationWindow: 'last-week' }));
+    invalid(() => readViewQuery({ storeView: ['store'] }));
+  });
+
+  it('does not turn client-side tabs or selectors into generic family parameters', () => {
+    ['prerender', 'info-gain', 'wikipedia-analysis', 'llm-blocked', 'cited-analysis',
+      'generic-opportunity', 'offsite-competitor-analysis', 'toc', 'content-freshness']
+      .forEach((type) => {
+        invalid(() => queryForType(type, { category: 'Coffee' }));
+        invalid(() => queryForType(type, { storeView: 'store' }));
+        expect(queryForType(type, { locale: 'en_us' })).to.deep.equal({ locale: 'en_us' });
+      });
+  });
+});

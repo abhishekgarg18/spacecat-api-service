@@ -609,6 +609,7 @@ const routeRequiredCapabilities = {
   'GET /sites/:siteId/opportunities/top-paid': 'opportunity:read',
   'GET /sites/:siteId/opportunities/by-status/:status': 'opportunity:read',
   'GET /sites/:siteId/opportunities/:opportunityId': 'opportunity:read',
+  'GET /sites/:siteId/opportunity-views/:opportunityId': 'opportunity:read',
   'POST /sites/:siteId/opportunities/by-urls': 'opportunity:read',
   'POST /sites/:siteId/opportunities/by-topics': 'opportunity:read',
   'POST /sites/:siteId/suggestions/by-urls': CAP_SUGGESTION_READ,

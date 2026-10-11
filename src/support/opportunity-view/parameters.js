@@ -1,0 +1,99 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { isValidLocale } from '../../utils/validations.js';
+
+const AGENTIC = ['period', 'agentType', 'userAgent', 'category', 'country'];
+const CITATIONS = ['platform', 'category', 'region', 'channel', 'citationWindow'];
+const PARAMETERS = new Set(['locale', 'storeView', ...AGENTIC, ...CITATIONS]);
+const PLATFORMS = new Set([
+  'all', 'openai', 'chatgpt', 'google-ai-overview', 'google-ai-mode',
+  'gemini', 'perplexity', 'copilot',
+]);
+/** Parameters that are a single selection for every family that accepts them. */
+const SCALARS = new Set(['locale', 'storeView', 'platform', 'channel', 'citationWindow']);
+const CITATION_WINDOW = 'last-4-weeks';
+
+function invalid(parameter) {
+  const error = new Error(`Invalid opportunity view parameter: ${parameter}`);
+  error.status = 400;
+  // The marker the handler requires before echoing a message: a `status` alone is not proof the
+  // error came from this module, and an upstream client's 400 must not reach the caller verbatim.
+  error.parameter = parameter;
+  return error;
+}
+
+export function readViewQuery(data) {
+  if (data === null || data === undefined) {
+    return {};
+  }
+  if (typeof data !== 'object' || Array.isArray(data)) {
+    throw invalid('query');
+  }
+  const query = {};
+  Object.entries(data).forEach(([key, value]) => {
+    if (!PARAMETERS.has(key)) {
+      throw invalid(key);
+    }
+    const values = Array.isArray(value) ? value : [value];
+    if (!values.length || !Array.from(values).every((item) => (
+      typeof item === 'string' && item.trim().length > 0
+    ))) {
+      throw invalid(key);
+    }
+    if (key === 'locale' && (typeof value !== 'string' || !isValidLocale(value))) {
+      throw invalid(key);
+    }
+    // Value domains that do not depend on the opportunity type are checked here, before any read:
+    // a parameter whose value could never be valid for any family is rejected without a lookup.
+    if (SCALARS.has(key) && typeof value !== 'string') {
+      throw invalid(key);
+    }
+    if (key === 'platform' && !PLATFORMS.has(value)) {
+      throw invalid(key);
+    }
+    if (key === 'citationWindow' && value !== CITATION_WINDOW) {
+      throw invalid(key);
+    }
+    query[key] = Array.isArray(value) ? [...value] : value;
+  });
+  return query;
+}
+
+export function queryForType(type, query) {
+  let parameters = [];
+  // A flag, not `parameters === AGENTIC`: the agentic families are the only ones whose parameters
+  // are repeatable, and testing that by the identity of the array made a correctness rule depend
+  // on nobody ever copying it. A `[...AGENTIC]` anywhere above would have turned every agentic
+  // multi-value query into a 400, silently.
+  let repeatable = false;
+  if (['llm-error-pages-404', 'llm-error-pages-403', 'llm-error-pages-5xx'].includes(type)) {
+    parameters = AGENTIC;
+    repeatable = true;
+  } else if (['commerce-product-page-enrichment', 'commerce-product-catalog-enrichment'].includes(type)) {
+    parameters = ['storeView'];
+  } else if (type === 'summarization') {
+    parameters = CITATIONS;
+  }
+  const selected = {};
+  Object.entries(query).forEach(([key, value]) => {
+    if (key !== 'locale' && !parameters.includes(key)) {
+      throw invalid(key);
+    }
+    if (key !== 'locale' && !repeatable && typeof value !== 'string') {
+      throw invalid(key);
+    }
+    selected[key] = repeatable && key !== 'locale'
+      ? [...new Set(Array.isArray(value) ? value : [value])] : value;
+  });
+  return selected;
+}

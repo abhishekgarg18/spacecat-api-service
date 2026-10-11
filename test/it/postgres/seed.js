@@ -32,6 +32,19 @@ import { sites } from './seed-data/sites.js';
 import { audits } from './seed-data/audits.js';
 import { opportunities } from './seed-data/opportunities.js';
 import { opportunityUrls } from './seed-data/opportunity-urls.js';
+import { narrativeOpportunities, narrativeSuggestions } from './seed-data/opportunity-view.js';
+import { agenticOpportunities, agenticSuggestions } from './seed-data/opportunity-view-agentic.js';
+import { citedOpportunities, citedSuggestions } from './seed-data/opportunity-view-cited.js';
+import { wikipediaOpportunities, wikipediaSuggestions } from './seed-data/opportunity-view-wikipedia.js';
+import { robotsOpportunities, robotsSuggestions } from './seed-data/opportunity-view-robots.js';
+import { infoGainOpportunities, infoGainSuggestions } from './seed-data/opportunity-view-info-gain.js';
+import { competitorOpportunities, competitorSuggestions } from './seed-data/opportunity-view-competitor.js';
+import { pageTocOpportunities, pageTocSuggestions } from './seed-data/opportunity-view-page-toc.js';
+import { pageMetaOpportunities, pageMetaSuggestions } from './seed-data/opportunity-view-page-meta.js';
+import { pageCommerceOpportunities, pageCommerceSuggestions } from './seed-data/opportunity-view-page-commerce.js';
+import {
+  prerenderOpportunities, prerenderSuggestions, prerenderSites, prerenderSiteEnrollments,
+} from './seed-data/opportunity-view-prerender.js';
 import { opportunitySemanticEmbedding } from './seed-data/opportunity-semantic-embedding.js';
 import { semanticQueryEmbedding } from './seed-data/semantic-query-embedding.js';
 import { suggestionSemanticEmbedding } from './seed-data/suggestion-semantic-embedding.js';
@@ -118,9 +131,12 @@ async function insertRows(table, rows, { asWriter = false } = {}) {
  * columns (no FK to organizations) but are cleared for test isolation.
  * blackboard_fact has no FK to organizations/sites either (website_id is a
  * plain varchar, mystique-owned) - it isn't touched by the organizations
- * CASCADE, so it's cleared explicitly here too.
+ * CASCADE, so it's cleared explicitly here too (see seedAuditScopePages below).
  * offsite_brand_context.organization_id is ON DELETE RESTRICT as well, so Brand
  * Context records (seedBrandContextFixture) are cleared before organizations.
+ * suggestion_grants.token_id references tokens with ON DELETE RESTRICT, so the grants (written
+ * by the opportunity fixtures) go first; the two agentic traffic tables are cleared
+ * explicitly as well.
  */
 function clearData() {
   execSync(
@@ -136,6 +152,9 @@ function clearData() {
     + 'DELETE FROM projection_audit;'
     + 'DELETE FROM blackboard_fact;'
     + 'DELETE FROM semantic_query_embedding;'
+    + 'DELETE FROM suggestion_grants;'
+    + 'DELETE FROM agentic_traffic_weekly;'
+    + 'DELETE FROM agentic_traffic;'
     + 'DELETE FROM offsite_brand_context;'
     + 'DELETE FROM organizations;'
     + '"',
@@ -519,7 +538,88 @@ export async function seedAbvOnboardingConsumer() {
   }]);
 }
 
+/** Lean narrative-only fixture, isolated from the baseline. */
+export async function seedOpportunityViewFixture() {
+  await insertRows('opportunities', narrativeOpportunities);
+  await insertRows('suggestions', narrativeSuggestions);
+}
+
 /**
+ * Lean agentic-errors fixture: one captured llm-error-pages-5xx opportunity and 25 of its
+ * suggestions. Seeded on its own, never with the narrative fixture, so each suite's row counts
+ * and freshness are its own.
+ */
+export async function seedOpportunityViewAgenticFixture() {
+  await insertRows('opportunities', agenticOpportunities);
+  await insertRows('suggestions', agenticSuggestions);
+}
+
+/** Lean cited-platforms fixture: one captured opportunity and its trimmed suggestion set. */
+export async function seedOpportunityViewCitedFixture() {
+  await insertRows('opportunities', citedOpportunities);
+  await insertRows('suggestions', citedSuggestions);
+}
+
+/** Lean Wikipedia-analysis fixture: one captured opportunity and its trimmed suggestion set. */
+export async function seedOpportunityViewWikipediaFixture() {
+  await insertRows('opportunities', wikipediaOpportunities);
+  await insertRows('suggestions', wikipediaSuggestions);
+}
+
+/** Lean robots-blocking fixture: one captured opportunity and its trimmed suggestion set. */
+export async function seedOpportunityViewRobotsFixture() {
+  await insertRows('opportunities', robotsOpportunities);
+  await insertRows('suggestions', robotsSuggestions);
+}
+
+/** Lean info-gain fixture: one captured opportunity and its trimmed suggestion set. */
+export async function seedOpportunityViewInfoGainFixture() {
+  await insertRows('opportunities', infoGainOpportunities);
+  await insertRows('suggestions', infoGainSuggestions);
+}
+
+/**
+ * Lean offsite-competitor-analysis fixture: one captured opportunity and its trimmed
+ * suggestion set.
+ */
+export async function seedOpportunityViewCompetitorFixture() {
+  await insertRows('opportunities', competitorOpportunities);
+  await insertRows('suggestions', competitorSuggestions);
+}
+
+/** Lean page-suggestions (toc) fixture: one captured opportunity and its trimmed suggestion set. */
+export async function seedOpportunityViewPageTocFixture() {
+  await insertRows('opportunities', pageTocOpportunities);
+  await insertRows('suggestions', pageTocSuggestions);
+}
+
+/**
+ * Lean page-suggestions (meta-tags) fixture: one captured opportunity and its trimmed suggestion
+ * set. This type also loads IN_PROGRESS.
+ */
+export async function seedOpportunityViewPageMetaFixture() {
+  await insertRows('opportunities', pageMetaOpportunities);
+  await insertRows('suggestions', pageMetaSuggestions);
+}
+
+/**
+ * Lean page-suggestions (commerce) fixture: one captured opportunity and its trimmed suggestion
+ * set. This type also loads OUTDATED and consumes the commerce config source.
+ */
+export async function seedOpportunityViewPageCommerceFixture() {
+  await insertRows('opportunities', pageCommerceOpportunities);
+  await insertRows('suggestions', pageCommerceSuggestions);
+}
+
+/** Lean prerender fixture: one captured opportunity and its trimmed suggestion set. */
+export async function seedOpportunityViewPrerenderFixture() {
+  // Its own site: no llmo.dataFolder, so the deployed-URL sheet source resolves empty-ok, and
+  // enrolled in ORG_1's LLMO entitlement so the LLMO-scoped source access check passes.
+  await insertRows('sites', prerenderSites);
+  await insertRows('site_enrollments', prerenderSiteEnrollments);
+  await insertRows('opportunities', prerenderOpportunities);
+  await insertRows('suggestions', prerenderSuggestions);
+}/**
  * Resets the PostgreSQL database: truncates all tables, then re-seeds baseline.
  * Called by each test suite in before() for full isolation.
  */

@@ -544,6 +544,29 @@ covers every tracked file type, not just JS.
 - **Fixes**: Applied fixes with status tracking
 - DTO composition: `OpportunityDto` can include nested `SuggestionDto` objects
 
+#### Opportunity views (read `docs/opportunity-view/README.md` first)
+
+**Working on an ABV/LLMO opportunity surface? The view for it lives behind one endpoint:**
+`GET /sites/{siteId}/opportunity-views/{opportunityId}`. **Read
+[`docs/opportunity-view/README.md`](docs/opportunity-view/README.md) before touching it.**
+
+The summary, row shape, badges and facets used to be re-derived per client. They are now projected
+server-side, once, for all 28 opportunity types across 9 families, so:
+
+- Add or change a view in `src/support/opportunity-view/` plus one entry in the `VIEW_FAMILIES`
+  table in `src/controllers/opportunity-view.js`. Do not re-derive it in a consumer, do not add a
+  per-family route, and do not move the dispatch back into `opportunities.js`: the read model is
+  deliberately a separate controller from the opportunity CRUD routes.
+- Builders are pure (opportunity + suggestions + query in, view out). Anything impure belongs in
+  `sources.js`.
+- New schema components must be named `LeanOpportunity*` or the test harnesses silently drop them.
+- Row comparators must be total: the suggestion feed arrives in storage order, which is not stable
+  across reads.
+
+[`docs/opportunity-view/CONTRACT.md`](docs/opportunity-view/CONTRACT.md) is the authority on what
+the endpoint returns, including the per-type suggestion-status sets and the source-state to HTTP
+mapping.
+
 ### LLM Optimizer (LLMO)
 **Location**: `src/controllers/llmo/`
 
@@ -555,6 +578,10 @@ Most complex domain:
 - **Rationale**: AI explanation generation for recommendations
 
 20+ specialized endpoints under `/llmo/*`
+
+The read model for LLMO/ABV **opportunity views** is not here: it is one endpoint behind
+`src/support/opportunity-view/`. See
+[`docs/opportunity-view/README.md`](docs/opportunity-view/README.md).
 
 ### Import System
 - Job-based import for bulk operations

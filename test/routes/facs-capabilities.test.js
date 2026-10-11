@@ -179,6 +179,44 @@ describe('routeFacsCapabilities', () => {
     });
   });
 
+  describe('lean opportunity view route', () => {
+    const VIEW_ROUTE = 'GET /sites/:siteId/opportunity-views/:opportunityId';
+    const { LLMO, ASO, ACO } = routeFacsCapabilities.PRODUCTS_ROUTES;
+
+    // The opportunity view is an LLMO feature. It is deliberately NOT an ASO or ACO route, even
+    // though its sibling `GET /sites/:siteId/opportunities` is gated for ASO too.
+    it('is gated for LLMO only', () => {
+      expect(LLMO[VIEW_ROUTE]).to.equal('llmo/can_view');
+      expect(ASO[VIEW_ROUTE]).to.equal(undefined);
+      expect(ACO?.[VIEW_ROUTE]).to.equal(undefined);
+    });
+
+    it('is not an internal route', () => {
+      expect(routeFacsCapabilities.INTERNAL_ROUTES).to.not.include(VIEW_ROUTE);
+    });
+
+    /*
+     * Pin the two things the ASO composite resolver reads off the route shape. Both are latent
+     * today (the route is LLMO-only, and LLMO declares no composite resource) and
+     * both would decide authorization the day ASO is added, which is exactly when nobody will
+     * re-derive them:
+     *
+     *  - it must NOT classify as an opportunity-derived COLLECTION route, which returns 'defer'
+     *    and hands type-filtering to a controller. This controller does no ReBAC filtering, so a
+     *    defer here would serve one opportunity unfiltered to a type-scoped caller.
+     *  - the param must stay `:opportunityId`, because the resolver takes its type-scoped ITEM
+     *    branch on `routeParams.opportunityId`. Renamed, the route silently falls through to
+     *    "any active site binding carrying the capability grants it", dropping type scoping.
+     */
+    it('keeps the route shape the ASO composite resolver would classify correctly', () => {
+      expect(isOpportunityDerivedCollectionRoute(VIEW_ROUTE)).to.equal(false);
+      // Positive control: a classifier that stopped matching anything would pass the line above
+      // while reporting nothing at all.
+      expect(isOpportunityDerivedCollectionRoute('GET /sites/:siteId/opportunities')).to.equal(true);
+      expect(VIEW_ROUTE).to.include('/:opportunityId');
+    });
+  });
+
   describe('FACS_ONBOARDED_PRODUCTS', () => {
     it('requires llmo/can_configure to report prompt CSV import outcomes', () => {
       const route = 'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports';

@@ -60,6 +60,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} apiKeyController - The API key controller.
  * @param {Object} sitesAuditsToggleController - The sites audits controller.
  * @param {Object} opportunitiesController - The opportunities controller.
+ * @param {Object} opportunityViewController - The opportunity view controller.
  * @param {Object} suggestionsController - The suggestions controller.
  * @param {Object} brandsController - The brands controller.
  * @param {Object} preflightController - The preflight controller.
@@ -134,6 +135,7 @@ export default function getRouteHandlers(
   apiKeyController,
   sitesAuditsToggleController,
   opportunitiesController,
+  opportunityViewController,
   suggestionsController,
   brandsController,
   preflightController,
@@ -462,6 +464,11 @@ export default function getRouteHandlers(
     'POST /sites/:siteId/suggestions/by-topics': suggestionsController.getByTopic,
     'POST /sites/:siteId/suggestions/by-claims': suggestionsController.getByClaim,
     'GET /sites/:siteId/opportunities/:opportunityId': opportunitiesController.getByID,
+    // The param is named `:opportunityId` so that IF ASO is ever mapped onto this route, the
+    // composite resolver takes its type-scoped item branch, which keys on
+    // `routeParams.opportunityId`. The route is LLMO-only today and LLMO declares no composite
+    // resource, so nothing reads it yet.
+    'GET /sites/:siteId/opportunity-views/:opportunityId': opportunityViewController.getView,
     'POST /sites/:siteId/page-relationships/search': pageRelationshipsController.search,
     'POST /sites/:siteId/opportunities': opportunitiesController.createOpportunity,
     'PATCH /sites/:siteId/opportunities/:opportunityId': opportunitiesController.patchOpportunity,

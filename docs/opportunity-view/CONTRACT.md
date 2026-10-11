@@ -1,0 +1,370 @@
+---
+title: Lean Opportunity View API
+status: implemented
+last_verified: 2026-10-09
+---
+
+# Lean Opportunity View API
+
+## Scope and authority
+
+A read-only API contract shared by SpaceCat, the opportunity UI, and MCP consumers: a lean, greenfield wire contract rather than a serialization of any internal read model.
+
+The executable schemas live in `../openapi/` (`schemas.yaml`, `examples.yaml`, `opportunity-view-api.yaml`) and define each type's exact fields. This document defines the common semantics and the validation gates.
+
+All nine families are implemented and covered end to end. Consumer cutover, publication, and deployment remain separate steps; nothing here implies them.
+
+## Route and body
+
+```http
+GET /sites/{siteId}/opportunity-views/{opportunityId}?locale=fr_fr
+```
+
+Served by `src/controllers/opportunity-view.js`. The path parameter is named `opportunityId`, which
+the ASO composite resolver reads for its type-scoped item branch; `test/routes/facs-capabilities.test.js`
+pins that name and the route's LLMO-only gating.
+
+```json
+{
+  "type": "generic-opportunity",
+  "variant": "content-optimization",
+  "opportunityId": "019ee51b-4d13-72c8-a31c-0315777ab8b5",
+  "asOf": "2026-10-05T14:40:12.000Z",
+  "summary": { "projectedTrafficLost": 0, "projectedTrafficValue": null },
+  "report": {
+    "title": "Improve landing-page content",
+    "description": null,
+    "tags": [],
+    "guidance": null
+  },
+  "rows": []
+}
+```
+
+- `type` is the stored raw opportunity type, not a new family alias.
+- `variant` is present only where it selects a consumer rendering variant. Classification uses stored type/tags/title before display text is localized; changing locale does not change the variant.
+- `asOf` is the latest valid recorded update among the authorized inputs used by the view, with creation time as a record fallback. It is null when no valid recorded timestamp exists; it is never the request clock or a snapshot token. Hidden suggestions cannot contribute to it.
+- `summary` contains type-specific header metrics. `report` contains curated structured content. `rows`, `facets`, and `warnings` exist only where meaningful for that family.
+- Numeric data is finite numbers or null. Real zero stays zero. Missing, blank, boolean, and non-numeric values do not become fabricated measured zeroes.
+- Record-carried text can be localized; type-invariant copy, formatting, labels, colors, and column/action catalogs belong to consumers or OpenAPI.
+- Navigation links are HTTP(S)-allowlisted or null. A reference the stored record keeps as a
+  root-relative path stays one, as the FAQ sources do, since the alternative is dropping a real
+  reference for want of an origin; anything that is neither form is dropped rather than passed
+  through, so a consumer never renders a `javascript:` value this view handed it. Raw internal
+  data, localization maps, source versions, and telemetry do not escape through the body.
+
+No pagination in the first contract version: return the complete view dataset. Info Gain's terminal top-ten list is a domain slice, not pagination. Never silently truncate a response to satisfy transport size. Later opt-in pagination can be additive; changing the full-set default requires a consumer-contract decision.
+
+## Authorization and input loading
+
+1. Reuse the installed authentication/FACS wrappers and the native site-membership and opportunity-ownership checks. Native FACS may return 403 before the handler for hidden, missing, or foreign items. Controller/service 404 applies when that layer is reached.
+2. Resolve the supported builder by raw type before loading suggestions. An unsupported or not-yet-implemented type returns 404 on this endpoint, without reading suggestions. Existing raw opportunity/suggestion endpoints are unchanged.
+3. Validate only the parameters declared for that type. Reject extra keys, malformed values, and repeated scalar parameters.
+4. Load only the declared statuses, then enforce opportunity ownership before projection and before deriving source-scoped URLs. The view performs no writes at all: a GET does not mutate, so nothing here creates, grants or resurrects a row.
+5. The row feed answers to the native suggestions route. The route is mapped to `opportunity:read`, but every family except Info Gain projects suggestion rows, and `GET /sites/{siteId}/opportunities/{opportunityId}/suggestions` requires `suggestion:read`. The handler therefore re-asserts that route before touching the feed. Info Gain is report-only and stays on `opportunity:read` alone. The full S2S capability set is per family, because the stored sources re-assert their own routes too: `opportunity:read` for every family, plus `suggestion:read` for every family with rows, plus `site:read` for Prerender and Summarization (their source routes are mapped to it). A consumer holding only the first two reads a 403 on those two types.
+6. Parallelize independent reads only. Configuration/store selection and authorized-URL derivation precede sources that depend on them.
+7. Required input failures return an HTTP error, never a partial successful view: never an unrestricted or a healthy-empty result.
+
+Source-failure policy is in "Stored source states" below, and the short version is that an OUTAGE degrades to a partial 200 with null affected fields and a warning code, while a DENIAL fails the view closed. The one source whose denial degrades instead is agentic hits, because it is loaded after that check and its route is deliberately not exposed to S2S. For what that means to an S2S consumer, see the S2S note under "Stored source states". Every source must still enforce its own native authority **before any data read**, and a degraded source contributes no data: its warning does not confer access.
+
+**No product-tier filtering.** The endpoint applies none, and `src/controllers/opportunity-view.js` imports nothing from the ASO Summit PLG surface: no entitlement-tier check, no suggestion-grant lookup. The rows are the opportunity's own authorized suggestions in the declared statuses. A tier limit on LLMO data, if one is ever wanted, needs its own LLMO-scoped model and belongs in a separate decision.
+
+A source-dependent classification that cannot be evaluated is unknown, not a guessed current/fixed classification. Affected `buckets` and deployment state are nullable; clients must handle null safely and cannot infer action eligibility from unknown state. Preserve genuinely known stored facts.
+
+## Domain inputs and consumer work
+
+Stored opportunity content is independent of the suggestion feed. Suggestion-derived summaries and report fields use only the authorized visible set and change with it. This includes Prerender averages, affected pages, and segments. External content follows its own authority and never resurrects a row the feed does not hold. The one documented fallback is Wikipedia, which serves the stored report's own embedded recommendations when the feed is empty, flagged as `recommendationSource: "embedded"` with a null `suggestionId` on every row.
+
+Each family owns its domain calculations. The shell does not summarize returned rows or impose a universal project/filter/facet/sort pipeline.
+
+Clients own tabs, presentation sorting, free-text search, and CSV formatting when those operations are expressible from the emitted data. Server parameters remain only for domain arithmetic or input selection, such as Agentic period/agent attribution, Commerce store scope, and Summarization citation context.
+
+### Identity and grouped actions
+
+- Display identities are legible and unique in their documented list scope, without hashes.
+- Persisted suggestion and brief mutation targets are real IDs or null; display labels never become mutation targets.
+- Grouped rows include curated `suggestions[]` content and per-suggestion state, primary first. Consumers must not derive per-item target subsets from an aggregate row status.
+- Emit `edgeDeployed` separately from the optimization/status-tier label. Rollback uses actual edge deployment and the type's membership rules, including stale-but-edge-deployed suggestions.
+- Info Gain uses the original source ordinal as a snapshot-local display identity; duplicate/empty producer keys remain labels. Durable deep links require a stable producer identity and are not promised here.
+
+### Ranking and exports
+
+Prerender uses a **global** traffic-normalization ceiling for a stable score across tabs. This is an intentional change from selected-bucket normalization, not a parity claim. Its high-impact display is uncapped; the 100-target deployment limit belongs to the deploy operation. TOC/Summarization retain their type-specific parent high-impact selection before tab narrowing and their documented top-100 display rule.
+
+CSV generation is client-side. Each exportable type declares the dataset with client tabs cleared, relevant server input selectors retained, granularity, and exact columns. FAQ/TOC/Summarization/Readability/Freshness flatten nested suggestion content; Agentic/Prerender export rows. Curated raw export metrics are included when the selected export needs them. Commerce has no export. Exact definitions and content fields must be pinned by schemas and fixtures before cutover.
+
+## Families
+
+28 raw types across 9 families. The suggestion-status set is per type and is the detail most likely
+to regress silently, so it is part of the contract rather than an implementation detail.
+
+| Family | Raw types | Suggestion read | Stored sources |
+|---|---|---|---|
+| Generic Narrative | `generic-opportunity`, `backlinks-analysis`, `hreflang`, `canonical` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | none |
+| Competitor | `offsite-competitor-analysis` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | none |
+| Info Gain | `info-gain` | **none** (report-only) | none |
+| Wikipedia | `wikipedia-analysis` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | none |
+| Robots Blocking | `llm-blocked` | all statuses, one read | none |
+| Cited Platforms | `reddit-analysis`, `youtube-analysis`, `cited-analysis` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | none |
+| Agentic Errors | `llm-error-pages-404`, `-403`, `-5xx` | all statuses, one read | none |
+| Page Suggestions | `headings`, `faq`, `generic-autofix-edge`, `toc`, `missing-structured-data`, `semantic-value-visibility`, `multimedia-video`, `readability` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | agentic hits (optional) |
+| Page Suggestions | `meta-tags`, `content-freshness` | + IN_PROGRESS | agentic hits (optional) |
+| Page Suggestions | `summarization` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | citations sheet, geo experiments |
+| Page Suggestions | `commerce-product-page-enrichment` | + OUTDATED | commerce config |
+| Page Suggestions | `commerce-product-catalog-enrichment` | + IN_PROGRESS, OUTDATED | commerce config |
+| Prerender | `prerender` | all statuses, one read | edge-deployed URLs, deployed-prerender URLs, scrape status |
+
+A type absent from this table has no view and returns 404 before any suggestion read.
+
+A `storeView` query value is matched against the published facet values verbatim, with no
+normalization. That is deliberate, and it is not the same question as the trailing-slash
+normalization that decides whether a suggestion URL sits under a scope: a consumer echoing a
+value this view published always matches, and a value it never published is rejected rather than
+guessed at. Nothing is both rejected here and matched there.
+
+`PENDING_VALIDATION` is part of the default set: a suggestion awaiting validation is pending
+work, and it tiers directly after `NEW`. Families that read every status always included it.
+Rows carry `status`, so a consumer that wants a narrower set filters on it.
+
+Two consequences of that are customer-visible and intended. A consumer that does not filter shows
+rows the UI hides while its own rollout flag is off. And on `commerce-product-page-enrichment`,
+whose buckets are exclusive, such a suggestion appears under `current`, where that UI gives it no
+tab at all.
+
+### The opportunity's title travels in the report
+
+Competitor, Wikipedia, Robots Blocking and Info Gain carry `report.title`, the same slot and the
+same treatment the narrative families already gave it. The root stays closed at its six fields:
+the title is stored, localizable, record-carried text, which is what a report holds, and the
+placeholder a consumer shows for a missing one is its own copy rather than a value this view
+invents.
+
+Cited Platforms carries it too, inside the report that exists when its stored dashboard does.
+Its report being nullable is not a reason to withhold the field: `title` is nullable in every
+family that carries it, so a consumer already needs its own fallback for a stored-null title, and
+the no-dashboard state degrades into that same fallback. Withholding it instead cost the title in
+the state that actually matters, the one where the dashboard is present and the reddit and youtube
+views render it.
+
+Agentic Errors is the one family without it. It has no report and no consumer that reads a title,
+and inventing a container for data nobody reads is what the anti-bloat rule below forbids.
+
+Info Gain's brand object renames the stored `brandName` to `report.brand.name`. The contract is
+greenfield and nothing is cut over, so there is no compatibility surface; it is recorded here
+because a consumer porting from the UI's field names will look for the old one.
+
+### Per-suggestion content is the record-carried value
+
+A curated suggestion carries the values stored on that suggestion, not the type's boilerplate.
+Three rules follow from it, and each had a counterexample worth naming:
+
+- **The customer's edit wins.** Where an edit overlay exists it is both what the UI shows and
+  what an applied fix writes, so the view's `suggested` / `newValue` is the edit when present and
+  the generated value otherwise, with `isEdited` saying which. This covers `meta-tags`
+  (`editedSuggestion`) and `commerce-product-catalog-enrichment` (`editedNewValue`).
+- **Transform rules outrank a shared sentence.** `headings` (`heading-order-invalid`) and `toc`
+  store one generated sentence for every occurrence of a check, and the per-suggestion fix only
+  in `transformRules`. The view reads the transform rule where the suggestion carries one and
+  falls back to the stored recommendation otherwise; emitting the sentence alone made each row's
+  guidance identical to every other row's.
+- **Formatting stays with the consumer.** `meta-tags` stores the multiple-H1 case as a
+  JSON-encoded array in `current`; the view passes it through unparsed, because joining it into
+  a display list is formatting rather than a value.
+
+`generic-autofix-edge`, `semantic-value-visibility` and `multimedia-video` carry a code change:
+the patch, the before/after pair, the rationale, and the selector and action it applies through.
+They previously emitted per-suggestion state and nothing else, on a config flag that meant only
+"emit no content fields", so a consumer had nothing to render at all: the patch section these
+three share gates each suggestion on the patch value. Their display fallbacks for a missing
+selector or action stay with the consumer.
+
+`commerce-product-catalog-enrichment` has its own suggestion schema rather than sharing the
+product-page one: a catalog suggestion stores `attribute`, `oldValue` and `newValue` and carries
+no `productInfo` at all, so the product-page shape described none of its content.
+
+### Generic Narrative specifics
+
+- Load NEW, SKIPPED, FIXED; order by status tier, then by suggestion id inside each tier. Retain empty cards. Check ownership and deduplicate IDs across status reads.
+- The response directly projects authorized inputs into `type`, `variant`, `opportunityId`, `asOf`, `summary`, `report`, and `rows`.
+- Content summary metrics parse finite numeric strings/numbers or become null; stored zero is retained. Offsite variants without header metrics use an empty summary object.
+- Report title/description use native locale fallback; guidance and suggestion Markdown are not localized by this endpoint. Only explicit guidance/narrative fields are projected.
+- Rows contain real `id`/`suggestionId`, stored `status`, and string-or-null `suggestionValue`. No raw suggestion data, rank catalogs, header echo, or mutation machinery.
+- The variant is classified from the stored title, which localization would rewrite, so the builder receives the unlocalized title explicitly.
+
+## Ordering is part of the contract
+
+The suggestion feed arrives from `Suggestion.allByOpportunityId` / `allByOpportunityIdAndStatus` in storage order, which is unordered in SQL terms and not stable across reads. Every family's row comparator is therefore **total**: identical data always serializes identically, and no comparator may tie-break on arrival order. Row order is not semantically meaningful (clients sort), but it must be stable, or the response is uncacheable and any row-order assertion is flaky.
+
+The persisted suggestion id is the last criterion of every comparator, because it is the only value guaranteed unique within a list. Where a family has no domain criterion at all, the id is the whole order.
+
+| Family | Order |
+|---|---|
+| Generic Narrative | status tier, then id |
+| Competitor | relevance descending (nulls last), productLine-or-id by `localeCompare`, then id |
+| Agentic Errors | total descending, then URL |
+| Cited Platforms | priority, then stored rank (v2 variant only), then id |
+| Robots Blocking | `robots.txt` line (nulls last), then id; `impactByAgent` by reach, then agent |
+| Wikipedia | priority, then id |
+| Info Gain | infogain score descending over the **stored** list, which is not feed-ordered |
+| Page Suggestions | the type's row criterion (headings tier, pinned-first, bucket), then the group key; nested suggestions by item priority, then id |
+| Prerender | row class (domain, path, page), traffic descending (nulls last), then URL or path pattern; segments by path score, then pattern |
+
+`test/support/opportunity-view/order-stability.test.js` holds this: it rebuilds all nine families from the committed production fixtures under three deterministic feed permutations and requires byte-identical output. Removing any one of the tie-breaks above makes it fail, which is how it was verified.
+
+## Stored source states
+
+Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied source is never read. Only four of the 28 types read any stored source: `prerender` (edge-deployed URLs, deployed-prerender URLs, scrape status), `summarization` (citations sheet, geo experiments) and the two commerce types (commerce config).
+
+**A denial fails the view closed; an outage degrades it.**
+
+| Situation | Result |
+|---|---|
+| Any source `not-authorized` | 403 |
+| Any source `unavailable` | partial 200: the fields that source fed are `null`, with its warning code |
+| Agentic hits (live traffic) denied or failed | partial 200, warning code, null traffic |
+| Source rejects the query (`status: 400`) | 400 |
+| The feed's own authorization DENIES the caller | 403 |
+| A requested scope cannot be resolved (`scopedBy`) | bodyless 503 |
+| Suggestion feed read, or an unresolvable authorization check | bodyless 503 |
+| The projection itself throws | bodyless 500 |
+
+The asymmetry is deliberate. Every denial a source can report comes from site access, the product entitlement, or the caller's own capability on that source's route, so it is an answer about the caller rather than about the data, and a 200 skeleton would weaken it. An outage is not an answer about the caller at all, and each builder already models it: it nulls the dependent fields and emits a distinct code, never a fabricated `0`. That is also what the UI does today, since it fetches these sources separately and renders the page without them.
+
+Consequences worth knowing:
+
+- Every warning code is `<subject>-<reason>`, where the subject names the **affected data** and not the internal source variable, and the same source carries the same subject in every family. Live traffic is `traffic-*` in Prerender exactly as in the page families; it used to be `agenticHits-*` there, which left no single rule for a consumer. Prerender's other three are `edge-deployment-*`, `prerender-deployment-*` and `scrape-status-*`.
+- A source that can only be denied has no `-not-authorized` warning code, and the published enums do not advertise one. Agentic hits (`traffic`) keep both codes, because they are loaded after the denial check.
+- A 503 carries `x-opportunity-view-failure`, either `input-unavailable` (an opportunity or feed read failed: retry) or `scope-unavailable` (the source that resolves a requested scope is down: retrying the same scoped request will not help until configuration returns). The body stays empty either way, so the header names a class of failure and never a source, message or id. Only those two values are emitted: the handler passes the value through an allowlist, and a test compares that allowlist against the published enum in both directions. Browser JavaScript cannot read the header cross-origin unless the edge lists it in `Access-Control-Expose-Headers`, which is Fastly VCL rather than this service and does not include it today, so a browser client sees the status and an empty body only.
+- A 503 means an input read failed and a retry can help. A 500 means the projection threw, which it can only do on an unexpected producer shape, so the same request returns the same throw: retrying is pointless and the log line carries the site, opportunity, type and error.
+- **A source that decides which rows EXIST cannot degrade.** `family.scopedBy` maps a query parameter to the source that resolves it (today: `storeView` to the commerce config). Asked for that scope with the source down, there is no row set to compute, and emitting the empty one reports `rows: []` with zero counts that read as "nothing to fix" while being derived entirely from a failed source. That narrow case fails closed; the same type's unscoped view still degrades. This also answers whether `summary` may be partly null in that situation: it may not, because a scoped summary of an unknown row set has no truthful value at all.
+- Bucket memberships and deployment state stay nullable and must be read as unknown, never as "not deployed".
+- `POST /sites/{siteId}/agentic-traffic/hits-by-urls` is on the deliberate `INTERNAL_ROUTES` list (UI only, not exposed to S2S), so an S2S consumer is denied the live-traffic source. Because that source is optional, its views still answer 200 with `traffic-not-authorized` and null traffic rather than failing. `test/support/opportunity-view/source-routes.test.js` holds every source route to one of the two maps, so a rename cannot silently turn into "nothing to check".
+- A caller with no single tenant id (an S2S or admin identity) cannot resolve the summarization GA flag, so that source reports an outage and the view returns 200 with `experiments-unavailable` rather than failing. Before the degrade policy it was a 503, which made summarization unreadable for those callers. That is now the ONLY reason it degrades: the flag context also needs the site's organization id, and the handler did not pass one, so for a while every summarization view reported `experiments-unavailable` whoever asked. The source reads the id from the site entity it already receives rather than relying on the handler to copy it across.
+
+Denials are classified by error TYPE, not by message. `AccessControlUtil.validateEntitlement` types all four: `UnauthorizedProductError` for an unauthorized tier, `EntitlementDenialError` for a missing entitlement, a missing site enrollment and an unset tier. An earlier version of this endpoint matched two denial MESSAGES instead, which silently misclassified the unset-tier case as an outage. The match is on the error `name` rather than `instanceof`, because both classes set it in their constructor for exactly this purpose and it survives a duplicated module graph (the deploy bundle, esmock in tests) where `instanceof` stops matching.
+
+### One deliberate divergence from the client
+
+Experiment reconciliation puts the experiment RECORDS above the stored `EXPERIMENT_IN_PROGRESS`
+marker: an in-progress record first, then a terminal record (which clears the marker, and makes a
+completed experiment `FIXED`), and only then the marker, for the case no record mentions the
+suggestion at all. The marker is a denormalised flag that nothing guarantees to clear, so a
+suggestion whose experiment finished could otherwise stay "in experiment" for good and never reach
+`FIXED`.
+
+`project-elmo-ui` does the opposite: `isSuggestionInExperiment` checks the marker first and returns
+true, so the UI shows that stale suggestion as still experimenting. The failed and cancelled cases
+are the same divergence rather than a separate one: summarization's UI clears only the completed
+marker, so an experiment that fails leaves its suggestion in `fixed` there permanently, while this
+view returns it to `current`. This is the one place the read
+model knowingly does not reproduce the client, because the records come from the experiments table
+and are the authority, while the marker is a copy. Recorded here so the difference is a decision
+rather than a surprise when the two are compared.
+
+### Six places the read model is deliberately stricter than the client
+
+The opposite case to the pinned quirks below: here the client's own behaviour is the defect, and
+reproducing it would carry a wrong number into a new contract. Recorded so a parity comparison
+does not read these as gaps.
+
+- **An unmeasured prerender segment scores 0, not 100.** `visibility()` returns 100 only through
+  the deployed/covered gate and otherwise `0` when `wordCountAfter` is absent. The UI's segment
+  panel, on the fallback path it takes when a path pattern has no usable prefix, checks neither
+  deployed nor covered and defaults to `100`, which paints a page with no measured content as the
+  healthiest tier in the heatmap.
+- **Duplicate suggestions resolve by id, not by arrival.** On an exact `updatedAt` tie the view
+  keeps the lexicographically smaller id; the UI keeps whichever the feed happened to return
+  first. Storage order is not stable across reads, so the UI's rule can return different content
+  for the same stored data.
+- **A blocked-agent share is that agent's own.** `llm-blocked` counts the distinct URLs blocked
+  for each agent and divides by the processed total as an exact fraction. The UI gives every
+  agent the suggestion's whole pair count and divides by a total that is zero when unknown, so
+  the same data reads higher there, per agent.
+- **A peer average needs every peer.** Wikipedia's competitor word-count average is null when
+  any peer lacks the value; the UI pads the missing ones with zero and averages anyway, which
+  understates the peers it does have.
+- **Relevance ordering separates null from a negative finite value.** The UI's comparator treats
+  them alike through an old sentinel; the view orders a missing relevance after a measured one.
+- **A metric whose source is gone reads null, not a number computed without it.** Prerender's
+  `avgLlmVisibilityScore`, `scrapingErrorRateHigh` and `report.optimizedUrls` all need the
+  prerender status source: the optimized pages and the at-edge paths come from it and each
+  contributes 100 to the average, so computing the average without it understates it rather than
+  approximating it. The UI's hooks fail open to an empty result and always publish a number, so
+  the same site reads as partially optimized there and as unknown here. `estimatedContentGain`
+  is gated the same way on the two deployed-URL sources. A consumer separates "no data yet" from
+  "source down" by the warning: null with no warning is a site with nothing measured yet.
+
+### Two pinned quirks that look like bugs
+
+Both were verified against the `project-elmo-ui` sources this endpoint replaces, and both are kept
+deliberately. Changing either would change customer-visible numbers, so they belong here rather
+than in a comment someone can delete.
+
+- **Prerender treats a measured live traffic of `0` as missing** and substitutes the stored
+  producer total (`prerender.js`: `totalTraffic || row.agenticTraffic`, and the same in the path
+  aggregate). That reads against the numeric rule above, and it matches the UI exactly
+  (`PrerenderOpportunitySection.tsx` does `> 0 ? live : backend`). A real zero and an absent total
+  are not distinguishable in the UI's own behaviour, so the read model reproduces the behaviour
+  rather than inventing a better one.
+- **The citations lookup is keyed on normalized URLs but read with raw ones.** `citationsMap` keys
+  by `normalizeSourceUrl` (adds `www.`, strips the query), while the builder looks up by the raw
+  stored suggestion URL, so a site whose suggestions are stored without `www.` reads zero
+  citations. The UI has the identical mismatch (`parseSourcesUrls` keys by `normalizeUrl`,
+  `SummarizationOpportunitySection.tsx` looks up by `suggestion.data.url`). It is pinned parity,
+  not an endorsement: unlike the prerender overlays there is no adapter-side join here, and adding
+  one is the obvious fix once someone owns the behaviour change upstream.
+
+## Decisions the review asked about
+
+**Which product governs the route.** LLMO, only. The route is declared in the LLMO FACS map and
+nowhere else, so an ASO or ACO caller cannot reach it at all. Several families serve types that
+originated in ASO (`hreflang`, `canonical`, `backlinks-analysis`, `prerender`, the page types),
+because an LLMO-enrolled site has those opportunities too; serving them here is not a claim on the
+ASO product. If ASO is ever added, the route has to go through `asoOpportunityComposite` like its
+siblings, which is what gives ASO per-opportunity-type scoping. LLMO declares no composite
+resource, so there is no per-type scoping on this route today: anyone who can view the site can
+view any of its opportunity views. That is the same scoping the LLMO routes this endpoint replaces
+have.
+
+**Response size, with no pagination.** Nothing is truncated, by contract, so the ceiling is whatever
+the data is. On the committed production fixtures a page-suggestion view runs about 0.5 KiB per row,
+agentic about 0.4, prerender about 1.1, and Cited Platforms about 16, because its rows carry
+per-platform analysis prose. Every response goes through the shared `compressResponse` wrapper
+(`src/index.js`), which these payloads compress well under, and the handler logs `responseBytes` per
+request, so the real distribution is observable rather than guessed. If a response ever exceeds what
+the platform will carry the request fails; it is never silently trimmed.
+
+There is no agreed size threshold for adding pagination, and inventing one from fixtures would be a
+guess: that is what the logged distribution is for. The trigger and the shape are agreed. Prerender
+is the family to watch, because it has one row per scraped page and so is the one that can grow
+without bound, and pagination arrives as an opt-in parameter, because the full set is the current
+contract and a client that does not ask for pages must keep getting all of them.
+
+**Whether a failure is worth retrying.** 503 yes, 500 no, and the two are now distinct (see the
+table above). There is no `Retry-After`: the failures behind a 503 are an opportunity read, a feed
+read or a stored source, and nothing here knows how long any of them will take to recover, so a
+number would be invented. Clients should back off on their own.
+
+## Anti-bloat constraints
+
+Build the lean body directly. Do not construct the old envelope and strip it afterward. Do not import the old registry, envelope, cursor, hashing, count funnels, compatibility manifest, source descriptors, or action catalogs into the new path.
+
+Reuse native authorization, source clients, and justified pure domain functions only. A small direct handler and family builder are sufficient for the first slice. Do not introduce a generic definition engine, loader framework, future-family placeholders, or dependency solely because a prior implementation had it.
+
+Keep semantic fixtures; assertions whose only purpose is a wire shape carry no meaning. General Opportunity and Suggestion APIs are untouched by this endpoint.
+
+## Validation gates
+
+Do not advance a family or cut over its consumer until its applicable gates pass:
+
+1. Schema-valid complete body and examples, with explicit per-type field allowlists.
+2. Actual native-wrapper authorization tests plus local HTTP membership/ownership tests; distinguish what each proves.
+3. Off-status and foreign-owner IDs/URLs absent from rows and derived fields; stored content feed-invariant; no source backfill and no write of any kind.
+4. Malformed queries, required input failures, optional source denial without reads, nullable unknown classifications, and healthy-empty input are distinct.
+5. Numeric-zero/null, localization fallback, safe links, ordinal identity, mixed-state target subsets, selected ranking/cap/order, and export dataset/columns fixtures.
+6. Representative complete responses measured through real transport with the existing compression wrapper, negotiated and identity; no silent truncation. Log bytes, not customer payloads or private source data.
+7. Affected unit/route/controller/schema suites, thin native PostgreSQL HTTP tests, lint, type checks, OpenAPI lint/build, and bundle checks where appropriate. Required failures are corrected before the next phase.
+
+The Agentic producer gates are **confirmed** against real data rather than assumed: period ids arrive as `w{WW}-{YYYY}` and normalize to `YYYY-Www`; `avg_ttfb_ms` is milliseconds carrying the producer's two decimals, so the field is not an integer; and a `"0.0"` from that SQL is a genuine measured zero, not a missing-value sentinel.
+
+Publication, runtime-source checks, and consumer/deployment cutover are not implied by local validation.

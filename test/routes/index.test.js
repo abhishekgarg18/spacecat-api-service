@@ -13,6 +13,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import getRouteHandlers from '../../src/routes/index.js';
+import matchPath from '../../src/utils/route-utils.js';
 
 describe('getRouteHandlers', () => {
   const mockAuditsController = {
@@ -698,6 +699,12 @@ describe('getRouteHandlers', () => {
     intake: sinon.stub(),
   };
 
+  const mockOpportunityViewController = {};
+
+  beforeEach(() => {
+    mockOpportunityViewController.getView = sinon.stub();
+  });
+
   it('segregates static and dynamic routes', () => {
     const { staticRoutes, dynamicRoutes } = getRouteHandlers(
       mockAuditsController,
@@ -714,6 +721,7 @@ describe('getRouteHandlers', () => {
       mockApiKeyController,
       mockSitesAuditsToggleController,
       mockOpportunitiesController,
+      mockOpportunityViewController,
       mockSuggestionsController,
       mockBrandsController,
       mockPreflightController,
@@ -1208,6 +1216,7 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/opportunities/top-paid',
       'GET /sites/:siteId/opportunities/by-status/:status',
       'GET /sites/:siteId/opportunities/:opportunityId',
+      'GET /sites/:siteId/opportunity-views/:opportunityId',
       'POST /sites/:siteId/opportunities/by-urls',
       'POST /sites/:siteId/opportunities/by-topics',
       'POST /sites/:siteId/suggestions/by-urls',
@@ -1619,6 +1628,30 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['GET /sites/:siteId/opportunities/by-status/:status'].paramNames).to.deep.equal(['siteId', 'status']);
     expect(dynamicRoutes['GET /sites/:siteId/opportunities/:opportunityId'].handler).to.equal(mockOpportunitiesController.getByID);
     expect(dynamicRoutes['GET /sites/:siteId/opportunities/:opportunityId'].paramNames).to.deep.equal(['siteId', 'opportunityId']);
+    expect(dynamicRoutes['GET /sites/:siteId/opportunity-views/:opportunityId'].handler)
+      .to.equal(mockOpportunityViewController.getView);
+    expect(dynamicRoutes['GET /sites/:siteId/opportunity-views/:opportunityId'].paramNames)
+      .to.deep.equal(['siteId', 'opportunityId']);
+    const routes = { staticRoutes, dynamicRoutes };
+    const SITE = '9033554c-de8a-44ac-a356-09b51af8cc28';
+    expect(matchPath('GET', `/sites/${SITE}/opportunities/opp-1`, routes).handler)
+      .to.equal(mockOpportunitiesController.getByID);
+    expect(matchPath('GET', `/sites/${SITE}/opportunity-views/opp-1`, routes))
+      .to.deep.equal({
+        handler: mockOpportunityViewController.getView,
+        // The param name is load-bearing beyond readability: the ASO composite resolver takes the
+        // type-scoped item branch on `routeParams.opportunityId`, so renaming it would silently
+        // drop this route to the "any site binding grants it" branch if ASO is ever added.
+        params: { siteId: SITE, opportunityId: 'opp-1' },
+      });
+    // The opportunity item path exposes no `/view` subresource.
+    expect(matchPath('GET', `/sites/${SITE}/opportunities/opp-1/view`, routes)).to.equal(null);
+    // The one lean view route replaced the per-family detail routes; no kind resolves any more.
+    ['prerender', 'robots-blocking', 'cited-platforms', 'generic-narrative',
+      'wikipedia-analysis', 'competitor-analysis', 'info-gain'].forEach((viewKind) => {
+      expect(matchPath('GET', `/sites/${SITE}/opportunity-views/${viewKind}/opp-1`, routes))
+        .to.equal(null);
+    });
     expect(dynamicRoutes['POST /sites/:siteId/opportunities'].handler).to.equal(mockOpportunitiesController.createOpportunity);
     expect(dynamicRoutes['POST /sites/:siteId/opportunities'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['POST /sites/:siteId/page-relationships/search'].handler)

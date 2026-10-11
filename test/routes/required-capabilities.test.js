@@ -158,6 +158,15 @@ describe('routeRequiredCapabilities', () => {
     });
   });
 
+  describe('lean opportunity view route', () => {
+    const VIEW_ROUTE = 'GET /sites/:siteId/opportunity-views/:opportunityId';
+
+    it('requires the same opportunity:read capability as GET /sites/:siteId/opportunities', () => {
+      expect(routeRequiredCapabilities['GET /sites/:siteId/opportunities']).to.equal('opportunity:read');
+      expect(routeRequiredCapabilities[VIEW_ROUTE]).to.equal('opportunity:read');
+    });
+  });
+
   describe('route coverage', () => {
     it('every route from routes/index.js must be in routeRequiredCapabilities or INTERNAL_ROUTES', () => {
       const routesPath = join(testDir, '../../src/routes/index.js');

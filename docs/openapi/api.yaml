@@ -433,6 +433,8 @@ paths:
     $ref: './site-opportunities.yaml#/site-opportunities-by-status'
   /sites/{siteId}/opportunities/{opportunityId}:
     $ref: './site-opportunities.yaml#/site-opportunity'
+  /sites/{siteId}/opportunity-views/{opportunityId}:
+    $ref: './opportunity-view-api.yaml#/site-opportunity-view'
   /sites/{siteId}/opportunities/{opportunityId}/suggestions:
     $ref: './site-opportunities.yaml#/site-opportunity-suggestions'
   /sites/{siteId}/opportunities/{opportunityId}/suggestions/paged/{limit}:

@@ -1,0 +1,251 @@
+site-opportunity-view:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+    - $ref: './parameters.yaml#/opportunityId'
+    - $ref: './parameters.yaml#/locale'
+    # Agentic Errors (llm-error-pages-404/-403/-5xx) only: repeated string lists
+    # that re-attribute hits per matching week and agent. Rejected (400) for any
+    # other type.
+    - name: period
+      in: query
+      required: false
+      description: Agentic Errors only. ISO week ids (YYYY-Www) to retain; repeatable.
+      style: form
+      explode: true
+      schema:
+        type: array
+        items:
+          type: string
+          pattern: '^[0-9]{4}-W[0-9]{2}$'
+    - name: agentType
+      in: query
+      required: false
+      description: Agentic Errors only. Agent-type classifications to keep; repeatable.
+      style: form
+      explode: true
+      schema:
+        type: array
+        items:
+          type: string
+    - name: userAgent
+      in: query
+      required: false
+      description: Agentic Errors only. User agents to keep; repeatable.
+      style: form
+      explode: true
+      schema:
+        type: array
+        items:
+          type: string
+    - name: category
+      in: query
+      required: false
+      description: |
+        Agentic Errors and Summarization. For Agentic Errors it is a repeatable list of
+        page categories to keep. For Summarization it is a single value that scopes the
+        citation context, and repeating it returns 400.
+      style: form
+      explode: true
+      schema:
+        oneOf:
+          - type: string
+          - type: array
+            items:
+              type: string
+    - name: country
+      in: query
+      required: false
+      description: Agentic Errors only. Country codes to keep; repeatable.
+      style: form
+      explode: true
+      schema:
+        type: array
+        items:
+          type: string
+    # Commerce page-enrichment types only: selects the authorized store scope.
+    - name: storeView
+      in: query
+      required: false
+      description: Commerce page-enrichment types only. The store view to scope traffic and rows to.
+      schema:
+        type: string
+    # Summarization only: scalar selectors that change which inputs are loaded.
+    - name: platform
+      in: query
+      required: false
+      description: Summarization only. The platform to scope the summarization context to.
+      schema:
+        type: string
+        enum: [all, openai, chatgpt, google-ai-overview, google-ai-mode, gemini, perplexity, copilot]
+    - name: region
+      in: query
+      required: false
+      description: Summarization only. The region to scope the summarization context to.
+      schema:
+        type: string
+    - name: channel
+      in: query
+      required: false
+      description: Summarization only. The channel to scope the summarization context to.
+      schema:
+        type: string
+    - name: citationWindow
+      in: query
+      required: false
+      description: |
+        Summarization only. The citation window to scope the summarization context to.
+        One window is supported; any other value returns 400.
+      schema:
+        type: string
+        enum: [last-4-weeks]
+  get:
+    operationId: getSiteOpportunityView
+    summary: Retrieve the curated view of an opportunity
+    description: |
+      Returns one complete, authorized curated view for the opportunity, discriminated
+      by its raw type. Nine families are served across 28 raw types:
+
+      - Narrative: `generic-opportunity`, `backlinks-analysis`, `hreflang`, `canonical`
+      - Competitor: `offsite-competitor-analysis`
+      - Agentic Errors: `llm-error-pages-404`, `llm-error-pages-403`, `llm-error-pages-5xx`
+      - Prerender: `prerender`
+      - Robots Blocking: `llm-blocked`
+      - Cited Platforms: `reddit-analysis`, `youtube-analysis`, `cited-analysis`
+      - Page Suggestions: `headings`, `faq`, `generic-autofix-edge`, `toc`, `meta-tags`,
+        `missing-structured-data`, `semantic-value-visibility`, `multimedia-video`,
+        `summarization`, `readability`, `content-freshness`,
+        `commerce-product-page-enrichment`, `commerce-product-catalog-enrichment`
+      - Wikipedia: `wikipedia-analysis`
+      - Info Gain: `info-gain`
+
+      An unregistered or retired raw type returns 404 without loading suggestions.
+
+      Query grammar is type-specific and validated per type; an undeclared or
+      malformed parameter returns 400. `locale` is global. Agentic Errors accepts
+      the repeated string lists `period`, `agentType`, `userAgent`, `category`,
+      `country`, which re-attribute hits per matching week and agent. The commerce
+      page-enrichment types accept the scalar `storeView`. Summarization accepts the
+      scalars `platform`, `category`, `region`, `channel`, `citationWindow`. No other
+      type accepts server parameters: tabs, search, sort, selectors, the high-impact
+      view, and export are client-side over the returned body. There is no
+      `q`/`bucket`/`mode`/`sort`/`limit`/`cursor`/`representation` server control and
+      no pagination; every row of every family is returned.
+
+      Service-to-service callers need more than the route's own capability, because the
+      handler re-asserts each native route it reads behind the scenes: `opportunity:read`
+      for every family, plus `suggestion:read` for every family that returns rows (all
+      but Info Gain), plus `site:read` for Prerender and Summarization, whose stored
+      sources are mapped to it. A consumer missing one of those receives 403 on the
+      families that need it, not a degraded body.
+
+      Failures are bodyless and split by whether a retry can help, with the 503
+      carrying `x-opportunity-view-failure` so the two causes are
+      distinguishable without server logs. An input read
+      that failed (the opportunity, the suggestion feed, a stored source) answers
+      503 and is worth retrying. A throw from the projection itself answers 500 and
+      is not: the projection is pure, so the same request returns the same throw.
+
+      The response carries a common identity (`type`, optional `variant`,
+      `opportunityId`, `asOf`) plus the slots the type defines: a meaningful per-type
+      `summary`, an optional `report`, optional `rows` (grouped rows nest their
+      `suggestions[]` with per-suggestion state and content), optional `facets` (only
+      for Agentic Errors, commerce store views, and summarization selectors), and an
+      optional `warnings` list. `summary` and `rows` are present whenever the type
+      defines them, and an empty list is `[]`. `facets` and `warnings` are present
+      only when they carry content: `warnings` is omitted when every source is
+      healthy, and `facets` is omitted by the types that declare no selectors. A slot
+      the type does not define is absent, so read both defensively. `asOf` uses only
+      recorded timestamps from the opportunity and visible suggestions, never request
+      time.
+
+      Source-independent values distinguish a real `0` from an unavailable `null`; all
+      source-dependent bucket, deployment, and traffic fields are nullable and become
+      `null` when their source is unavailable, each with its own warning code. A
+      source that DENIES the caller is not degraded away: the whole view answers 403.
+      Stored opportunity content (reports, dashboards, stored metrics, robots
+      document, article) is authorized by the opportunity and is not recomputed from
+      the visible suggestion set; suggestion-derived summary/report values are
+      computed over the authorized visible set only.
+
+      Authentication and authorization reuse the installed wrapper and opportunity
+      service. Native FACS denials may return 403 before the handler; a missing or
+      foreign opportunity returns 404 when the service is reached. A required source
+      that is unavailable returns 503 and one that denies the caller returns 403, with
+      no body; an optional source that is unavailable or denied yields `null` fields
+      plus a distinct warning rather than failing the response.
+    tags:
+      - opportunities
+    responses:
+      '200':
+        description: Complete authorized opportunity view
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/LeanOpportunityView'
+            examples:
+              narrativeContent:
+                $ref: './examples.yaml#/lean-opportunity-narrative-content'
+              narrativeSocial:
+                $ref: './examples.yaml#/lean-opportunity-narrative-social'
+              narrativeEarned:
+                $ref: './examples.yaml#/lean-opportunity-narrative-earned'
+              competitor:
+                $ref: './examples.yaml#/lean-opportunity-competitor'
+              agenticErrors5xx:
+                $ref: './examples.yaml#/lean-opportunity-agentic-5xx'
+              agenticErrors404:
+                $ref: './examples.yaml#/lean-opportunity-agentic-404'
+              prerender:
+                $ref: './examples.yaml#/lean-opportunity-prerender'
+              robotsBlocking:
+                $ref: './examples.yaml#/lean-opportunity-robots'
+              citedV1:
+                $ref: './examples.yaml#/lean-opportunity-cited-v1'
+              citedV2:
+                $ref: './examples.yaml#/lean-opportunity-cited-v2'
+              pageFaq:
+                $ref: './examples.yaml#/lean-opportunity-page-faq'
+              pageSummarization:
+                $ref: './examples.yaml#/lean-opportunity-page-summarization'
+              pageCommerce:
+                $ref: './examples.yaml#/lean-opportunity-page-commerce'
+              wikipedia:
+                $ref: './examples.yaml#/lean-opportunity-wikipedia'
+              infoGain:
+                $ref: './examples.yaml#/lean-opportunity-info-gain'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '500':
+        description: |
+          The projection threw, which it can only do on an unexpected producer
+          shape, so the same request returns the same result: this is not worth
+          retrying. The body is empty and no header is set; the site, opportunity,
+          type and error are logged server-side. Deliberately not the shared 500
+          response, which advertises an `X-Error` header this route never sets.
+      '503':
+        description: |
+          A required input could not be read. The body is empty;
+          `x-opportunity-view-failure` names the class of failure:
+          `input-unavailable` for an opportunity, suggestion-feed or stored-source
+          read (retry), or `scope-unavailable` when the source that resolves a
+          requested scope (for example `storeView`) is down, in which case the
+          same scoped request cannot be served until configuration returns.
+        headers:
+          x-opportunity-view-failure:
+            description: >
+              Class of failure; never names an internal source, message or id.
+              Browser JavaScript can read this cross-origin only where the edge
+              lists it in Access-Control-Expose-Headers; that list lives in Fastly
+              VCL rather than this service, and does not include it today, so a
+              browser client sees the status and an empty body only.
+            schema:
+              type: string
+              enum: [input-unavailable, scope-unavailable]
+    security:
+      - session_token: []

@@ -88,6 +88,7 @@ test/it/
 | Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,daily-metrics,project-events,ai-summary,ai-insights} | ~20 |
 | Product feedback (Send feedback) | `product-feedback.js` | POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback (MinIO record + screenshot, brand scoping) | ~10 |
 | Prompt removal feedback | `prompt-removal-feedback.js` | POST /v2/orgs/:id/brands/:id/prompts/delete with `reason` / `note` | ~4 |
+| Opportunity view | `opportunity-view.js`, `opportunity-view-agentic.js` | GET /sites/:siteId/opportunity-views/:opportunityId (narrative families; agentic errors with its server-side selectors) | ~44 |
 
 **Total**: ~170+ test cases across 17 test suites.
 

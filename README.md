@@ -312,6 +312,10 @@ MULTIPART_FORM_FILE_COUNT_LIMIT=Maximum number of files which can be included in
 MULTIPART_FORM_MAX_FILE_SIZE_MB=Maximum file size in MB for a single file in a multipart/form-data request (defaults to 20)
 ```
 
+The lean opportunity view (`GET /sites/:siteId/opportunity-views/:opportunityId`) needs no env
+variables: it has no paging cursors to sign and no per-family rollout flags. See
+[docs/opportunity-view/](docs/opportunity-view/) for its contract.
+
 ## Operations & Runbooks
 
 - [Release-caused outage (diagnose → verify → revert)](docs/runbooks/release-caused-outage.md) — what to do when the API starts failing broadly after a deploy, including how to confirm a release is the cause before reverting and the `main is not a function` bundle-failure signature.
