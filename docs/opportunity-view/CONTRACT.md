@@ -213,7 +213,7 @@ The persisted suggestion id is the last criterion of every comparator, because i
 
 ## Stored source states
 
-Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied source is never read. Only four of the 28 types read any stored source: `prerender` (edge-deployed URLs, deployed-prerender URLs, scrape status), `summarization` (citations sheet, geo experiments) and the two commerce types (commerce config).
+Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied source is never read. Only four of the 28 types read any stored source: `prerender` (edge-deployed URLs, deployed-prerender URLs, scrape status), `summarization` (citations sheet, geo experiments) and the two commerce types (commerce config). The citations sheet is also `unavailable`, always and without any read, for the sites whose brand-presence sheets are served from Postgres (the LLMO data route answers 403 for them): `citations` is `null` on every row, `facets` is omitted and `citations-unavailable` is warned.
 
 **A denial fails the view closed; an outage degrades it.**
 

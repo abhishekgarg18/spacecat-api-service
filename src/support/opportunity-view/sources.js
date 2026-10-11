@@ -14,7 +14,8 @@
  * Native source adapters for the lean Opportunity views. The impure boundary: every read here
  * re-asserts its own native site access, FACS collection scope and S2S capability before touching
  * a model, sheet or bucket. Access to the outer detail item is not access to a source route, so
- * each loader authorizes from scratch.
+ * each loader authorizes from scratch. (The many daily sheet reads of one citations source share a
+ * single decision per sheet route shape, see `createSheetReader`.)
  *
  * Two entry points, both returning the smallest internal shape the pure builders need:
  *   - `loadViewSources(context, input)` loads only the extras a raw opportunity type consumes
@@ -22,6 +23,8 @@
  *     `{ values, states }`, where `states` is one of `ok` / `unavailable` / `not-authorized`.
  *   - `loadAgenticHits(context, input, urls)` looks up the last four whole weeks of Agentic hits
  *     for already-collected row URLs as `{ value: Map|null, state }`.
+ * A third, `startEdgeDeployedScan`, lets a caller start the prerender edge-deployed scan, which
+ * needs only the site, while it is still reading the suggestion feed.
  *
  * A healthy empty read is distinct from a failure: an empty Map / known value with state `ok`
  * means "no hits / nothing deployed", whereas a `null` value with `unavailable`/`not-authorized`
@@ -42,7 +45,9 @@ import routeRequiredCapabilities from '../../routes/required-capabilities.js';
 import { secondaryResolvers } from '../facs-secondary-resolvers.js';
 import { compositeResolvers, filterOpportunitiesByFacsComposite } from '../facs-composite-resolvers.js';
 import { queryLlmoFiles } from '../../controllers/llmo/llmo-query-handler.js';
+import { isHlxSheetDataBlocked } from '../hlx-pg-migration.js';
 import { rotatingPostgrest, shouldRotate } from '../../controllers/llmo/traffic-rotation.js';
+import { mapBounded, startEarly, unwrapEarly } from './bounded-concurrency.js';
 import {
   bareHost,
   extractHostFromUrl,
@@ -111,9 +116,17 @@ export const SOURCE_ROUTES = Object.freeze([
 ]);
 
 const SUMMARIZATION_GA_FLAG = 'FT_LLMO-7079';
+// `error.reason` of an expected degradation: logged at info, because it is not an incident.
+const PG_MIGRATED_REASON = 'pg-migrated';
 const SHEET_LIMIT = 10000000; // Native queryLlmoFiles default; never silently truncate a sheet.
+const URL_MEMO_CAP = 100000; // Entries per URL memo; past it a URL is computed and not stored.
+// Daily sheet reads in flight at once. Each holds the compressed body, the decompressed bytes and
+// the parsed graph (about 25 MB measured, budgeted at 60 MB) in a 4 GB function.
+const CITATION_READ_CONCURRENCY = 6;
 const AGENTIC_HITS_RPC = 'rpc_agentic_hits_for_urls';
 const AGENTIC_HITS_BATCH_SIZE = 2000; // `useOpportunityAgenticHitsPerUrl.ts`: URLs per request.
+// Hits RPCs in flight at once: a prerender view of about 5,000 URLs is three batches, all together.
+const AGENTIC_HITS_CONCURRENCY = 3;
 const AGENTIC_DATASET = 'agentic';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_DAYS = 28;
@@ -161,6 +174,13 @@ function ownValue(object, key) {
 function sourceError(state, message) {
   const error = new Error(message);
   error.sourceState = state;
+  return error;
+}
+
+/** The citations sheets of this site are served from Postgres, so there is nothing to read. */
+function pgMigratedError() {
+  const error = sourceError(SOURCE_STATES.UNAVAILABLE, 'Citations sheets are served from Postgres for this site');
+  error.reason = PG_MIGRATED_REASON;
   return error;
 }
 
@@ -230,15 +250,20 @@ function failureState(error) {
 /* Native authorization: re-asserted per source read.                                           */
 /* -------------------------------------------------------------------------------------------- */
 
-/** Re-evaluate the REAL source route: an item capability is not a collection capability. */
-async function sourceScope(context, siteId, path, params = {}, method = 'GET') {
+/**
+ * The per-call scope of a source read: this call's own `params`, `pathInfo.suffix` and `data`, on a
+ * private copy of the request's attributes. It carries no authorization verdict (that is
+ * `authorizeSourceScope`), so a reader that shares one verdict across many reads still gives each
+ * read its own scope. Throws a source error when the request carries no authentication.
+ */
+function buildSourceScope(context, siteId, path, params = {}, method = 'GET') {
   if (!context.attributes?.authInfo) {
     throw sourceError(SOURCE_STATES.NOT_AUTHORIZED, 'Source authentication is unavailable');
   }
   const attributes = { ...context.attributes };
   delete attributes.facs;
   delete attributes.facsComposite;
-  const scope = {
+  return {
     ...context,
     attributes,
     params: { siteId, ...params },
@@ -250,6 +275,15 @@ async function sourceScope(context, siteId, path, params = {}, method = 'GET') {
       searchParams: new URLSearchParams(),
     },
   };
+}
+
+/**
+ * Re-evaluate the REAL source route for `scope`: its S2S capability, then its FACS capability.
+ * Resolves when the caller may read it and throws a source error carrying `sourceState` otherwise.
+ * The FACS wrapper may record what it resolved on `scope.attributes` (the collection-filter state
+ * a defer path leaves for the handler), so callers that read that state use the scope they passed.
+ */
+async function authorizeSourceScope(scope) {
   // The outer request's capability does not imply the source route's S2S capability.
   if (scope.attributes.authInfo.isS2SConsumer?.()) {
     const required = resolveRouteCapability(scope, routeRequiredCapabilities);
@@ -275,6 +309,12 @@ async function sourceScope(context, siteId, path, params = {}, method = 'GET') {
       'Source authorization failed',
     );
   }
+}
+
+/** Re-evaluate the REAL source route: an item capability is not a collection capability. */
+async function sourceScope(context, siteId, path, params = {}, method = 'GET') {
+  const scope = buildSourceScope(context, siteId, path, params, method);
+  await authorizeSourceScope(scope);
   return scope;
 }
 
@@ -289,8 +329,13 @@ async function assertSiteAccess(context, siteEntity, product) {
 /* Prerender overlay sources.                                                                    */
 /* -------------------------------------------------------------------------------------------- */
 
-/** getEdgeDeployedUrls's two-query, raw-URL-deduplicated read, in a fresh collection scope. */
-async function edgeDeployedUrls(context, { siteEntity, site, suggestions: visible = [] }) {
+/**
+ * getEdgeDeployedUrls's two-query, raw-URL-deduplicated read, in a fresh collection scope: every
+ * edge-deployed URL of the site's `isElmo` non-prerender suggestions, keyed by its normalized URL
+ * with the opportunity types that deployed it. It needs the site and nothing from the suggestion
+ * feed, which is what lets a caller start it before the feed has been read.
+ */
+async function scanEdgeDeployedUrls(context, { siteEntity, site }) {
   await assertSiteAccess(context, siteEntity);
   const scope = await sourceScope(context, site.id, ROUTE_EDGE_DEPLOYED_URLS);
   const { Opportunity, Suggestion } = context.dataAccess;
@@ -329,8 +374,49 @@ async function edgeDeployedUrls(context, { siteEntity, site, suggestions: visibl
       raw.get(data.url).sources.push(type);
     }
   });
-  // Normalize the external overlay keys, then let the adapter own the join to the visible rows.
-  const external = new Map([...raw].map(([url, entry]) => [normalizeSourceUrl(url), entry]));
+  // Normalize the external overlay keys; the adapter owns the join to the visible rows.
+  return new Map([...raw].map(([url, entry]) => [normalizeSourceUrl(url), entry]));
+}
+
+/**
+ * Starts the edge-deployed scan for a caller that has not read the suggestion feed yet, and
+ * returns a promise that never rejects (see `startEarly`). Pass it to `loadViewSources` as
+ * `input.preStarted.edgeDeployedScan`; the loader waits for it where it would have run the scan, so
+ * a failure or a denial is classified exactly as it is when the loader scans inline. The scan
+ * authorizes itself (site access and the source route), so starting it early grants nothing.
+ *
+ * @param {object} context Request context.
+ * The settled outcome also carries `durationMs`, the scan's own wall time from this call until it
+ * settled, because the loader that later waits for it can only time its own wait.
+ *
+ * @param {{ siteEntity: object, site: { id: string } }} input The site the view is for.
+ * @returns {Promise<{ ok: boolean, value?: Map, error?: *, durationMs: number }>} The settled scan.
+ */
+export function startEdgeDeployedScan(context, { siteEntity, site }) {
+  const startedAt = Date.now();
+  return startEarly(() => scanEdgeDeployedUrls(context, { siteEntity, site }))
+    .then((outcome) => ({ ...outcome, durationMs: Date.now() - startedAt }));
+}
+
+/**
+ * The scan joined to the visible rows. A scan started before the feed was read arrives as
+ * `input.preStarted.edgeDeployedScan`; without one the scan runs here. For a pre-started scan the
+ * loader's own wall time is only the wait for it, so the scan's time is carried to the timing line
+ * as `stats.scanMs`.
+ */
+async function edgeDeployedUrls(context, input, stats) {
+  const { siteEntity, site, suggestions: visible = [] } = input;
+  const scan = input.preStarted?.edgeDeployedScan;
+  let external;
+  if (scan) {
+    const outcome = await scan;
+    // Recorded before a failure is rethrown, so a degraded scan is timed as well.
+    // eslint-disable-next-line no-param-reassign
+    stats.scanMs = outcome.durationMs;
+    external = await unwrapEarly(outcome);
+  } else {
+    external = await scanEdgeDeployedUrls(context, { siteEntity, site });
+  }
   return joinVisibleUrls(external, visible);
 }
 
@@ -358,8 +444,15 @@ async function sheetContext(context, { siteEntity, site }) {
   return { dataFolder: safeRelativePath(config.dataFolder), siteId: site.id };
 }
 
-async function readSheet(context, source, filePath, query = {}) {
+/**
+ * Parse a sheet path into the data route's params and its segment count. The three route shapes
+ * are `/llmo/data/:dataSource`, `/llmo/data/:sheetType/:dataSource` and
+ * `/llmo/data/:sheetType/:week/:dataSource`, so the segment count (1, 2 or 3) names the shape.
+ * Throws a source error for an unsafe path or one with more than three segments.
+ */
+function parseSheetPath(filePath) {
   const segments = safeRelativePath(filePath).split('/');
+  const segmentCount = segments.length;
   const params = { dataSource: segments.pop() };
   if (segments.length > 0) {
     params.sheetType = segments.shift();
@@ -370,9 +463,54 @@ async function readSheet(context, source, filePath, query = {}) {
   if (segments.length > 0) {
     throw sourceError(SOURCE_STATES.UNAVAILABLE, 'Unsupported sheet path');
   }
-  const scope = await sourceScope(context, source.siteId, ROUTE_LLMO_DATA(filePath), params);
+  return { params, segmentCount };
+}
+
+/**
+ * Parse a sheet path into the data route's params and re-assert that route's FACS and S2S
+ * capability. Returns the authorized scope; throws a source error carrying `sourceState`.
+ */
+async function authorizeSheetRead(context, source, filePath) {
+  const { params } = parseSheetPath(filePath);
+  return sourceScope(context, source.siteId, ROUTE_LLMO_DATA(filePath), params);
+}
+
+async function readSheet(context, source, filePath, query = {}) {
+  const scope = await authorizeSheetRead(context, source, filePath);
   scope.data = { limit: SHEET_LIMIT, offset: 0, ...query };
   return queryLlmoFiles(scope, { dataFolder: source.dataFolder });
+}
+
+/**
+ * A reader for many sheets of one request. Whether the caller may read a sheet route depends on the
+ * caller, the site, the HTTP method and which route pattern the path matches, and every file of one
+ * path shape matches the same pattern and the same capability, so the allow/deny DECISION is made
+ * once per shape and shared as an in-flight promise: reads that start while it is pending wait for
+ * it, and a denial rejects all of them with the one error. Only the decision is shared. Each read
+ * still builds its own scope, with its own `params`, `pathInfo.suffix` and `data`, because that is
+ * what selects the file the handler fetches. The map lives as long as the reader, so no decision
+ * outlives the request that made it.
+ */
+function createSheetReader(context, source) {
+  const decisions = new Map();
+  return {
+    async read(filePath, query = {}) {
+      const { params, segmentCount } = parseSheetPath(filePath);
+      const scope = buildSourceScope(
+        context,
+        source.siteId,
+        ROUTE_LLMO_DATA(filePath),
+        params,
+      );
+      const key = [source.siteId, scope.pathInfo.method, segmentCount].join(KEY_SEPARATOR);
+      if (!decisions.has(key)) {
+        decisions.set(key, authorizeSourceScope(scope));
+      }
+      await decisions.get(key);
+      scope.data = { limit: SHEET_LIMIT, offset: 0, ...query };
+      return queryLlmoFiles(scope, { dataFolder: source.dataFolder });
+    },
+  };
 }
 
 function sheetRows(payload) {
@@ -585,56 +723,145 @@ function citationPaths(rows, source, selected, weeks) {
   return [...groups.values()].flatMap(({ daily, weekly }) => (daily.length > 0 ? daily : [weekly]));
 }
 
-function ownedSourceUrl(url, baseURL) {
+function ownedSourceUrl(url, site) {
   // No try/catch: `bareHost` swallows its own parse failure and returns '', and `tldts` answers
   // `{ domain: null }` rather than throwing on malformed input. The catch this replaced became
   // unreachable when the hand-rolled `new URL` calls went, and an unreachable catch is worse than
   // none: it hides a dependency that starts throwing instead of letting it surface.
   const hostname = bareHost(url);
-  const siteHost = bareHost(baseURL);
-  if (!hostname || !siteHost) {
+  if (!hostname || !site.host) {
     return false;
   }
-  if (hostname === siteHost || hostname.endsWith(`.${siteHost}`)) {
+  if (hostname === site.host || hostname.endsWith(`.${site.host}`)) {
     return true;
   }
   const { domain } = parse(`https://${hostname}/`);
-  return !!domain && domain === parse(`https://${siteHost}/`).domain;
+  return !!domain && domain === site.domain;
+}
+
+/** Answer from `cache`, or compute and store while it holds fewer than `URL_MEMO_CAP` entries. */
+function memoized(cache, key, compute) {
+  if (cache.has(key)) {
+    return cache.get(key);
+  }
+  const value = compute(key);
+  if (cache.size < URL_MEMO_CAP) {
+    cache.set(key, value);
+  }
+  return value;
+}
+
+/**
+ * The two URL helpers the citations read applies to every source occurrence, each memoized for
+ * the request that creates it: normalization per distinct raw string and ownership per distinct
+ * normalized URL, with the site's host and registrable domain computed once. Both helpers are
+ * pure in their arguments, so a repeat can only be skipped, never answered differently. The
+ * maps are local to the call (no cross-request state) and stop growing at `URL_MEMO_CAP`.
+ */
+function createUrlHelpers(baseURL) {
+  const host = bareHost(baseURL);
+  const site = { host, domain: host ? parse(`https://${host}/`).domain : null };
+  const normalized = new Map();
+  const owned = new Map();
+  return {
+    normalize: (raw) => memoized(normalized, raw, normalizeSourceUrl),
+    owns: (url) => memoized(owned, url, (key) => ownedSourceUrl(key, site)),
+  };
+}
+
+/** Add `counts` into `total`, key by key; a key's position is where it was first added. */
+function addCounts(total, counts) {
+  counts.forEach((count, key) => total.set(key, (total.get(key) ?? 0) + count));
+}
+
+/**
+ * One file's rows reduced to what the citations source needs from them, so the rows themselves
+ * can be dropped: the per-URL aggregates of the owned URLs, in first-seen row order, and the
+ * facet counters over EVERY row, owned or not. A row whose `Sources` is not a string still
+ * counts toward the facets.
+ */
+function aggregateCitationRows(rows, urlHelpers) {
+  const urls = new Map();
+  const categories = new Map();
+  const regions = new Map();
+  rows.forEach((row) => {
+    const facetCategory = row.Topic || row.Category;
+    if (hasText(facetCategory)) {
+      categories.set(facetCategory, (categories.get(facetCategory) ?? 0) + 1);
+    }
+    if (hasText(row.Region)) {
+      regions.set(row.Region, (regions.get(row.Region) ?? 0) + 1);
+    }
+    const sources = row.sources || row.Sources || '';
+    if (typeof sources !== 'string') {
+      return;
+    }
+    const rowUrls = new Set(sources.split(/[;\r\n]+/).map((url) => url.trim())
+      .filter(Boolean).map((url) => urlHelpers.normalize(url)));
+    rowUrls.forEach((url) => {
+      if (!urlHelpers.owns(url)) {
+        return;
+      }
+      if (!urls.has(url)) {
+        urls.set(url, { count: 0, regions: new Set(), categories: new Set() });
+      }
+      const aggregate = urls.get(url);
+      aggregate.count += 1;
+      if (row.Region) {
+        aggregate.regions.add(row.Region);
+      }
+      const category = row.Topic || row.Category || '';
+      if (category) {
+        aggregate.categories.add(category);
+      }
+    });
+  });
+  return {
+    urls, categories, regions, rowCount: rows.length,
+  };
+}
+
+/**
+ * Merge the per-file partials, in the order the files were read, into one URL aggregate per week
+ * plus the facet totals. Counts add and sets union, and a Map keeps first-seen order, so merging
+ * file by file in read order gives exactly the aggregate (and the iteration order) that one pass
+ * over the week's concatenated rows would. A file with no data (`partial: null`) still opens its
+ * week.
+ */
+function mergeCitationFiles(files) {
+  const byWeek = new Map();
+  const totals = { categories: new Map(), regions: new Map(), rowCount: 0 };
+  files.forEach(({ key, partial }) => {
+    if (!byWeek.has(key)) {
+      byWeek.set(key, new Map());
+    }
+    if (partial === null) {
+      return;
+    }
+    const aggregates = byWeek.get(key);
+    partial.urls.forEach((fileAggregate, url) => {
+      if (!aggregates.has(url)) {
+        aggregates.set(url, { count: 0, regions: new Set(), categories: new Set() });
+      }
+      const aggregate = aggregates.get(url);
+      aggregate.count += fileAggregate.count;
+      fileAggregate.regions.forEach((region) => aggregate.regions.add(region));
+      fileAggregate.categories.forEach((category) => aggregate.categories.add(category));
+    });
+    addCounts(totals.categories, partial.categories);
+    addCounts(totals.regions, partial.regions);
+    totals.rowCount += partial.rowCount;
+  });
+  return { byWeek, totals };
 }
 
 /** Aggregate URL/week FIRST, then category/region-filter, as extractURLDataOptimized does. */
-function citationsMap(datasets, selected, baseURL) {
+function citationsMap(byWeek, selected) {
   const value = new Map();
-  datasets.forEach(({ rows }) => {
-    const aggregates = new Map();
-    rows.forEach((row) => {
-      const sources = row.sources || row.Sources || '';
-      if (typeof sources !== 'string') {
-        return;
-      }
-      const urls = new Set(sources.split(/[;\r\n]+/).map((url) => url.trim())
-        .filter(Boolean).map(normalizeSourceUrl));
-      urls.forEach((url) => {
-        if (!ownedSourceUrl(url, baseURL)) {
-          return;
-        }
-        if (!aggregates.has(url)) {
-          aggregates.set(url, { count: 0, regions: new Set(), categories: new Set() });
-        }
-        const aggregate = aggregates.get(url);
-        aggregate.count += 1;
-        if (row.Region) {
-          aggregate.regions.add(row.Region);
-        }
-        const category = row.Topic || row.Category || '';
-        if (category) {
-          aggregate.categories.add(category);
-        }
-      });
-    });
+  const matches = (values, filter) => filter === 'all' || [...values].join(',').split(',')
+    .some((item) => item.toLowerCase() === filter.toLowerCase());
+  byWeek.forEach((aggregates) => {
     aggregates.forEach((aggregate, url) => {
-      const matches = (values, filter) => filter === 'all' || [...values].join(',').split(',')
-        .some((item) => item.toLowerCase() === filter.toLowerCase());
       if (!matches(aggregate.regions, selected.region)
         || !matches(aggregate.categories, selected.category)
         || (selected.channel !== 'all' && selected.channel.toLowerCase() !== 'owned')) {
@@ -654,10 +881,10 @@ function facetValues(counts, withCount) {
 /**
  * The summarization filter facets, derived only from the actual scoped data (never a static
  * country/category catalog): the platforms present in the index window, and the categories and
- * regions present in the sheets actually read (with exact row counts). Channel is the sole
- * supported 'owned' scope.
+ * regions present in the sheets actually read (with exact row counts, summed from the per-file
+ * counters). Channel is the sole supported 'owned' scope.
  */
-function citationFacets(indexRows, source, weeks, rows) {
+function citationFacets(indexRows, source, weeks, totals) {
   const platforms = new Map();
   indexRows.forEach((row) => {
     if (!hasText(row.path)
@@ -669,22 +896,11 @@ function citationFacets(indexRows, source, weeks, rows) {
       platforms.set(entry.platform, (platforms.get(entry.platform) ?? 0) + 1);
     }
   });
-  const categories = new Map();
-  const regions = new Map();
-  rows.forEach((row) => {
-    const category = row.Topic || row.Category;
-    if (hasText(category)) {
-      categories.set(category, (categories.get(category) ?? 0) + 1);
-    }
-    if (hasText(row.Region)) {
-      regions.set(row.Region, (regions.get(row.Region) ?? 0) + 1);
-    }
-  });
   return {
     platform: facetValues(platforms, false),
-    category: facetValues(categories, true),
-    region: facetValues(regions, true),
-    channel: rows.length > 0 ? [{ value: 'owned' }] : [],
+    category: facetValues(totals.categories, true),
+    region: facetValues(totals.regions, true),
+    channel: totals.rowCount > 0 ? [{ value: 'owned' }] : [],
   };
 }
 
@@ -694,13 +910,35 @@ function emptyFacets() {
   };
 }
 
-async function citationsSheet(context, input) {
+/** Run one daily read and add its wall time to `stats`, whether it settles or throws. */
+async function timedRead(stats, read) {
+  const startedAt = Date.now();
+  try {
+    return await read();
+  } finally {
+    const elapsed = Date.now() - startedAt;
+    /* eslint-disable no-param-reassign */
+    stats.fileReads += 1;
+    stats.readMsMax = Math.max(stats.readMsMax, elapsed);
+    stats.readMsSum += elapsed;
+    /* eslint-enable no-param-reassign */
+  }
+}
+
+async function citationsSheet(context, input, stats) {
   const selected = citationContext(input.query);
   const source = await sheetContext(context, input);
   if (source === null) {
     return { value: new Map(), options: emptyFacets() };
   }
   await validateCitationFilters(context, source, selected);
+  if (isHlxSheetDataBlocked(source.siteId, 'brand-presence')) {
+    // The LLMO data route refuses these sheets for this site, so nothing is read. The same
+    // authorization the unblocked path runs on its first read still applies, so a caller the
+    // data route denies stays denied (403) and is not degraded to a 200.
+    await authorizeSheetRead(context, source, 'query-index.json');
+    throw pgMigratedError();
+  }
   const weeks = citationWeeks(input.now ?? new Date());
   const index = await readSheet(context, source, 'query-index.json');
   if (index.noData) {
@@ -708,31 +946,30 @@ async function citationsSheet(context, input) {
   }
   const indexRows = sheetRows(index.data);
   const paths = citationPaths(indexRows, source, selected, weeks);
-  const byWeek = new Map();
-  const merged = [];
-  // Serial by design, not bounded concurrency: the reads are few (one per week in the window),
-  // index order is preserved, and the first fetch or parse failure fails the whole source.
-  for (const path of paths) {
-    // eslint-disable-next-line no-await-in-loop
-    const result = await readSheet(context, source, path, { sheets: 'all,brand_vs_competitors' });
+  const urlHelpers = createUrlHelpers(input.site.baseURL ?? input.site.baseUrl);
+  // Bounded concurrency over the daily files. Results come back in index order, so the merge below
+  // sees what a serial loop produced, and the lowest-index failure fails the whole source, as the
+  // first failure of a serial loop did. Each file is reduced to its partial inside its task.
+  const reader = createSheetReader(context, source);
+  const files = await mapBounded(paths, CITATION_READ_CONCURRENCY, async (path) => {
+    const result = await timedRead(stats, () => (
+      reader.read(path, { sheets: 'all,brand_vs_competitors' })
+    ));
     const entry = indexEntry(path, source);
-    const key = `${entry.year}-${entry.week}`;
-    if (!byWeek.has(key)) {
-      byWeek.set(key, { rows: [] });
-    }
+    let partial = null;
     if (!result.noData) {
       const payload = result.data;
       if (!isPlainObject(payload) || (!isPlainObject(payload.all) && payload[':type'] !== 'sheet')) {
         throw sourceError(SOURCE_STATES.UNAVAILABLE, 'Missing citations sheet');
       }
-      const rows = sheetRows(payload.all ?? payload);
-      byWeek.get(key).rows.push(...rows);
-      merged.push(...rows);
+      partial = aggregateCitationRows(sheetRows(payload.all ?? payload), urlHelpers);
     }
-  }
+    return { key: `${entry.year}-${entry.week}`, partial };
+  });
+  const { byWeek, totals } = mergeCitationFiles(files);
   return {
-    value: citationsMap([...byWeek.values()], selected, input.site.baseURL ?? input.site.baseUrl),
-    options: citationFacets(indexRows, source, weeks, merged),
+    value: citationsMap(byWeek, selected),
+    options: citationFacets(indexRows, source, weeks, totals),
   };
 }
 
@@ -875,13 +1112,28 @@ export async function assertSuggestionFeedScope(context, { siteId, opportunityId
 }
 
 /**
+ * One info line per loaded source: its final state and wall time, so a slow view can be split by
+ * source from the logs. The citations line also carries the daily sheet reads (count, slowest,
+ * summed) as key=value pairs, which is what a read-concurrency decision needs. When the
+ * edge-deployed scan was started before the loader, `durationMs` is only the loader's wait for it,
+ * so that line carries the scan's own wall time as `scanMs`.
+ */
+function logSourceTiming(context, id, state, startedAt, stats) {
+  const reads = id === CITATIONS_INPUT
+    ? ` fileReads=${stats.fileReads} readMsMax=${stats.readMsMax} readMsSum=${stats.readMsSum}` : '';
+  const scan = Number.isFinite(stats.scanMs) ? ` scanMs=${stats.scanMs}` : '';
+  context.log?.info?.(`[opportunity-view] source=${id} state=${state} durationMs=${Date.now() - startedAt}${reads}${scan}`);
+}
+
+/**
  * Loads only the native extras a raw opportunity type consumes. Every source enforces its own
  * site access, FACS collection scope and S2S capability before reading; a healthy empty read is
  * returned as an empty value with `state: ok`, distinct from a `null` value with a failure state.
  * Invalid query values that only a native read can reject propagate as a 400 rather than degrade.
  *
  * @param {object} context Request context (`attributes`, `dataAccess`, `s3`, `env`, `pathInfo`).
- * @param {object} input `{ siteEntity, site, opportunity, suggestions, query, now? }`.
+ * @param {object} input `{ siteEntity, site, opportunity, suggestions, query, now?, preStarted? }`.
+ *   `preStarted.edgeDeployedScan` is a scan from `startEdgeDeployedScan`, for a prerender view.
  * @returns {Promise<{ values: Record<string, *>, states: Record<string, string> }>}
  */
 export async function loadViewSources(context, input = {}) {
@@ -889,8 +1141,15 @@ export async function loadViewSources(context, input = {}) {
   const values = {};
   const states = {};
   await Promise.all(ids.map(async (id) => {
+    const startedAt = Date.now();
+    // The citations source fills the read fields (the wall time of its daily sheet reads); the
+    // edge-deployed source fills `scanMs` when its scan was started before it.
+    const stats = {
+      fileReads: 0, readMsMax: 0, readMsSum: 0, scanMs: null,
+    };
+    let state;
     try {
-      const result = await LOADERS[id](context, input);
+      const result = await LOADERS[id](context, input, stats);
       // citationsSheet carries a companion facet source; the rest return a bare value.
       if (id === CITATIONS_INPUT) {
         values[CITATIONS_INPUT] = result.value;
@@ -901,6 +1160,7 @@ export async function loadViewSources(context, input = {}) {
         values[id] = result;
         states[id] = SOURCE_STATES.OK;
       }
+      state = SOURCE_STATES.OK;
     } catch (error) {
       // Only THIS MODULE's own query rejections are the caller's to surface, and they carry the
       // `parameter` that `invalidQuery` sets. Rethrowing on any integer `status` also let an
@@ -910,15 +1170,19 @@ export async function loadViewSources(context, input = {}) {
       if (error.status === 400 && hasText(error.parameter)) {
         throw error;
       }
-      const state = failureState(error);
+      state = failureState(error);
       // A degraded source answers 200 with a warning, so without this line the failure leaves no
       // server-side trace at all and nothing to alert on.
       // One countable line per source and state, carrying the ids a responder needs. A degraded
       // source answers 200, so this is the only signal that a revoked key or an IAM regression is
       // quietly nulling a column across every view that reads it.
-      context.log?.warn?.(`[opportunity-view] source degraded source=${id} state=${state}`, {
+      // An expected degradation (the site's sheets live in Postgres) is not an alert: it logs at
+      // info so a `warn` count keeps meaning "something broke".
+      const level = error.reason === PG_MIGRATED_REASON ? 'info' : 'warn';
+      context.log?.[level]?.(`[opportunity-view] source degraded source=${id} state=${state}`, {
         source: id,
         state,
+        reason: error.reason ?? null,
         type: input.opportunity?.type ?? null,
         siteId: input.site?.id ?? null,
         opportunityId: input.opportunity?.id ?? null,
@@ -931,6 +1195,8 @@ export async function loadViewSources(context, input = {}) {
         states[CITATIONS_OPTIONS_INPUT] = state;
       }
     }
+    // After the try/catch: one line for the final state, whichever way the source went.
+    logSourceTiming(context, id, state, startedAt, stats);
   }));
   return { values, states };
 }
@@ -1049,10 +1315,56 @@ function agenticClient(context, siteId, agentic) {
   return rotation.rotatingPostgrest(client, siteId, AGENTIC_DATASET);
 }
 
+/** A failed hits batch, carrying the state the whole lookup then ends with. */
+class HitsBatchFailure extends Error {
+  constructor(state) {
+    super('Agentic hits batch failed');
+    this.name = 'HitsBatchFailure';
+    this.state = state;
+  }
+}
+
+/**
+ * One batch of the native RPC, as `[key, row]` entries ready to merge. Every way the batch can
+ * fail throws a `HitsBatchFailure` with the state the lookup ends with; anything else thrown here
+ * is unexpected and propagates unclassified.
+ */
+async function readHitsBatch(client, siteId, window, batch) {
+  let response;
+  try {
+    response = await client.rpc(AGENTIC_HITS_RPC, {
+      p_site_id: siteId,
+      p_start_date: window.startDate,
+      p_end_date: window.endDate,
+      p_urls: batch,
+      p_platform: null,
+      p_user_agent: null,
+    });
+  } catch {
+    throw new HitsBatchFailure(SOURCE_STATES.UNAVAILABLE);
+  }
+  const error = ownValue(response, 'error');
+  if (error !== undefined && error !== null) {
+    throw new HitsBatchFailure(responseErrorState(error, ownValue(response, 'status')));
+  }
+  const data = ownValue(response, 'data');
+  const rows = data === null || data === undefined ? [] : inertCopy(data);
+  if (!Array.isArray(rows)) {
+    throw new HitsBatchFailure(SOURCE_STATES.UNAVAILABLE);
+  }
+  const parsed = rows.map(readRow);
+  if (parsed.some((row) => row === null)) {
+    throw new HitsBatchFailure(SOURCE_STATES.UNAVAILABLE);
+  }
+  return parsed.map((row) => [pathLookupKey(row.urlPath), row]).filter(([key]) => key);
+}
+
 /**
  * Looks up the last four whole weeks of Agentic hits for the already-collected, authorized row
- * URLs via the native `rpc_agentic_hits_for_urls` function. Batches run one at a time and the
- * first failure ends the lookup: the result is all-or-nothing.
+ * URLs via the native `rpc_agentic_hits_for_urls` function. Batches run a few at a time, and the
+ * result is the one a one-at-a-time run would give: all-or-nothing, decided by the first failed
+ * batch in batch order (so the same warning state under mixed failures), with a row that appears
+ * in several batches taken from the last of them.
  *
  * On any failure the value is `null` (never a fabricated zero map) so the builder does not read it
  * as a known zero; a healthy run with no matching rows returns an empty Map with `state: ok`.
@@ -1087,41 +1399,19 @@ export async function loadAgenticHits(context, input = {}, urls = []) {
   } catch (error) {
     return { value: null, state: failureState(error) };
   }
-  const lookup = new Map();
-  for (const batch of batches) {
-    let response;
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      response = await client.rpc(AGENTIC_HITS_RPC, {
-        p_site_id: siteId,
-        p_start_date: window.startDate,
-        p_end_date: window.endDate,
-        p_urls: batch,
-        p_platform: null,
-        p_user_agent: null,
-      });
-    } catch {
-      return { value: null, state: SOURCE_STATES.UNAVAILABLE };
+  let batchEntries;
+  try {
+    batchEntries = await mapBounded(batches, AGENTIC_HITS_CONCURRENCY, (batch) => (
+      readHitsBatch(client, siteId, window, batch)
+    ));
+  } catch (error) {
+    if (error instanceof HitsBatchFailure) {
+      return { value: null, state: error.state };
     }
-    const error = ownValue(response, 'error');
-    if (error !== undefined && error !== null) {
-      return { value: null, state: responseErrorState(error, ownValue(response, 'status')) };
-    }
-    const data = ownValue(response, 'data');
-    const rows = data === null || data === undefined ? [] : inertCopy(data);
-    if (!Array.isArray(rows)) {
-      return { value: null, state: SOURCE_STATES.UNAVAILABLE };
-    }
-    const parsed = rows.map(readRow);
-    if (parsed.some((row) => row === null)) {
-      return { value: null, state: SOURCE_STATES.UNAVAILABLE };
-    }
-    parsed.forEach((row) => {
-      const key = pathLookupKey(row.urlPath);
-      if (key) {
-        lookup.set(key, row);
-      }
-    });
+    throw error;
   }
+  // In batch order, whatever order the batches finished in, so the last row of a key still wins.
+  const lookup = new Map();
+  batchEntries.forEach((entries) => entries.forEach(([key, row]) => lookup.set(key, row)));
   return { value: hitsMapOf(lookup), state: SOURCE_STATES.OK };
 }

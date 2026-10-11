@@ -22809,7 +22809,7 @@ LeanOpportunityPageRowSummarization:
     <<: *leanPageRowBaseProps
     citations:
       type: [number, 'null']
-      description: Citation count for the row; null when the citations source failed (citations-unavailable).
+      description: Citation count for the row; null when the citations source failed (citations-unavailable), or when the site's brand-presence sheets are served from Postgres (the LLMO data route answers 403 for them), in which case the source is always unavailable.
     highImpactScore:
       type: [number, 'null']
       description: High-impact ranking score computed parent-first; null when below the eligibility floor.

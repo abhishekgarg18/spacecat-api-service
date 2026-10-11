@@ -10,13 +10,19 @@
  * governing permissions and limitations under the License.
  */
 
+import { readFileSync } from 'node:fs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import nock from 'nock';
 import { queryLlmoFiles } from '../../../src/controllers/llmo/llmo-query-handler.js';
 import { SOURCE_STATES } from '../../../src/support/opportunity-view/sources.js';
-import { normalizeSourceUrl } from '../../../src/support/opportunity-view/utils.js';
+import { buildPageSuggestionsView } from '../../../src/support/opportunity-view/page-suggestions.js';
+import {
+  HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS,
+  isHlxSheetDataBlocked,
+} from '../../../src/support/hlx-pg-migration.js';
+import { bareHost, normalizeSourceUrl } from '../../../src/support/opportunity-view/utils.js';
 import { UnauthorizedProductError } from '../../../src/support/errors.js';
 import { EntitlementDenialError } from '../../../src/support/entitlement-denial-error.js';
 
@@ -39,6 +45,175 @@ function suggestion(opportunityId, data) {
   return { getOpportunityId: () => opportunityId, getData: () => data };
 }
 
+/* -------------------------------------------------------------------------------------------- */
+/* Seeded citations fixture for the golden-output characterization test.                       */
+/* -------------------------------------------------------------------------------------------- */
+
+const GOLDEN_SEED = 20261007;
+// Monday of ISO week 1 of 2026; with `now` = 2026-10-07 the window is weeks 37-40.
+const GOLDEN_WEEK_ONE = Date.UTC(2025, 11, 29);
+const GOLDEN_WEEKS = [37, 38, 39, 40];
+const GOLDEN_OWNED_URLS = [
+  'https://www.example.com/a',
+  'https://www.example.com/a/',
+  'https://www.example.com/a?utm_source=x',
+  'https://example.com/b',
+  'https://help.example.com/c?x=1',
+  'https://blog.example.com/d#section',
+  'https://EXAMPLE.com/E',
+  'https://www.example.com/f?b=2&a=1',
+  'https://shop.example.com/g/',
+  'https://example.com/',
+];
+// A long tail of rarely repeated pages, so category and region filters have URLs to separate.
+const GOLDEN_TAIL_URLS = Array.from({ length: 120 }, (_, i) => (
+  `https://${i % 7 === 0 ? 'help' : 'www'}.example.com/p/${i}${i % 11 === 0 ? '/' : ''}`
+));
+const GOLDEN_FOREIGN_URLS = [
+  'https://publisher.example/a',
+  'https://www.other.org/x',
+  'https://news.test/story?id=7',
+  'https://example.org/lookalike',
+];
+const GOLDEN_MALFORMED_URLS = [
+  'not a url', '/relative/path', 'ftp://example.com/z', 'http://', 'mailto:a@example.com',
+];
+const GOLDEN_CATEGORIES = ['Travel', 'Finance', 'Health'];
+const GOLDEN_REGIONS = ['US', 'CA', 'DE', 'US,CA', 'CA, DE'];
+const GOLDEN_SCENARIOS = [
+  { name: 'unfiltered', query: {} },
+  { name: 'category', query: { category: 'travel' } },
+  { name: 'region', query: { region: 'CA' } },
+  { name: 'category-and-region', query: { category: 'Finance', region: 'DE' } },
+  { name: 'channel-owned', query: { channel: 'owned' } },
+  { name: 'channel-not-owned', query: { channel: 'social' } },
+  { name: 'category-region-owned', query: { category: 'Health', region: 'US', channel: 'Owned' } },
+];
+
+/** mulberry32: a tiny deterministic PRNG, so the fixture is identical on every run and machine. */
+function seededRandom(seed) {
+  let state = seed;
+  /* eslint-disable no-bitwise */
+  return () => {
+    state = (state + 0x6D2B79F5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  /* eslint-enable no-bitwise */
+}
+
+/**
+ * Four weeks of seven daily brand-presence files of about 40 rows each, plus the index that lists
+ * them (shuffled, with weekly aggregates, another platform, an out-of-window week and an unrelated
+ * data plane beside them). Rows cover the shapes the citations source has to survive: empty,
+ * non-string and multi-URL `Sources`, `Topic` against `Category`, comma-separated `Region`,
+ * duplicate URLs across rows and files, unowned and malformed hosts, and one `noData` day.
+ */
+function goldenCitationFiles() {
+  const random = seededRandom(GOLDEN_SEED);
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const pickUrl = () => {
+    const roll = random();
+    if (roll < 0.2) {
+      return pick(GOLDEN_OWNED_URLS);
+    }
+    if (roll < 0.65) {
+      return pick(GOLDEN_TAIL_URLS);
+    }
+    return roll < 0.9 ? pick(GOLDEN_FOREIGN_URLS) : pick(GOLDEN_MALFORMED_URLS);
+  };
+  const sources = () => {
+    const roll = random();
+    if (roll < 0.1) {
+      return ['Sources', ''];
+    }
+    if (roll < 0.2) {
+      return ['Sources', pick([null, 42, ['https://www.example.com/a'], {}])];
+    }
+    if (roll < 0.45) {
+      return ['Sources', pickUrl()];
+    }
+    const urls = Array.from({ length: 2 + Math.floor(random() * 3) }, pickUrl);
+    if (roll < 0.7) {
+      return ['Sources', urls.join(';')];
+    }
+    if (roll < 0.85) {
+      return ['Sources', urls.join(random() < 0.5 ? '\n' : '\r\n')];
+    }
+    // The lowercase key is read too, but only when `Sources` is absent.
+    return ['sources', urls.join(' ; ')];
+  };
+  const row = () => {
+    const [key, value] = sources();
+    const result = { [key]: value };
+    const roll = random();
+    if (roll < 0.45) {
+      result.Topic = pick(GOLDEN_CATEGORIES);
+    } else if (roll < 0.85) {
+      result.Category = pick(GOLDEN_CATEGORIES);
+    } else if (roll < 0.9) {
+      result.Topic = pick(GOLDEN_CATEGORIES);
+      result.Category = pick(GOLDEN_CATEGORIES);
+    }
+    if (random() < 0.9) {
+      result.Region = pick(GOLDEN_REGIONS);
+    }
+    result.Prompt = `prompt ${Math.floor(random() * 1000)}`;
+    return result;
+  };
+
+  const sheets = new Map();
+  const indexPaths = [];
+  GOLDEN_WEEKS.forEach((week) => {
+    for (let day = 0; day < 7; day += 1) {
+      const date = new Date(GOLDEN_WEEK_ONE + ((week - 1) * 7 + day) * 24 * 60 * 60 * 1000);
+      const stamp = [date.getUTCDate(), date.getUTCMonth() + 1, date.getUTCFullYear() % 100]
+        .map((part) => String(part).padStart(2, '0')).join('');
+      const file = `brandpresence-all-w${week}-2026-${stamp}.json`;
+      const rows = Array.from({ length: 34 + Math.floor(random() * 13) }, row);
+      let payload;
+      if (week === 38 && day === 3) {
+        payload = { noData: true };
+      } else if ((week + day) % 9 === 0) {
+        payload = { data: { ':type': 'sheet', data: rows } };
+      } else {
+        payload = {
+          data: {
+            ':type': 'multi-sheet', all: { data: rows }, brand_vs_competitors: { data: [] },
+          },
+        };
+      }
+      sheets.set(`w${week}/${file}`, payload);
+      indexPaths.push(`/synthetic/brand-presence/w${week}/${file}`);
+    }
+    indexPaths.push(`/synthetic/brand-presence/brandpresence-all-w${week}-2026.json`);
+  });
+  indexPaths.push(
+    '/synthetic/brand-presence/brandpresence-chatgpt-w40-2026.json',
+    '/synthetic/brand-presence/brandpresence-all-w41-2026.json',
+    '/synthetic/agentic-traffic/agentictraffic-w40-2026.json',
+  );
+  // Fisher-Yates with the seeded generator: index order decides read order and map order.
+  for (let i = indexPaths.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    [indexPaths[i], indexPaths[j]] = [indexPaths[j], indexPaths[i]];
+  }
+  return {
+    dailyFiles: sheets.size,
+    read: async (scope) => {
+      if (scope.params.dataSource === 'query-index.json') {
+        return { data: { data: indexPaths.map((path) => ({ path })) } };
+      }
+      return sheets.get(`${scope.params.week}/${scope.params.dataSource}`);
+    },
+  };
+}
+
+const flush = () => new Promise((resolve) => {
+  setImmediate(resolve);
+});
+
 describe('lean Opportunity view native sources', () => {
   let sandbox;
   let context;
@@ -46,6 +221,7 @@ describe('lean Opportunity view native sources', () => {
   let input;
   let loadViewSources;
   let loadAgenticHits;
+  let startEdgeDeployedScan;
   let assertSuggestionFeedScope;
   let hasAccess;
   let flag;
@@ -56,6 +232,8 @@ describe('lean Opportunity view native sources', () => {
   let llmo;
   let modulePromise;
   let useNativeQuery;
+  let normalizeUrl;
+  let hostOf;
   let gaFlag;
   let hasS2SCapability;
 
@@ -71,6 +249,17 @@ describe('lean Opportunity view native sources', () => {
       '@adobe/spacecat-shared-launchdarkly-client': {
         LaunchDarklyClient: { createFrom: () => ({ variation: (...args) => gaFlag(...args) }) },
       },
+      // Delegates to the real helpers; the spies only count how often the source calls them.
+      '../../../src/support/opportunity-view/utils.js': {
+        normalizeSourceUrl: (...args) => normalizeUrl(...args),
+        bareHost: (...args) => hostOf(...args),
+      },
+      // The global mocks below make esmock load the whole import graph afresh, which would give
+      // this module its own copy of the Set. Delegating to the instance the tests import keeps one
+      // Set under test, so a synthetic id added here is the id the source consults.
+      '../../../src/support/hlx-pg-migration.js': {
+        isHlxSheetDataBlocked: (...args) => isHlxSheetDataBlocked(...args),
+      },
     }, {
       // http-utils has a nested LD client, distinct from api-service's root package.
       [LD_MODULE]: {
@@ -84,6 +273,7 @@ describe('lean Opportunity view native sources', () => {
     const module = await modulePromise;
     loadViewSources = module.loadViewSources;
     loadAgenticHits = module.loadAgenticHits;
+    startEdgeDeployedScan = module.startEdgeDeployedScan;
     assertSuggestionFeedScope = module.assertSuggestionFeedScope;
   }
 
@@ -108,6 +298,8 @@ describe('lean Opportunity view native sources', () => {
     nock.disableNetConnect();
     hasAccess = sandbox.stub().resolves(true);
     hasS2SCapability = sandbox.stub().resolves({ allowed: true });
+    normalizeUrl = sandbox.spy(normalizeSourceUrl);
+    hostOf = sandbox.spy(bareHost);
     gaFlag = sandbox.stub().resolves(true);
     flag = sandbox.stub().resolves(true);
     bindings = sandbox.stub().resolves([]);
@@ -214,6 +406,111 @@ describe('lean Opportunity view native sources', () => {
     context.dataAccess.Suggestion.all.firstCall.args[1].where({ opportunityId: 'column' }, { in: inFilter });
     expect(inFilter.firstCall.args).to.deep.equal(['column', ['h', 'f']]);
     expect(context.dataAccess.Suggestion.all.calledOnce).to.equal(true);
+  });
+
+  /* ---- Pre-started edge-deployed scan ------------------------------------------------------- */
+
+  describe('a pre-started edge-deployed scan', () => {
+    const arrangeEdgeData = () => {
+      asType('prerender', 'aso');
+      llmo = {};
+      context.dataAccess.Opportunity.allBySiteId.resolves([
+        opportunity('h', 'headings'), opportunity('f', 'faq'), opportunity('p', 'prerender'),
+      ]);
+      context.dataAccess.Suggestion.all.resolves([
+        suggestion('h', { url: `${BASE_URL}/a`, edgeDeployed: true }),
+        suggestion('f', { url: `${BASE_URL}/a`, edgeDeployed: true }),
+        suggestion('p', { url: `${BASE_URL}/hidden`, edgeDeployed: true }),
+      ]);
+    };
+    const startScan = () => startEdgeDeployedScan(context, { siteEntity, site: { id: SITE_ID } });
+    const edgeLines = (log) => log.getCalls()
+      .filter(({ args }) => String(args[0]).includes('source degraded') && args[1]?.source === 'edgeDeployedUrls')
+      .map(({ args }) => args);
+
+    it('edgeDeployedUrls uses a pre-started scan and joins it to the visible rows', async () => {
+      arrangeEdgeData();
+      // The scan starts before the feed is read, so it knows no visible rows; the join happens
+      // when the loader runs, against the rows known by then.
+      const scan = startScan();
+      input.suggestions = [{ id: 'v-a', data: { url: 'https://example.com/a/' } }];
+      input.preStarted = { edgeDeployedScan: scan };
+      const result = await loadViewSources(context, input);
+      expect(result.states.edgeDeployedUrls).to.equal(SOURCE_STATES.OK);
+      expect([...result.values.edgeDeployedUrls]).to.deep.equal([
+        ['https://example.com/a/', { sources: ['headings', 'faq'] }],
+      ]);
+      // The scan ran once, and the loader did not run it again.
+      expect(context.dataAccess.Opportunity.allBySiteId.calledOnce).to.equal(true);
+      expect(context.dataAccess.Suggestion.all.calledOnce).to.equal(true);
+
+      // The same answer as the loader scanning inline.
+      delete input.preStarted;
+      const inline = await loadViewSources(context, input);
+      expect(inline.values.edgeDeployedUrls).to.deep.equal(result.values.edgeDeployedUrls);
+      expect(context.dataAccess.Opportunity.allBySiteId.calledTwice).to.equal(true);
+    });
+
+    it('joins nothing when the pre-started scan found nothing deployed', async () => {
+      asType('prerender', 'aso');
+      llmo = {};
+      const scan = startScan();
+      input.suggestions = [{ id: 'v-a', data: { url: `${BASE_URL}/a` } }];
+      input.preStarted = { edgeDeployedScan: scan };
+      const result = await loadViewSources(context, input);
+      expect(result.states.edgeDeployedUrls).to.equal(SOURCE_STATES.OK);
+      expect(result.values.edgeDeployedUrls.size).to.equal(0);
+      expect(context.dataAccess.Suggestion.all.called).to.equal(false);
+    });
+
+    it('a failed pre-started scan degrades the source exactly like an inline failure', async () => {
+      const failures = [
+        ['a thrown read', () => context.dataAccess.Opportunity.allBySiteId.rejects(new Error('private database address')), SOURCE_STATES.UNAVAILABLE],
+        ['a malformed collection', () => context.dataAccess.Opportunity.allBySiteId.resolves({}), SOURCE_STATES.UNAVAILABLE],
+        ['malformed suggestions', () => context.dataAccess.Suggestion.all.resolves({}), SOURCE_STATES.UNAVAILABLE],
+        ['a site access denial', () => hasAccess.resolves(false), SOURCE_STATES.NOT_AUTHORIZED],
+        ['an entitlement denial', () => hasAccess.rejects(new EntitlementDenialError('Missing entitlement')), SOURCE_STATES.NOT_AUTHORIZED],
+        ['a failed route authorization', () => {
+          context.attributes.authInfo.hasFacsPermission = () => false;
+          bindings.rejects(new Error('private binding failure'));
+        }, SOURCE_STATES.NOT_AUTHORIZED],
+      ];
+      for (const [name, fail, state] of failures) {
+        arrangeEdgeData();
+        fail();
+        input.suggestions = [{ id: 'v-a', data: { url: `${BASE_URL}/a` } }];
+
+        context.log.warn.resetHistory();
+        // eslint-disable-next-line no-await-in-loop
+        const inline = await loadViewSources(context, input);
+        const inlineLines = edgeLines(context.log.warn);
+
+        context.log.warn.resetHistory();
+        input.preStarted = { edgeDeployedScan: startScan() };
+        // eslint-disable-next-line no-await-in-loop
+        const early = await loadViewSources(context, input);
+        const earlyLines = edgeLines(context.log.warn);
+        delete input.preStarted;
+
+        expect(inline.states.edgeDeployedUrls, name).to.equal(state);
+        expect(early.states.edgeDeployedUrls, name).to.equal(inline.states.edgeDeployedUrls);
+        expect(early.values.edgeDeployedUrls, name).to.equal(null);
+        // The same degraded-source line, with the same error detail.
+        expect(earlyLines, name).to.have.lengthOf(1);
+        expect(earlyLines, name).to.deep.equal(inlineLines);
+        hasAccess.resolves(true);
+        bindings.resolves([]);
+        context.attributes.authInfo.hasFacsPermission = () => true;
+      }
+    });
+
+    it('starts as a promise that never rejects', async () => {
+      arrangeEdgeData();
+      context.dataAccess.Opportunity.allBySiteId.rejects(new Error('private database address'));
+      const outcome = await startScan();
+      expect(outcome.ok).to.equal(false);
+      expect(outcome.error.message).to.equal('private database address');
+    });
   });
 
   it('creates a fresh native ASO collection scope instead of trusting the null item getter', async () => {
@@ -429,8 +726,9 @@ describe('lean Opportunity view native sources', () => {
 
   /* ---- Summarization citations source ----------------------------------------------------- */
 
-  function citationsFixture() {
+  function citationsFixture(onRead = () => {}) {
     query.callsFake(async (scope) => {
+      onRead(scope);
       if (scope.params.dataSource === 'query-index.json') {
         return {
           data: {
@@ -605,6 +903,944 @@ describe('lean Opportunity view native sources', () => {
     expect(result.values.citationsSheet.get(`${BASE_URL}/a`)).to.equal(2);
     expect(query.callCount).to.equal(3);
     expect(query.secondCall.args[0].params.week).to.equal('w40');
+  });
+
+  /*
+   * The pre-change output of the citations source, recorded once from the unmodified code and
+   * committed. It is what the later performance changes (memoized URL helpers, per-file
+   * aggregation, bounded concurrency, a narrower sheet read) must reproduce byte for byte: the map
+   * entries in iteration order, and the facet object. Never regenerate it to make a change pass.
+   */
+  it('citations output equals the golden output of the pre-change implementation', async () => {
+    const golden = JSON.parse(readFileSync(new URL('../../fixtures/llmo/citations-golden-output.json', import.meta.url), 'utf8'));
+    asType('summarization', 'llmo');
+    readConfig.resolves({
+      config: {
+        categories: {
+          travel: { name: 'Travel', region: ['US', 'CA'] },
+          finance: { name: 'Finance', region: 'DE' },
+          health: { name: 'Health', region: ['US'] },
+        },
+      },
+    });
+    const files = goldenCitationFiles();
+    expect(files.dailyFiles).to.equal(GOLDEN_WEEKS.length * 7);
+    query.callsFake(files.read);
+    const actual = {};
+    for (const scenario of GOLDEN_SCENARIOS) {
+      input.query = scenario.query;
+      query.resetHistory();
+      // eslint-disable-next-line no-await-in-loop
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet, scenario.name).to.equal(SOURCE_STATES.OK);
+      expect(result.states.citationsOptions, scenario.name).to.equal(SOURCE_STATES.OK);
+      // The index plus every one of the 28 daily files, whatever the filters are.
+      expect(query.callCount, scenario.name).to.equal(files.dailyFiles + 1);
+      actual[scenario.name] = {
+        citations: [...result.values.citationsSheet],
+        facets: result.values.citationsOptions,
+      };
+    }
+    expect(Object.keys(actual)).to.deep.equal(GOLDEN_SCENARIOS.map(({ name }) => name));
+    expect(actual).to.deep.equal(golden);
+  });
+
+  /* ---- Request-scoped URL memo -------------------------------------------------------------- */
+
+  /** One weekly file; `urlsPerRow` lists the `Sources` of each row. */
+  function citationsRows(urlsPerRow) {
+    query.callsFake(async (scope) => {
+      if (scope.params.dataSource === 'query-index.json') {
+        return { data: { data: [{ path: '/synthetic/brand-presence/brandpresence-all-w40-2026.json' }] } };
+      }
+      return {
+        data: { all: { data: urlsPerRow.map((urls) => ({ Sources: urls.join(';'), Category: 'Travel', Region: 'US' })) } },
+      };
+    });
+  }
+
+  it('normalizes each distinct source URL once per request', async () => {
+    asType('summarization', 'llmo');
+    // Five distinct raw strings, ten occurrences; the two `/a?x=` forms share one normalized URL.
+    const repeated = [
+      ['https://example.com/a?x=1', 'https://example.com/a?x=2'],
+      ['https://example.com/a', 'https://publisher.example/a'],
+      ['https://help.example.com/b'],
+    ];
+    citationsRows([...repeated, ...repeated]);
+    const result = await loadViewSources(context, input);
+    expect([...result.values.citationsSheet]).to.deep.equal([
+      [`${BASE_URL}/a`, 4], ['https://help.example.com/b', 2],
+    ]);
+    expect(normalizeUrl.args.map(([raw]) => raw).sort()).to.deep.equal([
+      'https://example.com/a',
+      'https://example.com/a?x=1',
+      'https://example.com/a?x=2',
+      'https://help.example.com/b',
+      'https://publisher.example/a',
+    ]);
+    // Ownership: the site's own host once, then one check per distinct normalized URL.
+    expect(hostOf.callCount).to.equal(1 + 3);
+  });
+
+  it('does not share the URL memo across requests', async () => {
+    asType('summarization', 'llmo');
+    citationsRows([['https://example.com/a', 'https://help.example.com/b'], ['https://example.com/a']]);
+    await loadViewSources(context, input);
+    expect(normalizeUrl.callCount).to.equal(2);
+    expect(hostOf.callCount).to.equal(1 + 2);
+    const second = await loadViewSources(context, input);
+    expect(normalizeUrl.callCount).to.equal(4);
+    expect(hostOf.callCount).to.equal(6);
+    expect([...second.values.citationsSheet]).to.deep.equal([
+      [`${BASE_URL}/a`, 2], ['https://help.example.com/b', 1],
+    ]);
+  });
+
+  it('judges ownership against the site baseUrl spelling when baseURL is absent', async () => {
+    asType('summarization', 'llmo');
+    input.site = { id: SITE_ID, baseUrl: BASE_URL, organizationId: 'authorized-spacecat-org' };
+    citationsRows([['https://example.com/a', 'https://publisher.example/a']]);
+    const result = await loadViewSources(context, input);
+    expect([...result.values.citationsSheet]).to.deep.equal([[`${BASE_URL}/a`, 1]]);
+  });
+
+  it('still answers correctly past the memo cap', async function pastTheMemoCap() {
+    this.timeout(60000);
+    asType('summarization', 'llmo');
+    const distinct = 101000; // 1,000 beyond the 100,000-entry cap of each memo
+    const urlAt = (i) => `https://example.com/p/${i}`;
+    const rows = Array.from({ length: distinct / 1000 }, (_, row) => (
+      Array.from({ length: 1000 }, (__, i) => urlAt(row * 1000 + i))
+    ));
+    // The first URL is memoized and the last is not: it is computed again, never stored.
+    rows.push([urlAt(0), urlAt(distinct - 1)]);
+    citationsRows(rows);
+    const result = await loadViewSources(context, input);
+    const counts = result.values.citationsSheet;
+    expect(result.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+    expect(counts.size).to.equal(distinct);
+    expect(counts.get(normalizeSourceUrl(urlAt(0)))).to.equal(2);
+    expect(counts.get(normalizeSourceUrl(urlAt(50000)))).to.equal(1);
+    expect(counts.get(normalizeSourceUrl(urlAt(distinct - 1)))).to.equal(2);
+    expect(normalizeUrl.callCount).to.equal(distinct + 1);
+  });
+
+  /* ---- Per-file aggregation ----------------------------------------------------------------- */
+
+  const daily = (week, stamp) => `w${week}/brandpresence-all-w${week}-2026-${stamp}.json`;
+  const sheetOf = (rows) => ({
+    data: { ':type': 'multi-sheet', all: { data: rows }, brand_vs_competitors: { data: [] } },
+  });
+
+  /** Serve the index (listing `files` in order) and each file's payload, keyed `w<week>/<name>`. */
+  function citationFiles(files) {
+    query.callsFake(async (scope) => {
+      if (scope.params.dataSource === 'query-index.json') {
+        return {
+          data: { data: Object.keys(files).map((name) => ({ path: `/synthetic/brand-presence/${name}` })) },
+        };
+      }
+      return files[`${scope.params.week}/${scope.params.dataSource}`];
+    });
+  }
+
+  it('merges per-file aggregates into the week before filtering', async () => {
+    asType('summarization', 'llmo');
+    readConfig.resolves({ config: { categories: { synthetic: { name: 'Travel', region: ['US', 'CA'] } } } });
+    // Neither file alone is a Travel row in the US; the week's one aggregate for the URL is both.
+    citationFiles({
+      [daily(40, '051026')]: sheetOf([{ Sources: `${BASE_URL}/a`, Category: 'Other', Region: 'US' }]),
+      [daily(40, '061026')]: sheetOf([{ Sources: `${BASE_URL}/a`, Category: 'Travel', Region: 'CA' }]),
+      [daily(39, '281026')]: sheetOf([{ Sources: `${BASE_URL}/b`, Category: 'Other', Region: 'US' }]),
+    });
+    input.query = { category: 'Travel', region: 'US' };
+    const result = await loadViewSources(context, input);
+    expect([...result.values.citationsSheet]).to.deep.equal([[`${BASE_URL}/a`, 2]]);
+  });
+
+  it('keeps a week entry for a noData day and reads the weeks around it unchanged', async () => {
+    asType('summarization', 'llmo');
+    citationFiles({
+      [daily(38, '211026')]: { noData: true },
+      [daily(39, '281026')]: { noData: true },
+      [daily(39, '291026')]: sheetOf([{ Sources: `${BASE_URL}/a`, Category: 'Travel', Region: 'US' }]),
+      [daily(40, '051026')]: sheetOf([{ Sources: `${BASE_URL}/a`, Category: 'Travel', Region: 'US' }]),
+    });
+    const result = await loadViewSources(context, input);
+    expect(query.callCount).to.equal(5);
+    expect([...result.values.citationsSheet]).to.deep.equal([[`${BASE_URL}/a`, 2]]);
+    expect(result.values.citationsOptions.category).to.deep.equal([{ value: 'Travel', count: 2 }]);
+    expect(result.values.citationsOptions.region).to.deep.equal([{ value: 'US', count: 2 }]);
+  });
+
+  it('counts facet categories and regions over unowned rows too', async () => {
+    asType('summarization', 'llmo');
+    citationFiles({
+      [daily(40, '051026')]: sheetOf([
+        { Sources: 'https://publisher.example/a', Topic: 'Travel', Region: 'US' },
+        { Sources: 42, Category: 'Health', Region: 'CA' },
+        { Sources: `${BASE_URL}/a`, Topic: 'Travel' },
+        { Sources: '', Category: '', Region: '' },
+      ]),
+      [daily(40, '061026')]: sheetOf([{ Sources: 'https://publisher.example/b', Topic: 'Travel', Region: 'US' }]),
+    });
+    const result = await loadViewSources(context, input);
+    expect([...result.values.citationsSheet]).to.deep.equal([[`${BASE_URL}/a`, 1]]);
+    expect(result.values.citationsOptions.category).to.deep.equal([
+      { value: 'Health', count: 1 }, { value: 'Travel', count: 3 },
+    ]);
+    expect(result.values.citationsOptions.region).to.deep.equal([
+      { value: 'CA', count: 1 }, { value: 'US', count: 2 },
+    ]);
+    expect(result.values.citationsOptions.channel).to.deep.equal([{ value: 'owned' }]);
+  });
+
+  it('offers no channel facet when the sheets hold no rows', async () => {
+    asType('summarization', 'llmo');
+    citationFiles({ [daily(40, '051026')]: sheetOf([]) });
+    const result = await loadViewSources(context, input);
+    expect(result.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+    expect(result.values.citationsSheet.size).to.equal(0);
+    expect(result.values.citationsOptions.channel).to.deep.equal([]);
+  });
+
+  /* ---- Bounded concurrency of the daily reads ---------------------------------------------- */
+
+  /**
+   * Hold every daily read until the test releases it; the index is served at once. `serve(scope,
+   * number)` answers (or throws for) the read that was the `number`th daily read to start.
+   */
+  function gatedReads(serve) {
+    const gate = {
+      waiting: [], started: 0, settled: 0, inFlight: 0, peak: 0,
+    };
+    query.callsFake(async (scope) => {
+      if (scope.params.dataSource === 'query-index.json') {
+        return serve(scope);
+      }
+      gate.started += 1;
+      gate.inFlight += 1;
+      gate.peak = Math.max(gate.peak, gate.inFlight);
+      const number = gate.started;
+      try {
+        await new Promise((resolve) => {
+          gate.waiting.push({ number, resolve });
+        });
+        return await serve(scope, number);
+      } finally {
+        gate.inFlight -= 1;
+        gate.settled += 1;
+      }
+    });
+    return gate;
+  }
+
+  /** Release the waiting reads wave by wave until `loading` settles; returns the wave sizes. */
+  async function drain(gate, loading, arrange = (wave) => wave) {
+    let done = false;
+    const finish = () => {
+      done = true;
+    };
+    loading.then(finish, finish);
+    const waves = [];
+    for (let round = 0; round < 100 && !done; round += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await flush();
+      const wave = gate.waiting.splice(0);
+      if (wave.length > 0) {
+        waves.push(wave.length);
+        arrange(wave).forEach(({ resolve }) => resolve());
+      }
+    }
+    return waves;
+  }
+
+  it('reads daily files concurrently and never above 6', async () => {
+    asType('summarization', 'llmo');
+    const files = goldenCitationFiles();
+    const gate = gatedReads(files.read);
+    const loading = loadViewSources(context, input);
+    const waves = await drain(gate, loading);
+    const result = await loading;
+    expect(result.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+    expect(gate.started).to.equal(files.dailyFiles);
+    // 28 files in waves of at most 6, and 6 really were in flight at once.
+    expect(waves).to.deep.equal([6, 6, 6, 6, 4]);
+    expect(gate.peak).to.equal(6);
+  });
+
+  it('merges in index order when completion order is reversed', async () => {
+    const golden = JSON.parse(readFileSync(new URL('../../fixtures/llmo/citations-golden-output.json', import.meta.url), 'utf8'));
+    asType('summarization', 'llmo');
+    readConfig.resolves({
+      config: {
+        categories: {
+          travel: { name: 'Travel', region: ['US', 'CA'] },
+          finance: { name: 'Finance', region: 'DE' },
+          health: { name: 'Health', region: ['US'] },
+        },
+      },
+    });
+    const actual = {};
+    for (const scenario of GOLDEN_SCENARIOS) {
+      input.query = scenario.query;
+      const gate = gatedReads(goldenCitationFiles().read);
+      const loading = loadViewSources(context, input);
+      // Within each wave the last-started read settles first.
+      // eslint-disable-next-line no-await-in-loop
+      await drain(gate, loading, (wave) => wave.reverse());
+      // eslint-disable-next-line no-await-in-loop
+      const result = await loading;
+      expect(result.states.citationsSheet, scenario.name).to.equal(SOURCE_STATES.OK);
+      actual[scenario.name] = {
+        citations: [...result.values.citationsSheet],
+        facets: result.values.citationsOptions,
+      };
+    }
+    expect(actual).to.deep.equal(golden);
+  });
+
+  it('fails the source with the lowest-index file failure and leaves no read in flight', async () => {
+    asType('summarization', 'llmo');
+    const files = goldenCitationFiles();
+    const gate = gatedReads(async (scope, number) => {
+      if (number === 5 || number === 3) {
+        throw new Error(`daily read ${number} failed`);
+      }
+      return files.read(scope);
+    });
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    let result;
+    try {
+      const loading = loadViewSources(context, input);
+      await flush();
+      expect(gate.waiting).to.have.lengthOf(6);
+      // The later failure (read 5) settles first; nothing may start after it.
+      gate.waiting.splice(gate.waiting.findIndex(({ number }) => number === 5), 1)[0].resolve();
+      await flush();
+      gate.waiting.splice(0).forEach(({ resolve }) => resolve());
+      result = await loading;
+      await flush();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).to.deep.equal([]);
+    expect(result.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+    expect(result.values.citationsSheet).to.equal(null);
+    // The index and the first six daily reads only, all settled before the source answered.
+    expect(query.callCount).to.equal(7);
+    expect(gate.started).to.equal(6);
+    expect(gate.settled).to.equal(6);
+    expect(gate.inFlight).to.equal(0);
+    // The error a serial loop would have hit: the lowest-index failure, not the first to settle.
+    const degraded = context.log.warn.getCalls().find(({ args }) => args[0].includes('source=citationsSheet'));
+    expect(degraded.args[1].message).to.equal('daily read 3 failed');
+    // Every started read is timed, whether it settled or threw.
+    const timing = context.log.info.getCalls().map(({ args }) => args[0])
+      .find((message) => String(message).includes('source=citationsSheet'));
+    expect(timing).to.match(/state=unavailable durationMs=\d+ fileReads=6 readMsMax=\d+ readMsSum=\d+$/);
+  });
+
+  it('a malformed sheet in any file fails the source', async () => {
+    asType('summarization', 'llmo');
+    citationFiles({
+      [daily(40, '051026')]: sheetOf([{ Sources: `${BASE_URL}/a` }]),
+      [daily(40, '061026')]: sheetOf(['not a row']),
+      [daily(40, '071026')]: sheetOf([{ Sources: `${BASE_URL}/b` }]),
+    });
+    const result = await loadViewSources(context, input);
+    expect(result.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+    expect(result.values.citationsSheet).to.equal(null);
+    expect(result.values.citationsOptions).to.equal(null);
+    const degraded = context.log.warn.getCalls().find(({ args }) => args[0].includes('source=citationsSheet'));
+    expect(degraded.args[1].message).to.equal('Malformed sheet');
+  });
+
+  it('an incomplete sheet (total > rows) fails the source', async () => {
+    asType('summarization', 'llmo');
+    citationFiles({
+      [daily(40, '051026')]: sheetOf([{ Sources: `${BASE_URL}/a` }]),
+      [daily(40, '061026')]: {
+        data: { ':type': 'multi-sheet', all: { total: 3, data: [{ Sources: `${BASE_URL}/a` }] } },
+      },
+    });
+    const result = await loadViewSources(context, input);
+    expect(result.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+    const degraded = context.log.warn.getCalls().find(({ args }) => args[0].includes('source=citationsSheet'));
+    expect(degraded.args[1].message).to.equal('Incomplete sheet');
+  });
+
+  it('a file with no citations sheet fails the source', async () => {
+    asType('summarization', 'llmo');
+    citationFiles({
+      [daily(40, '051026')]: sheetOf([{ Sources: `${BASE_URL}/a` }]),
+      [daily(40, '061026')]: { data: { ':type': 'multi-sheet', brand_vs_competitors: { data: [] } } },
+    });
+    const result = await loadViewSources(context, input);
+    expect(result.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+    const degraded = context.log.warn.getCalls().find(({ args }) => args[0].includes('source=citationsSheet'));
+    expect(degraded.args[1].message).to.equal('Missing citations sheet');
+  });
+
+  /* ---- Authorization of the daily reads --------------------------------------------------- */
+
+  /*
+   * Whether the caller may read the sheet route is decided once per path shape and shared by the
+   * daily reads. Only that decision is shared: every read still builds its own scope, because the
+   * scope's params, path and data are what select the file the handler fetches.
+   */
+  describe('authorization of the daily reads', () => {
+    const DAILY_FILES = {
+      [daily(40, '051026')]: sheetOf([{ Sources: `${BASE_URL}/a`, Category: 'Travel', Region: 'US' }]),
+      [daily(40, '061026')]: sheetOf([{ Sources: `${BASE_URL}/b`, Category: 'Travel', Region: 'US' }]),
+      [daily(39, '281026')]: sheetOf([{ Sources: `${BASE_URL}/c`, Category: 'Travel', Region: 'US' }]),
+    };
+    const facsCalls = () => context.attributes.authInfo.hasFacsPermission.callCount;
+    const citationWarnings = () => context.log.warn.getCalls()
+      .filter(({ args }) => args[0].includes('source=citationsSheet'));
+
+    /** Serve the index (listing `files`) and each file, recording what every read was given. */
+    function recordedFiles(files) {
+      const seen = [];
+      query.callsFake(async (scope) => {
+        seen.push({
+          scope,
+          dataSource: scope.params.dataSource,
+          sheetType: scope.params.sheetType,
+          week: scope.params.week,
+          suffix: scope.pathInfo.suffix,
+          data: scope.data,
+        });
+        if (scope.params.dataSource === 'query-index.json') {
+          return {
+            data: { data: Object.keys(files).map((name) => ({ path: `/synthetic/brand-presence/${name}` })) },
+          };
+        }
+        return files[`${scope.params.week}/${scope.params.dataSource}`];
+      });
+      return seen;
+    }
+
+    beforeEach(() => {
+      // The experiments source evaluates FACS too; the counts below are the sheet reads' alone.
+      gaFlag.resolves(false);
+      context.attributes.authInfo.hasFacsPermission = sandbox.stub().returns(true);
+    });
+
+    it('a four-segment path throws Unsupported sheet path before any authorization lookup', async () => {
+      asType('summarization', 'llmo');
+      query.callsFake(async (scope) => {
+        if (scope.params.dataSource === 'query-index.json') {
+          // Four segments below the data folder: it passes the index filter, fits no route shape.
+          return {
+            data: {
+              data: [{ path: '/synthetic/brand-presence/brandpresence-all-x/w40/brandpresence-all-w40-2026-051026.json' }],
+            },
+          };
+        }
+        throw new Error('Must not read a file whose path fits no route shape');
+      });
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+      expect(citationWarnings()[0].args[1].message).to.equal('Unsupported sheet path');
+      // Only the index read was authorized, by one FACS evaluation; the bad path asked for none.
+      expect(query.callCount).to.equal(1);
+      expect(facsCalls()).to.equal(1);
+      expect(hasS2SCapability.called).to.equal(false);
+
+      // An S2S consumer is checked on its capability instead, and again only for the index.
+      context.attributes.authInfo.isS2SConsumer = () => true;
+      query.resetHistory();
+      const s2s = await loadViewSources(context, input);
+      expect(s2s.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+      expect(query.callCount).to.equal(1);
+      expect(hasS2SCapability.callCount).to.equal(1);
+    });
+
+    it('fetches every daily file with its own params, path and data even though the decision is shared', async () => {
+      asType('summarization', 'llmo');
+      const seen = recordedFiles(DAILY_FILES);
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+      // A scope shared between the reads would fetch the first file three times.
+      expect([...result.values.citationsSheet]).to.deep.equal([
+        [`${BASE_URL}/a`, 1], [`${BASE_URL}/b`, 1], [`${BASE_URL}/c`, 1],
+      ]);
+      const reads = seen.filter(({ dataSource }) => dataSource !== 'query-index.json');
+      const names = Object.keys(DAILY_FILES);
+      expect(reads.map(({ dataSource }) => dataSource).sort())
+        .to.deep.equal(names.map((name) => name.split('/')[1]).sort());
+      expect(reads.map(({ suffix }) => suffix).sort()).to.deep.equal(names
+        .map((name) => `/sites/${SITE_ID}/llmo/data/brand-presence/${name}`).sort());
+      expect(reads.map(({ week }) => week).sort()).to.deep.equal(['w39', 'w40', 'w40']);
+      reads.forEach(({ sheetType, data }) => {
+        expect(sheetType).to.equal('brand-presence');
+        expect(data).to.deep.equal({ limit: 10000000, offset: 0, sheets: 'all,brand_vs_competitors' });
+      });
+      // Three scopes, each with a data object of its own.
+      expect(new Set(reads.map(({ scope }) => scope)).size).to.equal(3);
+      expect(new Set(reads.map(({ data }) => data)).size).to.equal(3);
+      // The one thing they share is the decision: the index and the daily shape, two evaluations.
+      expect(facsCalls()).to.equal(2);
+    });
+
+    it('evaluates FACS once per route shape, not once per file', async () => {
+      asType('summarization', 'llmo');
+      const files = goldenCitationFiles();
+      query.callsFake(files.read);
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+      expect(query.callCount).to.equal(files.dailyFiles + 1);
+      // The index (one segment) and the 28 daily files (three segments).
+      expect(facsCalls()).to.equal(2);
+    });
+
+    it('evaluates a further shape when a week has only its weekly aggregate', async () => {
+      asType('summarization', 'llmo');
+      query.callsFake(async (scope) => {
+        if (scope.params.dataSource === 'query-index.json') {
+          return {
+            data: {
+              data: [
+                { path: `/synthetic/brand-presence/${daily(40, '051026')}` },
+                { path: `/synthetic/brand-presence/${daily(40, '061026')}` },
+                { path: '/synthetic/brand-presence/brandpresence-all-w39-2026.json' },
+              ],
+            },
+          };
+        }
+        return sheetOf([{ Sources: `${BASE_URL}/${scope.params.dataSource}`, Category: 'Travel', Region: 'US' }]);
+      });
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+      expect(query.callCount).to.equal(4);
+      // Index (one segment), the two daily files (three) and the weekly aggregate (two).
+      expect(facsCalls()).to.equal(3);
+
+      context.attributes.authInfo.isS2SConsumer = () => true;
+      query.resetHistory();
+      await loadViewSources(context, input);
+      expect(query.callCount).to.equal(4);
+      expect(hasS2SCapability.callCount).to.equal(3);
+    });
+
+    it('a denied sheet route denies every file and reads none', async () => {
+      asType('summarization', 'llmo');
+      // The index is allowed by the JWT; the daily shape is not, so the LLMO secondary resolver
+      // decides it, finds no grant, and denies.
+      context.attributes.authInfo.hasFacsPermission = sandbox.stub().returns(false);
+      context.attributes.authInfo.hasFacsPermission.onFirstCall().returns(true);
+      const files = goldenCitationFiles();
+      query.callsFake(files.read);
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(result.states.citationsOptions).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(result.values.citationsSheet).to.equal(null);
+      // The index was read; none of the 28 files was, and the route was evaluated twice in all.
+      expect(query.callCount).to.equal(1);
+      expect(facsCalls()).to.equal(2);
+    });
+
+    it('does not carry a decision across requests', async () => {
+      asType('summarization', 'llmo');
+      citationFiles(DAILY_FILES);
+      const first = await loadViewSources(context, input);
+      expect(first.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+      expect(facsCalls()).to.equal(2);
+      // The grant is gone by the next request: it is evaluated again, and denied.
+      context.attributes.authInfo.hasFacsPermission.returns(false);
+      context.attributes.authInfo.hasFacsPermission.onCall(2).returns(true);
+      query.resetHistory();
+      const second = await loadViewSources(context, input);
+      expect(second.states.citationsSheet).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(facsCalls()).to.equal(4);
+      expect(query.callCount).to.equal(1);
+    });
+
+    it('an S2S caller without the route capability is denied once for all files', async () => {
+      asType('summarization', 'llmo');
+      context.attributes.authInfo.isS2SConsumer = () => true;
+      hasS2SCapability.resolves({ allowed: false, reason: 'missing-capability' });
+      hasS2SCapability.onFirstCall().resolves({ allowed: true });
+      const files = goldenCitationFiles();
+      query.callsFake(files.read);
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(result.states.citationsOptions).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      // The index, then one lookup for the whole daily shape rather than one per file.
+      expect(hasS2SCapability.callCount).to.equal(2);
+      expect(hasS2SCapability.args.map(([capability]) => capability)).to.deep.equal(['site:read', 'site:read']);
+      expect(query.callCount).to.equal(1);
+      // The caller was denied, which is a warning-level answer about them.
+      expect(citationWarnings()).to.have.lengthOf(1);
+    });
+  });
+
+  /* ---- Per-source timing lines ------------------------------------------------------------ */
+
+  describe('per-source timing lines', () => {
+    const timingLines = (log) => log.getCalls().map(({ args }) => args[0])
+      .filter((message) => String(message).startsWith('[opportunity-view] source='));
+    let clock;
+
+    beforeEach(() => {
+      // Only Date is faked: promises and the esmock'd module graph keep running on real time.
+      clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
+    });
+
+    it('logs one info line per loader with its state and duration', async () => {
+      asType('summarization', 'llmo');
+      // The two daily reads overlap: one settles 12 ms after it starts, the other 30 ms after.
+      const gates = {};
+      query.callsFake(async (scope) => {
+        const name = scope.params.dataSource;
+        if (name === 'query-index.json') {
+          clock.tick(5);
+          return {
+            data: {
+              data: [
+                { path: '/synthetic/brand-presence/brandpresence-all-w39-2026.json' },
+                { path: '/synthetic/brand-presence/brandpresence-all-w40-2026.json' },
+              ],
+            },
+          };
+        }
+        await new Promise((resolve) => {
+          gates[name] = resolve;
+        });
+        return sheetOf([{ Sources: `${BASE_URL}/a`, Category: 'Travel', Region: 'US' }]);
+      });
+      const loading = loadViewSources(context, input);
+      await flush();
+      clock.tick(12);
+      gates['brandpresence-all-w40-2026.json']();
+      await flush();
+      clock.tick(18);
+      gates['brandpresence-all-w39-2026.json']();
+      await loading;
+      const lines = timingLines(context.log.info);
+      expect(lines).to.have.lengthOf(2);
+      // The citations line carries the daily reads, timed around each `readSheet` call: the
+      // index read (5 ms) is not one of them. The reads overlap, so their sum (42 ms) exceeds the
+      // source's wall time (35 ms).
+      expect(lines).to.include('[opportunity-view] source=citationsSheet state=ok durationMs=35 fileReads=2 readMsMax=30 readMsSum=42');
+      expect(lines.find((line) => line.includes('source=geoExperiments')))
+        .to.match(/^\[opportunity-view\] source=geoExperiments state=ok durationMs=\d+$/);
+    });
+
+    it('logs a loader with no sheet reads without the read fields', async () => {
+      asType('commerce-product-page-enrichment', 'llmo');
+      await loadViewSources(context, input);
+      expect(timingLines(context.log.info))
+        .to.deep.equal(['[opportunity-view] source=commerceConfig state=ok durationMs=0']);
+    });
+
+    it('logs the final state and the reads made so far when a source degrades', async () => {
+      asType('summarization', 'llmo');
+      query.callsFake(async (scope) => {
+        if (scope.params.dataSource === 'query-index.json') {
+          clock.tick(5);
+          return { data: { data: [{ path: '/synthetic/brand-presence/brandpresence-all-w40-2026.json' }] } };
+        }
+        clock.tick(20);
+        throw new Error('private weekly failure');
+      });
+      await loadViewSources(context, input);
+      expect(timingLines(context.log.info)).to.include('[opportunity-view] source=citationsSheet state=unavailable durationMs=25 fileReads=1 readMsMax=20 readMsSum=20');
+    });
+
+    describe('the edge-deployed scan', () => {
+      const edgeTiming = (log) => timingLines(log).filter((line) => line.includes('source=edgeDeployedUrls'));
+      const scanGate = () => {
+        const gate = {};
+        const opened = new Promise((resolve, reject) => {
+          gate.open = resolve;
+          gate.fail = reject;
+        });
+        context.dataAccess.Opportunity.allBySiteId.callsFake(() => opened);
+        return gate;
+      };
+      const startScan = () => startEdgeDeployedScan(context, { siteEntity, site: { id: SITE_ID } });
+
+      it('adds the wall time of the scan itself beside the wait of a pre-started scan', async () => {
+        asType('prerender', 'aso');
+        llmo = {};
+        const gate = scanGate();
+        // The scan starts at 0 ms and the loader at 15 ms, so the loader only waits for the 25 ms
+        // that remain until the scan settles at 40 ms.
+        const scan = startScan();
+        clock.tick(15);
+        input.preStarted = { edgeDeployedScan: scan };
+        const loading = loadViewSources(context, input);
+        await flush();
+        clock.tick(25);
+        gate.open([]);
+        const result = await loading;
+        expect(result.states.edgeDeployedUrls).to.equal(SOURCE_STATES.OK);
+        expect(edgeTiming(context.log.info))
+          .to.deep.equal(['[opportunity-view] source=edgeDeployedUrls state=ok durationMs=25 scanMs=40']);
+        // The other prerender sources never carry it.
+        expect(timingLines(context.log.info).filter((line) => line.includes('scanMs=')))
+          .to.have.lengthOf(1);
+      });
+
+      it('times a pre-started scan that failed as well', async () => {
+        asType('prerender', 'aso');
+        llmo = {};
+        const gate = scanGate();
+        const scan = startScan();
+        clock.tick(10);
+        input.preStarted = { edgeDeployedScan: scan };
+        const loading = loadViewSources(context, input);
+        await flush();
+        clock.tick(30);
+        gate.fail(new Error('private database address'));
+        const result = await loading;
+        expect(result.states.edgeDeployedUrls).to.equal(SOURCE_STATES.UNAVAILABLE);
+        expect(edgeTiming(context.log.info))
+          .to.deep.equal(['[opportunity-view] source=edgeDeployedUrls state=unavailable durationMs=30 scanMs=40']);
+      });
+
+      it('carries no scanMs when the loader ran the scan itself', async () => {
+        asType('prerender', 'aso');
+        llmo = {};
+        const gate = scanGate();
+        const loading = loadViewSources(context, input);
+        await flush();
+        clock.tick(40);
+        gate.open([]);
+        await loading;
+        expect(edgeTiming(context.log.info))
+          .to.deep.equal(['[opportunity-view] source=edgeDeployedUrls state=ok durationMs=40']);
+      });
+    });
+
+    it('logs no timing line for a query the source rejects with a 400', async () => {
+      asType('summarization', 'llmo');
+      readConfig.resolves({ config: { categories: { synthetic: { name: 'Travel', region: 'US' } } } });
+      input.query = { category: 'foreign-category' };
+      try {
+        await loadViewSources(context, input);
+        expect.fail('Expected invalid category');
+      } catch (error) {
+        expect(error.status).to.equal(400);
+      }
+      expect(timingLines(context.log.info).some((line) => line.includes('source=citationsSheet')))
+        .to.equal(false);
+    });
+  });
+
+  /* ---- Citations for PG-migrated sites ----------------------------------------------------- */
+
+  /*
+   * The LLMO data route answers 403 for the brand-presence sheets of these sites, because that
+   * data is served from Postgres. The citations source asks the same shared predicate before any
+   * read, so the view reports "unavailable" instead of stale Helix counts or a verified-looking
+   * zero. Authorization and filter validation run first, so a denial is still a 403 and a bad
+   * filter still a 400.
+   */
+  describe('citations source for PG-migrated sites', () => {
+    const blockedIds = [...HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS];
+    const asSite = (id) => {
+      input.site = { ...input.site, id };
+    };
+    const degradedLines = (log, source = 'citationsSheet') => log.getCalls()
+      .filter(({ args }) => String(args[0]).includes('source degraded') && args[1]?.source === source);
+
+    blockedIds.forEach((blockedId) => {
+      it(`degrades the citations source and reads nothing for ${blockedId}`, async () => {
+        asType('summarization', 'llmo');
+        asSite(blockedId);
+        citationsFixture();
+        const result = await loadViewSources(context, input);
+        expect(result.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+        expect(result.states.citationsOptions).to.equal(SOURCE_STATES.UNAVAILABLE);
+        expect(result.values.citationsSheet).to.equal(null);
+        expect(result.values.citationsOptions).to.equal(null);
+        expect(query.called).to.equal(false);
+        expect(readConfig.called).to.equal(false);
+        // Expected degradation is not an alert: info, never warn.
+        expect(degradedLines(context.log.warn)).to.have.lengthOf(0);
+        const lines = degradedLines(context.log.info);
+        expect(lines).to.have.lengthOf(1);
+        const [message, detail] = lines[0].args;
+        expect(message).to.equal('[opportunity-view] source degraded source=citationsSheet state=unavailable');
+        expect(detail.reason).to.equal('pg-migrated');
+        expect(detail.state).to.equal(SOURCE_STATES.UNAVAILABLE);
+        expect(detail.siteId).to.equal(blockedId);
+      });
+    });
+
+    it('blocks a synthetic id added to the shared Set and reads again once it is removed', async () => {
+      const syntheticId = '00000000-0000-4000-8000-000000000001';
+      asType('summarization', 'llmo');
+      asSite(syntheticId);
+      citationsFixture();
+      expect((await loadViewSources(context, input)).states.citationsSheet)
+        .to.equal(SOURCE_STATES.OK);
+      expect(query.callCount).to.equal(3);
+
+      query.resetHistory();
+      HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS.add(syntheticId);
+      try {
+        const blocked = await loadViewSources(context, input);
+        expect(blocked.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+        expect(query.called).to.equal(false);
+      } finally {
+        HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS.delete(syntheticId);
+      }
+
+      const reopened = await loadViewSources(context, input);
+      expect(reopened.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+      expect(query.callCount).to.equal(3);
+    });
+
+    it('still answers 400 for an invalid category on a PG-migrated site', async () => {
+      asType('summarization', 'llmo');
+      asSite(blockedIds[0]);
+      readConfig.resolves({ config: { categories: { synthetic: { name: 'Travel', region: 'US' } } } });
+      input.query = { category: 'foreign-category' };
+      try {
+        await loadViewSources(context, input);
+        expect.fail('Expected invalid category');
+      } catch (error) {
+        expect(error.status).to.equal(400);
+        expect(error.parameter).to.equal('category');
+      }
+      expect(query.called).to.equal(false);
+    });
+
+    it('still answers 400 for an invalid citationWindow on a PG-migrated site', async () => {
+      asType('summarization', 'llmo');
+      asSite(blockedIds[0]);
+      input.query = { citationWindow: 'bogus' };
+      try {
+        await loadViewSources(context, input);
+        expect.fail('Expected invalid citationWindow');
+      } catch (error) {
+        expect(error.status).to.equal(400);
+        expect(error.parameter).to.equal('citationWindow');
+      }
+      expect(query.called).to.equal(false);
+      expect(readConfig.called).to.equal(false);
+    });
+
+    it('validates a known category first and then degrades without reading', async () => {
+      asType('summarization', 'llmo');
+      asSite(blockedIds[0]);
+      readConfig.resolves({ config: { categories: { synthetic: { name: 'Travel', region: 'US' } } } });
+      input.query = { category: 'travel' };
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+      expect(readConfig.calledOnce).to.equal(true);
+      expect(query.called).to.equal(false);
+    });
+
+    it('still denies a PG-migrated site without LLMO access', async () => {
+      asType('summarization', 'llmo');
+      asSite(blockedIds[0]);
+      hasAccess.resolves(false);
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(result.values.citationsSheet).to.equal(null);
+      expect(query.called).to.equal(false);
+    });
+
+    it('still denies a PG-migrated site when the sheet route capability is missing', async () => {
+      asType('summarization', 'llmo');
+      asSite(blockedIds[0]);
+      context.attributes.authInfo.isS2SConsumer = () => true;
+      hasS2SCapability.resolves({ allowed: false, reason: 'missing-capability' });
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(result.states.citationsOptions).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+      expect(hasS2SCapability.called).to.equal(true);
+      expect(query.called).to.equal(false);
+      // A denial is a warning-level answer about the caller, not the expected PG degradation.
+      expect(degradedLines(context.log.info)).to.have.lengthOf(0);
+      expect(degradedLines(context.log.warn)).to.have.lengthOf(1);
+    });
+
+    it('does not turn a PG-migrated site with no dataFolder into unavailable', async () => {
+      asType('summarization', 'llmo');
+      asSite(blockedIds[0]);
+      llmo = {};
+      const result = await loadViewSources(context, input);
+      expect(result.states.citationsSheet).to.equal(SOURCE_STATES.OK);
+      expect(result.values.citationsSheet).to.be.instanceOf(Map);
+      expect(result.values.citationsSheet.size).to.equal(0);
+      expect(query.called).to.equal(false);
+      expect(degradedLines(context.log.info)).to.have.lengthOf(0);
+    });
+
+    it('still reads the non-blocked sheets and sources for a PG-migrated site', async () => {
+      asSite(blockedIds[0]);
+      asType('prerender', 'llmo');
+      query.resolves({ noData: true });
+      const prerender = await loadViewSources(context, input);
+      expect(prerender.states.deployedPrerenderUrls).to.equal(SOURCE_STATES.OK);
+      expect(query.calledOnce).to.equal(true);
+      expect(query.firstCall.args[0].params.dataSource)
+        .to.equal('deployed-prerender-opportunity-urls.json');
+      expect(query.firstCall.args[0].params.siteId).to.equal(blockedIds[0]);
+
+      query.resetHistory();
+      asType('summarization', 'llmo');
+      const summarization = await loadViewSources(context, input);
+      expect(summarization.states.geoExperiments).to.equal(SOURCE_STATES.OK);
+      expect(summarization.states.citationsSheet).to.equal(SOURCE_STATES.UNAVAILABLE);
+      expect(query.called).to.equal(false);
+    });
+
+    it('differs from a healthy empty view only in citations, facets and warnings', async () => {
+      const suggestions = [{
+        id: 's-1',
+        status: 'NEW',
+        data: {
+          url: `${BASE_URL}/guide`, title: 'Overview', summarizationText: 'A concise overview.', depthLift: 0.4,
+        },
+      }, {
+        id: 's-2',
+        status: 'NEW',
+        data: {
+          url: `${BASE_URL}/faq`, title: 'FAQ', summarizationText: 'Answers.', depthLift: 0.1,
+        },
+      }];
+      const viewFor = async (siteId) => {
+        asType('summarization', 'llmo');
+        asSite(siteId);
+        query.resolves({ noData: true });
+        const { values, states } = await loadViewSources(context, input);
+        return buildPageSuggestionsView({
+          opportunity: { id: 'opportunity-id', type: 'summarization', updatedAt: '2026-10-05T14:40:12.000Z' },
+          site: { id: siteId, baseUrl: BASE_URL },
+          suggestions,
+          query: input.query,
+          sourceInputs: { ...values, agenticHits: new Map([['/guide', 2400], ['/faq', 50]]) },
+          sourceStates: { ...states, agenticHits: 'ok' },
+        });
+      };
+      const healthy = await viewFor(SITE_ID);
+      const blocked = await viewFor(blockedIds[0]);
+
+      expect(healthy.rows.map((row) => row.citations)).to.deep.equal([0, 0]);
+      expect(blocked.rows.map((row) => row.citations)).to.deep.equal([null, null]);
+      expect(blocked.warnings).to.include('citations-unavailable');
+      expect(blocked).to.not.have.property('facets');
+      expect(healthy.rows.some((row) => row.highImpactScore !== null)).to.equal(true);
+
+      const without = (object, dropped) => Object.fromEntries(
+        Object.entries(object).filter(([key]) => !dropped.includes(key)),
+      );
+      const stripped = (view) => ({
+        ...without(view, ['facets', 'warnings']),
+        rows: view.rows.map((row) => without(row, ['citations'])),
+      });
+      expect(stripped(blocked)).to.deep.equal(stripped(healthy));
+    });
   });
 
   /* ---- Summarization GA experiments source ------------------------------------------------ */
@@ -974,8 +2210,10 @@ describe('lean Opportunity view native sources', () => {
       { name: 'TimeoutError' },
     ));
     await loadViewSources(context, input);
-    const [line, detail] = context.log.warn.getCalls()
-      .map((call) => call.args).find(([message]) => String(message).includes('source degraded'));
+    // The prerender sources fail side by side (the scrape status read fails here too), and the
+    // order of their lines is not a contract, so pick the one under test by its source.
+    const [line, detail] = context.log.warn.getCalls().map((call) => call.args)
+      .find(([message]) => String(message).includes('source degraded source=edgeDeployedUrls'));
     expect(line).to.contain('source=edgeDeployedUrls');
     expect(line).to.contain('state=unavailable');
     expect(detail.siteId).to.equal(SITE_ID);
@@ -1055,6 +2293,16 @@ describe('lean Opportunity view native sources', () => {
     expect(result.value.size).to.equal(0);
   });
 
+  it('reads a null or absent RPC payload as no matching rows', async () => {
+    for (const reply of [{ data: null }, {}]) {
+      input.agentic = agentic(sandbox.stub().resolves(reply));
+      // eslint-disable-next-line no-await-in-loop
+      const result = await loadAgenticHits(context, input, [`${BASE_URL}/a`]);
+      expect(result.state).to.equal(SOURCE_STATES.OK);
+      expect(result.value.size).to.equal(0);
+    }
+  });
+
   it('treats malformed RPC rows and payloads as unavailable with a null value', async () => {
     const malformed = sandbox.stub().resolves({ data: [{ url_path: '/a', total_hits: -2 }] });
     input.agentic = agentic(malformed);
@@ -1080,5 +2328,233 @@ describe('lean Opportunity view native sources', () => {
     const result = await loadAgenticHits(context, input, [`${BASE_URL}/a`]);
     expect(result.value).to.equal(null);
     expect(result.state).to.equal(SOURCE_STATES.UNAVAILABLE);
+  });
+  /* ---- Bounded concurrency of the hits batches --------------------------------------------- */
+
+  /*
+   * The lookup is one RPC per 2,000 URLs. Up to three run at once, and the outcome must be what a
+   * one-at-a-time loop would have produced: the same value, the same row order, and, when batches
+   * fail, the state of the FIRST failed batch in batch order (not of whichever failed first in
+   * time), because that state picks the warning the view carries.
+   */
+  describe('agentic hits batches', () => {
+    const BATCH = 2000;
+    const OUTCOMES = ['ok', 'thrown', 'denied', 'error', 'malformed'];
+    const batchRows = (batch) => [
+      { url_path: '/dup', total_hits: (batch + 1) * 10 },
+      { url_path: `/only${batch}`, total_hits: batch + 1 },
+    ];
+    /** `count` distinct URLs whose sorted position is their number, so batch k holds k*2000... */
+    const urlsFor = (count) => Array.from({ length: count }, (_, i) => `${BASE_URL}/p${String(i).padStart(5, '0')}`);
+    const batchOf = (args) => Math.floor(Number(args.p_urls[0].url_path.slice(2)) / BATCH);
+    const respond = (outcome, batch) => {
+      switch (outcome) {
+        case 'ok':
+          return { data: batchRows(batch) };
+        case 'denied':
+          return { error: { code: '42501' }, status: 403 };
+        case 'error':
+          return { error: { code: 'XX000' }, status: 500 };
+        case 'unexpected': {
+          // Reading the row throws: neither a failed RPC nor a malformed row, so not classified.
+          const data = [];
+          Object.defineProperty(data, 0, {
+            enumerable: true,
+            get: () => {
+              throw new TypeError('private unexpected failure');
+            },
+          });
+          return { data };
+        }
+        default:
+          return { data: [{ url_path: '/x', total_hits: -1 }] };
+      }
+    };
+
+    /**
+     * An RPC whose every call waits for the test. `calls` maps a batch number to its gate; `peak`
+     * is the most calls that were ever in flight together.
+     */
+    function gatedRpc() {
+      const gate = {
+        calls: new Map(), started: [], inFlight: 0, peak: 0,
+      };
+      gate.rpc = sandbox.stub().callsFake((name, args) => new Promise((resolve, reject) => {
+        const batch = batchOf(args);
+        gate.started.push(batch);
+        gate.inFlight += 1;
+        gate.peak = Math.max(gate.peak, gate.inFlight);
+        gate.calls.set(batch, {
+          settle: (outcome) => {
+            gate.inFlight -= 1;
+            if (outcome === 'thrown') {
+              reject(new Error('private transport failure'));
+            } else {
+              resolve(respond(outcome, batch));
+            }
+          },
+        });
+      }));
+      input.agentic = agentic(gate.rpc);
+      return gate;
+    }
+    /** Wait until the lookup has started `count` batches (it authorizes before the first). */
+    async function untilStarted(gate, count) {
+      for (let i = 0; i < 2000 && gate.started.length < count; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await flush();
+      }
+      expect(gate.started).to.have.lengthOf(count);
+    }
+    const permutations = (list) => (list.length <= 1 ? [list] : list.flatMap((item, i) => (
+      permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [item, ...rest])
+    )));
+
+    it('merges batches in batch order whatever the completion order (the last batch\'s row wins)', async () => {
+      for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0]]) {
+        const gate = gatedRpc();
+        const loading = loadAgenticHits(context, input, urlsFor(2 * BATCH + 500));
+        // eslint-disable-next-line no-await-in-loop
+        await untilStarted(gate, 3);
+        order.forEach((batch) => gate.calls.get(batch).settle('ok'));
+        // eslint-disable-next-line no-await-in-loop
+        const result = await loading;
+        expect(result.state, order.join()).to.equal(SOURCE_STATES.OK);
+        // The same key from all three batches resolves to the last batch's count, and the map is
+        // in batch order, as if the batches had been read one after the other.
+        expect(result.value.get('/dup'), order.join()).to.equal(30);
+        expect([...result.value], order.join()).to.deep.equal([
+          ['/dup', 30], ['/only0', 1], ['/only1', 2], ['/only2', 3],
+        ]);
+      }
+    });
+
+    it('never runs more than 3 RPCs at once', async () => {
+      const gate = gatedRpc();
+      // Six batches: 5 full ones and a single URL.
+      const loading = loadAgenticHits(context, input, urlsFor(5 * BATCH + 1));
+      await untilStarted(gate, 3);
+      expect(gate.inFlight).to.equal(3);
+      // Each batch that finishes lets the next one start, so the width stays at three.
+      const finished = new Set();
+      while (finished.size < 6) {
+        const batch = gate.started.find((candidate) => !finished.has(candidate));
+        finished.add(batch);
+        gate.calls.get(batch).settle('ok');
+        // eslint-disable-next-line no-await-in-loop
+        await flush();
+        // eslint-disable-next-line no-await-in-loop
+        await flush();
+      }
+      const result = await loading;
+      expect(result.state).to.equal(SOURCE_STATES.OK);
+      expect(gate.started).to.have.members([0, 1, 2, 3, 4, 5]);
+      expect(gate.peak).to.equal(3);
+    });
+
+    it('stops starting batches after a failure', async () => {
+      const gate = gatedRpc();
+      const loading = loadAgenticHits(context, input, urlsFor(5 * BATCH + 1));
+      await untilStarted(gate, 3);
+      gate.calls.get(1).settle('error');
+      await flush();
+      await flush();
+      gate.calls.get(0).settle('ok');
+      gate.calls.get(2).settle('ok');
+      const result = await loading;
+      expect(result).to.deep.equal({ value: null, state: SOURCE_STATES.UNAVAILABLE });
+      // Batches 3-5 never started, and the in-flight ones were allowed to finish.
+      expect(gate.started).to.deep.equal([0, 1, 2]);
+      expect(gate.inFlight).to.equal(0);
+    });
+
+    it('returns the first failed batch in batch order, not the first to fail', async () => {
+      const arrangements = [
+        // Batch 0 threw and batch 1 was denied: UNAVAILABLE in both orders of arrival.
+        { outcomes: ['thrown', 'denied', 'ok'], order: [1, 0, 2], state: SOURCE_STATES.UNAVAILABLE },
+        { outcomes: ['thrown', 'denied', 'ok'], order: [0, 1, 2], state: SOURCE_STATES.UNAVAILABLE },
+        // Batch 0 ok, batch 1 denied, batch 2 threw (and settled first): NOT_AUTHORIZED.
+        { outcomes: ['ok', 'denied', 'thrown'], order: [2, 1, 0], state: SOURCE_STATES.NOT_AUTHORIZED },
+        { outcomes: ['ok', 'denied', 'thrown'], order: [0, 1, 2], state: SOURCE_STATES.NOT_AUTHORIZED },
+      ];
+      for (const { outcomes, order, state } of arrangements) {
+        const gate = gatedRpc();
+        const loading = loadAgenticHits(context, input, urlsFor(2 * BATCH + 1));
+        // eslint-disable-next-line no-await-in-loop
+        await untilStarted(gate, 3);
+        order.forEach((batch) => gate.calls.get(batch).settle(outcomes[batch]));
+        // eslint-disable-next-line no-await-in-loop
+        const result = await loading;
+        expect(result, `${outcomes} ${order}`).to.deep.equal({ value: null, state });
+      }
+    });
+
+    it('lets an unexpected error escape unclassified, and only when no lower batch failed', async () => {
+      const arrangements = [
+        { outcomes: ['ok', 'unexpected', 'denied'], order: [2, 1, 0], escapes: true },
+        { outcomes: ['ok', 'unexpected', 'ok'], order: [0, 1, 2], escapes: true },
+        // A classified failure in a lower batch is what a one-at-a-time loop reached first.
+        { outcomes: ['thrown', 'unexpected', 'ok'], order: [1, 0, 2], escapes: false },
+      ];
+      for (const { outcomes, order, escapes } of arrangements) {
+        const gate = gatedRpc();
+        const loading = loadAgenticHits(context, input, urlsFor(2 * BATCH + 1));
+        // eslint-disable-next-line no-await-in-loop
+        await untilStarted(gate, 3);
+        order.forEach((batch) => gate.calls.get(batch).settle(outcomes[batch]));
+        // eslint-disable-next-line no-await-in-loop
+        const outcome = await loading.then((value) => ({ value }), (error) => ({ error }));
+        if (escapes) {
+          expect(outcome.error?.message, `${outcomes}`).to.equal('private unexpected failure');
+        } else {
+          expect(outcome.value, `${outcomes}`).to.deep.equal({ value: null, state: SOURCE_STATES.UNAVAILABLE });
+        }
+      }
+    });
+
+    it('matches the serial reference for every combination of batch outcomes and completion orders', async function exhaustive() {
+      this.timeout(120000);
+      /*
+       * The loop this replaced, kept as the oracle: batches one at a time, the first failed batch
+       * ends the lookup with its state, and later rows overwrite earlier ones.
+       */
+      const serialReference = (outcomes) => {
+        const lookup = new Map();
+        for (const [batch, outcome] of outcomes.entries()) {
+          if (outcome === 'thrown' || outcome === 'error' || outcome === 'malformed') {
+            return { value: null, state: SOURCE_STATES.UNAVAILABLE };
+          }
+          if (outcome === 'denied') {
+            return { value: null, state: SOURCE_STATES.NOT_AUTHORIZED };
+          }
+          batchRows(batch).forEach((row) => lookup.set(row.url_path, row.total_hits));
+        }
+        return { value: [...lookup], state: SOURCE_STATES.OK };
+      };
+      const urls = urlsFor(2 * BATCH + 1);
+      const orders = permutations([0, 1, 2]);
+      let combinations = 0;
+      for (const first of OUTCOMES) {
+        for (const second of OUTCOMES) {
+          for (const third of OUTCOMES) {
+            const outcomes = [first, second, third];
+            for (const order of orders) {
+              const gate = gatedRpc();
+              const loading = loadAgenticHits(context, input, urls);
+              // eslint-disable-next-line no-await-in-loop
+              await untilStarted(gate, 3);
+              order.forEach((batch) => gate.calls.get(batch).settle(outcomes[batch]));
+              // eslint-disable-next-line no-await-in-loop
+              const result = await loading;
+              const expected = serialReference(outcomes);
+              const actual = { value: result.value && [...result.value], state: result.state };
+              expect(actual, `${outcomes} settling ${order}`).to.deep.equal(expected);
+              combinations += 1;
+            }
+          }
+        }
+      }
+      expect(combinations).to.equal(OUTCOMES.length ** 3 * orders.length);
+    });
   });
 });

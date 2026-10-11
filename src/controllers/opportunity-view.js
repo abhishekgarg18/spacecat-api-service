@@ -46,11 +46,13 @@ import {
   PRERENDER_TYPE, buildPrerenderView, collectPrerenderTrafficUrls,
 } from '../support/opportunity-view/prerender.js';
 import { readViewQuery, queryForType } from '../support/opportunity-view/parameters.js';
+import { startEarly, unwrapEarly } from '../support/opportunity-view/bounded-concurrency.js';
 import { DEFAULT_SUGGESTION_STATUSES, logSafe } from '../support/opportunity-view/utils.js';
 import {
   loadViewSources,
   loadAgenticHits,
   assertSuggestionFeedScope,
+  startEdgeDeployedScan,
   SOURCE_STATES,
 } from '../support/opportunity-view/sources.js';
 
@@ -120,6 +122,8 @@ const VIEW_FAMILIES = [
     build: buildPrerenderView,
     read: 'all',
     hits: collectPrerenderTrafficUrls,
+    // The site-wide edge-deployed scan does not need the feed, so it runs while the feed is read.
+    startsEdgeScan: true,
   },
   {
     types: PAGE_TYPES,
@@ -170,6 +174,22 @@ function queryRejection(error) {
 }
 
 /**
+ * Whether the request names a scoping parameter. `!= null` deliberately, matching how the builder
+ * reads the same parameter: it treats an absent and a null selector alike, and the two layers
+ * disagreeing about which is "asked for" is how a request would fail closed here while the builder
+ * happily ignored the selector.
+ */
+function parameterAsked(query, parameter) {
+  // eslint-disable-next-line eqeqeq
+  return query?.[parameter] != null;
+}
+
+/** Whether the request asks for any scope that one of the family's sources resolves. */
+function scopeAsked(family, query) {
+  return Object.keys(family.scopedBy ?? {}).some((parameter) => parameterAsked(query, parameter));
+}
+
+/**
  * The one case an outage cannot degrade: a source that decides WHICH ROWS EXIST.
  *
  * `family.scopedBy` maps a query parameter to the source that resolves it. When the caller asks
@@ -181,12 +201,9 @@ function queryRejection(error) {
  * @returns {string|null} the failing source id, or null when every requested scope resolved.
  */
 function unresolvedScope(family, query, states) {
-  // `!= null` deliberately, matching how the builder reads the same parameter: it treats an absent
-  // and a null selector alike, and the two layers disagreeing about which is "asked for" is how a
-  // request would fail closed here while the builder happily ignored the selector.
   const entry = Object.entries(family.scopedBy ?? {}).find(([parameter, source]) => (
-    // eslint-disable-next-line eqeqeq
-    query?.[parameter] != null && (states?.[source] ?? SOURCE_STATES.OK) !== SOURCE_STATES.OK
+    parameterAsked(query, parameter)
+    && (states?.[source] ?? SOURCE_STATES.OK) !== SOURCE_STATES.OK
   ));
   return entry ? entry[1] : null;
 }
@@ -247,6 +264,12 @@ function OpportunityViewController(ctx) {
 
     // Hoisted so a failure after the type is known can name it in the log.
     let viewType = null;
+    // The agentic-hits lookup, when it was started before the sources finished (see below). It
+    // never rejects, and the `finally` at the end of this handler waits for it, so no work outlives
+    // the response and an abandoned lookup cannot raise an unhandled rejection.
+    let earlyHits = null;
+    // Likewise the edge-deployed scan, when the family starts it beside the feed read.
+    let edgeScan = null;
     try {
       const site = await Site.findById(siteId);
       if (!site) {
@@ -267,6 +290,10 @@ function OpportunityViewController(ctx) {
       }
       query = queryForType(type, query);
 
+      // Stage timings for the size line at the end: where a slow view spends its time. The feed
+      // stage is the suggestion route's authorization plus the suggestion reads.
+      const feedStart = Date.now();
+
       // The row feed is a suggestion read, so it answers to `suggestion:read` the way the native
       // suggestions route does. Without this an S2S consumer holding only `opportunity:read`
       // reads rows here that the native route denies it. `info-gain` reads no feed and stays on
@@ -280,6 +307,12 @@ function OpportunityViewController(ctx) {
           }
           throw error;
         }
+      }
+
+      // The scan authorizes itself, and only starts once the feed scope is allowed. It is not
+      // looked at until the sources are loaded, where a failure is classified as an inline scan's.
+      if (family.startsEdgeScan) {
+        edgeScan = startEdgeDeployedScan(ctx, { siteEntity: site, site: { id: siteId } });
       }
 
       const { Suggestion } = dataAccess;
@@ -311,6 +344,7 @@ function OpportunityViewController(ctx) {
         seen.add(id);
         return true;
       });
+      const feedMs = Date.now() - feedStart;
 
       let input = {
         opportunity: OpportunityDto.toJSON(opportunity, query.locale ?? null),
@@ -348,8 +382,33 @@ function OpportunityViewController(ctx) {
 
       // Stored sources load only now, against the authorized set, so a denied row never reaches a
       // provider. Agentic hits are asked for exactly the URLs the family's own collector returns.
+      let sourcesMs = 0;
+      let hitsMs = 0;
+      // The wall time of the lookup itself, which on the early path overlaps `sourcesMs`.
+      const lookupHits = async (from) => {
+        const hitsStart = Date.now();
+        try {
+          return await loadAgenticHits(ctx, from, family.hits(from));
+        } finally {
+          hitsMs = Date.now() - hitsStart;
+        }
+      };
       if (family.read !== 'none') {
-        const { values, states } = await loadViewSources(ctx, input);
+        // The hits lookup depends only on the feed when no scoping parameter was asked, so it can
+        // run beside the sources. It starts only here, after the suggestion feed scope and the feed
+        // read, and its outcome is not looked at until the sources have been checked below, so a
+        // source denial, a rejected query or an unresolvable scope still answers exactly as it did
+        // when the lookup came last. A request that asks for a scope (a commerce `storeView`) keeps
+        // that order, because the scoped URL set depends on the commerce config the sources load.
+        if (family.hits && !scopeAsked(family, query)) {
+          earlyHits = startEarly(() => lookupHits(input));
+        }
+        const sourcesStart = Date.now();
+        const { values, states } = await loadViewSources(
+          ctx,
+          edgeScan ? { ...input, preStarted: { edgeDeployedScan: edgeScan } } : input,
+        );
+        sourcesMs = Date.now() - sourcesStart;
         if (deniedSource(states)) {
           return forbidden('Opportunity view source denied');
         }
@@ -361,7 +420,9 @@ function OpportunityViewController(ctx) {
         }
         input = { ...input, sourceInputs: values, sourceStates: states };
         if (family.hits) {
-          const hits = await loadAgenticHits(ctx, input, family.hits(input));
+          // Merged only now: the hits state is not a source state until the denial check has run,
+          // or a denied traffic lookup would turn a degraded 200 into a 403.
+          const hits = earlyHits ? await unwrapEarly(earlyHits) : await lookupHits(input);
           input = {
             ...input,
             sourceInputs: { ...input.sourceInputs, agenticHits: hits.value },
@@ -374,10 +435,13 @@ function OpportunityViewController(ctx) {
       // producer shape, not an outage: retrying returns the same throw. It answers 500 while
       // every input failure below stays a retryable 503. The body is empty either way.
       let view;
+      let buildMs = 0;
       try {
+        const buildStart = Date.now();
         view = family.build(family.extend
           ? family.extend(input, { opportunity })
           : input);
+        buildMs = Date.now() - buildStart;
       } catch (error) {
         // A type-specific query value the builder validates (an agentic `period`, say) is the
         // caller's 400, not a projection bug. Only an unrecognized throw is a 500.
@@ -393,7 +457,11 @@ function OpportunityViewController(ctx) {
         // The serialized view, not a second copy of the response body: cloning a response buffers
         // the whole payload again on every request, and these payloads are the large ones.
         const bytes = Buffer.byteLength(JSON.stringify(view));
-        ctx.log.info(`[opportunity-view] type=${view.type} responseBytes=${bytes}`);
+        // The stage timings follow `responseBytes=`, so a consumer parsing that key is unchanged.
+        const stages = Object.entries({
+          feedMs, sourcesMs, hitsMs, buildMs,
+        }).map(([stage, ms]) => `${stage}=${ms}`).join(' ');
+        ctx.log.info(`[opportunity-view] type=${view.type} responseBytes=${bytes} ${stages}`);
       }
       return ok(view, { 'cache-control': 'no-store' });
     } catch (error) {
@@ -428,6 +496,9 @@ function OpportunityViewController(ctx) {
           ? error.viewFailure
           : VIEW_FAILURE_INPUT,
       });
+    } finally {
+      // Neither rejects, and nothing started here outlives the response.
+      await Promise.all([earlyHits, edgeScan]);
     }
   };
 

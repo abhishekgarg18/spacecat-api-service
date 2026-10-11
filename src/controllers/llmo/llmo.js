@@ -44,6 +44,10 @@ import {
   resolveSubjectGroupIds,
 } from '../../support/state-access-mapping-utils.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
+import {
+  HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE,
+  isHlxSheetDataBlocked,
+} from '../../support/hlx-pg-migration.js';
 import { cachedOk } from '../../support/cached-response.js';
 import {
   probeSiteAndResolveDomain,
@@ -122,15 +126,6 @@ const VALID_CADENCES = ['daily', 'weekly-paid', 'weekly-free'];
 // Well above any real site's file count (heritage-sg, the largest observed, had 45)
 // -- just a backstop against pathological/abusive request sizes on this admin-only route.
 const MAX_REINDEX_FILES_PER_REQUEST = 200;
-
-/** Site IDs for which HLX `brandpresence` sheet data is blocked (PG migration). */
-const HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS = new Set([
-  '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3', // adobe.com Prod
-  'c2473d89-e997-458d-a86d-b4096649c12b', // adobe.com Stage
-  '59bdf35f-c0d4-4c51-9013-8a5b63d71eeb', // ekremney.com configured to use the adobe data folder for some reason
-]);
-
-const HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE = 'Access to HLX sheet data has been blocked for this site due to PG migration';
 
 function LlmoController(ctx) {
   const accessControlUtil = AccessControlUtil.fromContext(ctx);
@@ -214,10 +209,7 @@ function LlmoController(ctx) {
     if (!siteId) {
       return true;
     }
-    if (sheetType !== 'brand-presence') {
-      return false;
-    }
-    return HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS.has(siteId);
+    return isHlxSheetDataBlocked(siteId, sheetType);
   };
 
   // Handles requests to the LLMO sheet data endpoint

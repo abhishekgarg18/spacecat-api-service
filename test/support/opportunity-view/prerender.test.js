@@ -258,6 +258,21 @@ describe('lean Prerender view', () => {
     expect(result.rows.find((row) => row.class === 'path').suggestionId).to.equal(null);
   });
 
+  it('keeps the persisted suggestion id of a page row for any UUID version, v7 included', () => {
+    const v7 = '019ee51b-4d13-72c8-a31c-0315777ab8b5';
+    const v4 = '00000000-0000-4000-8000-000000000002';
+    const result = build(input({
+      suggestions: [
+        suggestion(v7, { url: 'https://www.example.com/v7' }),
+        suggestion(v4, { url: 'https://www.example.com/v4' }),
+        suggestion('synthetic-row', { url: 'https://www.example.com/synthetic' }),
+      ],
+    }));
+    expect(pageRow(result, '/v7').suggestionId).to.equal(v7);
+    expect(pageRow(result, '/v4').suggestionId).to.equal(v4);
+    expect(pageRow(result, '/synthetic').suggestionId).to.equal(null);
+  });
+
   it('treats the own deploy sheet as the primary deployed source and derives the rest from edge', () => {
     const suggestions = [suggestion('own'), suggestion('other'), suggestion('unmatched')];
     const result = build(withSources({
@@ -528,6 +543,30 @@ describe('lean Prerender view', () => {
     expect(collectPrerenderTrafficUrls({ suggestions }))
       .to.deep.equal(['https://www.example.com/a']);
     expect(collectPrerenderTrafficUrls({})).to.deep.equal([]);
+  });
+
+  /*
+   * The controller starts the traffic lookup before the stored sources have loaded, so its URL list
+   * must be a function of the feed alone: the sources, their states and the query cannot move it.
+   */
+  it('collectPrerenderTrafficUrls depends on suggestions alone', () => {
+    const suggestions = [suggestion('a'), suggestion('b'), suggestion('gone', {}, 'OUTDATED')];
+    const bare = collectPrerenderTrafficUrls({ suggestions });
+    expect(bare).to.deep.equal(['https://www.example.com/a', 'https://www.example.com/b']);
+    const full = input({ suggestions });
+    expect(collectPrerenderTrafficUrls(full)).to.deep.equal(bare);
+    expect(collectPrerenderTrafficUrls({
+      ...full,
+      sourceInputs: {},
+      sourceStates: {
+        agenticHits: 'unavailable',
+        edgeDeployedUrls: 'unavailable',
+        deployedPrerenderUrls: 'not-authorized',
+        prerenderStatus: 'unavailable',
+      },
+      query: { locale: 'fr_fr' },
+      site: { id: 'other', baseUrl: 'https://elsewhere.test' },
+    })).to.deep.equal(bare);
   });
 
   it('validates the committed prerender example through the shared root schema', () => {

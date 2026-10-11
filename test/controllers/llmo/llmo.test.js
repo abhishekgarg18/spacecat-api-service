@@ -24,6 +24,7 @@ import {
   NOT_PROVISIONED_VALUE,
 } from '../../../src/controllers/llmo/llmo-source.js';
 import { UnauthorizedProductError } from '../../../src/support/errors.js';
+import { HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS } from '../../../src/support/hlx-pg-migration.js';
 
 use(sinonChai);
 
@@ -42,7 +43,7 @@ const CATEGORY_ID = '123e4567-e89b-12d3-a456-426614174000';
 const TOPIC_ID = '456e7890-e89b-12d3-a456-426614174001';
 const EXTERNAL_API_BASE_URL = 'https://main--project-elmo-ui-data--adobe.aem.live';
 
-/** Matches HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS / isHlxSheetDataAccessBlocked in llmo.js */
+/** Copies of two ids of the set in src/support/hlx-pg-migration.js (the shared block list) */
 const HLX_PG_MIGRATION_SITE_ID_PROD = '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3';
 const HLX_PG_MIGRATION_SITE_ID_STAGE = 'c2473d89-e997-458d-a86d-b4096649c12b';
 const HLX_SHEET_TYPE_BRAND_PRESENCE = 'brand-presence';
@@ -4046,6 +4047,77 @@ describe('LlmoController', () => {
         const responseBody = await result.json();
         expect(responseBody.message).to.equal(HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE);
         expect(queryLlmoFilesStub).to.not.have.been.called;
+      });
+
+      // The three-segment shape (`/llmo/data/brand-presence/{week}/{dataSource}`) adds `week`; the
+      // route refuses both shapes for every id of the shared set, so a site added there is covered.
+      [
+        ['two-segment', { dataSource: 'test-data' }],
+        ['three-segment', { week: 'w40', dataSource: 'test-data' }],
+      ].forEach(([shape, shapeParams]) => {
+        [...HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS].forEach((blockedId) => {
+          it(`refuses the ${shape} brand-presence shape for ${blockedId} without reading the sheet`, async () => {
+            const queryLlmoFilesStub = sinon.stub().resolves({ data: {}, headers: {} });
+            const LlmoControllerWithCache = await esmock('../../../src/controllers/llmo/llmo.js', {
+              '../../../src/controllers/llmo/llmo-query-handler.js': {
+                queryLlmoFiles: queryLlmoFilesStub,
+              },
+              '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
+              ...getCommonMocks(),
+            });
+            const pgContext = {
+              ...mockContext,
+              params: {
+                ...mockContext.params,
+                siteId: blockedId,
+                sheetType: HLX_SHEET_TYPE_BRAND_PRESENCE,
+                ...shapeParams,
+              },
+            };
+
+            const result = await LlmoControllerWithCache(pgContext).queryFiles(pgContext);
+
+            expect(result.status).to.equal(403);
+            expect((await result.json()).message)
+              .to.equal(HLX_SHEET_DATA_PG_MIGRATION_FORBIDDEN_MESSAGE);
+            expect(queryLlmoFilesStub).to.not.have.been.called;
+          });
+        });
+      });
+
+      it('refuses a synthetic id added to the shared set, proving the route consults that set', async () => {
+        const syntheticId = '00000000-0000-4000-8000-000000000001';
+        const queryLlmoFilesStub = sinon.stub().resolves({ data: {}, headers: {} });
+        const LlmoControllerWithCache = await esmock('../../../src/controllers/llmo/llmo.js', {
+          '../../../src/controllers/llmo/llmo-query-handler.js': {
+            queryLlmoFiles: queryLlmoFilesStub,
+          },
+          '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
+          ...getCommonMocks(),
+        });
+        const syntheticContext = {
+          ...mockContext,
+          params: {
+            ...mockContext.params,
+            siteId: syntheticId,
+            sheetType: HLX_SHEET_TYPE_BRAND_PRESENCE,
+            dataSource: 'test-data',
+          },
+        };
+        const syntheticController = LlmoControllerWithCache(syntheticContext);
+
+        const before = await syntheticController.queryFiles(syntheticContext);
+        expect(before.status).to.equal(200);
+        expect(queryLlmoFilesStub).to.have.been.calledOnce;
+
+        HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS.add(syntheticId);
+        try {
+          const blocked = await syntheticController.queryFiles(syntheticContext);
+          expect(blocked.status).to.equal(403);
+          expect(queryLlmoFilesStub).to.have.been.calledOnce;
+        } finally {
+          HLX_BRANDPRESENCE_PG_MIGRATION_SITE_IDS.delete(syntheticId);
+        }
       });
     });
 

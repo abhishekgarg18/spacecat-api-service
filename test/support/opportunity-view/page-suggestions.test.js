@@ -1055,6 +1055,79 @@ describe('lean Page Suggestions view', () => {
       expect(urls).to.deep.equal(['https://example.test/a']);
     });
 
+    /*
+     * The controller starts the traffic lookup before the stored sources have loaded, which is only
+     * sound for a request that names no `storeView`: then the URL list is a function of the feed
+     * alone. This is that guarantee, for every page type, with the sources absent, healthy and
+     * failed. It is the permanent form of the one-off check the early start was designed on.
+     */
+    it('collectPageTrafficUrls ignores source inputs and states when no storeView is asked', () => {
+      // Every field any page type reads a URL or a drop decision from, so each type has URLs.
+      const row = (id, status, url) => ({
+        id,
+        status,
+        data: {
+          url, pageUrl: url, checkType: 'heading-empty', improvedText: 'x', suggested_paragraph: 'y',
+        },
+      });
+      const rows = [
+        row('a', 'NEW', 'https://example.test/a'),
+        row('b', 'NEW', '/b'),
+        row('c', 'IN_PROGRESS', 'https://example.test/c'),
+      ];
+      const sources = {
+        commerceConfig: { 'https://example.test': {} },
+        agenticHits: new Map([['/a', 100]]),
+        citationsSheet: new Map([['https://example.test/a', 3]]),
+        citationsOptions: {
+          platform: [], category: [], region: [], channel: [],
+        },
+        geoExperiments: {
+          isGAExperience: true,
+          inProgressSuggestionIds: ['a'],
+          completedSuggestionIds: [],
+          failedOrCancelledSuggestionIds: [],
+        },
+      };
+      const stateOf = (state) => Object.fromEntries(Object.keys(sources).map((id) => [id, state]));
+      const variants = [
+        {},
+        { sourceInputs: sources, sourceStates: stateOf('ok') },
+        { sourceInputs: {}, sourceStates: stateOf('unavailable') },
+        { sourceInputs: { ...sources, commerceConfig: null }, sourceStates: stateOf('not-authorized') },
+      ];
+      PAGE_TYPES.forEach((type) => {
+        const bare = collectPageTrafficUrls(freeze(input(type, rows)));
+        expect(bare, type).to.not.be.empty;
+        variants.forEach((extra, i) => {
+          expect(collectPageTrafficUrls(freeze(input(type, rows, extra))), `${type} variant ${i}`)
+            .to.deep.equal(bare);
+          // A null selector is "not asked" too, which is how the controller reads it.
+          const nullSelector = { ...extra, query: { storeView: null } };
+          expect(collectPageTrafficUrls(freeze(input(type, rows, nullSelector))), `${type} null ${i}`)
+            .to.deep.equal(bare);
+        });
+      });
+    });
+
+    it('collectPageTrafficUrls depends on the commerce config once a storeView is asked', () => {
+      // The other half of the guard: a commerce request WITH a storeView is not a function of the
+      // feed alone, which is why the controller keeps its hits lookup behind the sources.
+      const rows = [
+        { id: 'us', status: 'NEW', data: { url: 'https://store.example/us/p/a' } },
+        { id: 'eu', status: 'NEW', data: { url: 'https://store.example/eu/p/b' } },
+      ];
+      const asked = (sourceStates, sourceInputs) => collectPageTrafficUrls(freeze(
+        input('commerce-product-page-enrichment', rows, {
+          query: { storeView: 'https://store.example/us' }, sourceInputs, sourceStates,
+        }),
+      ));
+      const config = { 'https://store.example/us': {}, 'https://store.example/eu': {} };
+      expect(asked({ commerceConfig: 'ok' }, { commerceConfig: config }))
+        .to.deep.equal(['https://store.example/us/p/a']);
+      expect(asked({ commerceConfig: 'unavailable' }, { commerceConfig: null })).to.deep.equal([]);
+    });
+
     it('scopes commerce traffic urls to the active store view', () => {
       const urls = collectPageTrafficUrls(freeze(input('commerce-product-catalog-enrichment', [
         { id: 'us', status: 'NEW', data: { url: 'https://store.example/us/p/a' } },

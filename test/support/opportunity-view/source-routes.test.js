@@ -23,7 +23,7 @@
  */
 
 import { expect } from 'chai';
-import { resolveRouteCapability } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
+import { findMatchedRouteKey, resolveRouteCapability } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
 import { SOURCE_ROUTES } from '../../../src/support/opportunity-view/sources.js';
 import routeRequiredCapabilities, { INTERNAL_ROUTES } from '../../../src/routes/required-capabilities.js';
 import facsCapabilities from '../../../src/routes/facs-capabilities.js';
@@ -65,6 +65,87 @@ describe('Opportunity-view source routes stay bound to the native routes', () =>
     it(`${route} resolves an LLMO FACS capability`, () => {
       // Pattern resolution, not a key lookup: some of these routes carry path parameters.
       expect(resolve(method, path, LLMO_ROUTES), route).to.not.be.empty;
+    });
+  });
+});
+
+/*
+ * The daily citation reads share ONE allow/deny decision per path shape (`createSheetReader`). That
+ * is only sound while every path of a shape resolves the same capability, in both capability maps,
+ * and while no path segment can change which resource the FACS wrapper authorizes. Both are facts
+ * about the route tables, so they are pinned here, where a change to them shows up.
+ */
+describe('Opportunity-view sheet reads share one decision per path shape', () => {
+  // Values chosen to collide with literals that a future route might add: a data plane name, a week
+  // folder, a file name, and the `row` suffix of the PATCH routes.
+  const SHAPES = {
+    'one segment': [
+      'query-index.json', 'deployed-prerender-opportunity-urls.json', 'brand-presence', 'row', 'w40',
+    ],
+    'two segments': [
+      'brand-presence/query-index.json', 'brand-presence/brandpresence-all-w40-2026.json',
+      'agentic-traffic/agentictraffic-w40-2026.json', 'w40/row', 'brand-presence/row',
+    ],
+    'three segments': [
+      'brand-presence/w40/brandpresence-all-w40-2026-051026.json', 'brand-presence/w40/query-index.json',
+      'agentic-traffic/w40/agentictraffic-w40-2026-051026.json', 'a/b/row', 'brand-presence/brand-presence/w40',
+    ],
+  };
+  const MAPS = {
+    'required capabilities': routeRequiredCapabilities,
+    ...Object.fromEntries(Object.entries(facsCapabilities.PRODUCTS_ROUTES)
+      .map(([product, routes]) => [`${product} FACS routes`, routes])),
+  };
+
+  /** Every key of `map` matching the request, found by taking each match out and asking again. */
+  const matchingKeys = (map, path) => {
+    const remaining = { ...map };
+    const context = { pathInfo: { method: 'GET', suffix: `/sites/${SITE_ID}/llmo/data/${path}` } };
+    const found = [];
+    let key = findMatchedRouteKey(context, remaining);
+    while (key) {
+      found.push(key);
+      delete remaining[key];
+      key = findMatchedRouteKey(context, remaining);
+    }
+    return found;
+  };
+
+  it('the three citation path shapes each resolve exactly one route key in every capability map, and different shapes resolve different keys', () => {
+    Object.entries(MAPS).forEach(([name, map]) => {
+      const keysByShape = Object.entries(SHAPES).map(([shape, paths]) => {
+        const resolved = paths.map((path) => matchingKeys(map, path));
+        // Every sample of a shape lands on the same one route (or on none, for a map that does not
+        // carry the sheet routes at all); a second matching route would make the shape ambiguous.
+        resolved.forEach((keys, i) => {
+          expect(keys, `${name}: ${shape}: ${paths[i]}`).to.deep.equal(resolved[0]);
+          expect(keys.length, `${name}: ${shape}: ${paths[i]}`).to.be.at.most(1);
+        });
+        return resolved[0];
+      });
+      const mapped = keysByShape.flat();
+      if (name === 'required capabilities' || name === 'LLMO FACS routes') {
+        // The maps the view's sources evaluate: all three shapes are present and distinct.
+        expect(mapped, name).to.have.lengthOf(3);
+        // The three shapes also carry the SAME capability. `citationsSheet` authorizes only the
+        // one-segment shape before it answers a PG-migrated site with a degraded 200 (SC-06), which
+        // is sound only while the daily shapes need nothing more; a stricter capability on a longer
+        // shape would otherwise let that 200 reach a caller the daily route denies.
+        expect(new Set(mapped.map((key) => JSON.stringify(map[key]))).size, name).to.equal(1);
+      }
+      expect(new Set(mapped).size, name).to.equal(mapped.length);
+    });
+  });
+
+  it('no FACS resource alias is a sheet path param', () => {
+    const aliases = Object.values(facsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES)
+      .flatMap((product) => Object.values(product).flat());
+    const secondary = Object.values(facsCapabilities.PRODUCTS_FACS_SECONDARY_RESOURCE)
+      .flatMap(({ aliases: list }) => list);
+    ['sheetType', 'week', 'dataSource'].forEach((param) => {
+      expect(aliases, param).to.not.include(param);
+      expect(secondary, param).to.not.include(param);
+      expect(facsCapabilities.FACS_NON_RESOURCE_PARAMS, param).to.include(param);
     });
   });
 });

@@ -31,6 +31,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import yaml from 'js-yaml';
+import { collectPrerenderTrafficUrls as realPrerenderCollector } from '../../src/support/opportunity-view/prerender.js';
 
 const SITE_ID = '33333333-3333-4333-b333-333333333333';
 const OPPORTUNITY_ID = 'a6111111-1111-4111-b111-111111111111';
@@ -269,6 +270,19 @@ const FAMILIES = {
   },
 };
 
+const flush = () => new Promise((resolve) => {
+  setImmediate(resolve);
+});
+
+function deferred() {
+  const gate = {};
+  gate.promise = new Promise((resolve, reject) => {
+    gate.resolve = resolve;
+    gate.reject = reject;
+  });
+  return gate;
+}
+
 const FAMILY_BY_TYPE = new Map();
 Object.values(FAMILIES).forEach((family) => family.types
   .forEach((type) => FAMILY_BY_TYPE.set(type, family)));
@@ -286,6 +300,8 @@ describe('Opportunities Controller: lean view family dispatch', function () {
   let suggestionScope;
   let loadViewSources;
   let loadAgenticHits;
+  let prerenderCollector;
+  let startScan;
   let controller;
 
   before(async () => {
@@ -308,7 +324,12 @@ describe('Opportunities Controller: lean view family dispatch', function () {
         loadViewSources: (...args) => loadViewSources(...args),
         loadAgenticHits: (...args) => loadAgenticHits(...args),
         assertSuggestionFeedScope: (...args) => suggestionScope(...args),
+        startEdgeDeployedScan: (...args) => startScan(...args),
         SOURCE_STATES: Object.freeze({ OK: 'ok', UNAVAILABLE: 'unavailable', NOT_AUTHORIZED: 'not-authorized' }),
+      },
+      // The real collector by default, swappable so a collector failure is reachable.
+      '../../src/support/opportunity-view/prerender.js': {
+        collectPrerenderTrafficUrls: (...args) => prerenderCollector(...args),
       },
     })).default;
   });
@@ -321,6 +342,8 @@ describe('Opportunities Controller: lean view family dispatch', function () {
     suggestionScope = sandbox.stub().resolves();
     loadViewSources = sandbox.stub().resolves({ values: {}, states: {} });
     loadAgenticHits = sandbox.stub().resolves({ value: new Map(), state: 'ok' });
+    prerenderCollector = realPrerenderCollector;
+    startScan = sandbox.stub().callsFake(() => Promise.resolve({ ok: true, value: new Map() }));
     record = {
       id: OPPORTUNITY_ID,
       siteId: SITE_ID,
@@ -459,16 +482,65 @@ describe('Opportunities Controller: lean view family dispatch', function () {
     });
   });
 
+  describe('stage timings next to responseBytes', () => {
+    const sizeLine = () => context.log.info.getCalls().map(({ args }) => args[0])
+      .find((message) => String(message).startsWith('[opportunity-view] type='));
+
+    it('logs stage timings next to responseBytes', async () => {
+      // Only Date is faked, so each stage's duration is exactly what the test ticks it by.
+      const clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
+      arrangeFamily('prerender');
+      const loaded = await loadViewSources();
+      loadViewSources.resetHistory();
+      suggestionScope.callsFake(async () => clock.tick(3));
+      const sources = deferred();
+      const hits = deferred();
+      loadViewSources.callsFake(() => sources.promise);
+      loadAgenticHits.callsFake(() => hits.promise);
+      const response = get();
+      await flush();
+      // The lookup and the sources run together: the lookup takes 5 ms, the sources 7.
+      clock.tick(5);
+      hits.resolve({ value: new Map(), state: 'ok' });
+      await flush();
+      clock.tick(2);
+      sources.resolve(loaded);
+      expect((await response).status).to.equal(200);
+      const line = sizeLine();
+      // `responseBytes=<n>` stays a parseable key=value pair, with the timings after it.
+      expect(line).to.match(/^\[opportunity-view\] type=prerender responseBytes=\d+ feedMs=3 sourcesMs=7 hitsMs=5 buildMs=0$/);
+      expect(Number(/responseBytes=(\d+)/.exec(line)[1])).to.be.greaterThan(0);
+    });
+
+    it('logs the same stages for a request whose lookup waits for the sources', async () => {
+      const clock = sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
+      arrangeFamily('commerce-product-page-enrichment');
+      context.data = { storeView: 'https://store.example.test' };
+      const loaded = { values: { commerceConfig: { 'https://store.example.test': {} } }, states: { commerceConfig: 'ok' } };
+      suggestionScope.callsFake(async () => clock.tick(3));
+      loadViewSources.callsFake(async () => {
+        clock.tick(7);
+        return loaded;
+      });
+      loadAgenticHits.callsFake(async () => {
+        clock.tick(5);
+        return { value: new Map(), state: 'ok' };
+      });
+      expect((await get()).status).to.equal(200);
+      // One after the other, so the stages add up.
+      expect(sizeLine()).to.match(/ responseBytes=\d+ feedMs=3 sourcesMs=7 hitsMs=5 buildMs=0$/);
+    });
+
+    it('reports 0 for the stages a report-only family skips', async () => {
+      sandbox.useFakeTimers({ now: 0, toFake: ['Date'] });
+      arrangeFamily('info-gain');
+      expect((await get()).status).to.equal(200);
+      expect(sizeLine()).to.match(/ responseBytes=\d+ feedMs=0 sourcesMs=0 hitsMs=0 buildMs=0$/);
+    });
+  });
+
   describe('native source loaders run only after the feed is read', () => {
     it('prerender loads extras and traffic hits after the authorized suggestion set is known', async () => {
-      const rows = [suggestionEntity({
-        id: 's-pre',
-        status: 'NEW',
-        data: {
-          url: 'https://www.example.com/p', wordCountBefore: 100, wordCountAfter: 500, contentGainRatio: 5,
-        },
-      })];
-      context.dataAccess.Suggestion.allByOpportunityId.resolves(rows);
       arrangeFamily('prerender', {
         suggestions: [{
           id: 's-pre',
@@ -478,12 +550,431 @@ describe('Opportunities Controller: lean view family dispatch', function () {
           },
         }],
       });
-      context.dataAccess.Suggestion.allByOpportunityId.resolves(rows);
+      const loaded = await loadViewSources();
+      loadViewSources.resetHistory();
+      // What the lookup had already been asked when the sources began to load.
+      let hitsStartedWithSources = null;
+      loadViewSources.callsFake(async () => {
+        hitsStartedWithSources = loadAgenticHits.called;
+        return loaded;
+      });
       const response = await get();
       expect(response.status).to.equal(200);
-      expect(context.dataAccess.Suggestion.allByOpportunityId
-        .calledBefore(loadViewSources)).to.equal(true);
-      expect(loadViewSources.calledBefore(loadAgenticHits)).to.equal(true);
+      const { allByOpportunityId } = context.dataAccess.Suggestion;
+      // Nothing starts before the suggestion scope and the feed read ...
+      expect(suggestionScope.calledBefore(allByOpportunityId)).to.equal(true);
+      expect(loadAgenticHits.calledAfter(suggestionScope)).to.equal(true);
+      expect(loadAgenticHits.calledAfter(allByOpportunityId)).to.equal(true);
+      expect(loadViewSources.calledAfter(allByOpportunityId)).to.equal(true);
+      // ... and the lookup, which needs only the feed, is already running while the sources load.
+      expect(hitsStartedWithSources).to.equal(true);
+    });
+  });
+
+  describe('agentic hits start beside the sources', () => {
+    /** The sources and the lookup, both held open until the test settles them. */
+    async function hold(type, options) {
+      arrangeFamily(type, options);
+      const loaded = await loadViewSources();
+      loadViewSources.resetHistory();
+      const gates = { loaded, sources: deferred(), hits: deferred() };
+      loadViewSources.callsFake(() => gates.sources.promise);
+      loadAgenticHits.callsFake(() => gates.hits.promise);
+      return gates;
+    }
+    const noHits = { value: new Map(), state: 'ok' };
+    const unhandledRejections = () => {
+      const seen = [];
+      const listener = (reason) => seen.push(reason);
+      process.on('unhandledRejection', listener);
+      return { seen, stop: () => process.off('unhandledRejection', listener) };
+    };
+
+    ['prerender', 'faq', 'summarization', 'commerce-product-page-enrichment'].forEach((type) => {
+      it(`${type} starts the lookup while the sources are still loading`, async () => {
+        const { loaded, sources, hits } = await hold(type);
+        const pending = get();
+        await flush();
+        expect(loadViewSources.calledOnce).to.equal(true);
+        expect(loadAgenticHits.calledOnce).to.equal(true);
+        sources.resolve(loaded);
+        hits.resolve(noHits);
+        expect((await pending).status).to.equal(200);
+      });
+    });
+
+    it('commerce with storeView starts hits only after the store-view source', async () => {
+      const { sources, hits } = await hold('commerce-product-page-enrichment');
+      context.data = { storeView: 'https://store.example.test' };
+      const pending = get();
+      await flush();
+      // The scoped URL set depends on the commerce config, so the lookup waits for it.
+      expect(loadViewSources.calledOnce).to.equal(true);
+      expect(loadAgenticHits.called).to.equal(false);
+      const commerceConfig = { 'https://store.example.test': {} };
+      sources.resolve({ values: { commerceConfig }, states: { commerceConfig: 'ok' } });
+      await flush();
+      expect(loadAgenticHits.calledOnce).to.equal(true);
+      // It is handed the sources, which is what scopes the URLs it asks for.
+      expect(loadAgenticHits.firstCall.args[1].sourceInputs.commerceConfig)
+        .to.deep.equal(commerceConfig);
+      hits.resolve(noHits);
+      expect((await pending).status).to.equal(200);
+    });
+
+    it('commerce with a null storeView is not scoped and starts the lookup early', async () => {
+      const { loaded, sources, hits } = await hold('commerce-product-page-enrichment');
+      context.data = {};
+      const pending = get();
+      await flush();
+      expect(loadAgenticHits.calledOnce).to.equal(true);
+      sources.resolve(loaded);
+      hits.resolve(noHits);
+      expect((await pending).status).to.equal(200);
+    });
+
+    it('asks the early lookup for the URLs and inputs a late one would be asked for', async () => {
+      const { loaded, sources, hits } = await hold('prerender', {
+        suggestions: [
+          {
+            id: 's-1',
+            status: 'NEW',
+            data: {
+              url: 'https://www.example.com/p', wordCountBefore: 100, wordCountAfter: 500, contentGainRatio: 5,
+            },
+          },
+          {
+            id: 's-2',
+            status: 'NEW',
+            data: {
+              url: 'https://www.example.com/q', wordCountBefore: 100, wordCountAfter: 500, contentGainRatio: 5,
+            },
+          },
+        ],
+      });
+      const pending = get();
+      await flush();
+      const [, earlyInput, earlyUrls] = loadAgenticHits.firstCall.args;
+      sources.resolve(loaded);
+      hits.resolve(noHits);
+      expect((await pending).status).to.equal(200);
+      const [, sourcesInput] = loadViewSources.firstCall.args;
+      // The collector depends on the feed alone, so the early list is the list the sources' input
+      // yields, and the lookup is bound to the same site and entity.
+      expect(earlyUrls)
+        .to.deep.equal(realPrerenderCollector({ suggestions: sourcesInput.suggestions }));
+      expect(earlyUrls).to.have.lengthOf(2);
+      expect(earlyInput.site).to.equal(sourcesInput.site);
+      expect(earlyInput.siteEntity).to.equal(sourcesInput.siteEntity);
+      expect(earlyInput.suggestions).to.equal(sourcesInput.suggestions);
+    });
+
+    it('a source denial still returns 403 and the early hits state never reaches the denial check', async () => {
+      arrangeFamily('prerender');
+      // A denied traffic lookup next to healthy sources degrades the view; it is not a source
+      // state, so it must not turn the same request into a 403.
+      loadAgenticHits.resolves({ value: null, state: 'not-authorized' });
+      const degraded = await get();
+      expect(degraded.status).to.equal(200);
+      expect((await degraded.json()).warnings).to.be.an('array').that.is.not.empty;
+
+      // A denied source still fails the view closed, whatever the lookup answered meanwhile.
+      loadViewSources.resolves({
+        values: { edgeDeployedUrls: null },
+        states: { edgeDeployedUrls: 'not-authorized' },
+      });
+      loadAgenticHits.resolves(noHits);
+      const denied = await get();
+      expect(denied.status).to.equal(403);
+      expect((await denied.json()).message).to.equal('Opportunity view source denied');
+    });
+
+    it('treats a scoping source that reported no state as resolved, as before', async () => {
+      const { sources, hits } = await hold('commerce-product-page-enrichment');
+      context.data = { storeView: 'https://store.example.test' };
+      const pending = get();
+      await flush();
+      // A loader result with a value but no state entry for the source is not an outage.
+      sources.resolve({ values: { commerceConfig: { 'https://store.example.test': {} } }, states: {} });
+      await flush();
+      hits.resolve(noHits);
+      expect((await pending).status).to.equal(200);
+    });
+
+    it('a rejecting early hits promise raises no unhandled rejection when the sources deny', async () => {
+      arrangeFamily('prerender');
+      loadViewSources.resolves({
+        values: { edgeDeployedUrls: null },
+        states: { edgeDeployedUrls: 'not-authorized' },
+      });
+      loadAgenticHits.rejects(new Error('private hits failure'));
+      const watch = unhandledRejections();
+      try {
+        expect((await get()).status).to.equal(403);
+        await flush();
+        await flush();
+      } finally {
+        watch.stop();
+      }
+      expect(watch.seen).to.deep.equal([]);
+      expect(loadAgenticHits.calledOnce).to.equal(true);
+    });
+
+    it('a rejecting early hits promise answers the same 503 as before when the sources succeed', async () => {
+      // Early (no scope) and late (a scoped commerce request) must fail the same way.
+      const cases = [
+        ['prerender', () => {}],
+        ['commerce-product-page-enrichment', () => {
+          context.data = { storeView: 'https://store.example.test' };
+          loadViewSources.resolves({
+            values: { commerceConfig: { 'https://store.example.test': {} } },
+            states: { commerceConfig: 'ok' },
+          });
+        }],
+      ];
+      for (const [type, arrange] of cases) {
+        arrangeFamily(type);
+        arrange();
+        loadAgenticHits.rejects(new Error('private hits failure'));
+        context.log.error.resetHistory();
+        const watch = unhandledRejections();
+        let response;
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          response = await get();
+          // eslint-disable-next-line no-await-in-loop
+          await flush();
+        } finally {
+          watch.stop();
+        }
+        expect(response.status, type).to.equal(503);
+        // eslint-disable-next-line no-await-in-loop
+        expect(await response.text(), type).to.equal('');
+        expect(response.headers.get('x-opportunity-view-failure'), type).to.equal('input-unavailable');
+        const [message, detail] = context.log.error.firstCall.args;
+        expect(message, type).to.equal('Unable to load opportunity view');
+        expect(detail.message, type).to.contain('private hits failure');
+        expect(watch.seen, type).to.deep.equal([]);
+      }
+    });
+
+    it('a collector failure surfaces where the lookup used to run, after the denial check', async () => {
+      arrangeFamily('prerender');
+      // The collector runs inside the early start now; its throw must not escape from there.
+      prerenderCollector = () => {
+        throw new Error('private collector failure');
+      };
+      const watch = unhandledRejections();
+      try {
+        const failed = await get();
+        expect(failed.status).to.equal(503);
+        expect(failed.headers.get('x-opportunity-view-failure')).to.equal('input-unavailable');
+        expect(loadAgenticHits.called).to.equal(false);
+
+        // A source denial was always checked first, so it still wins over the failing collector.
+        loadViewSources.resolves({
+          values: { edgeDeployedUrls: null },
+          states: { edgeDeployedUrls: 'not-authorized' },
+        });
+        expect((await get()).status).to.equal(403);
+        await flush();
+      } finally {
+        watch.stop();
+      }
+      expect(watch.seen).to.deep.equal([]);
+    });
+
+    it('the response waits for early hits to settle', async () => {
+      const { sources, hits } = await hold('prerender');
+      let answered = false;
+      const pending = get().then((response) => {
+        answered = true;
+        return response;
+      });
+      await flush();
+      expect(loadAgenticHits.calledOnce).to.equal(true);
+      // The sources deny straight away, but the lookup it started is still in flight.
+      sources.resolve({
+        values: { edgeDeployedUrls: null },
+        states: { edgeDeployedUrls: 'not-authorized' },
+      });
+      await flush();
+      await flush();
+      expect(answered).to.equal(false);
+      hits.resolve(noHits);
+      const response = await pending;
+      expect(response.status).to.equal(403);
+      expect(answered).to.equal(true);
+    });
+
+    it('waits for the lookup before answering a query the sources reject', async () => {
+      const { sources, hits } = await hold('prerender');
+      let answered = false;
+      const pending = get().then((response) => {
+        answered = true;
+        return response;
+      });
+      await flush();
+      const invalid = new Error('Invalid source query parameter: category');
+      invalid.status = 400;
+      invalid.parameter = 'category';
+      sources.reject(invalid);
+      await flush();
+      await flush();
+      expect(answered).to.equal(false);
+      hits.resolve(noHits);
+      const response = await pending;
+      expect(response.status).to.equal(400);
+    });
+
+    it('a denied feed scope starts nothing', async () => {
+      arrangeFamily('prerender');
+      const denied = new Error('Source capability denied');
+      denied.sourceState = 'not-authorized';
+      suggestionScope.rejects(denied);
+      const response = await get();
+      expect(response.status).to.equal(403);
+      expect(context.dataAccess.Suggestion.allByOpportunityId.called).to.equal(false);
+      expect(loadViewSources.called).to.equal(false);
+      expect(loadAgenticHits.called).to.equal(false);
+      expect(startScan.called).to.equal(false);
+    });
+
+    it('a failed feed read starts no lookup and no sources', async () => {
+      arrangeFamily('prerender');
+      context.dataAccess.Suggestion.allByOpportunityId.rejects(new Error('private feed failure'));
+      expect((await get()).status).to.equal(503);
+      expect(loadViewSources.called).to.equal(false);
+      expect(loadAgenticHits.called).to.equal(false);
+    });
+
+    // Settle-order independence only; early-versus-late equivalence is pinned by 'asks the early
+    // lookup for the URLs and inputs a late one would be asked for'.
+    it('same body whether the early hits settle before or after the sources', async () => {
+      const row = {
+        id: 's-1',
+        status: 'NEW',
+        data: {
+          url: 'https://www.example.com/p', wordCountBefore: 100, wordCountAfter: 500, contentGainRatio: 5,
+        },
+      };
+      const counts = { value: new Map([['/p', 120]]), state: 'ok' };
+      const settle = async (hitsFirst) => {
+        const { loaded, sources, hits } = await hold('prerender', { suggestions: [row] });
+        const pending = get();
+        await flush();
+        if (hitsFirst) {
+          hits.resolve(counts);
+          await flush();
+          sources.resolve(loaded);
+        } else {
+          sources.resolve(loaded);
+          await flush();
+          hits.resolve(counts);
+        }
+        const response = await pending;
+        expect(response.status).to.equal(200);
+        return response.json();
+      };
+      const early = await settle(true);
+      const late = await settle(false);
+      expect(JSON.stringify(early)).to.include('"traffic":120');
+      expect(late).to.deep.equal(early);
+    });
+  });
+
+  describe('the prerender edge scan starts beside the feed read', () => {
+    const prerenderRows = [{
+      id: 's-pre',
+      status: 'NEW',
+      data: {
+        url: 'https://www.example.com/p', wordCountBefore: 100, wordCountAfter: 500, contentGainRatio: 5,
+      },
+    }];
+
+    it('prerender starts the edge scan after the feed scope and not before', async () => {
+      arrangeFamily('prerender', { suggestions: prerenderRows });
+      const order = [];
+      suggestionScope.callsFake(async () => order.push('scope'));
+      const feed = deferred();
+      const rows = await context.dataAccess.Suggestion.allByOpportunityId();
+      context.dataAccess.Suggestion.allByOpportunityId.resetHistory();
+      context.dataAccess.Suggestion.allByOpportunityId.callsFake(() => {
+        order.push('feed');
+        return feed.promise;
+      });
+      const scan = Promise.resolve({ ok: true, value: new Map() });
+      startScan.callsFake(() => {
+        order.push('scan');
+        return scan;
+      });
+      const pending = get();
+      await flush();
+      // Started once the feed scope allowed it, and while the feed is still being read.
+      expect(order).to.deep.equal(['scope', 'scan', 'feed']);
+      expect(startScan.calledOnce).to.equal(true);
+      expect(loadViewSources.called).to.equal(false);
+      feed.resolve(rows);
+      expect((await pending).status).to.equal(200);
+      const [scanContext, scanSite] = startScan.firstCall.args;
+      expect(scanContext).to.equal(context);
+      expect(scanSite.site).to.deep.equal({ id: SITE_ID });
+      expect(scanSite.siteEntity).to.equal(await context.dataAccess.Site.findById());
+      // The sources are handed the started scan, and the builder is not.
+      expect(loadViewSources.firstCall.args[1].preStarted)
+        .to.deep.equal({ edgeDeployedScan: scan });
+      expect(loadAgenticHits.firstCall.args[1]).to.not.have.property('preStarted');
+    });
+
+    ALL_TYPES.filter((type) => type !== 'prerender').forEach((type) => {
+      it(`${type} starts no edge scan`, async () => {
+        arrangeFamily(type);
+        expect((await get()).status).to.equal(200);
+        expect(startScan.called).to.equal(false);
+        if (loadViewSources.called) {
+          expect(loadViewSources.firstCall.args[1]).to.not.have.property('preStarted');
+        }
+      });
+    });
+
+    it('waits for the scan before answering when the feed read fails', async () => {
+      arrangeFamily('prerender');
+      context.dataAccess.Suggestion.allByOpportunityId.rejects(new Error('private feed failure'));
+      const scan = deferred();
+      startScan.callsFake(() => scan.promise);
+      let answered = false;
+      const pending = get().then((response) => {
+        answered = true;
+        return response;
+      });
+      await flush();
+      await flush();
+      expect(startScan.calledOnce).to.equal(true);
+      expect(answered).to.equal(false);
+      scan.resolve({ ok: true, value: new Map() });
+      const response = await pending;
+      expect(response.status).to.equal(503);
+      expect(loadViewSources.called).to.equal(false);
+    });
+
+    it('waits for the scan before answering when the sources deny', async () => {
+      arrangeFamily('prerender');
+      loadViewSources.resolves({
+        values: { edgeDeployedUrls: null },
+        states: { edgeDeployedUrls: 'not-authorized' },
+      });
+      const scan = deferred();
+      startScan.callsFake(() => scan.promise);
+      let answered = false;
+      const pending = get().then((response) => {
+        answered = true;
+        return response;
+      });
+      await flush();
+      await flush();
+      expect(answered).to.equal(false);
+      scan.resolve({ ok: true, value: new Map() });
+      expect((await pending).status).to.equal(403);
     });
   });
 
@@ -595,6 +1086,8 @@ describe('Opportunities Controller: lean view family dispatch', function () {
       expect(response.headers.get('x-opportunity-view-failure')).to.equal('scope-unavailable');
       const [, detail] = context.log.error.firstCall.args;
       expect(detail.message).to.contain('commerceConfig');
+      // A scoped request never looks hits up for a row set it could not compute.
+      expect(loadAgenticHits.called).to.equal(false);
     });
 
     it('reports an input outage as a different 503 class', async () => {

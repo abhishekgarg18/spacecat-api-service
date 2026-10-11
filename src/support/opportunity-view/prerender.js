@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
+import { isValidUUID } from '@adobe/spacecat-shared-utils';
 import { recordedAsOf, compareText } from './utils.js';
 
 export const PRERENDER_TYPE = 'prerender';
@@ -26,7 +27,6 @@ const WARNING_SUBJECTS = Object.freeze({
   deployedPrerenderUrls: 'prerender-deployment',
   prerenderStatus: 'scrape-status',
 });
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -315,7 +315,9 @@ function computeHighImpactScore(row, traffic, ceiling) {
 
 function presentRow(enrichedRow, metrics, highImpactScore) {
   const cls = rowClass(enrichedRow);
-  const suggestionId = UUID.test(enrichedRow.id) ? enrichedRow.id : null;
+  // Version-agnostic on purpose: persisted suggestion ids are UUID v7, and a version-restricted
+  // check would null the mutation target of every real page row. Synthetic ids stay null.
+  const suggestionId = isValidUUID(enrichedRow.id) ? enrichedRow.id : null;
   const pattern = enrichedRow.pathPattern ?? enrichedRow.url;
   const rowUrl = cls === 'path' ? pattern : enrichedRow.url;
   const bucketMemberships = enrichedRow.unknown ? null : memberships(enrichedRow);
