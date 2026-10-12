@@ -90,7 +90,7 @@ export function buildEnv(publicKeyB64) {
     // Reports controller (eager, hard-throws per-request)
     REPORT_JOBS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/000000000000/dummy-reports',
     S3_REPORT_BUCKET: 'dummy-report-bucket',
-    S3_MYSTIQUE_BUCKET: 'dummy-mystique-bucket',
+    S3_MYSTIQUE_BUCKET: 'spacecat-it-test',
 
     // Scrape client (ScrapeClient.createFrom eagerly parses this in constructor)
     SCRAPE_JOB_CONFIGURATION: JSON.stringify({

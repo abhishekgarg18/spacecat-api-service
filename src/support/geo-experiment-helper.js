@@ -28,6 +28,52 @@ export const INSIGHTS_TYPES = {
 };
 const POST_ANALYSIS_WINDOW = 1;
 const INSIGHTS_TYPE_VALUES = Object.values(INSIGHTS_TYPES);
+export const INSIGHTS_SOURCES = [
+  'brand_presence_top', 'brand_presence_bottom', 'impact_engine_v3',
+  'brand_presence_similar_llm', 'brand_presence_similar_cosine', 'brand_presence_combined',
+];
+
+export function parseInsightsSources(value) {
+  if (value === undefined) {
+    return { sources: [] };
+  }
+  const allowed = [...INSIGHTS_SOURCES, 'overall', 'all'];
+  if (typeof value !== 'string') {
+    return { error: `sources must be a comma-separated list of: ${allowed.join(', ')}` };
+  }
+  const sources = [...new Set(value.split(',').map((source) => source.trim()))];
+  if (sources.some((source) => !allowed.includes(source))) {
+    return { error: `sources must contain only: ${allowed.join(', ')}` };
+  }
+  return { sources };
+}
+
+export function selectInsightsSources(insights, sources) {
+  if (!isNonEmptyObject(insights) || sources.includes('all')) {
+    return insights;
+  }
+  const {
+    analyses, sourceAnalyses, sourceAttribution, ...metadata
+  } = insights;
+  const includeOverall = !sources.length || sources.includes('overall');
+  const selected = {
+    ...metadata,
+    ...(includeOverall && analyses !== undefined ? { analyses } : {}),
+  };
+  if (sources.every((source) => source === 'overall')) {
+    return selected;
+  }
+  return {
+    ...selected,
+    ...(sourceAttribution !== undefined ? { sourceAttribution } : {}),
+    ...(sourceAnalyses && typeof sourceAnalyses === 'object' && !Array.isArray(sourceAnalyses)
+      ? {
+        sourceAnalyses: Object.fromEntries(
+          Object.entries(sourceAnalyses).filter(([source]) => sources.includes(source)),
+        ),
+      } : {}),
+  };
+}
 
 /**
  * An insights entry's type: the stored `type` when it is one of INSIGHTS_TYPES, otherwise
@@ -427,11 +473,15 @@ const INSIGHTS_PRESIGN_TTL_SECONDS = 60 * 60 * 24 * 7;
  */
 export async function presignInsightsRawData(insights, s3Ctx, log) {
   const analyses = insights?.analyses;
-  if (!Array.isArray(analyses)) {
+  const sourceAnalyses = insights?.sourceAnalyses;
+  const sourceEntries = sourceAnalyses && typeof sourceAnalyses === 'object'
+    ? Object.entries(sourceAnalyses)
+    : [];
+  if (!Array.isArray(analyses) && !sourceEntries.length) {
     return insights;
   }
   const { s3Client, getSignedUrl, GetObjectCommand } = s3Ctx;
-  const presignedAnalyses = await Promise.all(analyses.map(async (analysis) => {
+  const presignAnalyses = (items) => Promise.all(items.map(async (analysis) => {
     const match = /^s3:\/\/([^/]+)\/(.+)$/.exec(analysis?.rawDataUrl || '');
     if (!match) {
       return analysis;
@@ -450,7 +500,20 @@ export async function presignInsightsRawData(insights, s3Ctx, log) {
       return analysis;
     }
   }));
-  return { ...insights, analyses: presignedAnalyses };
+  const [presignedAnalyses, presignedSources] = await Promise.all([
+    Array.isArray(analyses) ? presignAnalyses(analyses) : undefined,
+    Promise.all(sourceEntries.map(async ([source, entry]) => [
+      source,
+      Array.isArray(entry?.analyses)
+        ? { ...entry, analyses: await presignAnalyses(entry.analyses) }
+        : entry,
+    ])),
+  ]);
+  return {
+    ...insights,
+    ...(presignedAnalyses ? { analyses: presignedAnalyses } : {}),
+    ...(sourceEntries.length ? { sourceAnalyses: Object.fromEntries(presignedSources) } : {}),
+  };
 }
 
 /**
@@ -462,11 +525,12 @@ export async function presignInsightsRawData(insights, s3Ctx, log) {
  * @param {string} bucket - the Mystique assets bucket (S3_MYSTIQUE_BUCKET).
  * @param {object} s3Ctx - context.s3.
  * @param {object} log - logger.
+ * @param {string[]} sources - requested reports; []/['overall'] for Overall, ['all'] for all.
  * @returns {Promise<object>} the insights document with presigned rawDataUrls.
  */
-export async function loadInsightsDocument(key, bucket, s3Ctx, log) {
+export async function loadInsightsDocument(key, bucket, s3Ctx, log, sources = ['all']) {
   const { s3Client, GetObjectCommand } = s3Ctx;
   const response = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
   const insights = JSON.parse(await response.Body.transformToString());
-  return presignInsightsRawData(insights, s3Ctx, log);
+  return presignInsightsRawData(selectInsightsSources(insights, sources), s3Ctx, log);
 }

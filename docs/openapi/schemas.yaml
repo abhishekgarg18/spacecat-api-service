@@ -1,3 +1,144 @@
+ExperimentInsights:
+  type: object
+  description: |
+    Mystique impact measurement. Overall analyses retain their existing semantics.
+    Source cohorts use frozen snapshot membership, the same selected executions and optimized URLs.
+    For snapshots marked with boolean metadata.sourceAttribution = true and valid per-prompt sourceMemberships,
+    source reports use those memberships independently of the metadata.sources catalog.
+    Overall selection continues using legacy source/sources fields and metadata.sources.
+    Shared prompts count once per matching source and at most once in the existing overall selection; cohorts are not additive.
+    With no `sources` parameter, or `sources=overall`, only Overall is returned.
+    An explicit source-only list omits Overall analyses; mix `overall` with source names
+    to include both, or use `sources=all` for Overall and all stored categories.
+    Shared report metadata is retained. Source fields remain optional on legacy reports.
+    Filtering changes the response only, not stored reports or measurement calculations.
+    Baseline reports contain citation-rate analyses only.
+    The optional brand_presence_combined entry recalculates the four BP sources together from their
+    distinct union, excluding engine-only prompts; it is not a sum or average of source reports.
+  properties:
+    version:
+      type: string
+    stage:
+      type: string
+    analyses:
+      type: array
+      description: Overall analyses; omitted for explicit source-only requests.
+      items:
+        $ref: '#/ExperimentImpactAnalysis'
+    sourceAttribution:
+      type: object
+      properties:
+        status:
+          $ref: '#/PromptSourceAttributionStatus'
+        unattributedPrompts:
+          type: integer
+          description: Distinct snapshot prompts without valid source tags.
+        unmatchedExecutionPrompts:
+          type: integer
+          description: Distinct selected execution prompts absent from the frozen snapshot.
+        overlappingPrompts:
+          type: integer
+          description: Distinct snapshot prompts carrying multiple source memberships.
+    sourceAnalyses:
+      type: object
+      description: |
+        Only requested categories present in the stored report are included.
+        `sources=all` returns Overall and all stored categories; Combined may be absent on older reports.
+        A missing key is not an unavailable group and must not be replaced with Overall.
+      properties:
+        brand_presence_top:
+          $ref: '#/PromptSourceAnalysis'
+        brand_presence_bottom:
+          $ref: '#/PromptSourceAnalysis'
+        impact_engine_v3:
+          $ref: '#/PromptSourceAnalysis'
+        brand_presence_similar_llm:
+          $ref: '#/PromptSourceAnalysis'
+        brand_presence_similar_cosine:
+          $ref: '#/PromptSourceAnalysis'
+        brand_presence_combined:
+          $ref: '#/PromptSourceAnalysis'
+PromptSourceAttributionStatus:
+  type: string
+  enum: [complete, recorded_only, unavailable]
+  description: |
+    Complete requires metadata.sourceAttribution to be the literal boolean true,
+    valid sourceMemberships arrays, and actual attribution coverage.
+    False, absent, or malformed flags leave source preservation unverified.
+    Legacy valid tags permit recorded-only analysis; historical missing memberships are never guessed.
+PromptSourceAnalysis:
+  type: object
+  required: [status, reason, attributionStatus, promptsConfigured, phaseCounts, analyses]
+  properties:
+    status:
+      type: string
+      enum: [available, unavailable]
+    reason:
+      type: [string, 'null']
+      enum:
+        - null
+        - not_configured
+        - not_selected
+        - attribution_unavailable
+        - no_usable_pre_executions
+        - no_usable_post_executions
+        - no_usable_executions
+      description: |
+        Unavailable comparisons have empty analyses, not fabricated zero metrics.
+        Full mode requires usable pre and post executions; baseline requires only pre.
+    attributionStatus:
+      $ref: '#/PromptSourceAttributionStatus'
+    promptsConfigured:
+      type: integer
+      description: Distinct snapshot prompts belonging to this source or combined cohort.
+    memberSources:
+      type: array
+      description: |
+        Present on brand_presence_combined. The experiment-wide union of these four BP sources
+        counts each question once, including questions shared across IME URLs.
+        Legacy reports retain recorded-membership and catalog-selection limits.
+      items:
+        type: string
+        enum: [brand_presence_top, brand_presence_bottom, brand_presence_similar_llm, brand_presence_similar_cosine]
+    phaseCounts:
+      type: object
+      properties:
+        pre:
+          $ref: '#/PromptSourcePhaseCounts'
+        post:
+          $ref: '#/PromptSourcePhaseCounts'
+    analyses:
+      type: array
+      items:
+        $ref: '#/ExperimentImpactAnalysis'
+PromptSourcePhaseCounts:
+  type: object
+  properties:
+    promptsTested:
+      type: integer
+    rows:
+      type: integer
+    usableRows:
+      type: integer
+    runsWithRows:
+      type: integer
+      description: Distinct execution identities with cohort rows, pooled across platforms.
+ExperimentImpactAnalysis:
+  type: object
+  additionalProperties: true
+  description: Existing analysis payload; detail remains inline when dataset offload fails.
+  properties:
+    kind:
+      type: string
+    summary:
+      type: object
+      additionalProperties: true
+    rawDataUrl:
+      type: string
+      description: |
+        Presigned dataset URL (seven-day lifetime). On presigning failure the original S3 URI is retained.
+        Source details use geo-experiments/{id}/insights/post_analysis/sources/{source}/{kind}.json.
+        The combined BP report uses brand_presence_combined as the source key.
 BrandProfile:
   type: object
   description: The brand voice profile generated by the brand-profile agent. Note this schema contains a representative subset; additional fields may be added over time.

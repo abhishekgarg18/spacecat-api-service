@@ -70,7 +70,7 @@ import {
 import {
   getScheduleParams,
   buildExperimentMetadata,
-  presignInsightsRawData,
+  parseInsightsSources,
   getInsightsEntries,
   getLatestResultsEntry,
   getLatestEntryOfType,
@@ -2968,6 +2968,14 @@ function SuggestionsController(ctx, sqs, env) {
     if (!isValidUUID(geoExperimentId)) {
       return badRequest('GeoExperiment ID required');
     }
+    const includeInsights = context.data?.includeInsights === 'true';
+    const { sources, error: sourcesError } = parseInsightsSources(context.data?.sources);
+    if (sourcesError) {
+      return badRequest(sourcesError);
+    }
+    if (sources.length && !includeInsights) {
+      return badRequest('sources requires includeInsights=true');
+    }
 
     const site = await Site.findById(siteId);
     if (!site) {
@@ -3006,21 +3014,19 @@ function SuggestionsController(ctx, sqs, env) {
     // written by Mystique/the engine to the Mystique assets bucket (S3_MYSTIQUE_BUCKET),
     // NOT the default services bucket — read it from there.
     let insights;
-    const includeInsights = context.data?.includeInsights === 'true';
     if (includeInsights) {
       insights = null;
       const insightsS3Key = geoExperiment.getInsightsLocation?.();
       const { S3_MYSTIQUE_BUCKET: mystiqueBucket } = context.env;
       if (insightsS3Key && mystiqueBucket) {
         try {
-          const { s3Client, GetObjectCommand } = context.s3;
-          const response = await s3Client.send(
-            new GetObjectCommand({ Bucket: mystiqueBucket, Key: insightsS3Key }),
+          insights = await loadInsightsDocument(
+            insightsS3Key,
+            mystiqueBucket,
+            context.s3,
+            context.log,
+            sources,
           );
-          const body = await response.Body.transformToString();
-          insights = JSON.parse(body);
-          // Presign each analysis's rawDataUrl so the UI can download the S3 detail blobs directly.
-          insights = await presignInsightsRawData(insights, context.s3, context.log);
         } catch (s3Error) {
           // Insights may not exist yet (e.g. impact measurement not yet complete)
           context.log.info(`[geo-experiment] Could not fetch insights for ${geoExperimentId}: ${s3Error.message}`);
@@ -3060,6 +3066,10 @@ function SuggestionsController(ctx, sqs, env) {
     if (hasTypeParam && !Object.values(INSIGHTS_TYPES).includes(typeParam)) {
       return badRequest(`type must be one of: ${Object.values(INSIGHTS_TYPES).join(', ')}`);
     }
+    const { sources, error: sourcesError } = parseInsightsSources(context.data?.sources);
+    if (sourcesError) {
+      return badRequest(sourcesError);
+    }
 
     const site = await Site.findById(siteId);
     if (!site) {
@@ -3096,6 +3106,7 @@ function SuggestionsController(ctx, sqs, env) {
         mystiqueBucket,
         context.s3,
         context.log,
+        sources,
       );
     } catch (s3Error) {
       // Insights may not exist yet (e.g. impact measurement not yet complete).

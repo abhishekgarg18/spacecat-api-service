@@ -1,3 +1,79 @@
+GeoExperimentSourceBaseline:
+  description: Response to type=baseline&sources=all, with complete frozen attribution and combined BP; other sources were not configured.
+  value:
+    geoExperimentId: 'a1b2c3d4-e5f6-4789-abcd-ef1234567890'
+    insights:
+      version: '1'
+      stage: baseline
+      analyses:
+        - kind: baseline_citation_rate
+          summary: {citationRate: {baseline: 0}, runs: 1, promptsTested: 1}
+      sourceAttribution:
+        status: complete
+        unattributedPrompts: 0
+        unmatchedExecutionPrompts: 0
+        overlappingPrompts: 0
+      sourceAnalyses:
+        brand_presence_top:
+          status: available
+          reason: null
+          attributionStatus: complete
+          promptsConfigured: 1
+          phaseCounts:
+            pre: {promptsTested: 1, rows: 3, usableRows: 3, runsWithRows: 1}
+            post: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+          analyses:
+            - kind: baseline_citation_rate
+              summary: {citationRate: {baseline: 0}, runs: 1, promptsTested: 1}
+        brand_presence_bottom:
+          status: unavailable
+          reason: not_configured
+          attributionStatus: complete
+          promptsConfigured: 0
+          phaseCounts:
+            pre: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+            post: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+          analyses: []
+        impact_engine_v3:
+          status: unavailable
+          reason: not_configured
+          attributionStatus: complete
+          promptsConfigured: 0
+          phaseCounts:
+            pre: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+            post: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+          analyses: []
+        brand_presence_similar_llm:
+          status: unavailable
+          reason: not_configured
+          attributionStatus: complete
+          promptsConfigured: 0
+          phaseCounts:
+            pre: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+            post: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+          analyses: []
+        brand_presence_similar_cosine:
+          status: unavailable
+          reason: not_configured
+          attributionStatus: complete
+          promptsConfigured: 0
+          phaseCounts:
+            pre: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+            post: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+          analyses: []
+        brand_presence_combined:
+          status: available
+          reason: null
+          attributionStatus: complete
+          promptsConfigured: 1
+          memberSources: [brand_presence_top, brand_presence_bottom, brand_presence_similar_llm, brand_presence_similar_cosine]
+          phaseCounts:
+            pre: {promptsTested: 1, rows: 3, usableRows: 3, runsWithRows: 1}
+            post: {promptsTested: 0, rows: 0, usableRows: 0, runsWithRows: 0}
+          analyses:
+            - kind: baseline_citation_rate
+              summary: {citationRate: {baseline: 0}, runs: 1, promptsTested: 1}
+
 ProductAnalysisFiltersRequest:
   summary: Parsed GET query for a bounded brand search
   value: { projectId: cccccccc-cccc-4ccc-8ccc-cccccccccccc, dimension: brands, search: Example, limit: 5 }

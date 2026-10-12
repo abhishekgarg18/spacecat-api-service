@@ -12,6 +12,44 @@ siteId:
   required: true
   schema:
     $ref: './schemas.yaml#/Id'
+geoExperimentSources:
+  name: sources
+  in: query
+  required: false
+  style: form
+  explode: false
+  description: |
+    Optional comma-separated report selection. When supplied, returns only requested reports.
+    Omit or pass `overall` for Overall only; source names alone omit Overall analyses.
+    Mix `overall` with source names to include both, or pass `all` for Overall and
+    every stored category, including BP Combined. Shared report metadata is retained.
+    Names are case-sensitive; surrounding whitespace is trimmed and duplicates are ignored.
+    `all` may appear with valid category names and takes precedence; unknown or empty
+    values still return 400, including when combined with `all`.
+    Source attribution diagnostics are included only when categories are requested and
+    present in the stored report. Missing historical categories are not reconstructed.
+    On the details endpoint, requires `includeInsights=true`.
+  schema:
+    type: array
+    minItems: 1
+    items:
+      type: string
+      enum:
+        - all
+        - overall
+        - brand_presence_top
+        - brand_presence_bottom
+        - impact_engine_v3
+        - brand_presence_similar_llm
+        - brand_presence_similar_cosine
+        - brand_presence_combined
+  examples:
+    selected:
+      value: [brand_presence_top, brand_presence_bottom, brand_presence_combined]
+    overallAndSelected:
+      value: [overall, brand_presence_top]
+    all:
+      value: [all]
 auditedAt:
   name: auditedAt
   description: The date and time of the audit in ISO 8601 format

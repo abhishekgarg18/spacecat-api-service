@@ -12027,6 +12027,21 @@ describe('Suggestions Controller', () => {
           { kind: 'cited_text', rawDataUrl: 's3://mystique-bucket/geo-experiments/x/cited_text.json' },
           { kind: 'url_presence' }, // no rawDataUrl → left untouched
         ],
+        sourceAttribution: { status: 'recorded_only' },
+        sourceAnalyses: {
+          brand_presence_top: {
+            status: 'available',
+            attributionStatus: 'recorded_only',
+            analyses: [{ kind: 'cited_text', rawDataUrl: 's3://mystique-bucket/geo-experiments/x/insights/post_analysis/sources/brand_presence_top/cited_text.json' }],
+          },
+          brand_presence_bottom: { status: 'unavailable', reason: 'attribution_unavailable', analyses: [] },
+          brand_presence_combined: {
+            status: 'available',
+            attributionStatus: 'recorded_only',
+            memberSources: ['brand_presence_top', 'brand_presence_bottom', 'brand_presence_similar_llm', 'brand_presence_similar_cosine'],
+            analyses: [{ kind: 'cited_text', rawDataUrl: 's3://mystique-bucket/geo-experiments/x/insights/post_analysis/sources/brand_presence_combined/cited_text.json' }],
+          },
+        },
       };
       mockGeoExperiment.getInsightsLocation = () => insightsKey;
       context.s3.getSignedUrl = sandbox.stub().resolves('https://signed.example/cited_text.json');
@@ -12038,7 +12053,7 @@ describe('Suggestions Controller', () => {
       });
       const response = await suggestionsController.getGeoExperiment({
         ...context,
-        data: { includeInsights: 'true' },
+        data: { includeInsights: 'true', sources: 'all' },
         params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
       });
       expect(response.status).to.equal(200);
@@ -12053,6 +12068,24 @@ describe('Suggestions Controller', () => {
       const signedCommand = context.s3.getSignedUrl.firstCall.args[1];
       expect(signedCommand.Bucket).to.equal('mystique-bucket');
       expect(signedCommand.Key).to.equal('geo-experiments/x/cited_text.json');
+      expect(body.insights.sourceAnalyses.brand_presence_top.analyses[0].rawDataUrl).to.equal('https://signed.example/cited_text.json');
+      expect(body.insights.sourceAttribution).to.deep.equal(insightsPayload.sourceAttribution);
+      expect(body.insights.sourceAnalyses.brand_presence_bottom).to.deep.equal(insightsPayload.sourceAnalyses.brand_presence_bottom);
+      expect(body.insights.sourceAnalyses.brand_presence_combined).to.deep.equal({
+        ...insightsPayload.sourceAnalyses.brand_presence_combined,
+        analyses: [{ kind: 'cited_text', rawDataUrl: 'https://signed.example/cited_text.json' }],
+      });
+      sinon.assert.calledThrice(context.s3.getSignedUrl);
+    });
+
+    it('rejects invalid sources and sources without includeInsights', async () => {
+      for (const data of [{ includeInsights: 'true', sources: 'all,unknown' }, { sources: 'all' }]) {
+        const response = await suggestionsController.getGeoExperiment({
+          ...context, data, params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+        });
+        expect(response.status).to.equal(400);
+        sinon.assert.notCalled(context.s3.s3Client.send);
+      }
     });
 
     it('returns insights unchanged when it has no analyses array', async () => {
@@ -12262,17 +12295,51 @@ describe('Suggestions Controller', () => {
 
     it('presigns each analysis rawDataUrl in the returned insights', async () => {
       const rawUri = `s3://${MYSTIQUE_BUCKET}/geo-experiments/${SITE_ID}/${GEO_EXP_ID}/cited_text.json`;
-      const insightsPayload = { analyses: [{ kind: 'cited_text', rawDataUrl: rawUri }] };
+      const insightsPayload = {
+        analyses: [{ kind: 'cited_text', rawDataUrl: rawUri }],
+        sourceAttribution: { status: 'complete' },
+        sourceAnalyses: {
+          brand_presence_top: {
+            status: 'available',
+            attributionStatus: 'complete',
+            analyses: [{ kind: 'cited_text', rawDataUrl: `s3://${MYSTIQUE_BUCKET}/geo-experiments/${GEO_EXP_ID}/insights/post_analysis/sources/brand_presence_top/cited_text.json` }],
+          },
+          brand_presence_combined: {
+            status: 'available',
+            attributionStatus: 'complete',
+            memberSources: ['brand_presence_top', 'brand_presence_bottom', 'brand_presence_similar_llm', 'brand_presence_similar_cosine'],
+            analyses: [{ kind: 'cited_text', rawDataUrl: `s3://${MYSTIQUE_BUCKET}/geo-experiments/${GEO_EXP_ID}/insights/post_analysis/sources/brand_presence_combined/cited_text.json` }],
+          },
+        },
+      };
       context.s3.s3Client.send.resolves({
         Body: { transformToString: sandbox.stub().resolves(JSON.stringify(insightsPayload)) },
       });
       const response = await suggestionsController.getGeoExperimentResults({
         ...context,
+        data: { sources: 'all' },
         params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
       });
       expect(response.status).to.equal(200);
       const body = await response.json();
       expect(body.insights.analyses[0].rawDataUrl).to.equal('https://presigned.example/blob');
+      expect(body.insights.sourceAnalyses.brand_presence_top.analyses[0].rawDataUrl).to.equal('https://presigned.example/blob');
+      expect(body.insights.sourceAttribution).to.deep.equal(insightsPayload.sourceAttribution);
+      expect(body.insights.sourceAnalyses.brand_presence_combined).to.deep.equal({
+        ...insightsPayload.sourceAnalyses.brand_presence_combined,
+        analyses: [{ kind: 'cited_text', rawDataUrl: 'https://presigned.example/blob' }],
+      });
+      sinon.assert.calledThrice(context.s3.getSignedUrl);
+    });
+
+    it('rejects invalid sources before reading storage', async () => {
+      const response = await suggestionsController.getGeoExperimentResults({
+        ...context,
+        data: { sources: '' },
+        params: { siteId: SITE_ID, geoExperimentId: GEO_EXP_ID },
+      });
+      expect(response.status).to.equal(400);
+      sinon.assert.notCalled(context.s3.s3Client.send);
     });
 
     it('serves the latest post-deployment window from an insights array', async () => {

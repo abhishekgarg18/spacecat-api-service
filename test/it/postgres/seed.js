@@ -64,6 +64,7 @@ import { suggestions } from './seed-data/suggestions.js';
 import { suggestionUrls } from './seed-data/suggestion-urls.js';
 import { fixes, fixEntitySuggestions } from './seed-data/fixes.js';
 import { experiments } from './seed-data/experiments.js';
+import { geoExperiments } from './seed-data/geo-experiments.js';
 import { siteTopPages } from './seed-data/site-top-pages.js';
 import { entitlements } from './seed-data/entitlements.js';
 import { siteEnrollments } from './seed-data/site-enrollments.js';
@@ -325,6 +326,10 @@ async function seed() {
     insertRows('suggestion_urls', suggestionUrls),
     insertRows('suggestion_semantic_embedding', suggestionSemanticEmbedding),
   ]);
+}
+
+export async function seedGeoExperimentFixture() {
+  await insertRows('geo_experiments', geoExperiments);
 }
 
 /**

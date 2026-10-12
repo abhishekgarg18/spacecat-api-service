@@ -29,6 +29,9 @@ import {
   loadInsightsDocument,
   IMPACT_MEASUREMENT_OUTCOME,
   INSIGHTS_TYPES,
+  presignInsightsRawData,
+  parseInsightsSources,
+  selectInsightsSources,
 } from '../../src/support/geo-experiment-helper.js';
 
 const {
@@ -52,10 +55,222 @@ describe('geo-experiment-helper', () => {
     sandbox.restore();
   });
 
+  describe('source selection', () => {
+    it('parses omission, selections, whitespace, duplicates and all', () => {
+      expect(parseInsightsSources(undefined)).to.deep.equal({ sources: [] });
+      expect(parseInsightsSources(' brand_presence_top ,brand_presence_top,impact_engine_v3 '))
+        .to.deep.equal({ sources: ['brand_presence_top', 'impact_engine_v3'] });
+      expect(parseInsightsSources('all,brand_presence_combined'))
+        .to.deep.equal({ sources: ['all', 'brand_presence_combined'] });
+      expect(parseInsightsSources(' overall, brand_presence_top,overall '))
+        .to.deep.equal({ sources: ['overall', 'brand_presence_top'] });
+    });
+
+    it('rejects empty, unknown, non-string and invalid mixed-all values', () => {
+      for (const value of ['', ' ', 'unknown', 'all,unknown', 'all,', null, 1, ['all']]) {
+        expect(parseInsightsSources(value).error).to.be.a('string');
+      }
+    });
+
+    it('omits source fields by default and selects without changing the stored document', () => {
+      const insights = {
+        version: '1',
+        generatedAt: '2026-10-07T00:00:00Z',
+        analyses: [{ kind: 'prompt_performance' }],
+        sourceAttribution: { status: 'complete' },
+        sourceAnalyses: {
+          brand_presence_top: { status: 'available', analyses: [] },
+          brand_presence_bottom: { status: 'unavailable', reason: 'not_selected', analyses: [] },
+        },
+      };
+      const original = structuredClone(insights);
+      expect(selectInsightsSources(insights, [])).to.deep.equal({
+        version: '1', generatedAt: insights.generatedAt, analyses: insights.analyses,
+      });
+      expect(selectInsightsSources(insights, ['brand_presence_bottom'])).to.deep.equal({
+        version: '1',
+        generatedAt: insights.generatedAt,
+        sourceAttribution: insights.sourceAttribution,
+        sourceAnalyses: { brand_presence_bottom: insights.sourceAnalyses.brand_presence_bottom },
+      });
+      expect(selectInsightsSources(insights, ['overall'])).to.deep.equal({
+        version: '1', generatedAt: insights.generatedAt, analyses: insights.analyses,
+      });
+      expect(selectInsightsSources(insights, ['overall', 'brand_presence_bottom'])).to.deep.equal({
+        ...insights,
+        sourceAnalyses: { brand_presence_bottom: insights.sourceAnalyses.brand_presence_bottom },
+      });
+      expect(selectInsightsSources(insights, ['all'])).to.equal(insights);
+      expect(selectInsightsSources(insights, ['all', 'brand_presence_top'])).to.equal(insights);
+      expect(insights).to.deep.equal(original);
+    });
+
+    it('preserves legacy reports and never invents missing historical groups', () => {
+      for (const insights of [null, {}]) {
+        expect(selectInsightsSources(insights, ['brand_presence_top'])).to.deep.equal(insights);
+      }
+      expect(selectInsightsSources({ analyses: [] }, ['brand_presence_top'])).to.deep.equal({});
+      expect(selectInsightsSources({ analyses: [] }, ['overall'])).to.deep.equal({ analyses: [] });
+      for (const sourceAnalyses of [null, 'invalid', []]) {
+        expect(selectInsightsSources({ analyses: [], sourceAnalyses }, ['brand_presence_top']))
+          .to.deep.equal({});
+      }
+      expect(selectInsightsSources({
+        analyses: [], sourceAnalyses: { brand_presence_top: { analyses: [] } },
+      }, ['brand_presence_combined'])).to.deep.equal({ sourceAnalyses: {} });
+    });
+  });
+
   /** @param {Record<string, unknown>} env */
   function scheduleContext(env) {
     return { env, log: mockLog };
   }
+
+  class StubGetObjectCommand {
+    constructor(input) {
+      Object.assign(this, input);
+    }
+  }
+
+  describe('presignInsightsRawData', () => {
+    let s3Ctx;
+    beforeEach(() => {
+      s3Ctx = {
+        s3Client: {},
+        getSignedUrl: sandbox.stub().callsFake(async (_client, command) => `https://signed.example/${command.Key}`),
+        GetObjectCommand: StubGetObjectCommand,
+      };
+    });
+
+    it('presigns overall and source datasets without mutating metadata or input', async () => {
+      const entry = {
+        status: 'available',
+        reason: null,
+        attributionStatus: 'recorded_only',
+        promptsConfigured: 1,
+        phaseCounts: { pre: { rows: 3 }, post: { rows: 3 } },
+        analyses: [{ kind: 'cited_text', rawDataUrl: 's3://mystique/source/detail.json' }],
+      };
+      const insights = {
+        version: '1',
+        sourceAttribution: { status: 'recorded_only' },
+        analyses: [{ kind: 'cited_text', rawDataUrl: 's3://mystique/overall/detail.json' }],
+        sourceAnalyses: { brand_presence_top: entry, brand_presence_bottom: { status: 'unavailable', analyses: [] } },
+      };
+      const original = structuredClone(insights);
+      const result = await presignInsightsRawData(insights, s3Ctx, mockLog);
+      expect(insights).to.deep.equal(original);
+      expect(result.analyses[0].rawDataUrl).to.equal('https://signed.example/overall/detail.json');
+      expect(result.sourceAnalyses.brand_presence_top).to.deep.equal({
+        ...entry,
+        analyses: [{ kind: 'cited_text', rawDataUrl: 'https://signed.example/source/detail.json' }],
+      });
+      expect(result.sourceAttribution).to.deep.equal(insights.sourceAttribution);
+      expect(result.sourceAnalyses.brand_presence_bottom)
+        .to.deep.equal(insights.sourceAnalyses.brand_presence_bottom);
+      sinon.assert.calledTwice(s3Ctx.getSignedUrl);
+      for (const call of s3Ctx.getSignedUrl.getCalls()) {
+        expect(call.args[1].Bucket).to.equal('mystique');
+        expect(call.args[2]).to.deep.equal({ expiresIn: 604800 });
+      }
+    });
+
+    it('handles source-only insights and retains/logs failed links independently', async () => {
+      s3Ctx.getSignedUrl.onFirstCall().rejects(new Error('presign failed'));
+      const insights = {
+        sourceAnalyses: {
+          brand_presence_top: {
+            analyses: [
+              { rawDataUrl: 's3://mystique/failed.json' },
+              { rawDataUrl: 's3://mystique/ok.json' },
+              { rawDataUrl: 'https://already-signed.example/detail' },
+              { kind: 'baseline_citation_rate' },
+            ],
+          },
+        },
+      };
+      const result = await presignInsightsRawData(insights, s3Ctx, mockLog);
+      const { analyses } = result.sourceAnalyses.brand_presence_top;
+      expect(result).not.to.have.property('analyses');
+      expect(analyses[0]).to.deep.equal(insights.sourceAnalyses.brand_presence_top.analyses[0]);
+      expect(analyses[1].rawDataUrl).to.equal('https://signed.example/ok.json');
+      expect(analyses.slice(2))
+        .to.deep.equal(insights.sourceAnalyses.brand_presence_top.analyses.slice(2));
+      sinon.assert.calledOnce(mockLog.info);
+    });
+
+    it('presigns all four analyses for five sources, BP combined and the overall report', async () => {
+      const sources = [
+        'brand_presence_top',
+        'brand_presence_bottom',
+        'impact_engine_v3',
+        'brand_presence_similar_llm',
+        'brand_presence_similar_cosine',
+        'brand_presence_combined',
+      ];
+      const kinds = ['prompt_performance', 'url_presence', 'cited_text', 'market_lift'];
+      const prefix = 'geo-experiments/experiment/insights/post_analysis';
+      const insights = {
+        version: '1',
+        sourceAttribution: {
+          status: 'complete',
+          unattributedPrompts: 0,
+          unmatchedExecutionPrompts: 0,
+          overlappingPrompts: 1,
+        },
+        analyses: kinds.map((kind) => ({
+          kind, rawDataUrl: `s3://mystique/${prefix}/${kind}.json`,
+        })),
+        sourceAnalyses: Object.fromEntries(sources.map((source) => [source, {
+          status: 'available',
+          reason: null,
+          attributionStatus: 'complete',
+          promptsConfigured: 5,
+          ...(source === 'brand_presence_combined'
+            ? { memberSources: sources.filter((name) => name.startsWith('brand_presence_') && name !== source) }
+            : {}),
+          phaseCounts: {
+            pre: {
+              promptsTested: 5, rows: 15, usableRows: 15, runsWithRows: 1,
+            },
+            post: {
+              promptsTested: 5, rows: 15, usableRows: 15, runsWithRows: 1,
+            },
+          },
+          analyses: kinds.map((kind) => ({
+            kind, rawDataUrl: `s3://mystique/${prefix}/sources/${source}/${kind}.json`,
+          })),
+        }])),
+      };
+      const original = structuredClone(insights);
+      const result = await presignInsightsRawData(insights, s3Ctx, mockLog);
+      expect(insights).to.deep.equal(original);
+      expect(Object.keys(result.sourceAnalyses)).to.deep.equal(sources);
+      for (const source of sources) {
+        const entry = result.sourceAnalyses[source];
+        expect(entry).to.deep.equal({
+          ...insights.sourceAnalyses[source],
+          analyses: kinds.map((kind) => ({
+            kind, rawDataUrl: `https://signed.example/${prefix}/sources/${source}/${kind}.json`,
+          })),
+        });
+      }
+      expect(s3Ctx.getSignedUrl.callCount).to.equal((sources.length + 1) * kinds.length);
+    });
+
+    it('preserves legacy, baseline, unavailable and missing-analysis shapes', async () => {
+      await Promise.all([
+        null, {}, { analyses: [] }, { analyses: [{ kind: 'baseline_citation_rate' }] },
+        { sourceAnalyses: { brand_presence_top: { status: 'unavailable', analyses: [] } } },
+        { sourceAnalyses: { brand_presence_top: { status: 'unavailable' } } },
+        { stage: 'baseline', sourceAnalyses: { brand_presence_combined: { analyses: [{ kind: 'baseline_citation_rate' }] } } },
+        { sourceAnalyses: { brand_presence_combined: { status: 'unavailable', analyses: [] } } },
+      ].map(async (insights) => {
+        expect(await presignInsightsRawData(insights, s3Ctx, mockLog)).to.deep.equal(insights);
+      }));
+      sinon.assert.notCalled(s3Ctx.getSignedUrl);
+    });
+  });
 
   // ─── parseScheduleConfig ─────────────────────────────────────────────────────
 
@@ -631,11 +846,43 @@ describe('geo-experiment-helper', () => {
   });
 
   describe('loadInsightsDocument', () => {
-    class StubGetObjectCommand {
-      constructor(input) {
-        Object.assign(this, input);
-      }
-    }
+    it('signs only requested reports, including explicit and default Overall', async () => {
+      const item = { kind: 'cited_text', rawDataUrl: 's3://mb/k/cited_text.json' };
+      const doc = {
+        analyses: [item],
+        sourceAttribution: { status: 'complete' },
+        sourceAnalyses: {
+          brand_presence_top: { analyses: [item] },
+          brand_presence_bottom: { analyses: [item] },
+        },
+      };
+      const s3Ctx = {
+        s3Client: {
+          send: sandbox.stub().resolves({
+            Body: { transformToString: sandbox.stub().resolves(JSON.stringify(doc)) },
+          }),
+        },
+        GetObjectCommand: StubGetObjectCommand,
+        getSignedUrl: sandbox.stub().resolves('https://signed.example/blob'),
+      };
+      const result = await loadInsightsDocument('k', 'mb', s3Ctx, mockLog, ['brand_presence_top']);
+      expect(Object.keys(result.sourceAnalyses)).to.deep.equal(['brand_presence_top']);
+      expect(result).not.to.have.property('analyses');
+      sinon.assert.calledOnce(s3Ctx.getSignedUrl);
+      s3Ctx.getSignedUrl.resetHistory();
+      const mixed = await loadInsightsDocument('k', 'mb', s3Ctx, mockLog, ['overall', 'brand_presence_top']);
+      expect(mixed.analyses).to.have.length(1);
+      sinon.assert.calledTwice(s3Ctx.getSignedUrl);
+      s3Ctx.getSignedUrl.resetHistory();
+      const overall = await loadInsightsDocument('k', 'mb', s3Ctx, mockLog, []);
+      expect(overall).not.to.have.property('sourceAnalyses');
+      expect(overall).not.to.have.property('sourceAttribution');
+      sinon.assert.calledOnce(s3Ctx.getSignedUrl);
+      s3Ctx.getSignedUrl.resetHistory();
+      expect(await loadInsightsDocument('k', 'mb', s3Ctx, mockLog, ['overall']))
+        .to.deep.equal(overall);
+      sinon.assert.calledOnce(s3Ctx.getSignedUrl);
+    });
 
     it('reads the document from the given bucket and presigns rawDataUrls', async () => {
       const doc = { analyses: [{ kind: 'citation_rate', rawDataUrl: 's3://mb/k/citation_rate.json' }] };

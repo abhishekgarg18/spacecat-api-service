@@ -32,6 +32,7 @@ test/it/
 │       ├── sentiment-topics.js
 │       ├── sentiment-guidelines.js
 │       ├── experiments.js
+│       ├── geo-experiments.js
 │       ├── site-top-pages.js
 │       ├── user-activities.js
 │       └── preflight.js
@@ -82,6 +83,7 @@ test/it/
 | Sentiment Topics | `sentiment-topics.js` | GET/POST/PATCH/DELETE /sentiment/topics | ~10 |
 | Sentiment Guidelines | `sentiment-guidelines.js` | GET/POST/PATCH/DELETE /sentiment/guidelines | ~10 |
 | Experiments | `experiments.js` | GET /experiments | ~5 |
+| Geo experiment insights | `geo-experiments.js` | GET /sites/:id/geo-experiments/:id?includeInsights=true, GET .../results | ~50 |
 | Site Top Pages | `site-top-pages.js` | GET /top-pages, /by-source, /by-source/:geo | ~7 |
 | User Activities | `user-activities.js` | GET/POST /user-activities | ~6 |
 | Preflight | `preflight.js` | POST/GET /preflight/jobs | ~10 |
