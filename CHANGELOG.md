@@ -1,3 +1,10 @@
+# [1.854.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.853.0...v1.854.0) (2026-10-12)
+
+
+### Features
+
+* expose source-specific experiment insights (LLMO-7780) ([#96](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/96)) ([8c85762](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8c857625132bbb3183ce61b07eb9f8d9eda3952c))
+
 # [1.853.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.852.1...v1.853.0) (2026-10-12)
 
 
