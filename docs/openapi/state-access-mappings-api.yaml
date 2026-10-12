@@ -79,6 +79,47 @@ state-access-mappings:
       `<product>/can_view` is always added as a baseline if the request omits it,
       so the persisted set may contain one more capability than was sent.
 
+      **Brand-user capability notification:** a fresh LLMO `user` + `brand` binding
+      triggers an email using the configured Post Office template after all
+      capabilities in this request are persisted. The email reflects the saved
+      set, including baseline View. Capability booleans are derived from the product's
+      capability catalog, with the product prefix removed. New catalog capabilities
+      also require an external Post Office template update to be displayed.
+      The CTA uses `LLMO_UI_BASE_URL` (default `https://llmo.now`), an absolute HTTP(S)
+      origin without credentials, a path, query, or fragment; a trailing slash is
+      allowed. Invalid configuration is logged and skips email without failing the
+      saved grant. Include all intended capabilities in the
+      initial POST for a complete role description. Duplicate POST updates and
+      PATCH also send this notification when the persisted capability set changes.
+      Set comparison ignores order and duplicates; an unchanged saved set,
+      including when baseline View is omitted from the request, does not resend.
+      Org-subject/ASO bindings and admin provisioning do not send it.
+      Delivery is best-effort: configuration, post-save lookup, or delivery
+      failures are logged without changing the successful `201` or upsert `200` response.
+      The whole post-save notification is awaited for at most five seconds,
+      including organization, brand, recipient-profile lookups, and email sending.
+      A timeout is logged and still returns `201` or upsert `200`. In-flight work
+      is not cancelled, but late lookups do not start an email send. A send already
+      in progress may finish later; completion after the response is not
+      guaranteed in Lambda. Failed or timed-out delivery is not
+      automatically retried.
+      Before any LLMO user-to-brand write (including duplicate POST updates),
+      the recipient ID must pass canonical IMS ID validation and IMS must
+      confirm their association with the granting organization through the
+      service-token organization lookup. Invalid IDs return `400`, unconfirmed
+      membership returns `403`, and failed or timed-out IMS lookups return `502`,
+      without persisting changes. Membership verification, including service-token
+      acquisition, has its own five-second deadline independent of email configuration
+      and the post-save notification deadline. The email's `actor_name`
+      comes from the authenticated manager's profile: `first_name` / `last_name`,
+      then `given_name` / `family_name`, then `name`. It is Unicode-normalized
+      (NFKC), stripped of control/invisible/bidi characters, whitespace-normalized,
+      and HTML-escaped. Missing names, names over 100 Unicode code points, and
+      link-like names (URIs, domains, email addresses, or IPv4 addresses) use
+      `A brand manager` instead. This fallback is logged without the profile
+      name and does not block grants or notification delivery. The request
+      body cannot override the actor name.
+
       Authority (hybrid-model §8.3): a FACS-layer `can_manage_users` holder (or
       admin) may write on any resource. A state-layer manager may write **only**
       on resources where they hold state `can_manage_users` (`403` otherwise),
@@ -122,6 +163,8 @@ state-access-mappings:
               $ref: './schemas.yaml#/StateAccessMappingConflictResponse'
       '500':
         $ref: './responses.yaml#/500'
+      '502':
+        $ref: './responses.yaml#/502-ims-membership'
       '503':
         $ref: './responses.yaml#/503'
     security:
@@ -193,6 +236,36 @@ state-access-mapping-by-id:
       included: if the request omits it, it is added automatically. 404 when the
       row does not exist, has been revoked, or belongs to a different
       org / product.
+
+      For LLMO user-to-brand mappings, IMS must confirm the recipient's membership
+      in the granting organization before capabilities are replaced, including
+      permission reductions and unchanged sets. A non-canonical recipient ID on
+      the stored binding returns `409` with its mapping ID; the recipient ID is
+      not supplied or editable through PATCH. Unconfirmed membership returns `403`,
+      and failed or timed-out IMS lookups return `502`; the stored capabilities
+      remain unchanged. Membership verification, including service-token acquisition,
+      has its own five-second deadline.
+
+      After persistence and auditing, if the capability set changed, the recipient
+      profile is resolved through IMS and the same configured Post Office template
+      as POST is sent with the complete persisted capability set, including baseline
+      View. Capability flags are derived from the product's catalog, and the CTA
+      uses the same `LLMO_UI_BASE_URL` configuration and validation as POST.
+      The actor name comes from the authenticated manager's profile using
+      the same normalization, 100-code-point limit, link-like-name rejection,
+      HTML escaping, and generic `A brand manager` fallback as POST, not from
+      the request body.
+      Set comparison ignores order and duplicates. An unchanged saved set
+      (including when baseline View is omitted from the request) skips notification
+      lookups and email, but still verifies membership, writes, audits, and returns
+      `200`. Org-subject
+      and ASO mappings do not send this email. Post-save profile/brand/organization
+      lookup failures and delivery failures are logged without changing the
+      successful `200`. The whole notification, including lookups and email sending,
+      is bounded by a separate five-second deadline. In-flight work is not cancelled,
+      but late lookups do not start an email send. A send already in progress may
+      finish later; completion after the response is not guaranteed in Lambda.
+      There is no automatic retry.
     operationId: patchStateAccessMapping
     requestBody:
       required: true
@@ -215,8 +288,18 @@ state-access-mapping-by-id:
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404'
+      '409':
+        description: >-
+          The stored LLMO brand-user mapping has a non-canonical recipient IMS ID.
+          No capabilities were persisted. The response identifies the conflicting mapping.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/StateAccessMappingConflictResponse'
       '500':
         $ref: './responses.yaml#/500'
+      '502':
+        $ref: './responses.yaml#/502-ims-membership'
       '503':
         $ref: './responses.yaml#/503'
     security:

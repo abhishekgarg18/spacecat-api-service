@@ -158,6 +158,8 @@
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'
+'502-ims-membership':
+  description: IMS organization-membership verification failed or timed out. No capabilities were persisted.
 '503':
   description: Service Unavailable.
   headers:

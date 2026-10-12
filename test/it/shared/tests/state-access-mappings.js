@@ -11,8 +11,12 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { ImsClient } from '@adobe/spacecat-shared-ims-client';
 import {
   ORG_1_ID,
+  ORG_1_IMS_ORG_ID,
+  ORG_3_IMS_ORG_ID,
   MANAGED_BRAND_ID,
   UNMANAGED_BRAND_ID,
   UNMANAGED_MAPPING_ID,
@@ -98,6 +102,193 @@ function expectMappingDto(m) {
  */
 export default function stateAccessMappingsTests(getHttpClient, resetData) {
   describe('StateAccessMappings', () => {
+    let sandbox;
+    let membership;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      // Pin the external IMS boundary; auth, persistence, and auditing use the real stack.
+      membership = sandbox.stub(ImsClient.prototype, 'getImsAdminOrganizations').resolves([
+        { orgRef: ORG_1_IMS_ORG_ID },
+        { orgRef: ORG_3_IMS_ORG_ID },
+      ]);
+    });
+
+    afterEach(() => sandbox.restore());
+
+    describe('best-effort brand-user notification', () => {
+      before(() => resetData());
+
+      it('persists fresh grants, retries, and changed POST upserts without email configuration', async () => {
+        const http = getHttpClient();
+        const payload = {
+          subjectType: 'user',
+          subjectId: USER_SUBJECT,
+          resourceType: 'brand',
+          resourceId: MANAGED_BRAND_ID,
+          grantedCapabilities: LLMO_CAPS,
+        };
+        const created = await http.facsManager.post(BASE, payload);
+
+        expect(created.status).to.equal(201);
+        expectMappingDto(created.body);
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${MANAGED_BRAND_ID}&subjectType=user&subjectId=${encodeURIComponent(USER_SUBJECT)}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(1);
+        expect(listed.body.items[0].id).to.equal(created.body.id);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+
+        const retried = await http.facsManager.post(BASE, payload);
+        expect(retried.status).to.equal(200);
+        expect(retried.body.id).to.equal(created.body.id);
+        expect(retried.body.grantedCapabilities).to.have.members(LLMO_CAPS);
+
+        const updated = await http.facsManager.post(BASE, {
+          ...payload,
+          grantedCapabilities: ['llmo/can_deploy'],
+        });
+        expect(updated.status).to.equal(200);
+        expect(updated.body.id).to.equal(created.body.id);
+        expect(updated.body.grantedCapabilities)
+          .to.have.members(['llmo/can_view', 'llmo/can_deploy']);
+
+        const persisted = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${MANAGED_BRAND_ID}&subjectType=user&subjectId=${encodeURIComponent(USER_SUBJECT)}`,
+        );
+        expect(persisted.status).to.equal(200);
+        expect(persisted.body.items).to.have.lengthOf(1);
+        expect(persisted.body.items[0].id).to.equal(created.body.id);
+        expect(persisted.body.items[0].grantedCapabilities)
+          .to.have.members(['llmo/can_view', 'llmo/can_deploy']);
+      });
+
+      it('rejects an unconfirmed recipient before inserting a binding', async () => {
+        membership.resolves([]);
+        const http = getHttpClient();
+        const res = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId: USER_SUBJECT,
+          resourceType: 'brand',
+          resourceId: BRAND_RESOURCE_ID_3,
+          grantedCapabilities: LLMO_CAPS,
+        });
+
+        expect(res.status).to.equal(403);
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID_3}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(0);
+      });
+
+      [403, 502].forEach((status) => {
+        it(`preserves stored capabilities when a reduction fails PATCH membership verification (${status})`, async () => {
+          const http = getHttpClient();
+          const subjectId = `grantee${status}@AdobeID`;
+          const created = await http.facsManager.post(BASE, {
+            subjectType: 'user',
+            subjectId,
+            resourceType: 'brand',
+            resourceId: MANAGED_BRAND_ID,
+            grantedCapabilities: LLMO_CAPS,
+          });
+          expect(created.status).to.equal(201);
+          if (status === 403) {
+            membership.resolves([]);
+          } else {
+            membership.rejects(new Error('IMS unavailable'));
+          }
+          const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+            grantedCapabilities: ['llmo/can_view'],
+          });
+          expect(patched.status).to.equal(status);
+          const listed = await http.admin.get(
+            `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+          );
+          expect(listed.status).to.equal(200);
+          expect(listed.body.items).to.have.lengthOf(1);
+          expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+        });
+      });
+
+      it('does not insert or update bindings when IMS membership verification times out', async () => {
+        const http = getHttpClient();
+        const subjectId = 'membershiptimeout@AdobeID';
+        const payload = {
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: MANAGED_BRAND_ID,
+          grantedCapabilities: LLMO_CAPS,
+        };
+        const created = await http.facsManager.post(BASE, payload);
+        expect(created.status).to.equal(201);
+        membership.returns(new Promise(() => {}));
+
+        const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: ['llmo/can_view'],
+        });
+        expect(patched.status).to.equal(502);
+        expect(patched.body.message).to.equal('Unable to verify recipient organization membership');
+        const listed = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(1);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+
+        const denied = await http.facsManager.post(BASE, {
+          ...payload,
+          subjectId: 'newmembershiptimeout@AdobeID',
+        });
+        expect(denied.status).to.equal(502);
+        const absent = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=newmembershiptimeout%40AdobeID`,
+        );
+        expect(absent.status).to.equal(200);
+        expect(absent.body.items).to.have.lengthOf(0);
+      });
+
+      it('rejects a non-canonical stored recipient with 409 on PATCH but allows full revocation', async () => {
+        const http = getHttpClient();
+        const subjectId = 'legacy-user@AdobeID';
+        const created = await http.admin.post(ADMIN_BASE, {
+          imsOrgId: ORG_1_IMS_ORG_ID,
+          product: 'LLMO',
+          subjectType: 'user',
+          subjectId,
+          resourceType: 'brand',
+          resourceId: MANAGED_BRAND_ID,
+          grantedCapabilities: LLMO_CAPS,
+        });
+        expect(created.status).to.equal(201);
+        membership.resetHistory();
+
+        const patched = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: ['llmo/can_view'],
+        });
+        expect(patched.status).to.equal(409);
+        expect(patched.body).to.deep.equal({
+          message: 'Stored access mapping has a non-canonical recipient IMS ID; capabilities cannot be updated',
+          id: created.body.id,
+        });
+        expect(membership.called).to.equal(false);
+
+        const listed = await http.admin.get(
+          `${BASE}?subjectType=user&subjectId=${encodeURIComponent(subjectId)}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items).to.have.lengthOf(1);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+
+        const deleted = await http.facsManager.delete(`${BASE}/${created.body.id}`);
+        expect(deleted.status).to.equal(200);
+        expect(deleted.body.grantedCapabilities).to.deep.equal([]);
+      });
+    });
+
     describe('lifecycle: create → list → patch → empty', () => {
       before(() => resetData());
 
@@ -133,6 +324,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(res.body).to.be.an('object');
         expect(res.body.items).to.be.an('array').with.lengthOf(1);
         expect(res.body.items[0].id).to.equal(created.id);
+        expect(res.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
         expect(res.body).to.have.property('cursor');
       });
 
@@ -181,6 +373,24 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         );
         expect(res.status).to.equal(200);
         expect(res.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+      });
+
+      it('PATCH preserves an equivalent capability set with duplicates and omitted baseline View', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.patch(`${BASE}/${created.id}`, {
+          grantedCapabilities: ['llmo/can_configure', 'llmo/can_deploy', 'llmo/can_configure'],
+        });
+
+        expect(res.status).to.equal(200);
+        expect(res.body.id).to.equal(created.id);
+        expect(res.body.grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        expect(res.body.grantedCapabilities).to.have.lengthOf(3);
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        expect(listed.body.items[0].grantedCapabilities).to.have.lengthOf(3);
       });
 
       it('PATCH with an empty array is rejected (400) — emptying is done via DELETE', async () => {
@@ -560,7 +770,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.brandManager.post(BASE, {
           subjectType: 'user',
-          subjectId: 'workspace-user@AdobeID',
+          subjectId: 'workspaceuser@AdobeID',
           resourceType: 'brand',
           resourceId: MANAGED_BRAND_ID,
           grantedCapabilities: ['llmo/can_view', 'llmo/can_configure'],
@@ -574,7 +784,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.brandManager.post(BASE, {
           subjectType: 'user',
-          subjectId: 'workspace-user@AdobeID',
+          subjectId: 'workspaceuser@AdobeID',
           resourceType: 'brand',
           resourceId: UNMANAGED_BRAND_ID,
           grantedCapabilities: ['llmo/can_view'],
@@ -586,7 +796,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.brandManager.post(BASE, {
           subjectType: 'user',
-          subjectId: 'workspace-user@AdobeID',
+          subjectId: 'workspaceuser@AdobeID',
           resourceType: 'brand',
           resourceId: MANAGED_BRAND_ID,
           grantedCapabilities: ['llmo/can_manage_users'],

@@ -22,6 +22,8 @@ import {
 import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
 
 import routeFacsCapabilities, { PRODUCTS_CAPABILITIES } from '../routes/facs-capabilities.js';
+import { isLlmoBrandUser, notifyBrandUser } from '../support/brand-user-notification.js';
+import { IMS_ID_RE } from '../utils/ims.js';
 import {
   createFacsAccessMappings,
   getFacsAccessMappingById,
@@ -52,6 +54,7 @@ const SUBJECT_TYPE_ERROR = "subjectType must be 'user', 'org' or 'group'";
 const SUBJECT_TYPE_FILTER_ERROR = "subjectType filter must be 'user', 'org' or 'group'";
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
+const BRAND_USER_MEMBERSHIP_TIMEOUT_MS = 5000;
 // Hard bound on how many pages resolveManageAuthority walks when building a
 // state-layer manager's managed-resource set. 50 × 200 = 10k bindings — far
 // beyond any realistic per-manager grant count. If a caller somehow exceeds
@@ -843,12 +846,122 @@ function StateAccessMappingsController(context) {
     }
   }
 
+  async function verifyBrandUserMembership(ctx, row, { storedBinding = false } = {}) {
+    if (!isLlmoBrandUser(row)) {
+      return null;
+    }
+    const logContext = {
+      tag: 'state-access-mappings',
+      requestId: ctx.invocation?.id ?? null,
+      mappingId: row.id ?? null,
+      imsOrgId: row.ims_org_id,
+      resourceId: row.resource_id,
+      product: row.product,
+      operation: storedBinding ? 'update' : 'create',
+    };
+    if (!hasText(row.subject_id)
+      || row.subject_id.trim() !== row.subject_id
+      || !IMS_ID_RE.test(row.subject_id)) {
+      log.warn(
+        logContext,
+        'Brand capability write denied because the recipient IMS ID is invalid',
+      );
+      if (storedBinding) {
+        return createResponse({
+          message: 'Stored access mapping has a non-canonical recipient IMS ID; capabilities cannot be updated',
+          id: row.id,
+        }, 409);
+      }
+      return badRequest('subjectId must be a valid canonical IMS user ID');
+    }
+    let recipientOrganizations;
+    let timer;
+    const timeoutError = new Error('Recipient organization verification timed out');
+    try {
+      recipientOrganizations = await Promise.race([
+        ctx.imsClient.getImsAdminOrganizations(row.subject_id),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(timeoutError), BRAND_USER_MEMBERSHIP_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      // Log only validated status fields and allowlisted SDK message fragments.
+      const structuredStatus = [
+        error?.status, error?.statusCode, error?.response?.status,
+      ].find((status) => Number.isInteger(status) && status >= 100 && status <= 599);
+      const imsFailure = error instanceof Error ? error.message.match(
+        /^IMS (getImsAdminOrganizations|getServiceAccessToken) request failed with status: ([1-5]\d{2})\b/,
+      ) : null;
+      let errorType = 'NonErrorThrown';
+      if (error instanceof Error) {
+        errorType = error instanceof TypeError ? 'TypeError' : 'Error';
+      }
+      log.warn(
+        {
+          ...logContext,
+          imsOperation: imsFailure?.[1],
+          imsStatusCode: structuredStatus ?? (imsFailure ? Number(imsFailure[2]) : undefined),
+          errorType,
+          ...(error === timeoutError ? { timeoutMs: BRAND_USER_MEMBERSHIP_TIMEOUT_MS } : {}),
+        },
+        error === timeoutError
+          ? 'Brand capability write denied because recipient organization verification timed out'
+          : 'Brand capability write denied because recipient organization verification failed',
+      );
+      return createResponse({ message: 'Unable to verify recipient organization membership' }, 502);
+    } finally {
+      clearTimeout(timer);
+    }
+    const organizationsIsArray = Array.isArray(recipientOrganizations);
+    let recognizedOrgRefCount = 0;
+    const isOrgMember = organizationsIsArray
+      && recipientOrganizations.some((entry) => {
+        const ref = entry?.orgRef ?? entry?.imsOrgId ?? entry;
+        let orgId = ref;
+        if (typeof ref === 'object' && ref !== null) {
+          orgId = hasText(ref.ident) && hasText(ref.authSrc)
+            ? `${ref.ident}@${ref.authSrc}` : '';
+        }
+        if (!hasText(orgId)) {
+          return false;
+        }
+        recognizedOrgRefCount += 1;
+        return orgId.toLowerCase() === row.ims_org_id.toLowerCase();
+      });
+    if (!isOrgMember) {
+      log.warn(
+        {
+          ...logContext,
+          organizationsIsArray,
+          orgCount: organizationsIsArray ? recipientOrganizations.length : null,
+          recognizedOrgRefCount: organizationsIsArray ? recognizedOrgRefCount : null,
+        },
+        'Brand capability write denied because recipient organization membership is unconfirmed',
+      );
+      return forbidden('Recipient organization membership is unconfirmed');
+    }
+    return null;
+  }
+
+  async function notifyBrandUserOnCapabilityChange(ctx, existing, updated) {
+    if (!isLlmoBrandUser(updated)) {
+      return;
+    }
+    const previousCapabilities = new Set(existing.granted_capabilities ?? []);
+    const persistedCapabilities = new Set(updated.granted_capabilities ?? []);
+    const capabilitiesChanged = previousCapabilities.size !== persistedCapabilities.size
+      || [...persistedCapabilities].some((cap) => !previousCapabilities.has(cap));
+    if (capabilitiesChanged) {
+      await notifyBrandUser(ctx, updated);
+    }
+  }
+
   /**
    * Persists ONE subject↔resource binding and returns the HTTP response —
    * shared by `createMapping` (customer manager flow) and `adminCreateMapping`
    * (admin backend flow). The caller owns ALL authorization + validation before
    * calling this; here we only insert (or, on an active duplicate,
-   * upsert-overwrite) and emit the audit event.
+   * upsert-overwrite), emit the audit event, and optionally notify the user.
    *
    * Upsert semantics: an active duplicate (same subject + resource + org +
    * product) has its `granted_capabilities` overwritten with `capabilitiesToStore`
@@ -865,6 +978,7 @@ function StateAccessMappingsController(context) {
    * @param {string} args.resourceId
    * @param {string[]} args.capabilitiesToStore  Validated, deduped, can_view-baselined.
    * @param {string|null} args.createdBy         Actor recorded as created_by / updated_by.
+   * @param {boolean} [args.notifyOnWrite=false] Notify a new or changed LLMO brand-user grant.
    * @returns {Promise<Response>}
    */
   async function persistMappingBinding(ctx, {
@@ -878,6 +992,7 @@ function StateAccessMappingsController(context) {
     createdBy,
     compositeKeyType1,
     compositeKeyValue1,
+    notifyOnWrite = false,
   }) {
     // Site-level capabilities enforce site-wide regardless of the qualifier, so
     // they may only be stored on the dedicated (scope,'site') row — reject an
@@ -967,6 +1082,9 @@ function StateAccessMappingsController(context) {
           resourceId: updated.resource_id,
           grantedCapabilities: capabilitiesToStore,
         });
+        if (notifyOnWrite) {
+          await notifyBrandUserOnCapabilityChange(ctx, existing[0], updated);
+        }
         return ok(toMappingDto(updated));
       }
       const createdRow = result.created[0];
@@ -985,6 +1103,9 @@ function StateAccessMappingsController(context) {
         // can_view baseline), not the raw request input.
         grantedCapabilities: capabilitiesToStore,
       });
+      if (notifyOnWrite) {
+        await notifyBrandUser(ctx, createdRow);
+      }
       return createResponse(toMappingDto(createdRow), 201);
     } catch (error) {
       // Log the full error (stack + any nested cause), not just the message:
@@ -1217,6 +1338,18 @@ function StateAccessMappingsController(context) {
       return composite.error;
     }
 
+    const membershipDenied = await verifyBrandUserMembership(ctx, {
+      product,
+      subject_type: subjectType,
+      subject_id: subjectId,
+      resource_type: resourceType,
+      resource_id: resourceId,
+      ims_org_id: imsOrgId,
+    });
+    if (membershipDenied) {
+      return membershipDenied;
+    }
+
     return persistMappingBinding(ctx, {
       imsOrgId,
       product,
@@ -1228,6 +1361,7 @@ function StateAccessMappingsController(context) {
       createdBy,
       compositeKeyType1: composite.compositeKeyType1,
       compositeKeyValue1: composite.compositeKeyValue1,
+      notifyOnWrite: true,
     });
   }
 
@@ -1426,12 +1560,16 @@ function StateAccessMappingsController(context) {
       //  - per-resource authorization (non-org-wide managers, hybrid-model §8.3),
       //  - the two-tier scope invariant (composite products), or
       //  - the FACS-manage grant guard when the request carries
-      //    can_manage_users (gated on the DELTA — see below).
-      const needsExisting = productHasCompositeSlots(product)
+      //    can_manage_users (gated on the DELTA — see below),
+      //  - recipient membership verification for LLMO brand-user updates.
+      // LLMO requires the existing mapping for pre-write membership verification
+      // and comparison of the previous and persisted capability sets.
+      const needsExisting = product === 'LLMO' || productHasCompositeSlots(product)
         || !authority.orgWide
         || requestHasManageCap;
+      let existing;
       if (needsExisting) {
-        const existing = await getFacsAccessMappingById(postgrestClient, { id, imsOrgId, product });
+        existing = await getFacsAccessMappingById(postgrestClient, { id, imsOrgId, product });
         if (!existing) {
           return notFound('Mapping not found');
         }
@@ -1467,6 +1605,10 @@ function StateAccessMappingsController(context) {
             return badRequest(scopeErr);
           }
         }
+        const denied = await verifyBrandUserMembership(ctx, existing, { storedBinding: true });
+        if (denied) {
+          return denied;
+        }
       }
       // The table grants no UPDATE to any REST role (mutation is RPC-only by
       // design); capability edits go through the SECURITY DEFINER RPC, which
@@ -1496,6 +1638,7 @@ function StateAccessMappingsController(context) {
         // can_view baseline), not the raw request input.
         grantedCapabilities: capabilitiesToStore,
       });
+      await notifyBrandUserOnCapabilityChange(ctx, existing, updated);
       return ok(toMappingDto(updated));
     } catch (error) {
       log.error(

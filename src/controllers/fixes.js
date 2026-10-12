@@ -50,18 +50,10 @@ import { filterOpportunitiesByFacsComposite } from '../support/facs-composite-re
 import { buildEdgeDeploymentEvents } from '../support/edge-deployment-events.js';
 import { CAP_FIX_ENTITY_CREATE, CAP_SUGGESTION_READ } from '../routes/capability-constants.js';
 import { getIMSPromiseToken, exchangePromiseToken } from '../support/utils.js';
+import { IMS_ID_RE } from '../utils/ims.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
 
-// Only pass IMS-format IDs to the admin profile API. Rejects legacy or malformed
-// values that could have been stored before the server-side derivation fix, closing
-// the residual PII exfiltration path for pre-fix data.
-// The auth source (after `@`) is a named source (AdobeID/AdobeOrg/Email/AdobeServices)
-// or a hex org id that may carry a single-letter account-type suffix, e.g.
-// `...495fcd.e` for reference/trial orgs — plain emails and system markers stay rejected.
-// The hex run is bounded (16-40) to keep this security guard tight: it is the sole
-// gate preventing arbitrary stored values from reaching getImsAdminProfile.
-const IMS_ID_RE = /^[A-Za-z0-9]+@(AdobeID|AdobeOrg|Email|AdobeServices|[0-9a-fA-F]{16,40}(?:\.[a-z])?)$/;
 const IMS_ENRICH_BATCH_SIZE = 5;
 const DEFAULT_SITE_FIXES_LIMIT = 200;
 const MAX_SITE_FIXES_LIMIT = 1000;

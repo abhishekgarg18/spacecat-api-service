@@ -1,3 +1,9 @@
+## Unreleased
+
+### Bug Fixes
+
+* Derive brand-user email capability flags from the product catalog and support `LLMO_UI_BASE_URL` for environment-specific CTA links.
+
 # [1.854.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.853.0...v1.854.0) (2026-10-12)
 
 

@@ -45,6 +45,82 @@ $ npm install @adobe/spacecat-api-service
 
 See the [API documentation](docs/API.md).
 
+### Brand-user capability emails
+
+Post-save email orchestration is implemented in `src/support/brand-user-notification.js`.
+Authorization, pre-write membership verification, persistence, auditing, and notification
+trigger decisions remain in the state-access-mappings controller.
+
+`POST /state/access-mappings` sends a Post Office email after a fresh LLMO
+user-to-brand binding is persisted (`201`). Duplicate POST updates and
+`PATCH /state/access-mappings/:id` also send the same email after persistence
+(`200`), but only when the saved
+capability set changed. Reordering, duplicates, or omitting the automatically
+added View capability do not trigger another email when the saved set is unchanged.
+Admin provisioning does not send this notification.
+This grants brand access, not IMS organization membership.
+
+Configure `LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL=llmo_modify_brand_user_capabilites` in the
+deployment environment (Vault-backed secrets in hosted environments). The shared
+email service also requires `ADOBE_POSTOFFICE_ENDPOINT`, `IMS_HOST`, and the
+`LLMO_EMAIL_IMS_CLIENT_ID`, `LLMO_EMAIL_IMS_CLIENT_SECRET`,
+`LLMO_EMAIL_IMS_CLIENT_CODE`, and `LLMO_EMAIL_IMS_SCOPE` settings.
+The email service authenticates Post Office requests with `Authorization: Bearer <token>`
+and `x-api-key: <LLMO_EMAIL_IMS_CLIENT_ID>`, including when an access token is supplied.
+Recipient email and name come from IMS; brand and organization names come from the granting
+tenant. The CTA points to `<LLMO_UI_BASE_URL>/org/<organizationId>/overview?brandId=<brandId>`.
+`LLMO_UI_BASE_URL` defaults to `https://llmo.now`; set it in the deployment environment
+to target a stage frontend. It must be an absolute HTTP(S) origin, optionally with a
+trailing slash, without credentials, a path, query, or fragment. Invalid configuration
+is logged and skips the notification without failing the saved grant.
+Recipient names use IMS Admin `first_name` / `last_name`; missing names remain
+empty. `actor_name` uses the authenticated manager's profile: `first_name` /
+`last_name`, then `given_name` / `family_name`, then `name`. Actor names are
+Unicode-normalized (NFKC), stripped of control/invisible/bidi characters, and
+whitespace-normalized before HTML escaping. Missing names, names longer than
+100 Unicode code points, and link-like names (URIs, domains, email addresses,
+or IPv4 addresses) use `A brand manager` instead. This fallback is logged
+without the profile name and does not block grants or notifications. Actor
+names are never taken from the request body. These checks are defense-in-depth,
+not a guarantee against every social-engineering phrase.
+
+Before persisting a LLMO user-to-brand POST or PATCH, the service validates the
+recipient's canonical IMS ID and requires the granting org to appear in
+`getImsAdminOrganizations(recipientId)`, using the API service's IMS credentials.
+No membership is inferred from the access mapping, including for unchanged sets
+and permission reductions. Invalid recipient IDs supplied to POST return `400`;
+PATCH returns `409` with the mapping ID when the stored recipient ID is non-canonical.
+Absent membership evidence or unsupported responses return `403`; failed
+or timed-out membership lookups return `502`. Membership verification has its
+own five-second deadline, including IMS service-token acquisition. These
+failures are logged and prevent the write,
+even when email configuration is absent. Duplicate POST updates use the same
+pre-write check. Org-subject/ASO bindings and admin provisioning are unchanged.
+
+Template data includes `recipient_name`, `actor_name`, `brand_name`,
+`organization_name`, `brand_url`, and boolean `can_view`, `can_onboard`,
+`can_configure`, `can_deploy`, `can_manage_users`. These reflect the persisted
+capabilities, including automatically added View. Flags are derived from
+`PRODUCTS_CAPABILITIES` for the mapping's product, dropping the product prefix.
+New catalog capabilities therefore appear in the payload automatically; the
+external Post Office template must also be updated to display them.
+To describe the full intended
+role in the email, the caller must include all selected capabilities in the
+POST or PATCH request.
+
+After persistence and the audit event, the service waits at most five seconds
+total for the notification: organization, brand, and recipient-profile lookups,
+plus email sending and its email-service token acquisition. This deadline is
+independent of the pre-write membership deadline.
+Missing email configuration, failed post-save lookups, failed delivery, or a notification
+timeout are logged without failing the persisted grant. On timeout the endpoint
+still returns `201` for a fresh POST or `200` for an upsert or PATCH. In-flight
+lookups or sends are not cancelled; lookups completing after the deadline do not
+start an email send. An already-started send may finish later, but completion
+after the response is not guaranteed in Lambda. There is no
+automatic delivery retry; retrying POST with an unchanged saved capability set
+does not resend. No local HTML asset is loaded.
+
 ## Development
 
 ### Prerequisites

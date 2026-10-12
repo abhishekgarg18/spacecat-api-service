@@ -24,7 +24,7 @@ use(chaiAsPromised);
 
 const CALLER_ORG_BARE = 'CUST-ORG-001';
 const CALLER_ORG_CANONICAL = 'CUST-ORG-001@AdobeOrg';
-const CALLER_USER = 'user-abc@AdobeID';
+const CALLER_USER = 'userabc@AdobeID';
 const VALID_UUID_RES = '11111111-2222-4333-9444-555555555555';
 const VALID_UUID_MAPPING = 'aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee';
 
@@ -74,6 +74,11 @@ function makeContext({
     // handlers; the dev-only gate itself is covered by the dedicated
     // "dev-env blocker" block.
     env: { AWS_ENV: awsEnv },
+    imsClient: {
+      getImsAdminOrganizations: sinon.stub().resolves([
+        { orgRef: imsOrgId?.includes('@') ? imsOrgId : `${imsOrgId}@AdobeOrg` },
+      ]),
+    },
     log: {
       debug: sinon.stub(),
       info: sinon.stub(),
@@ -118,7 +123,7 @@ function makeContext({
   };
 }
 
-async function loadController(supportStubs = {}) {
+async function loadController(supportStubs = {}, notificationStubs = {}) {
   const stubs = {
     listFacsAccessMappings: sinon.stub().resolves([]),
     listFacsAccessMappingHistory: sinon.stub().resolves([]),
@@ -139,13 +144,1351 @@ async function loadController(supportStubs = {}) {
       .slice(0, 100),
     ...supportStubs,
   };
+  const notifications = {
+    sendEmail: sinon.stub().resolves({ success: true }),
+    getBrandIdentity: sinon.stub().resolves(null),
+    ...notificationStubs,
+  };
+  const notification = await esmock('../../src/support/brand-user-notification.js', {
+    '../../src/support/email-service.js': { sendEmail: notifications.sendEmail },
+    '../../src/support/brands-storage.js': { getBrandIdentity: notifications.getBrandIdentity },
+  });
   const mod = await esmock('../../src/controllers/state-access-mappings.js', {
     '../../src/support/state-access-mapping-utils.js': stubs,
+    '../../src/support/brand-user-notification.js': {
+      notifyBrandUser: notification.notifyBrandUser,
+    },
   });
-  return { Controller: mod.default, stubs };
+  return { Controller: mod.default, stubs, notifications };
 }
 
 describe('StateAccessMappingsController', () => {
+  describe('brand-user email', () => {
+    let sandbox;
+    let ctx;
+    let row;
+    let supportStubs;
+    let notificationStubs;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      row = makeRow({
+        granted_capabilities: [
+          'llmo/can_view',
+          'llmo/can_configure',
+          'llmo/can_onboard',
+          'llmo/can_deploy',
+          'llmo/can_manage_users',
+        ],
+      });
+      ctx = makeContext({
+        body: {
+          subjectType: 'user',
+          subjectId: row.subject_id,
+          resourceType: 'brand',
+          resourceId: VALID_UUID_RES,
+          grantedCapabilities: row.granted_capabilities,
+        },
+      });
+      ctx.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL = 'llmo_modify_brand_user_capabilites';
+      ctx.attributes.authInfo.getProfile = () => ({
+        sub: CALLER_USER, first_name: 'Granting', last_name: 'Manager',
+      });
+      ctx.dataAccess.Organization.findByImsOrgId = sandbox.stub().resolves({
+        getId: () => 'bbbbbbbb-cccc-4ddd-9eee-ffffffffffff',
+        getName: () => 'Example Organization',
+      });
+      ctx.imsClient = {
+        getImsAdminOrganizations: sandbox.stub().resolves([
+          { orgRef: { ident: CALLER_ORG_CANONICAL.split('@')[0], authSrc: 'AdobeOrg' } },
+        ]),
+        getImsAdminProfile: sandbox.stub().resolves({
+          email: 'member@example.com',
+          first_name: 'New',
+          last_name: 'Member',
+        }),
+      };
+      supportStubs = {
+        createFacsAccessMappings: sandbox.stub().resolves({ created: [row], skipped: [] }),
+      };
+      notificationStubs = {
+        sendEmail: sandbox.stub().resolves({ success: true }),
+        getBrandIdentity: sandbox.stub().resolves({ id: VALID_UUID_RES, name: 'Example Brand' }),
+      };
+    });
+
+    afterEach(() => sandbox.restore());
+
+    it('emails the complete persisted capability set after a fresh user-brand insert', async () => {
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect((await res.json()).grantedCapabilities).to.deep.equal(row.granted_capabilities);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(supportStubs.createFacsAccessMappings.calledBefore(notificationStubs.sendEmail))
+        .to.equal(true);
+      expect(ctx.imsClient.getImsAdminProfile.calledOnceWithExactly('someone@AdobeID'))
+        .to.equal(true);
+      expect(notificationStubs.getBrandIdentity.firstCall.args.slice(0, 2)).to.deep.equal([
+        'bbbbbbbb-cccc-4ddd-9eee-ffffffffffff', VALID_UUID_RES,
+      ]);
+      expect(notificationStubs.sendEmail.firstCall.args).to.deep.equal([ctx, {
+        recipients: ['member@example.com'],
+        templateName: 'llmo_modify_brand_user_capabilites',
+        templateData: {
+          recipient_name: 'New Member',
+          actor_name: 'Granting Manager',
+          brand_name: 'Example Brand',
+          organization_name: 'Example Organization',
+          brand_url: `https://llmo.now/org/bbbbbbbb-cccc-4ddd-9eee-ffffffffffff/overview?brandId=${VALID_UUID_RES}`,
+          can_view: true,
+          can_onboard: true,
+          can_configure: true,
+          can_deploy: true,
+          can_manage_users: true,
+        },
+      }]);
+    });
+
+    it('uses persisted baseline View and false booleans for capabilities not granted', async () => {
+      ctx.data.grantedCapabilities = ['llmo/can_configure'];
+      row.granted_capabilities = ['llmo/can_configure', 'llmo/can_view'];
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        can_view: true,
+        can_configure: true,
+        can_onboard: false,
+        can_deploy: false,
+        can_manage_users: false,
+      });
+    });
+
+    it('uses only IMS Admin name fields for the recipient', async () => {
+      ctx.imsClient.getImsAdminProfile.resolves({
+        email: 'member@example.com',
+        first_name: 'New',
+        last_name: 'Member',
+        name: 'Unrelated Display Name',
+        given_name: 'Unrelated Given Name',
+        family_name: 'Unrelated Family Name',
+      });
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData.recipient_name)
+        .to.equal('New Member');
+    });
+
+    it('leaves recipient name empty when IMS Admin name fields are missing', async () => {
+      ctx.imsClient.getImsAdminProfile.resolves({
+        email: 'member@example.com',
+        name: 'Unrelated Display Name',
+        given_name: 'Unrelated Given Name',
+        family_name: 'Unrelated Family Name',
+      });
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData.recipient_name)
+        .to.equal('');
+    });
+
+    const actorNameCases = [
+      {
+        title: 'prefers actor first_name and last_name from the authenticated profile',
+        profile: {
+          first_name: 'Granting',
+          last_name: 'Manager',
+          given_name: 'Other',
+          family_name: 'Person',
+          name: 'Unrelated Display Name',
+        },
+        expected: 'Granting Manager',
+      },
+      {
+        title: 'falls back to actor given_name and family_name',
+        profile: { given_name: 'Granting', family_name: 'Manager' },
+        expected: 'Granting Manager',
+      },
+      {
+        title: 'uses partial actor names without mixing naming conventions',
+        profile: { first_name: 'Granting', family_name: 'Manager' },
+        expected: 'Granting',
+      },
+      {
+        title: 'falls back to the actor display name',
+        profile: { name: 'Granting Manager' },
+        expected: 'Granting Manager',
+      },
+      {
+        title: 'escapes actor names before including them in template data',
+        profile: {
+          first_name: '<b>Granting</b>',
+          last_name: 'Manager & "Partner"',
+        },
+        expected: '&lt;b&gt;Granting&lt;/b&gt; Manager &amp; &quot;Partner&quot;',
+      },
+      {
+        title: 'escapes an actor display-name fallback',
+        profile: { name: "<script>alert('name')</script>" },
+        expected: '&lt;script&gt;alert(&#39;name&#39;)&lt;/script&gt;',
+      },
+      {
+        title: 'trims actor name fields',
+        profile: { first_name: ' Granting ', last_name: ' Manager ' },
+        expected: 'Granting Manager',
+      },
+      {
+        title: 'ignores blank primary actor names when falling back',
+        profile: {
+          first_name: ' ', last_name: '', given_name: 'Granting', family_name: 'Manager',
+        },
+        expected: 'Granting Manager',
+      },
+      {
+        title: 'trims actor display-name fallback',
+        profile: { name: ' Granting Manager ' },
+        expected: 'Granting Manager',
+      },
+      {
+        title: 'uses a generic actor when the profile has only identifiers',
+        profile: { sub: CALLER_USER, email: 'manager@example.com' },
+        expected: 'A brand manager',
+      },
+      {
+        title: 'ignores non-string actor name fields',
+        profile: { first_name: {}, last_name: 42, name: ['Granting Manager'] },
+        expected: 'A brand manager',
+      },
+      {
+        title: 'uses a generic actor when all name fields are blank',
+        profile: { first_name: ' ', given_name: ' ', name: ' ' },
+        expected: 'A brand manager',
+      },
+      {
+        title: 'uses a generic actor when the authenticated profile is missing',
+        profile: null,
+        expected: 'A brand manager',
+      },
+      {
+        title: 'normalizes actor-name whitespace and line breaks',
+        profile: { name: ' Peter\t  El\r\nHachem ' },
+        expected: 'Peter El Hachem',
+      },
+      {
+        title: 'strips actor-name control characters',
+        profile: { first_name: 'Pe\0ter\u001b', last_name: 'El Hachem\u0085' },
+        expected: 'Peter El Hachem',
+      },
+      {
+        title: 'strips actor-name bidi and invisible formatting characters',
+        profile: { name: 'Pe\u202eter\u2066 El\u200b Hachem\u200f\u061c' },
+        expected: 'Peter El Hachem',
+      },
+      {
+        title: 'normalizes Unicode actor names',
+        profile: { name: 'Rene\u0301 O\u2019Neill' },
+        expected: 'Ren\u00e9 O\u2019Neill',
+      },
+      {
+        title: 'preserves international actor names',
+        profile: { name: '\u738b \u5c0f\u660e' },
+        expected: '\u738b \u5c0f\u660e',
+      },
+      {
+        title: 'preserves RTL letters in actor names',
+        profile: { name: '\u0645\u062d\u0645\u062f \u0639\u0644\u064a' },
+        expected: '\u0645\u062d\u0645\u062f \u0639\u0644\u064a',
+      },
+      {
+        title: 'preserves initials and hyphenated actor names',
+        profile: { name: 'J. R. O\u2019Neill-Smith' },
+        expected: 'J. R. O\u2019Neill-Smith',
+      },
+      {
+        title: 'accepts exactly 100 Unicode code points without splitting astral characters',
+        profile: { name: '\u{10400}'.repeat(100) },
+        expected: '\u{10400}'.repeat(100),
+      },
+      {
+        title: 'uses a generic actor instead of truncating an overlong name',
+        profile: { name: 'A'.repeat(101) },
+        expected: 'A brand manager',
+      },
+      {
+        title: 'applies the actor-name limit to the combined name',
+        profile: { first_name: 'A'.repeat(80), last_name: 'B'.repeat(20) },
+        expected: 'A brand manager',
+      },
+      {
+        title: 'uses a generic actor when normalization leaves no name',
+        profile: { name: '\u202e\u200b\u2066' },
+        expected: 'A brand manager',
+      },
+    ];
+
+    actorNameCases.forEach(({ title, profile, expected }) => {
+      it(title, async () => {
+        ctx.attributes.authInfo.getProfile = () => profile;
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(201);
+        expect(notificationStubs.sendEmail.firstCall.args[1].templateData.actor_name)
+          .to.equal(expected);
+        expect(ctx.imsClient.getImsAdminProfile.calledOnce).to.equal(true);
+      });
+    });
+
+    [
+      ['bare domain', 're-verify at attacker.example'],
+      ['HTTPS URL', 're-verify at https://attacker.example'],
+      ['www hostname', 're-verify at www.attacker.example'],
+      ['zero-width domain', 're-verify at att\u200backer.example'],
+      ['combining-joiner domain', 're-verify at attacker.e\u034fxample'],
+      ['variation-selector domain', 're-verify at attacker.e\ufe0fxample'],
+      ['bidi domain', 're-verify at attacker\u202e.example\u202c'],
+      ['full-width dot', 're-verify at attacker\uff0eexample'],
+      ['ideographic dot', 're-verify at attacker\u3002example'],
+      ['internationalized domain', 're-verify at \u4f8b\u5b50.\u516c\u53f8'],
+      ['punycode domain', 're-verify at attacker.xn--p1ai'],
+      ['email address', 'contact manager@attacker.example'],
+      ['IPv4 address', 're-verify at 127.0.0.1'],
+      ['URI scheme', 'contact tel:+15555555555'],
+    ].forEach(([description, name]) => {
+      ['createMapping', 'patchMapping'].forEach((handler) => {
+        it(`uses a generic actor for a ${description} in the profile on ${handler}`, async () => {
+          ctx.attributes.authInfo.getProfile = () => ({
+            sub: CALLER_USER,
+            first_name: name,
+            last_name: 'Manager',
+            given_name: 'Other',
+            family_name: 'Name',
+            name: 'Other Name',
+          });
+          if (handler === 'patchMapping') {
+            ctx.params = { id: VALID_UUID_MAPPING };
+            supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow());
+            supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+          }
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const res = await Controller(ctx)[handler](ctx);
+
+          expect(res.status).to.equal(handler === 'createMapping' ? 201 : 200);
+          expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+          expect(notificationStubs.sendEmail.firstCall.args[1].templateData.actor_name)
+            .to.equal('A brand manager');
+          expect(ctx.log.warn.calledWith(
+            sinon.match({ tag: 'state-access-mappings', mappingId: row.id }),
+            sinon.match(/generic actor name/),
+          )).to.equal(true);
+        });
+      });
+    });
+
+    it('does not use actor names from the request body', async () => {
+      ctx.data.actor_name = 'Request-body actor';
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData.actor_name)
+        .to.equal('Granting Manager');
+    });
+
+    it('uses a generic actor when the authentication profile accessor is unavailable', async () => {
+      delete ctx.attributes.authInfo.getProfile;
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData.actor_name)
+        .to.equal('A brand manager');
+    });
+
+    it('confirms the recipient organization before persisting and looking up their profile', async () => {
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(ctx.imsClient.getImsAdminOrganizations.calledOnceWithExactly(row.subject_id))
+        .to.equal(true);
+      expect(ctx.imsClient.getImsAdminOrganizations.calledBefore(ctx.imsClient.getImsAdminProfile))
+        .to.equal(true);
+      expect(ctx.imsClient.getImsAdminOrganizations.calledBefore(
+        supportStubs.createFacsAccessMappings,
+      )).to.equal(true);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+    });
+
+    ['POST', 'PATCH'].forEach((method) => {
+      ['invalid-subject', 'non-member', 'ims-failure'].forEach((denial) => {
+        it(`logs safe correlation context for ${method} ${denial} membership denial`, async () => {
+          ctx.invocation.id = 'membership-denial-request';
+          if (denial === 'invalid-subject') {
+            ctx.data.subjectId = 'member@example.com';
+            row.subject_id = 'member@example.com';
+          } else if (denial === 'non-member') {
+            ctx.imsClient.getImsAdminOrganizations.resolves([]);
+          } else {
+            ctx.imsClient.getImsAdminOrganizations.rejects(new Error(
+              `IMS unavailable for ${row.subject_id} token=do-not-log`,
+            ));
+          }
+          if (method === 'PATCH') {
+            ctx.params = { id: VALID_UUID_MAPPING };
+            supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(row);
+            supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+          }
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const handler = method === 'POST' ? 'createMapping' : 'patchMapping';
+          const res = await Controller(ctx)[handler](ctx);
+
+          const expectedStatuses = {
+            'invalid-subject': method === 'POST' ? 400 : 409,
+            'non-member': 403,
+            'ims-failure': 502,
+          };
+          expect(res.status).to.equal(expectedStatuses[denial]);
+          expect(ctx.log.warn.calledOnce).to.equal(true);
+          expect(ctx.log.warn.firstCall.args[0]).to.include({
+            tag: 'state-access-mappings',
+            requestId: 'membership-denial-request',
+            mappingId: method === 'POST' ? null : VALID_UUID_MAPPING,
+            imsOrgId: CALLER_ORG_CANONICAL,
+            resourceId: VALID_UUID_RES,
+            product: 'LLMO',
+            operation: method === 'POST' ? 'create' : 'update',
+          });
+          const logged = JSON.stringify(ctx.log.warn.args);
+          expect(logged).not.to.include(row.subject_id);
+          expect(logged).not.to.include('do-not-log');
+          expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+          if (method === 'PATCH') {
+            expect(supportStubs.updateFacsAccessMappingCapabilities.called).to.equal(false);
+          }
+        });
+      });
+    });
+
+    [
+      'member@example.com',
+      'someone@AdobeID&guid=other',
+      'someone@AdobeID@AdobeID',
+      'someone@AdobeID\n',
+    ].forEach((subjectId) => {
+      it(`skips all IMS lookups and email for malformed subject ${JSON.stringify(subjectId)}`, async () => {
+        ctx.data.subjectId = subjectId;
+        row.subject_id = subjectId;
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(400);
+        expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+        expect(ctx.imsClient.getImsAdminOrganizations.called).to.equal(false);
+        expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+        expect(notificationStubs.sendEmail.called).to.equal(false);
+        expect(ctx.log.warn.called).to.equal(true);
+      });
+    });
+
+    [
+      {
+        title: 'a recipient in a different organization', orgs: [{ orgRef: { ident: 'OTHER', authSrc: 'AdobeOrg' } }], orgCount: 1, recognizedOrgRefCount: 1,
+      },
+      {
+        title: 'an empty organization list', orgs: [], orgCount: 0, recognizedOrgRefCount: 0,
+      },
+      {
+        title: 'an unavailable organization list', orgs: null, orgCount: null, recognizedOrgRefCount: null,
+      },
+      {
+        title: 'a malformed organization list', orgs: { orgRef: CALLER_ORG_CANONICAL }, orgCount: null, recognizedOrgRefCount: null,
+      },
+      {
+        title: 'an incomplete organization reference', orgs: [{ orgRef: { ident: CALLER_ORG_CANONICAL.split('@')[0] } }], orgCount: 1, recognizedOrgRefCount: 0,
+      },
+      {
+        title: 'an organization with the same identifier but a different auth source', orgs: [{ orgRef: { ident: CALLER_ORG_CANONICAL.split('@')[0], authSrc: 'OtherSource' } }], orgCount: 1, recognizedOrgRefCount: 1,
+      },
+      {
+        title: 'mixed recognized and unrecognized organization references', orgs: [null, '', { orgRef: {} }, { orgRef: 'OTHER@AdobeOrg' }, { imsOrgId: 'ANOTHER@AdobeOrg' }, 'THIRD@AdobeOrg'], orgCount: 6, recognizedOrgRefCount: 3,
+      },
+    ].forEach(({
+      title, orgs, orgCount, recognizedOrgRefCount,
+    }) => {
+      it(`skips profile lookup and email for ${title}`, async () => {
+        ctx.imsClient.getImsAdminOrganizations.resolves(orgs);
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(403);
+        expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+        expect(ctx.imsClient.getImsAdminOrganizations.calledOnce).to.equal(true);
+        expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+        expect(notificationStubs.sendEmail.called).to.equal(false);
+        expect(ctx.log.warn.called).to.equal(true);
+        expect(ctx.log.warn.firstCall.args[0]).to.include({
+          organizationsIsArray: orgCount !== null,
+          orgCount,
+          recognizedOrgRefCount,
+        });
+        expect(JSON.stringify(ctx.log.warn.args)).not.to.include(row.subject_id);
+        expect(JSON.stringify(ctx.log.warn.args)).not.to.include('OTHER@AdobeOrg');
+      });
+    });
+
+    it('skips profile lookup and email when organization verification fails', async () => {
+      ctx.imsClient.getImsAdminOrganizations.rejects(new Error(`IMS unavailable for ${row.subject_id}`));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(502);
+      expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+      expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+      expect(ctx.log.warn.called).to.equal(true);
+      expect(JSON.stringify(ctx.log.warn.args)).not.to.include(row.subject_id);
+    });
+
+    [
+      { operation: 'getImsAdminOrganizations', status: 403 },
+      { operation: 'getServiceAccessToken', status: 401 },
+    ].forEach(({ operation, status }) => {
+      it(`logs safe ${operation} failure diagnostics without upstream details`, async () => {
+        ctx.imsClient.getImsAdminOrganizations.rejects(new Error(
+          `IMS ${operation} request failed with status: ${status} - ${row.subject_id} token=do-not-log`,
+        ));
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(502);
+        expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+        expect(ctx.log.warn.firstCall.args[0]).to.include({
+          tag: 'state-access-mappings',
+          imsOperation: operation,
+          imsStatusCode: status,
+          errorType: 'Error',
+        });
+        const logged = JSON.stringify(ctx.log.warn.args);
+        expect(logged).not.to.include(row.subject_id);
+        expect(logged).not.to.include('do-not-log');
+        expect(JSON.stringify(await res.json())).not.to.include(operation);
+      });
+    });
+
+    [
+      { title: 'status', fields: { status: 429 }, expectedStatus: 429 },
+      { title: 'statusCode', fields: { statusCode: 503 }, expectedStatus: 503 },
+      { title: 'response status', fields: { response: { status: 401 } }, expectedStatus: 401 },
+      { title: 'status before other fields', fields: { status: 429, statusCode: 503, response: { status: 401 } }, expectedStatus: 429 },
+      { title: 'statusCode when status is null', fields: { status: null, statusCode: 503, response: { status: 401 } }, expectedStatus: 503 },
+      { title: 'response status when other fields are absent', fields: { status: undefined, statusCode: null, response: { status: 401 } }, expectedStatus: 401 },
+      { title: 'a valid field after an invalid field', fields: { status: 'do-not-log', statusCode: 503 }, expectedStatus: 503 },
+    ].forEach(({ title, fields, expectedStatus }) => {
+      it(`logs structured IMS ${title} independently of message wording`, async () => {
+        ctx.imsClient.getImsAdminOrganizations.rejects(Object.assign(
+          new Error(`Organization lookup failed for ${row.subject_id} token=do-not-log`),
+          fields,
+        ));
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(502);
+        expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+        expect(ctx.log.warn.firstCall.args[0]).to.include({
+          imsStatusCode: expectedStatus,
+          errorType: 'Error',
+        });
+        expect(ctx.log.warn.firstCall.args[0].imsOperation).to.equal(undefined);
+        const logged = JSON.stringify(ctx.log.warn.args);
+        expect(logged).not.to.include(row.subject_id);
+        expect(logged).not.to.include('do-not-log');
+      });
+    });
+
+    it('prefers a structured IMS status over the message fallback', async () => {
+      ctx.imsClient.getImsAdminOrganizations.rejects(Object.assign(
+        new Error('IMS getImsAdminOrganizations request failed with status: 403'),
+        { status: 429 },
+      ));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(502);
+      expect(ctx.log.warn.firstCall.args[0]).to.include({
+        imsOperation: 'getImsAdminOrganizations',
+        imsStatusCode: 429,
+      });
+    });
+
+    [99, 600, 403.5, NaN, Infinity, '403', 'do-not-log', {}, null].forEach((status) => {
+      [false, true].forEach((hasFallback) => {
+        it(`rejects invalid structured IMS status ${String(status)} with fallback ${hasFallback}`, async () => {
+          const message = hasFallback
+            ? 'IMS getImsAdminOrganizations request failed with status: 403'
+            : 'Organization lookup failed';
+          ctx.imsClient.getImsAdminOrganizations.rejects(Object.assign(new Error(message), {
+            status, statusCode: status, response: { status },
+          }));
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const res = await Controller(ctx).createMapping(ctx);
+
+          expect(res.status).to.equal(502);
+          expect(ctx.log.warn.firstCall.args[0].imsStatusCode)
+            .to.equal(hasFallback ? 403 : undefined);
+          expect(JSON.stringify(ctx.log.warn.args)).not.to.include('do-not-log');
+        });
+      });
+    });
+
+    it('logs a safe category when the IMS failure has no HTTP status', async () => {
+      ctx.imsClient.getImsAdminOrganizations.rejects(new TypeError(
+        `network failure for ${row.subject_id}`,
+      ));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(502);
+      expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+      expect(ctx.log.warn.firstCall.args[0]).to.include({ errorType: 'TypeError' });
+      expect(ctx.log.warn.firstCall.args[0].imsStatusCode).to.equal(undefined);
+      expect(JSON.stringify(ctx.log.warn.args)).not.to.include(row.subject_id);
+    });
+
+    it('handles non-Error IMS rejections without logging their contents', async () => {
+      // eslint-disable-next-line prefer-promise-reject-errors -- test a non-Error rejection.
+      ctx.imsClient.getImsAdminOrganizations.callsFake(() => Promise.reject({
+        message: `unexpected failure for ${row.subject_id}`,
+      }));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(502);
+      expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+      expect(ctx.log.warn.firstCall.args[0]).to.include({ errorType: 'NonErrorThrown' });
+      expect(JSON.stringify(ctx.log.warn.args)).not.to.include(row.subject_id);
+    });
+
+    it('skips profile lookup and email when the membership API is unavailable', async () => {
+      delete ctx.imsClient.getImsAdminOrganizations;
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(502);
+      expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+      expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+      expect(ctx.log.warn.called).to.equal(true);
+    });
+
+    it('matches the canonical organization case-insensitively', async () => {
+      ctx.imsClient.getImsAdminOrganizations.resolves([
+        { orgRef: { ident: CALLER_ORG_CANONICAL.split('@')[0].toLowerCase(), authSrc: 'adobeorg' } },
+      ]);
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+    });
+
+    [
+      { orgRef: CALLER_ORG_CANONICAL },
+      { imsOrgId: CALLER_ORG_CANONICAL },
+      CALLER_ORG_CANONICAL,
+    ].forEach((entry, index) => {
+      it(`accepts a canonical IMS organization reference representation ${index + 1}`, async () => {
+        ctx.imsClient.getImsAdminOrganizations.resolves([null, '', entry]);
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(201);
+        expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      });
+    });
+
+    it('does not email when a duplicate POST preserves the existing capability set', async () => {
+      supportStubs.createFacsAccessMappings.resolves({
+        created: [], skipped: [{ reason: 'duplicate' }],
+      });
+      supportStubs.listFacsAccessMappings = sandbox.stub().resolves([row]);
+      supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(200);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+      expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+    });
+
+    [
+      { title: 'adds a capability', previous: ['llmo/can_view'], requested: ['llmo/can_deploy'] },
+      { title: 'swaps capabilities', previous: ['llmo/can_view', 'llmo/can_configure'], requested: ['llmo/can_deploy'] },
+      { title: 'removes a capability', previous: ['llmo/can_view', 'llmo/can_deploy'], requested: ['llmo/can_view'] },
+    ].forEach(({ title, previous, requested }) => {
+      it(`emails the persisted capabilities when a duplicate POST ${title}`, async () => {
+        ctx.data.grantedCapabilities = requested;
+        row.granted_capabilities = requested.includes('llmo/can_deploy')
+          ? ['llmo/can_view', 'llmo/can_deploy'] : ['llmo/can_view'];
+        supportStubs.createFacsAccessMappings.resolves({
+          created: [], skipped: [{ reason: 'duplicate' }],
+        });
+        supportStubs.listFacsAccessMappings = sandbox.stub().resolves([
+          makeRow({ granted_capabilities: previous }),
+        ]);
+        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+        const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(200);
+        expect((await res.json()).grantedCapabilities).to.deep.equal(row.granted_capabilities);
+        expect(ctx.imsClient.getImsAdminOrganizations.calledBefore(
+          supportStubs.updateFacsAccessMappingCapabilities,
+        )).to.equal(true);
+        expect(stubs.insertFacsAccessMappingAuditEvent.calledBefore(
+          notificationStubs.sendEmail,
+        )).to.equal(true);
+        expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+        expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+          can_view: true,
+          can_deploy: requested.includes('llmo/can_deploy'),
+          can_configure: false,
+          can_onboard: false,
+          can_manage_users: false,
+        });
+      });
+    });
+
+    it('preserves a successful duplicate POST response when notification delivery fails', async () => {
+      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
+      row.granted_capabilities = ['llmo/can_view', 'llmo/can_deploy'];
+      supportStubs.createFacsAccessMappings.resolves({
+        created: [], skipped: [{ reason: 'duplicate' }],
+      });
+      supportStubs.listFacsAccessMappings = sandbox.stub().resolves([makeRow()]);
+      supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+      notificationStubs.sendEmail.rejects(new Error('delivery unavailable'));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(200);
+      expect((await res.json()).grantedCapabilities)
+        .to.deep.equal(['llmo/can_view', 'llmo/can_deploy']);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(ctx.log.error.calledWithMatch(
+        { mappingId: row.id },
+        'Brand capabilities saved, but the brand-user email failed',
+      )).to.equal(true);
+    });
+
+    ['legacy-user@AdobeID', 'legacy_user@AdobeID', 'legacy.user@AdobeID', 'member@example.com'].forEach((subjectId) => {
+      it(`returns a binding-specific 409 when PATCH targets non-canonical stored ID ${subjectId}`, async () => {
+        ctx.params = { id: VALID_UUID_MAPPING };
+        ctx.data = { grantedCapabilities: ['llmo/can_view'] };
+        row.subject_id = subjectId;
+        supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(row);
+        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+        const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).patchMapping(ctx);
+
+        expect(res.status).to.equal(409);
+        expect(await res.json()).to.deep.equal({
+          message: 'Stored access mapping has a non-canonical recipient IMS ID; capabilities cannot be updated',
+          id: VALID_UUID_MAPPING,
+        });
+        expect(supportStubs.updateFacsAccessMappingCapabilities.called).to.equal(false);
+        expect(stubs.insertFacsAccessMappingAuditEvent.called).to.equal(false);
+        expect(ctx.imsClient.getImsAdminOrganizations.called).to.equal(false);
+        expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+        expect(notificationStubs.sendEmail.called).to.equal(false);
+        expect(ctx.log.warn.calledWithMatch({ mappingId: VALID_UUID_MAPPING })).to.equal(true);
+      });
+    });
+
+    [403, 502].forEach((status) => {
+      it(`requires IMS membership verification for capability reductions (${status})`, async () => {
+        ctx.params = { id: VALID_UUID_MAPPING };
+        ctx.data = { grantedCapabilities: ['llmo/can_view'] };
+        supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(row);
+        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+        if (status === 403) {
+          ctx.imsClient.getImsAdminOrganizations.resolves([]);
+        } else {
+          ctx.imsClient.getImsAdminOrganizations.rejects(new Error('IMS unavailable'));
+        }
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).patchMapping(ctx);
+
+        expect(res.status).to.equal(status);
+        expect(ctx.imsClient.getImsAdminOrganizations.calledOnceWithExactly(row.subject_id))
+          .to.equal(true);
+        expect(supportStubs.updateFacsAccessMappingCapabilities.called).to.equal(false);
+        expect(notificationStubs.sendEmail.called).to.equal(false);
+      });
+    });
+
+    it('emails persisted PATCH capabilities after verifying membership before the write', async () => {
+      ctx.params = { id: VALID_UUID_MAPPING };
+      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
+      row.granted_capabilities = ['llmo/can_deploy', 'llmo/can_view'];
+      supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow());
+      supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).patchMapping(ctx);
+
+      expect(res.status).to.equal(200);
+      expect(ctx.imsClient.getImsAdminOrganizations.calledOnceWithExactly(row.subject_id))
+        .to.equal(true);
+      expect(ctx.imsClient.getImsAdminOrganizations.calledBefore(
+        supportStubs.updateFacsAccessMappingCapabilities,
+      )).to.equal(true);
+      expect(supportStubs.updateFacsAccessMappingCapabilities.calledBefore(
+        ctx.imsClient.getImsAdminProfile,
+      )).to.equal(true);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1]).to.include({
+        templateName: 'llmo_modify_brand_user_capabilites',
+      });
+      expect(notificationStubs.sendEmail.firstCall.args[1].recipients)
+        .to.deep.equal(['member@example.com']);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        actor_name: 'Granting Manager',
+        can_view: true,
+        can_onboard: false,
+        can_configure: false,
+        can_deploy: true,
+        can_manage_users: false,
+      });
+    });
+
+    it('notifies when PATCH swaps capabilities without changing the set size', async () => {
+      ctx.params = { id: VALID_UUID_MAPPING };
+      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
+      supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow({
+        granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+      }));
+      row.granted_capabilities = ['llmo/can_view', 'llmo/can_deploy'];
+      supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).patchMapping(ctx);
+
+      expect(res.status).to.equal(200);
+      expect((await res.json()).grantedCapabilities)
+        .to.deep.equal(['llmo/can_view', 'llmo/can_deploy']);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        can_view: true,
+        can_configure: false,
+        can_deploy: true,
+      });
+    });
+
+    [
+      { title: 'identical capabilities', requested: ['llmo/can_view', 'llmo/can_configure'] },
+      { title: 'reordered capabilities', requested: ['llmo/can_configure', 'llmo/can_view'] },
+      { title: 'duplicate capabilities', requested: ['llmo/can_configure', 'llmo/can_configure', 'llmo/can_view'] },
+      { title: 'an omitted baseline View', requested: ['llmo/can_configure'] },
+    ].forEach(({ title, requested }) => ['POST', 'PATCH'].forEach((method) => {
+      it(`does not notify on ${method} with ${title} when the saved set is unchanged`, async () => {
+        ctx.params = { id: VALID_UUID_MAPPING };
+        ctx.data.grantedCapabilities = requested;
+        const existing = makeRow({
+          granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+        });
+        row.granted_capabilities = ['llmo/can_configure', 'llmo/can_view'];
+        supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(existing);
+        supportStubs.createFacsAccessMappings.resolves({
+          created: [], skipped: [{ reason: 'duplicate' }],
+        });
+        supportStubs.listFacsAccessMappings = sandbox.stub().resolves([existing]);
+        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+        const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
+        const handler = method === 'POST' ? 'createMapping' : 'patchMapping';
+        const res = await Controller(ctx)[handler](ctx);
+
+        expect(res.status).to.equal(200);
+        expect((await res.json()).grantedCapabilities)
+          .to.have.members(['llmo/can_view', 'llmo/can_configure']);
+        expect(ctx.imsClient.getImsAdminOrganizations.calledOnce).to.equal(true);
+        expect(ctx.imsClient.getImsAdminOrganizations.calledBefore(
+          supportStubs.updateFacsAccessMappingCapabilities,
+        )).to.equal(true);
+        expect(supportStubs.updateFacsAccessMappingCapabilities.calledOnce).to.equal(true);
+        expect(stubs.insertFacsAccessMappingAuditEvent.calledOnce).to.equal(true);
+        expect(ctx.dataAccess.Organization.findByImsOrgId.called).to.equal(false);
+        expect(notificationStubs.getBrandIdentity.called).to.equal(false);
+        expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+        expect(notificationStubs.sendEmail.called).to.equal(false);
+      });
+    }));
+
+    it('notifies when PATCH removes a capability from the saved set', async () => {
+      ctx.params = { id: VALID_UUID_MAPPING };
+      ctx.data.grantedCapabilities = ['llmo/can_view'];
+      supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(makeRow({
+        granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+      }));
+      row.granted_capabilities = ['llmo/can_view'];
+      supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).patchMapping(ctx);
+
+      expect(res.status).to.equal(200);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        can_view: true,
+        can_configure: false,
+      });
+    });
+
+    ['POST', 'PATCH'].forEach((method) => {
+      describe(`${method} membership and email timing`, () => {
+        let handler;
+        let write;
+
+        beforeEach(() => {
+          handler = method === 'POST' ? 'createMapping' : 'patchMapping';
+          ctx.params = { id: VALID_UUID_MAPPING };
+          supportStubs.getFacsAccessMappingById = sandbox.stub().callsFake(async () => ({
+            ...row,
+            granted_capabilities: row.product === 'ASO' ? ['aso/can_view'] : ['llmo/can_view'],
+          }));
+          supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+          write = method === 'POST'
+            ? supportStubs.createFacsAccessMappings
+            : supportStubs.updateFacsAccessMappingCapabilities;
+        });
+
+        it('blocks persistence when recipient membership is unconfirmed, even without email configuration', async () => {
+          delete ctx.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL;
+          ctx.imsClient.getImsAdminOrganizations.resolves([]);
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const res = await Controller(ctx)[handler](ctx);
+
+          expect(res.status).to.equal(403);
+          expect(write.called).to.equal(false);
+          expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+          expect(notificationStubs.sendEmail.called).to.equal(false);
+        });
+
+        it('returns 502 without persisting when IMS verification fails', async () => {
+          ctx.imsClient.getImsAdminOrganizations.rejects(new Error('IMS unavailable'));
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const res = await Controller(ctx)[handler](ctx);
+
+          expect(res.status).to.equal(502);
+          expect(write.called).to.equal(false);
+          expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+          expect(notificationStubs.sendEmail.called).to.equal(false);
+        });
+
+        it('does not look up the profile or send email when persistence fails', async () => {
+          write.rejects(new Error('database unavailable'));
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const res = await Controller(ctx)[handler](ctx);
+
+          expect(res.status).to.equal(500);
+          expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+          expect(notificationStubs.sendEmail.called).to.equal(false);
+        });
+
+        it('preserves the saved capabilities when email delivery fails', async () => {
+          notificationStubs.sendEmail.resolves({ success: false, statusCode: 503 });
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const res = await Controller(ctx)[handler](ctx);
+
+          expect(res.status).to.equal(method === 'POST' ? 201 : 200);
+          expect((await res.json()).grantedCapabilities).to.deep.equal(row.granted_capabilities);
+          expect(ctx.log.error.called).to.equal(true);
+        });
+
+        it('preserves the saved capabilities when the profile lookup fails', async () => {
+          ctx.imsClient.getImsAdminProfile.rejects(new Error('IMS profile unavailable'));
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const res = await Controller(ctx)[handler](ctx);
+
+          expect(res.status).to.equal(method === 'POST' ? 201 : 200);
+          expect((await res.json()).grantedCapabilities).to.deep.equal(row.granted_capabilities);
+          expect(write.calledOnce).to.equal(true);
+          expect(notificationStubs.sendEmail.called).to.equal(false);
+          expect(ctx.log.error.called).to.equal(true);
+        });
+
+        ['org', 'ASO'].forEach((binding) => {
+          it(`does not check IMS membership or send email for ${binding} bindings`, async () => {
+            if (binding === 'org') {
+              ctx.data.subjectType = 'org';
+              ctx.data.subjectId = CALLER_ORG_CANONICAL;
+              row.subject_type = 'org';
+              row.subject_id = CALLER_ORG_CANONICAL;
+            } else {
+              ctx.pathInfo.headers['x-product'] = 'ASO';
+              ctx.data.resourceType = 'site';
+              ctx.data.grantedCapabilities = ['aso/can_view'];
+              row.product = 'ASO';
+              row.resource_type = 'site';
+              row.granted_capabilities = ['aso/can_view'];
+            }
+            const { Controller } = await loadController(supportStubs, notificationStubs);
+            const res = await Controller(ctx)[handler](ctx);
+
+            expect(res.status).to.equal(method === 'POST' ? 201 : 200);
+            expect(write.calledOnce).to.equal(true);
+            expect(ctx.imsClient.getImsAdminOrganizations.called).to.equal(false);
+            expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+            expect(notificationStubs.sendEmail.called).to.equal(false);
+          });
+        });
+
+        it('bounds notification waiting to five seconds when email sending hangs', async () => {
+          notificationStubs.sendEmail.returns(new Promise(() => {}));
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          let response;
+          const pending = Controller(ctx)[handler](ctx).then((res) => {
+            response = res;
+          });
+
+          await clock.tickAsync(4999);
+          expect(response).to.equal(undefined);
+          expect(write.calledOnce).to.equal(true);
+          expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+          await clock.tickAsync(1);
+          await pending;
+          expect(response.status).to.equal(method === 'POST' ? 201 : 200);
+          expect(ctx.log.warn.calledOnce).to.equal(true);
+          expect(clock.countTimers()).to.equal(0);
+        });
+
+        ['resolve', 'reject'].forEach((settlement) => {
+          it(`returns 502 after five seconds of membership lookup and ignores late ${settlement}`, async () => {
+            let settleLookup;
+            ctx.imsClient.getImsAdminOrganizations.returns(new Promise((resolve, reject) => {
+              settleLookup = settlement === 'resolve' ? resolve : reject;
+            }));
+            const { Controller } = await loadController(supportStubs, notificationStubs);
+            const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            let response;
+            const pending = Controller(ctx)[handler](ctx).then((res) => {
+              response = res;
+            });
+
+            await clock.tickAsync(4999);
+            expect(response).to.equal(undefined);
+            expect(write.called).to.equal(false);
+            await clock.tickAsync(1);
+            expect(response?.status).to.equal(502);
+            await pending;
+            expect(await response.json()).to.deep.equal({
+              message: 'Unable to verify recipient organization membership',
+            });
+            expect(ctx.log.warn.calledWithMatch(
+              { timeoutMs: 5000, operation: method === 'POST' ? 'create' : 'update' },
+              'Brand capability write denied because recipient organization verification timed out',
+            )).to.equal(true);
+            settleLookup(settlement === 'resolve'
+              ? [{ orgRef: CALLER_ORG_CANONICAL }] : new Error('late IMS failure'));
+            await clock.tickAsync(0);
+            expect(write.called).to.equal(false);
+            expect(notificationStubs.sendEmail.called).to.equal(false);
+            expect(clock.countTimers()).to.equal(0);
+          });
+        });
+
+        it('uses separate membership and notification budgets and one total notification deadline', async () => {
+          let finishMembership;
+          let finishOrganization;
+          let finishProfile;
+          ctx.imsClient.getImsAdminOrganizations.returns(new Promise((resolve) => {
+            finishMembership = resolve;
+          }));
+          ctx.dataAccess.Organization.findByImsOrgId.returns(new Promise((resolve) => {
+            finishOrganization = resolve;
+          }));
+          ctx.imsClient.getImsAdminProfile.returns(new Promise((resolve) => {
+            finishProfile = resolve;
+          }));
+          notificationStubs.sendEmail.returns(new Promise(() => {}));
+          const { Controller } = await loadController(supportStubs, notificationStubs);
+          const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          let response;
+          const pending = Controller(ctx)[handler](ctx).then((res) => {
+            response = res;
+          });
+
+          await clock.tickAsync(4000);
+          finishMembership([{ orgRef: CALLER_ORG_CANONICAL }]);
+          await clock.tickAsync(0);
+          expect(write.calledOnce).to.equal(true);
+          await clock.tickAsync(2000);
+          finishOrganization({
+            getId: () => 'bbbbbbbb-cccc-4ddd-9eee-ffffffffffff',
+            getName: () => 'Example Organization',
+          });
+          await clock.tickAsync(0);
+          await clock.tickAsync(2000);
+          finishProfile({ email: 'member@example.com' });
+          await clock.tickAsync(0);
+          expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+          await clock.tickAsync(999);
+          expect(response).to.equal(undefined);
+          await clock.tickAsync(1);
+          expect(response?.status).to.equal(method === 'POST' ? 201 : 200);
+          await pending;
+          expect(clock.countTimers()).to.equal(0);
+        });
+      });
+    });
+
+    it('does not email when insertion fails', async () => {
+      supportStubs.createFacsAccessMappings.rejects(new Error('database unavailable'));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(500);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('does not email when authorization denies the grant', async () => {
+      ctx.attributes.authInfo.hasFacsPermission = () => false;
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(403);
+      expect(supportStubs.createFacsAccessMappings.called).to.equal(false);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('does not email org-subject bindings', async () => {
+      ctx.data.subjectType = 'org';
+      ctx.data.subjectId = CALLER_ORG_CANONICAL;
+      row.subject_type = 'org';
+      row.subject_id = CALLER_ORG_CANONICAL;
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('does not email ASO site bindings', async () => {
+      ctx.pathInfo.headers['x-product'] = 'ASO';
+      ctx.data.resourceType = 'site';
+      ctx.data.grantedCapabilities = ['aso/can_view'];
+      row.product = 'ASO';
+      row.resource_type = 'site';
+      row.granted_capabilities = ['aso/can_view'];
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    ['insert', 'upsert'].forEach((operation) => {
+      it(`does not email bindings saved through admin provisioning (${operation})`, async () => {
+        ctx.attributes.authInfo.isAdmin = () => true;
+        ctx.data.imsOrgId = CALLER_ORG_CANONICAL;
+        ctx.data.product = 'LLMO';
+        if (operation === 'upsert') {
+          supportStubs.createFacsAccessMappings.resolves({
+            created: [], skipped: [{ reason: 'duplicate' }],
+          });
+          supportStubs.listFacsAccessMappings = sandbox.stub().resolves([makeRow()]);
+          supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
+        }
+        const { Controller } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).adminCreateMapping(ctx);
+
+        expect(res.status).to.equal(operation === 'insert' ? 201 : 200);
+        expect(notificationStubs.sendEmail.called).to.equal(false);
+      });
+    });
+
+    it('keeps the grant successful and logs a failed email delivery', async () => {
+      notificationStubs.sendEmail.resolves({ success: false, error: 'Post Office returned 503' });
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect((await res.json()).id).to.equal(VALID_UUID_MAPPING);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(ctx.log.error.called).to.equal(true);
+    });
+
+    it('waits for notification completion before the deadline and clears its timer', async () => {
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      notificationStubs.sendEmail.callsFake(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ success: true }), 1000);
+      }));
+      let response;
+      const pending = Controller(ctx).createMapping(ctx).then((res) => {
+        response = res;
+      });
+
+      await clock.tickAsync(999);
+      expect(response).to.equal(undefined);
+      await clock.tickAsync(1);
+      expect(response?.status).to.equal(201);
+      await pending;
+      expect(clock.countTimers()).to.equal(0);
+      await clock.tickAsync(5000);
+      expect(ctx.log.warn.called).to.equal(false);
+    });
+
+    it('logs a late notification failure without changing the returned grant', async () => {
+      let rejectEmail;
+      notificationStubs.sendEmail.returns(new Promise((resolve, reject) => {
+        rejectEmail = reject;
+      }));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let response;
+      const pending = Controller(ctx).createMapping(ctx).then((res) => {
+        response = res;
+      });
+
+      await clock.tickAsync(5000);
+      expect(response?.status).to.equal(201);
+      await pending;
+      rejectEmail(new Error('late delivery failure'));
+      await clock.tickAsync(0);
+
+      expect((await response.json()).id).to.equal(VALID_UUID_MAPPING);
+      expect(ctx.log.error.calledOnce).to.equal(true);
+      expect(ctx.log.error.firstCall.args[0].err).to.equal('late delivery failure');
+      expect(clock.countTimers()).to.equal(0);
+    });
+
+    it('keeps the grant successful when recipient lookup fails', async () => {
+      ctx.imsClient.getImsAdminProfile.rejects(new Error('IMS unavailable'));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+      expect(ctx.log.error.called).to.equal(true);
+    });
+
+    it('logs missing template configuration without attempting external lookups', async () => {
+      delete ctx.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL;
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(ctx.log.error.called).to.equal(true);
+      expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('does not send to an invalid IMS email address', async () => {
+      ctx.imsClient.getImsAdminProfile.resolves({ email: 'not-an-email' });
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(ctx.log.error.called).to.equal(true);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('does not email an unresolved or out-of-org brand', async () => {
+      notificationStubs.getBrandIdentity.resolves(null);
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(ctx.log.error.called).to.equal(true);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('keeps the grant successful when the organization cannot be resolved', async () => {
+      ctx.dataAccess.Organization.findByImsOrgId.resolves(null);
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(ctx.log.error.called).to.equal(true);
+      expect(notificationStubs.getBrandIdentity.called).to.equal(false);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('keeps the grant successful when brand lookup throws', async () => {
+      notificationStubs.getBrandIdentity.rejects(new Error('brand lookup unavailable'));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(ctx.log.error.called).to.equal(true);
+      expect(notificationStubs.sendEmail.called).to.equal(false);
+    });
+
+    it('keeps the grant successful when email sending throws', async () => {
+      notificationStubs.sendEmail.rejects(new Error('delivery unavailable'));
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(ctx.log.error.called).to.equal(true);
+    });
+
+    it('allows optional names to be absent and trims the recipient email', async () => {
+      ctx.attributes.authInfo.getProfile = () => ({ sub: CALLER_USER });
+      ctx.dataAccess.Organization.findByImsOrgId.resolves({
+        getId: () => 'bbbbbbbb-cccc-4ddd-9eee-ffffffffffff',
+        getName: () => undefined,
+      });
+      ctx.imsClient.getImsAdminProfile.resolves({ email: ' member@example.com ' });
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1].recipients)
+        .to.deep.equal(['member@example.com']);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        recipient_name: '',
+        actor_name: 'A brand manager',
+        organization_name: '',
+      });
+    });
+
+    it('escapes names used as HTML template variables', async () => {
+      notificationStubs.getBrandIdentity.resolves({ name: 'Brand <One> & "Two"' });
+      ctx.imsClient.getImsAdminProfile.resolves({
+        email: 'member@example.com', first_name: '<New>', last_name: "O'Member",
+      });
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        recipient_name: '&lt;New&gt; O&#39;Member',
+        brand_name: 'Brand &lt;One&gt; &amp; &quot;Two&quot;',
+      });
+    });
+
+    it('honors a different configured Post Office template name', async () => {
+      ctx.env.LLMO_UPDATE_BRAND_CAPABILITIES_EMAIL = 'staging_new_brand_user';
+      const { Controller } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(201);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateName)
+        .to.equal('staging_new_brand_user');
+    });
+  });
+
   describe('preamble / common gates', () => {
     it('listMappings returns 503 when postgrest is unavailable', async () => {
       const { Controller } = await loadController({
@@ -1551,6 +2894,7 @@ describe('StateAccessMappingsController', () => {
       const updated = makeRow({ granted_capabilities: ['llmo/can_configure', 'llmo/can_view'] });
       const updateStub = sinon.stub().resolves(updated);
       const { Controller } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: updateStub,
       });
       const ctx = makeContext({
@@ -1567,6 +2911,7 @@ describe('StateAccessMappingsController', () => {
       const updated = makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_configure'] });
       const updateStub = sinon.stub().resolves(updated);
       const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: updateStub,
       });
       const ctx = makeContext({
@@ -1587,6 +2932,7 @@ describe('StateAccessMappingsController', () => {
     it('emits an update_capabilities audit event (allow) on success', async () => {
       const updated = makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_configure'] });
       const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: sinon.stub().resolves(updated),
       });
       const ctx = makeContext({
@@ -1608,6 +2954,7 @@ describe('StateAccessMappingsController', () => {
     it('audits the persisted capabilities incl. the auto-injected can_view', async () => {
       const updated = makeRow({ granted_capabilities: ['llmo/can_configure', 'llmo/can_view'] });
       const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: sinon.stub().resolves(updated),
       });
       const ctx = makeContext({
@@ -1631,6 +2978,7 @@ describe('StateAccessMappingsController', () => {
         body: { grantedCapabilities: ['llmo/can_view'] },
       });
       const { Controller } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: sinon.stub().resolves(updated),
         insertFacsAccessMappingAuditEvent: sinon.stub().rejects(new Error('boom')),
       });
@@ -1749,6 +3097,7 @@ describe('StateAccessMappingsController', () => {
 
     it('returns 500 when the RPC helper throws', async () => {
       const { Controller } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: sinon.stub().rejects(new Error('db down')),
       });
       const ctx = makeContext({
@@ -2281,6 +3630,7 @@ describe('StateAccessMappingsController', () => {
     it('patchMapping is allowed for an admin (org-scoped by the RPC)', async () => {
       const updated = makeRow();
       const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(makeRow()),
         updateFacsAccessMappingCapabilities: sinon.stub().resolves(updated),
       });
       const ctx = makeContext({

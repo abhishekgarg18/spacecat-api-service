@@ -82,6 +82,7 @@ describe('email-service', () => {
 
     it('should send email successfully', async () => {
       fetchStub.resolves({ status: 200, text: async () => 'OK' });
+      mockContext.env.IMS_CLIENT_ID = 'general-client-id';
 
       const result = await sendEmail(mockContext, {
         recipients: ['test@example.com'],
@@ -99,8 +100,8 @@ describe('email-service', () => {
       expect(url).to.include('templateName=test-template');
       expect(url).to.include('locale=en_US');
       expect(options.method).to.equal('POST');
-      expect(options.headers.Authorization).to.equal('Bearer test-token');
       expect(options.headers['x-api-key']).to.equal('client-id');
+      expect(options.headers.Authorization).to.equal('Bearer test-token');
       expect(options.headers['Content-Type']).to.equal('application/json');
       expect(options.headers.Accept).to.equal('application/json');
       const body = JSON.parse(options.body);
@@ -163,7 +164,7 @@ describe('email-service', () => {
       expect(ImsClientStub.createFrom).to.not.have.been.called;
       const [, options] = fetchStub.firstCall.args;
       expect(options.headers.Authorization).to.equal('Bearer provided-token');
-      expect(options.headers['x-api-key']).to.equal(mockContext.env.LLMO_EMAIL_IMS_CLIENT_ID);
+      expect(options.headers['x-api-key']).to.equal('client-id');
     });
 
     it('should return error when ADOBE_POSTOFFICE_ENDPOINT is not configured', async () => {
