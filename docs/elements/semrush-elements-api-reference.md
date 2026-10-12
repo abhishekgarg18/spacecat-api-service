@@ -548,6 +548,7 @@ Source: `src/support/elements/element-ids.js`
 |---|---|
 | `ErrorWithStatusCode` (e.g. 401 missing token, 404 org not found, 503 bad config) | Status from `e.status`, token from `e.code` or `errorTokenForStatus(status)` |
 | `ElementsTransportError` with status 401 or 403 | `{ error: "forbidden", message: "Upstream authorization failed" }` — upstream URL never leaked |
+| `ElementsTransportError` with status 404 | `{ error: "elementsNotFound", message: "Upstream returned not found for this element" }` with HTTP 404 — e.g. a brand sub-workspace with no data for the element; logged server-side, not retried by callers |
 | `ElementsTransportError` with any other status | `{ error: "elementsUpstreamError", message: "Upstream request failed" }` with HTTP 502 |
 | `ElementsTransportError` with status 504 (timeout) | HTTP 502 — logged server-side |
 | Any other `Error` | `{ error: "internalServerError", message: "Internal server error" }` with HTTP 500 |

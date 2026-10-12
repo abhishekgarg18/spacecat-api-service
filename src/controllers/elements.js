@@ -261,6 +261,17 @@ function mapError(e, log, reqCtx, onMappedError) {
         );
       }
     }
+    // An upstream 404 is a definitive "no data" answer (e.g. a sub-workspace with no AI
+    // project yet), not a gateway failure: surface it as a 404 so callers see the real
+    // cause and don't retry a request that can never succeed (5xx is retried).
+    if (e.status === 404) {
+      const errorToken = 'elementsNotFound';
+      onMappedError?.({ status: 404, error: errorToken });
+      return createResponse(
+        { error: errorToken, message: 'Upstream returned not found for this element' },
+        404,
+      );
+    }
     const errorToken = 'elementsUpstreamError';
     onMappedError?.({ status: 502, error: errorToken });
     return createResponse({ error: errorToken, message: 'Upstream request failed' }, 502);

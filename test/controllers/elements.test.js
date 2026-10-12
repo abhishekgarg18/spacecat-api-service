@@ -665,6 +665,22 @@ describe('ElementsController', () => {
       expect(body.error).to.equal('elementsUpstreamError');
     });
 
+    it('maps a 404 ElementsTransportError to 404 elementsNotFound (not 502), still logging it', async () => {
+      serviceStub.getUrlInspectorFilterDimensions
+        .rejects(new MockElementsTransportError(404, 'not found'));
+      const ctx = fakeContext({ isS2SConsumer: true, authType: 'jwt', bearer: null });
+      const log = fakeLog();
+      const ctrl = ElementsController(ctx, log, ENV);
+      const res = await ctrl.listUrlInspectorFilterDimensions(ctx);
+      expect(res.status).to.equal(404);
+      const body = await readBody(res);
+      expect(body).to.deep.equal({
+        error: 'elementsNotFound',
+        message: 'Upstream returned not found for this element',
+      });
+      expect(log.error).to.have.been.calledWithMatch(/Elements upstream error .*"status":404/);
+    });
+
     it('maps a 504 timeout ElementsTransportError to 502', async () => {
       serviceStub.getUrlInspectorFilterDimensions
         .rejects(new MockElementsTransportError(504, 'timed out'));

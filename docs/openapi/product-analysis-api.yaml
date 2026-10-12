@@ -185,7 +185,7 @@ x-errors: &errors
       text/plain:
         schema: { $ref: './schemas.yaml#/ProductAnalysisSharedAuthError' }
   '404':
-    description: Organization/brand missing, inactive Serenity, missing brand sub-workspace, or no market projects.
+    description: Organization/brand missing, inactive Serenity, missing brand sub-workspace, or no market projects. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
     content:
       application/json:
         schema:
@@ -198,7 +198,7 @@ x-errors: &errors
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
   '502':
-    description: Upstream transport or malformed-response failure. Independent block failures are reported in a partial 200.
+    description: Upstream transport or malformed-response failure. Independent block failures are reported in a partial 200. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

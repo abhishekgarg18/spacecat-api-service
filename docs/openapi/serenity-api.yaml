@@ -2112,9 +2112,12 @@ v2-serenity-url-inspector-filter-dimensions:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2405,9 +2408,12 @@ v2-serenity-brand-presence-sentiment-overview:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2496,11 +2502,14 @@ v2-serenity-brand-presence-responses:
       '403': &responseFeedForbidden
         description: Caller lacks access to the organization or brand.
       '404':
-        description: Organization, brand, sub-workspace, or owned market was not found.
+        description: Organization, brand, sub-workspace, or owned market was not found. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
         description: More than one owned project maps to the requested market.
       '502':
-        description: Upstream request or response validation failed.
+        description: Upstream request or response validation failed. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2559,11 +2568,11 @@ v2-serenity-brand-presence-responses:
         description: Missing or invalid authentication.
       '403': *responseFeedForbidden
       '404':
-        description: Organization, brand, active Serenity, sub-workspace, or owned market not found.
+        description: Organization, brand, active Serenity, sub-workspace, or owned market not found. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
       '409':
         description: Ambiguous market mapping or misconfigured sub-workspace.
       '502':
-        description: Upstream request, timeout, or response validation failed.
+        description: Upstream request, timeout, or response validation failed. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
       '503':
         description: Required data access or upstream credential configuration unavailable.
       '500':
@@ -2679,9 +2688,12 @@ v2-serenity-brand-presence-subreddits:
       '403':
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2801,9 +2813,12 @@ v2-serenity-brand-presence-reddit-threads:
       '403':
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2924,9 +2939,12 @@ v2-serenity-brand-presence-youtube-videos:
       '403':
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3018,9 +3036,12 @@ v2-serenity-brand-presence-topics:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no Semrush sub-workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no Semrush sub-workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3129,9 +3150,12 @@ v2-serenity-brand-presence-topic-prompts:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no Semrush sub-workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no Semrush sub-workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3283,9 +3307,12 @@ v2-serenity-brand-presence-stats:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
+        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3449,9 +3476,12 @@ v2-serenity-url-inspector-stats:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
+        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
+        description: Upstream returned a non-2xx response other than 404, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3577,9 +3607,12 @@ v2-serenity-url-inspector-prompts-count:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
+        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3737,9 +3770,12 @@ v2-serenity-url-inspector-url-prompts:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
+        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3944,9 +3980,12 @@ v2-serenity-url-inspector-owned-urls:
       '403':
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all.
+        description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
+        description: Upstream returned a non-2xx response other than 404, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4106,9 +4145,12 @@ v2-serenity-url-inspector-cited-domains:
       '403':
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4274,9 +4316,12 @@ v2-serenity-url-inspector-domain-urls:
       '403':
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
+        description: Upstream returned a non-2xx response other than 404, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4528,9 +4573,12 @@ v2-serenity-market-tracking-trends:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4716,9 +4764,12 @@ v2-serenity-kpi-headlines:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4889,9 +4940,12 @@ v2-serenity-source-visibility-headline:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -5060,11 +5114,14 @@ v2-serenity-total-responses:
       '403':
         description: Caller lacks access to the organization, or a requested projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`).
+        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`). Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
         description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`).
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -5309,11 +5366,14 @@ v2-serenity-prompt-rankings:
       '403':
         description: Caller lacks access to the organization, or a requested projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`).
+        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`). Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
         description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`).
       '502':
-        description: Upstream returned a non-2xx response or an oversized body.
+        description: Upstream returned a non-2xx response other than 404 or an oversized body.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -5441,9 +5501,12 @@ v2-serenity-competitor-summary:
       '403':
         description: Caller lacks access to the organization.
       '404':
-        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+        description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
-        description: Upstream returned a non-2xx response.
+        description: Upstream returned a non-2xx response other than 404.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -5586,9 +5649,12 @@ x-source-analysis-error-responses: &sourceAnalysisErrorResponses
   '403':
     description: Caller lacks access to the organization, or the supplied `projectId` is not owned by this brand.
   '404':
-    description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (omitted `projectId`) the brand has no Semrush market projects.
+    description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (omitted `projectId`) the brand has no Semrush market projects. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
   '502':
-    description: Upstream returned a non-2xx response.
+    description: Upstream returned a non-2xx response other than 404.
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -5998,9 +6064,12 @@ x-sentiment-analysis-error-responses: &sentimentAnalysisErrorResponses
   '403':
     description: Caller lacks access to the organization, or the supplied `projectId` is not owned by this brand.
   '404':
-    description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (omitted `projectId`) the brand has no Semrush market projects.
+    description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (omitted `projectId`) the brand has no Semrush market projects. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+    content:
+      application/json:
+        schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
   '502':
-    description: Upstream returned a non-2xx response.
+    description: Upstream returned a non-2xx response other than 404.
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
