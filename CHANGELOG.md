@@ -1,3 +1,10 @@
+# [1.853.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.852.1...v1.853.0) (2026-10-12)
+
+
+### Features
+
+* **opportunity-view:** add the opportunity index and close five view gaps ([#142](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/142)) ([dd7df27](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dd7df27cf2c80232bc0e364f985bc3250d145a1a)), closes [adobe/mysticat-data-service#1204](https://github.com/adobe/mysticat-data-service/issues/1204) [Adobe-AEM-Sites/project-elmo-ui#109](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/109) [#103](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/103) [adobe/mysticat-data-service#1204](https://github.com/adobe/mysticat-data-service/issues/1204)
+
 ## [1.852.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.852.0...v1.852.1) (2026-10-12)
 
 
