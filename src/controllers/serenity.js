@@ -1182,7 +1182,7 @@ function SerenityController(context, log, env) {
         source: 'client',
       };
       if (report.kind === 'failed' || report.kind === 'pending') {
-        await reportCsvImport(report, enrichment, ctx.env || env, log);
+        await reportCsvImport(report, enrichment, ctx.env || env, log, ctx);
       } else {
         const eventKey = `${enrichment.orgId}:${enrichment.brandId}:${report.operationId}:${report.kind}`;
         const now = Date.now();

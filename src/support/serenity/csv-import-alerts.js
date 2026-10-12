@@ -14,6 +14,7 @@
 
 import { postSlackMessage } from '../../utils/slack/base.js';
 import { escapeSlack as escapeSlackText } from '../slack/observability-messages.js';
+import { claimClientCsvImportAlert } from './csv-import-alert-claim.js';
 
 export const CSV_IMPORT_DEDUP_WINDOW_MS = 30 * 60 * 1000;
 export const CSV_IMPORT_BUDGET_WINDOW_MS = 10 * 60 * 1000;
@@ -21,8 +22,8 @@ const PER_ORG_BUDGET = 10;
 const GLOBAL_BUDGET = 60;
 const DEDUP_LIMIT = 1000;
 const RUNBOOK_URL = 'https://github.com/adobe-rnd/llmo-data-retrieval-service/issues/3394#runbook-linked-from-every-post';
-// Best-effort process-local dedup and budgets; durable async claims are stored
-// on the job row, and browser-reported alerts never carry an engineering mention.
+// Budgets/threads remain process-local. Client dedup uses idempotency_keys;
+// durable async claims stay on the job row. Client alerts never mention engineering.
 const postByKey = new Map();
 const postByOrg = new Map();
 const threadByOutcome = new Map();
@@ -245,7 +246,7 @@ function evictContainerState(now) {
 }
 
 /** Always records a bounded, structured diagnostic. Slack is best-effort. */
-export async function reportCsvImport(report, enrichment, env, log) {
+export async function reportCsvImport(report, enrichment, env, log, context) {
   const operation = report.operationId || report.jobId || 'unknown';
   const result = (name, fields = {}) => log?.info?.('SERENITY_CSV_IMPORT_ALERT', {
     result: name, operationId: operation, ...fields,
@@ -305,7 +306,9 @@ export async function reportCsvImport(report, enrichment, env, log) {
   const now = Date.now();
   evictContainerState(now);
   const dedupKey = `${enrichment.orgId}:${enrichment.brandId}:${operation}:${report.kind}`;
-  if (postByKey.has(dedupKey) && now - postByKey.get(dedupKey) < CSV_IMPORT_DEDUP_WINDOW_MS) {
+  const clientReported = enrichment.source === 'client';
+  if (!clientReported && postByKey.has(dedupKey)
+    && now - postByKey.get(dedupKey) < CSV_IMPORT_DEDUP_WINDOW_MS) {
     result('deduped');
     return 'deduped';
   }
@@ -317,6 +320,27 @@ export async function reportCsvImport(report, enrichment, env, log) {
     suppressedByOrg.set(orgId, (suppressedByOrg.get(orgId) || 0) + 1);
     result('budget_suppressed', { orgId });
     return 'budget_suppressed';
+  }
+
+  let clientClaim;
+  if (clientReported) {
+    try {
+      clientClaim = await claimClientCsvImportAlert(
+        context,
+        enrichment,
+        operation,
+        report.kind,
+        CSV_IMPORT_DEDUP_WINDOW_MS,
+      );
+      if (!clientClaim) {
+        result('deduped');
+        return 'deduped';
+      }
+    } catch (error) {
+      // Never fall back to an unguarded post when shared storage is unavailable.
+      result('post_failed', { reason: 'claim_failed', error: String(error?.message || error).slice(0, 200) });
+      return 'post_failed';
+    }
   }
 
   const controller = new AbortController();
@@ -350,7 +374,18 @@ export async function reportCsvImport(report, enrichment, env, log) {
       { signal: controller.signal, threadTs },
     );
     // Record dedup/budget only after Slack has acknowledged the post.
-    postByKey.set(dedupKey, now);
+    if (!clientReported) {
+      postByKey.set(dedupKey, now);
+    }
+    if (clientClaim) {
+      try {
+        await clientClaim.complete(slackResult.ts);
+      } catch (error) {
+        // Slack already acknowledged: retain the reservation even if recording
+        // completion failed. Releasing here would invite duplicate delivery.
+        result('claim_completion_failed', { error: String(error?.message || error).slice(0, 200) });
+      }
+    }
     postByOrg.set(orgId, [...orgPosts, now]);
     globalPosts.push(now);
     eligibleSuppressed.forEach((_, suppressedOrg) => suppressedByOrg.delete(suppressedOrg));
@@ -367,6 +402,14 @@ export async function reportCsvImport(report, enrichment, env, log) {
     result(threadTs ? 'threaded' : 'posted', { ts: slackResult.ts });
     return threadTs ? 'threaded' : 'posted';
   } catch (error) {
+    if (clientClaim) {
+      try {
+        await clientClaim.release();
+      } catch (releaseError) {
+        // A crash/failed release is recoverable via the bounded claim TTL.
+        result('claim_release_failed', { error: String(releaseError?.message || releaseError).slice(0, 200) });
+      }
+    }
     const failure = String(error?.message || error).slice(0, 200);
     const resultName = /rate.?limit|ratelimited|status: 429/i.test(failure)
       ? 'rate_limited'

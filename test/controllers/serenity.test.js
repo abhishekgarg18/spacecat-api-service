@@ -28,6 +28,8 @@ import { brandPointerReloader } from '../../src/controllers/serenity.js';
 // (a bare mock class would not be recognised → would wrongly fall through to the generic 500).
 import { SerenityTransportError as RealSerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
 import { assertCreatePromptTagLimits } from '../../src/support/serenity/handlers/prompts.js';
+import { claimClientCsvImportAlert } from '../../src/support/serenity/csv-import-alert-claim.js';
+import { createAlertStore } from '../support/serenity/csv-import-alert-store.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -818,6 +820,11 @@ describe('SerenityController', () => {
       const controller = SerenityController({ env: {} }, log, {});
       accessControlHasAccessStub.returns(false);
       const ctx = fakeContext({
+        env: {
+          SERENITY_CSV_IMPORT_ALERTS_ENABLED: 'true',
+          SERENITY_CSV_IMPORT_ALERTS_SLACK_CHANNEL_ID: 'C-test',
+          SLACK_BOT_TOKEN: 'test-token',
+        },
         data: {
           schemaVersion: 1,
           kind: 'failed',
@@ -826,9 +833,42 @@ describe('SerenityController', () => {
           outcome: 'batchFailed',
         },
       });
+      const from = sinon.stub().throws(new Error('Must not claim before authorization'));
+      ctx.dataAccess.services.postgrestClient.from = from;
 
       expect((await controller.reportPromptCsvImport(ctx)).status).to.equal(403);
       expect(log.error).not.to.have.been.called;
+      expect(from).not.to.have.been.called;
+    });
+
+    it('uses trusted org/brand identity and request storage for replayed CSV reports', async () => {
+      const store = createAlertStore();
+      const operationId = '12345678-1234-1234-1234-123456789012';
+      const ctx = fakeContext({
+        env: {
+          SERENITY_CSV_IMPORT_ALERTS_ENABLED: 'true',
+          SERENITY_CSV_IMPORT_ALERTS_SLACK_CHANNEL_ID: 'C-test',
+          SLACK_BOT_TOKEN: 'test-token',
+        },
+        data: {
+          schemaVersion: 1,
+          kind: 'failed',
+          operationId,
+          path: 'sync',
+          outcome: 'batchFailed',
+          orgId: 'untrusted-org',
+          brandId: 'untrusted-brand',
+        },
+      });
+      ctx.dataAccess.services = store.createContext().dataAccess.services;
+      await claimClientCsvImportAlert(ctx, { orgId: ORG, brandId: BRAND }, operationId, 'failed', 1800000);
+      const log = fakeLog();
+      const controller = SerenityController({ env: {} }, log, {});
+
+      expect((await controller.reportPromptCsvImport(ctx)).status).to.equal(202);
+      expect(log.info.calledWith('SERENITY_CSV_IMPORT_ALERT', sinon.match({ result: 'deduped' }))).to.equal(true);
+      expect(store.rows.size).to.equal(1);
+      expect([...store.rows.values()][0].organization_id).to.equal(ORG);
     });
 
     it('accepts a client-reported serverBusy outcome for an immediate non-mention alert', async () => {

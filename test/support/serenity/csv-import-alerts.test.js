@@ -13,11 +13,15 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
+import { createAlertStore } from './csv-import-alert-store.js';
+import { claimClientCsvImportAlert } from '../../../src/support/serenity/csv-import-alert-claim.js';
 
 describe('Serenity CSV import alerts', () => {
   let sandbox;
   let alerts;
   let postSlackMessage;
+  let store;
+  let reportContext;
   const env = {
     SERENITY_CSV_IMPORT_ALERTS_ENABLED: 'true',
     SERENITY_CSV_IMPORT_ALERTS_SLACK_CHANNEL_ID: 'C0AB3QKTPD3',
@@ -46,6 +50,15 @@ describe('Serenity CSV import alerts', () => {
     alerts = await esmock('../../../src/support/serenity/csv-import-alerts.js', {
       '../../../src/utils/slack/base.js': { postSlackMessage },
     });
+    store = createAlertStore();
+    reportContext = store.createContext();
+    const { reportCsvImport } = alerts;
+    alerts = {
+      ...alerts,
+      reportCsvImport: (payload, tenant, config, log, ctx = reportContext) => (
+        reportCsvImport(payload, tenant, config, log, ctx)
+      ),
+    };
     alerts.clearCsvImportAlertState();
   });
 
@@ -139,12 +152,134 @@ describe('Serenity CSV import alerts', () => {
     expect(postSlackMessage.callCount).to.equal(2);
   });
 
+  it('posts once for concurrent same-key reports from independent module instances and clients', async () => {
+    const otherInstance = await esmock('../../../src/support/serenity/csv-import-alerts.js', {
+      '../../../src/utils/slack/base.js': { postSlackMessage },
+    });
+    const results = await Promise.all([
+      alerts.reportCsvImport(report, enrichment, env),
+      otherInstance.reportCsvImport(report, enrichment, env, undefined, store.createContext()),
+    ]);
+    expect(results.sort()).to.deep.equal(['deduped', 'posted']);
+    expect(postSlackMessage).to.have.been.calledOnce;
+    expect([...store.rows.values()][0]).to.include({ status: 'completed' });
+  });
+
+  it('keeps different kinds and different tenants/brands eligible across independent clients', async () => {
+    const otherInstance = await esmock('../../../src/support/serenity/csv-import-alerts.js', {
+      '../../../src/utils/slack/base.js': { postSlackMessage },
+    });
+    await alerts.reportCsvImport({ ...report, kind: 'pending', outcome: 'publishPending' }, enrichment, env);
+    const tenants = [enrichment, { ...enrichment, orgId: 'other-org' }, { ...enrichment, brandId: 'other-brand' }];
+    for (const tenant of tenants) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(await otherInstance.reportCsvImport(report, tenant, env, undefined, store.createContext())).not.to.equal('deduped');
+    }
+    expect(postSlackMessage.callCount).to.equal(4);
+    expect(store.rows.size).to.equal(4);
+  });
+
+  it('expires completed claims and abandoned claims without depending on scheduled cleanup', async () => {
+    const clock = sandbox.useFakeTimers({ now: Date.now() });
+    await alerts.reportCsvImport(report, enrichment, env);
+    expect(await alerts.reportCsvImport(report, enrichment, env)).to.equal('deduped');
+    clock.tick(alerts.CSV_IMPORT_DEDUP_WINDOW_MS);
+    expect(await alerts.reportCsvImport(report, enrichment, env)).to.equal('threaded');
+    clock.tick(alerts.CSV_IMPORT_DEDUP_WINDOW_MS);
+    await claimClientCsvImportAlert(
+      reportContext,
+      enrichment,
+      report.operationId,
+      report.kind,
+      alerts.CSV_IMPORT_DEDUP_WINDOW_MS,
+    );
+    expect(await alerts.reportCsvImport(report, enrichment, env)).to.equal('deduped');
+    clock.tick(alerts.CSV_IMPORT_DEDUP_WINDOW_MS);
+    expect(await alerts.reportCsvImport(report, enrichment, env)).to.equal('posted');
+    expect(postSlackMessage.callCount).to.equal(3);
+  });
+
+  it('retries a failed send from a fresh instance after releasing its reservation', async () => {
+    postSlackMessage.onFirstCall().rejects(new Error('Slack unavailable'));
+    expect(await alerts.reportCsvImport(report, enrichment, env)).to.equal('post_failed');
+    expect(store.rows.size).to.equal(0);
+    const otherInstance = await esmock('../../../src/support/serenity/csv-import-alerts.js', {
+      '../../../src/utils/slack/base.js': { postSlackMessage },
+    });
+    expect(await otherInstance.reportCsvImport(
+      report,
+      enrichment,
+      env,
+      undefined,
+      store.createContext(),
+    )).to.equal('posted');
+    expect(postSlackMessage.callCount).to.equal(2);
+  });
+
+  it('fails closed on missing storage or claim errors without posting unguarded', async () => {
+    const log = { error: sandbox.stub(), info: sandbox.stub() };
+    expect(await alerts.reportCsvImport(report, enrichment, env, log, {})).to.equal('post_failed');
+    for (const action of ['delete', 'insert']) {
+      store.errorFor = (operation) => (operation === action ? { code: '08006' } : null);
+      // eslint-disable-next-line no-await-in-loop
+      expect(await alerts.reportCsvImport(report, enrichment, env, log)).to.equal('post_failed');
+    }
+    expect(postSlackMessage).not.to.have.been.called;
+    expect(log.info.lastCall.args[1]).to.include({ reason: 'claim_failed' });
+  });
+
+  it('retains acknowledged claims if completion fails and recovers failed releases by TTL', async () => {
+    const clock = sandbox.useFakeTimers({ now: Date.now() });
+    const log = { error: sandbox.stub(), info: sandbox.stub() };
+    store.errorFor = (action) => (action === 'update' ? { code: '08006' } : null);
+    expect(await alerts.reportCsvImport(report, enrichment, env, log)).to.equal('posted');
+    expect(log.info.calledWith('SERENITY_CSV_IMPORT_ALERT', sinon.match({ result: 'claim_completion_failed' }))).to.equal(true);
+    expect(await alerts.reportCsvImport(report, enrichment, env, log)).to.equal('deduped');
+    clock.tick(alerts.CSV_IMPORT_DEDUP_WINDOW_MS);
+    store.errorFor = (action, filters) => (
+      action === 'delete' && filters.some(([field]) => field === 'id') ? { code: '08006' } : null
+    );
+    postSlackMessage.rejects(new Error('ratelimited'));
+    expect(await alerts.reportCsvImport(report, enrichment, env, log)).to.equal('rate_limited');
+    expect(log.info.calledWith('SERENITY_CSV_IMPORT_ALERT', sinon.match({ result: 'claim_release_failed' }))).to.equal(true);
+    expect(await alerts.reportCsvImport(report, enrichment, env, log)).to.equal('deduped');
+    clock.tick(alerts.CSV_IMPORT_DEDUP_WINDOW_MS);
+    store.errorFor = () => null;
+    postSlackMessage.resolves({ ts: '171.2' });
+    expect(await alerts.reportCsvImport(report, enrichment, env, log)).to.equal('posted');
+  });
+
+  it('fences stale release/completion from a newer claim after expiry', async () => {
+    const clock = sandbox.useFakeTimers({ now: Date.now() });
+    const old = await claimClientCsvImportAlert(
+      reportContext,
+      enrichment,
+      report.operationId,
+      report.kind,
+      alerts.CSV_IMPORT_DEDUP_WINDOW_MS,
+    );
+    clock.tick(alerts.CSV_IMPORT_DEDUP_WINDOW_MS);
+    const replacement = await claimClientCsvImportAlert(
+      store.createContext(),
+      enrichment,
+      report.operationId,
+      report.kind,
+      alerts.CSV_IMPORT_DEDUP_WINDOW_MS,
+    );
+    await replacement.complete('new');
+    await old.complete('old');
+    await old.release();
+    expect([...store.rows.values()]).to.have.lengthOf(1);
+    expect([...store.rows.values()][0].response).to.deep.equal({ ts: 'new' });
+  });
+
   it('logs only when disabled or not configured', async () => {
     const log = { error: sandbox.stub(), info: sandbox.stub() };
     expect(await alerts.reportCsvImport(report, enrichment, {}, log)).to.equal('disabled');
     expect(await alerts.reportCsvImport(report, enrichment, { SERENITY_CSV_IMPORT_ALERTS_ENABLED: 'true' }, log)).to.equal('log_only');
     expect(log.error.callCount).to.equal(2);
     expect(postSlackMessage.called).to.equal(false);
+    expect(store.rows.size).to.equal(0);
   });
 
   it('threads later alerts for the same org, brand, and outcome without a second mention', async () => {
@@ -170,6 +305,7 @@ describe('Serenity CSV import alerts', () => {
     expect(await alerts.reportCsvImport({
       ...report, operationId: '99999999-1234-1234-1234-123456789012',
     }, enrichment, env, log)).to.equal('budget_suppressed');
+    expect(store.rows.size).to.equal(10);
     await alerts.reportCsvImport({
       ...report,
       operationId: '77777777-1234-1234-1234-123456789012',
