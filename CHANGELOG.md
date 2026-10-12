@@ -1,3 +1,10 @@
+# [1.852.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.851.1...v1.852.0) (2026-10-12)
+
+
+### Features
+
+* serenity market-tracking-trends api enhacements - new params and include SoV for competitors ([#135](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/135)) ([3b2b3bd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3b2b3bdd78d718ac51997805d73eafccfb531539))
+
 ## [1.851.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.851.0...v1.851.1) (2026-10-11)
 
 
