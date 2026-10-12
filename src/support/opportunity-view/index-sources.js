@@ -1,0 +1,431 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { getBrandById } from '../brands-storage.js';
+import { resolveViewableSiteIds } from '../facs-site-visibility.js';
+import { filterSitesForProductCode } from '../utils.js';
+import { isLlmoOpportunity } from '../../controllers/llmo/opportunities/llmo-opportunities-controller.js';
+import { mapBounded } from './bounded-concurrency.js';
+import { matchBrandSites } from './brand-sites.js';
+import { ACTIVE_SUGGESTION_STATUSES, INDEX_STATUSES } from './index-builder.js';
+import { VIEW_FAILURE_INPUT, VIEW_FAILURE_SCOPE, logSafe } from './utils.js';
+
+/* -------------------------------------------------------------------------------------------- */
+/* Opportunity index: the I/O.                                                                   */
+/*                                                                                               */
+/* Everything here reads; nothing here decides what a row is (that is `index-builder.js`).       */
+/* Failures come in two kinds, and the split is the contract:                                    */
+/*   - a source that decides WHICH ROWS EXIST (the site list, the brand, the entitlement, FACS)  */
+/*     throws an error carrying `viewFailure`, which the handler answers with a bodyless 503;     */
+/*   - an enrichment degrades: a site whose opportunities cannot be read is reported and         */
+/*     skipped, and the suggestion counts return `failed: true` instead of throwing.             */
+/* -------------------------------------------------------------------------------------------- */
+
+/** The record attributes a site read selects. `data`, `guidance` and `description` are the 6 MB. */
+export const OPPORTUNITY_ATTRIBUTES = Object.freeze([
+  'opportunityId', 'siteId', 'type', 'status', 'title', 'tags', 'createdAt', 'updatedAt',
+]);
+
+/** Site reads in flight at once, as the raw org route. */
+export const SITE_READ_CONCURRENCY = 5;
+
+/** The count RPC's cap on ids per call (`rpc_opportunity_suggestion_counts`). */
+export const COUNT_RPC_MAX_IDS = 500;
+/** Count RPC calls in flight at once, as the agentic hits batches. */
+export const COUNT_RPC_CONCURRENCY = 3;
+export const COUNT_RPC_NAME = 'rpc_opportunity_suggestion_counts';
+
+const DECIMAL_COUNT = /^(0|[1-9]\d*)$/;
+
+const INDEX_REJECTION = 'IndexRejection';
+
+/** A request the caller is not allowed to make, or about something that does not exist. */
+export class IndexRejection extends Error {
+  constructor(status, message) {
+    super(message);
+    this.name = INDEX_REJECTION;
+    this.status = status;
+  }
+}
+
+/**
+ * Whether `error` is an {@link IndexRejection}. By name rather than `instanceof`, as the denial
+ * check in `sources.js` does: a class identity does not survive a second copy of this module.
+ */
+export const isIndexRejection = (error) => error?.name === INDEX_REJECTION;
+
+function unavailable(viewFailure, message, cause) {
+  const error = new Error(message, cause === undefined ? undefined : { cause });
+  error.viewFailure = viewFailure;
+  return error;
+}
+
+const byCodeUnits = (a, b) => {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+};
+
+/**
+ * The organization's sites in the organization's own read order.
+ *
+ * @param {object} Site The Site collection.
+ * @param {string} orgId The organization id.
+ * @returns {Promise<object[]>} Site entities.
+ * @throws {Error} With `viewFailure` `input-unavailable` when the list cannot be read.
+ */
+export async function loadOrgSites(Site, orgId) {
+  let sites;
+  try {
+    sites = await Site.allByOrganizationId(orgId);
+  } catch (error) {
+    throw unavailable(VIEW_FAILURE_INPUT, 'Organization sites unavailable', error);
+  }
+  if (!Array.isArray(sites)) {
+    throw unavailable(VIEW_FAILURE_INPUT, 'Organization sites unavailable');
+  }
+  return sites;
+}
+
+const toSite = (site) => ({ id: site.getId(), baseURL: site.getBaseURL() });
+
+/**
+ * The FACS read, once per request: `null` when the caller is not narrowed, else the Set of the
+ * organization's site ids the caller may view. Both routes scope through it, so a resource-scoped
+ * caller sees nothing of a site FACS withholds.
+ *
+ * `resolveViewableSiteIds` answers `null`, a Set, or the "PostgREST is down" Response of the FACS
+ * lookup; the Response and a throw are both an outage of a source that decides the rows.
+ *
+ * `null` is also what an administrator gets, and that guarantee is not made here. `facsWrapper`
+ * bypasses internal identities (administrators among them) before it sets `attributes.facs`, and
+ * `resolveViewableSiteIds` answers `null` for a request that carries none. The test
+ * 'answers null for an administrator, whom facsWrapper passes through without setting
+ * attributes.facs' in `test/support/facs-site-visibility.test.js` pins both halves.
+ *
+ * @returns {Promise<Set<string>|null>}
+ * @throws {Error} With `viewFailure` `scope-unavailable` when the lookup throws or is down.
+ */
+async function readViewableSiteIds(context, organization) {
+  let viewable;
+  try {
+    viewable = await resolveViewableSiteIds(context, organization);
+  } catch (error) {
+    throw unavailable(VIEW_FAILURE_SCOPE, 'Site visibility unavailable', error);
+  }
+  if (viewable !== null && !(viewable instanceof Set)) {
+    throw unavailable(VIEW_FAILURE_SCOPE, 'Site visibility unavailable');
+  }
+  return viewable;
+}
+
+/** `sites` without those a resource-scoped caller may not view; `viewable` null leaves them all. */
+const withinViewable = (sites, viewable) => (
+  viewable === null ? sites : sites.filter((site) => viewable.has(site.id))
+);
+
+/**
+ * The sites the brand matcher may resolve a brand URL to: the organization's sites that are
+ * entitled and enrolled for LLMO, visible to the caller under FACS, and configured for LLMO. The
+ * order only makes the matcher deterministic; the effective scope is re-ordered afterwards.
+ *
+ * An administrator is not filtered by entitlement or enrollment, as in the UI, whose admin site
+ * list is every site with only the organization and the LLMO configuration applied. FACS is read
+ * once by the caller (see `readViewableSiteIds`) and passed in as `viewable`.
+ *
+ * `viewable` holds stored site ids, whereas the brand matcher works on base URLs. This function's
+ * result is therefore only for matching: the scope fallback, which must not widen past FACS,
+ * filters the organization's sites by id with `viewable` instead of reusing it.
+ *
+ * @returns {Promise<Array<{ id: string, baseURL: string }>>}
+ */
+async function loadVisibleSites({
+  context, organization, orgSites, accessControlUtil, viewable,
+}) {
+  let entitled;
+  try {
+    entitled = accessControlUtil.hasAdminAccess() ? orgSites : await filterSitesForProductCode(
+      context,
+      organization,
+      orgSites,
+      'LLMO',
+      accessControlUtil,
+    );
+  } catch (error) {
+    throw unavailable(VIEW_FAILURE_SCOPE, 'Brand scope unavailable', error);
+  }
+  return entitled
+    .filter((site) => viewable === null || viewable.has(site.getId()))
+    .filter((site) => {
+      const config = site.getConfig?.();
+      return Boolean(config?.getLlmoDataFolder?.() && config?.getLlmoBrand?.());
+    })
+    .map(toSite)
+    .sort((a, b) => byCodeUnits(a.baseURL, b.baseURL) || byCodeUnits(a.id, b.id));
+}
+
+/**
+ * The effective site scope `E`, in the organization's site read order. FACS is read once per
+ * request, for both routes:
+ *
+ *   - `all`: every organization site the caller may view, whatever its LLMO configuration: all of
+ *     them for a caller FACS does not narrow, only the FACS-viewable ones for a resource-scoped
+ *     caller. Entitlement, enrollment and the LLMO configuration are not applied.
+ *   - a brand: the visible sites its URLs resolve to (the UI's rule). When none does, the whole
+ *     organization as the caller may see it: every organization site for a caller FACS does not
+ *     narrow, and only the FACS-viewable organization sites for a resource-scoped caller. The
+ *     fallback widens past entitlement, enrollment and the LLMO configuration, never past FACS.
+ *   - `siteId`: narrows either to that one site, which must already be in scope, so a resource-
+ *     scoped caller is refused (403) a site FACS does not let them view, on `all` and on the
+ *     brand fallback alike.
+ *
+ * @param {object} args
+ * @param {object} args.context The request context (entitlement and FACS read from it).
+ * @param {object} args.organization The routed organization.
+ * @param {object[]} args.orgSites The organization's Site entities, in read order.
+ * @param {string} args.brandId A brand UUID, or `all`.
+ * @param {string|undefined} args.siteId The `siteId` query filter.
+ * @param {object} args.accessControlUtil The request's access control helper.
+ * @param {object|undefined} args.postgrestClient The data service client (brand lookup).
+ * @returns {Promise<{ sites: Array<{ id: string, baseURL: string }>, brandSiteMatch: string }>}
+ * @throws {IndexRejection} 404 for an unknown brand, 403 for a site outside the scope.
+ * @throws {Error} With `viewFailure` `scope-unavailable` when a source that decides the scope is
+ *   down.
+ */
+export async function resolveEffectiveScope({
+  context, organization, orgSites, brandId, siteId, accessControlUtil, postgrestClient,
+}) {
+  const orgPlain = orgSites.map(toSite);
+  let scoped;
+  let brandSiteMatch;
+
+  if (brandId === 'all') {
+    scoped = withinViewable(orgPlain, await readViewableSiteIds(context, organization));
+    brandSiteMatch = 'all-brands';
+  } else {
+    if (!postgrestClient?.from) {
+      throw unavailable(VIEW_FAILURE_SCOPE, 'Brand lookup unavailable');
+    }
+    let brand;
+    try {
+      brand = await getBrandById(organization.getId(), brandId, postgrestClient);
+    } catch (error) {
+      throw unavailable(VIEW_FAILURE_SCOPE, 'Brand lookup unavailable', error);
+    }
+    if (!brand) {
+      throw new IndexRejection(404, `Brand not found: ${brandId}`);
+    }
+    const viewable = await readViewableSiteIds(context, organization);
+    const visible = await loadVisibleSites({
+      context, organization, orgSites, accessControlUtil, viewable,
+    });
+    const matchedIds = new Set(matchBrandSites(brand, visible).map((site) => site.id));
+    if (matchedIds.size > 0) {
+      scoped = orgPlain.filter((site) => matchedIds.has(site.id));
+      brandSiteMatch = 'matched';
+    } else {
+      // The whole organization, minus what FACS withholds from a resource-scoped caller. Filtered
+      // by id: `viewable` holds stored site ids and `visible` was matched on base URLs.
+      scoped = withinViewable(orgPlain, viewable);
+      brandSiteMatch = 'none-fell-back-to-all';
+    }
+  }
+
+  if (siteId !== undefined) {
+    const site = scoped.find((candidate) => candidate.id === siteId);
+    if (!site) {
+      throw new IndexRejection(403, 'Site does not belong to the organization or brand');
+    }
+    scoped = [site];
+  }
+  return { sites: scoped, brandSiteMatch };
+}
+
+/** A stored array (or the set a legacy store returns) as a plain array; anything else, none. */
+const toTags = (value) => (Array.isArray(value) || value instanceof Set ? [...value] : []);
+
+function toRecord(entity) {
+  return {
+    id: entity.getId(),
+    siteId: entity.getSiteId(),
+    type: entity.getType(),
+    status: entity.getStatus(),
+    title: entity.getTitle(),
+    tags: toTags(entity.getTags()),
+    createdAt: entity.getCreatedAt(),
+    updatedAt: entity.getUpdatedAt(),
+  };
+}
+
+/**
+ * The LLMO-tagged, active opportunity records of each site, projected to the eight columns the
+ * index needs. One read per site, at most `SITE_READ_CONCURRENCY` in flight.
+ *
+ * `allByIndexKeys` rather than the `allBySiteId` accessor: accessors memoize by their arguments
+ * and drop a function-valued `where` from the key, so a filtered call would share a cache entry
+ * with an unfiltered one.
+ *
+ * A site whose read fails is reported (in `unavailableSiteIds`, and once in the log per request)
+ * and skipped; it never fails the others.
+ *
+ * @param {object} args
+ * @param {object} args.Opportunity The Opportunity collection.
+ * @param {Array<{ id: string }>} args.sites The sites to read, in scope order.
+ * @param {object} [args.log] Logger.
+ * @returns {Promise<{ recordsBySite: Map<string, object[]>, unavailableSiteIds: string[] }>}
+ * @throws {Error} With `viewFailure` `input-unavailable` when there are sites and every read
+ *   failed.
+ */
+export async function readSiteRecords({ Opportunity, sites, log }) {
+  const readSite = async (site) => {
+    try {
+      const entities = await Opportunity.allByIndexKeys({ siteId: site.id }, {
+        attributes: [...OPPORTUNITY_ATTRIBUTES],
+        where: (attributes, operators) => operators.in(attributes.status, [...INDEX_STATUSES]),
+      });
+      if (!Array.isArray(entities)) {
+        throw new Error('Opportunity source unavailable');
+      }
+      return { site, records: entities.filter(isLlmoOpportunity).map(toRecord) };
+    } catch (error) {
+      return { site, records: null, error };
+    }
+  };
+  const results = await mapBounded(sites, SITE_READ_CONCURRENCY, readSite);
+  const failed = results.filter((result) => result.records === null);
+  if (failed.length > 0) {
+    // One line per request, with the first error in scope order: an outage on a large
+    // organization must not log one line per site, and no site id or credential goes in it.
+    log?.warn?.('[opportunity-view-index] site opportunities unavailable', {
+      failedSites: failed.length, totalSites: sites.length, ...logSafe(failed[0].error),
+    });
+  }
+  if (sites.length > 0 && failed.length === sites.length) {
+    throw unavailable(VIEW_FAILURE_INPUT, 'Opportunity source unavailable');
+  }
+  return {
+    recordsBySite: new Map(results
+      .filter((result) => result.records !== null)
+      .map((result) => [result.site.id, result.records])),
+    unavailableSiteIds: failed.map((result) => result.site.id),
+  };
+}
+
+/** `suggestion_count` as a non-negative safe integer (a number or a decimal string), else null. */
+function countValue(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === 'string' && DECIMAL_COUNT.test(value)) {
+    const count = Number(value);
+    return Number.isSafeInteger(count) ? count : null;
+  }
+  return null;
+}
+
+/**
+ * One RPC call for one chunk. Returns the counts, or throws: any failure is the chunk's failure.
+ * The RPC returns a row for every distinct requested id, zeros included, so a missing id, a
+ * malformed row or a non-array answer is a bad answer and is never read as `0`.
+ */
+async function countChunk(postgrestClient, chunk) {
+  if (typeof postgrestClient?.rpc !== 'function') {
+    throw new Error('PostgREST client is required');
+  }
+  const response = await postgrestClient.rpc(COUNT_RPC_NAME, {
+    p_opportunity_ids: chunk,
+    p_statuses: [...ACTIVE_SUGGESTION_STATUSES],
+  });
+  // `error` for a PostgREST error (any code, including 42501 and PGRST202); `status` for a bare
+  // HTTP failure. Both are an outage here: the RPC runs on the service's own credentials, so what
+  // it says is about the service, never about the caller.
+  if (response?.error) {
+    throw response.error instanceof Error ? response.error : Object.assign(
+      new Error(String(response.error.message ?? 'Suggestion count RPC failed')),
+      { code: response.error.code, status: response.status },
+    );
+  }
+  if (!response || (Number.isInteger(response.status) && response.status >= 400)) {
+    const error = new Error('Suggestion count RPC failed');
+    error.status = response?.status;
+    throw error;
+  }
+  if (!Array.isArray(response.data)) {
+    throw new Error('Suggestion count RPC returned a non-array answer');
+  }
+  const requested = new Set(chunk);
+  const counts = new Map();
+  response.data.forEach((row) => {
+    if (row === null || typeof row !== 'object' || typeof row.opportunity_id !== 'string') {
+      throw new Error('Suggestion count RPC returned a malformed row');
+    }
+    // An answer for an id nobody asked for says nothing about the rows shown: ignore it.
+    if (!requested.has(row.opportunity_id)) {
+      return;
+    }
+    const count = countValue(row.suggestion_count);
+    if (count === null) {
+      throw new Error('Suggestion count RPC returned a malformed count');
+    }
+    if (counts.has(row.opportunity_id)) {
+      throw new Error('Suggestion count RPC returned a duplicate row');
+    }
+    counts.set(row.opportunity_id, count);
+  });
+  if (counts.size !== requested.size) {
+    throw new Error('Suggestion count RPC omitted a requested opportunity');
+  }
+  return counts;
+}
+
+/**
+ * The number of active suggestions (`ACTIVE_SUGGESTION_STATUSES`) of each opportunity, from
+ * `rpc_opportunity_suggestion_counts`, in chunks of at most `COUNT_RPC_MAX_IDS`.
+ *
+ * Never throws. A failed chunk leaves its ids out of `counts` and sets `failed`; the chunks that
+ * succeeded keep their numbers. The caller must only pass ids of rows it already shows: the data
+ * service authorizes by role and has no per-tenant check, so the right to see an id is
+ * established before it is sent.
+ *
+ * @param {object|undefined} postgrestClient The data service client.
+ * @param {string[]} ids Opportunity ids; none makes no call.
+ * @param {{ log?: object }} [options]
+ * @returns {Promise<{ counts: Map<string, number>, failed: boolean, chunks: number,
+ *   failedChunks: number }>}
+ */
+export async function loadActiveSuggestionCounts(postgrestClient, ids, { log } = {}) {
+  const distinct = [...new Set(ids)];
+  const chunks = [];
+  for (let start = 0; start < distinct.length; start += COUNT_RPC_MAX_IDS) {
+    chunks.push(distinct.slice(start, start + COUNT_RPC_MAX_IDS));
+  }
+  const results = await mapBounded(chunks, COUNT_RPC_CONCURRENCY, async (chunk) => {
+    try {
+      return { counts: await countChunk(postgrestClient, chunk) };
+    } catch (error) {
+      return { error };
+    }
+  });
+  const counts = new Map();
+  results.forEach((result) => result.counts?.forEach((count, id) => counts.set(id, count)));
+  const failures = results.filter((result) => result.error !== undefined);
+  if (failures.length > 0) {
+    // Once per request, with the first error: no ids, and nothing that can carry a credential.
+    log?.warn?.('[opportunity-view-index] suggestion counts unavailable', {
+      chunks: chunks.length, failedChunks: failures.length, ...logSafe(failures[0].error),
+    });
+  }
+  return {
+    counts, failed: failures.length > 0, chunks: chunks.length, failedChunks: failures.length,
+  };
+}

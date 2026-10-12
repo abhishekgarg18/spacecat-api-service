@@ -1,0 +1,552 @@
+{
+  "generatedFrom": {
+    "repository": "Adobe-AEM-Sites/project-elmo-ui",
+    "sha": "26290d2e736c8e72d0733447460fb5401732ad4f",
+    "files": [
+      "src/utils/brandUtils.ts (normalizeBaseUrlForCompare, findMatchingSiteByUrl)",
+      "src/utils/urlParser.ts (parseUrlParts, composeBaseUrl, canonicalSiteBase)",
+      "src/contexts/BrandContext.tsx (brandUrlSiteIndex)"
+    ],
+    "note": "Expected values were produced by running the UI functions themselves over these cases. Brand candidates are the base url, then the url values sorted by value (the server fixes the order the UI leaves to the API). Regenerate with generate-brand-sites-vectors.mjs in this directory when the UI matcher changes."
+  },
+  "siteLists": {
+    "plain": [
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000001",
+        "baseURL": "https://www.example.com"
+      },
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000002",
+        "baseURL": "https://shop.example.com"
+      },
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000003",
+        "baseURL": "https://other.org"
+      }
+    ],
+    "pathScoped": [
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000010",
+        "baseURL": "https://example.com"
+      },
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000011",
+        "baseURL": "https://example.com/en"
+      },
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000012",
+        "baseURL": "https://example.com/en/shop"
+      },
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000013",
+        "baseURL": "https://example.com/sec"
+      }
+    ],
+    "equalLength": [
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000020",
+        "baseURL": "https://a.com/x"
+      },
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000021",
+        "baseURL": "http://www.a.com/X/"
+      }
+    ],
+    "empty": [],
+    "blankBase": [
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000030",
+        "baseURL": ""
+      },
+      {
+        "id": "019ee4aa-0000-7000-8000-000000000031",
+        "baseURL": "https://real.com"
+      }
+    ]
+  },
+  "normalize": [
+    {
+      "input": "https://www.samsung.com/sec/",
+      "expected": "samsung.com/sec"
+    },
+    {
+      "input": "https://samsung.com",
+      "expected": "samsung.com"
+    },
+    {
+      "input": "samsung.com/sec",
+      "expected": "samsung.com/sec"
+    },
+    {
+      "input": "  https://Example.COM/Path/  ",
+      "expected": "example.com/path"
+    },
+    {
+      "input": "http://example.com:8080/x",
+      "expected": "example.com/x"
+    },
+    {
+      "input": "example.com",
+      "expected": "example.com"
+    },
+    {
+      "input": "EXAMPLE.com/",
+      "expected": "example.com"
+    },
+    {
+      "input": "https://example.com/",
+      "expected": "example.com"
+    },
+    {
+      "input": "HTTP://EXAMPLE.COM",
+      "expected": "example.com"
+    },
+    {
+      "input": "https://www.example.com",
+      "expected": "example.com"
+    },
+    {
+      "input": "www.example.com/Shop/Men/",
+      "expected": "example.com/shop/men"
+    },
+    {
+      "input": "ftp://example.com/x",
+      "expected": "ftp//example.com/x"
+    },
+    {
+      "input": "not a url",
+      "expected": "not a url"
+    },
+    {
+      "input": "https://exa mple.com/Path/",
+      "expected": "https://exa mple.com/path"
+    },
+    {
+      "input": "https://[bad",
+      "expected": "https://[bad"
+    },
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "   ",
+      "expected": ""
+    },
+    {
+      "input": "https://example.com//",
+      "expected": "example.com"
+    },
+    {
+      "input": "https://example.com/a//",
+      "expected": "example.com/a/"
+    },
+    {
+      "input": "example.com:443",
+      "expected": "example.com"
+    },
+    {
+      "input": "https://example.com:8443/shop",
+      "expected": "example.com/shop"
+    },
+    {
+      "input": "https://sub.example.com/",
+      "expected": "sub.example.com"
+    },
+    {
+      "input": "https://WWW.Example.com/UPPER",
+      "expected": "example.com/upper"
+    },
+    {
+      "input": "https://example.com/path?query=1#frag",
+      "expected": "example.com/path"
+    },
+    {
+      "input": "https://xn--bcher-kva.example/",
+      "expected": "xn--bcher-kva.example"
+    },
+    {
+      "input": "//example.com/x",
+      "expected": "example.com/x"
+    },
+    {
+      "input": "localhost:3000/app",
+      "expected": "localhost/app"
+    },
+    {
+      "input": "https://www.www.example.com",
+      "expected": "www.example.com"
+    },
+    {
+      "input": "www.",
+      "expected": ""
+    }
+  ],
+  "canonical": [
+    {
+      "input": "https://www.example.com/story",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "https://example.com/story",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "EXAMPLE.com/story",
+      "expected": "https://example.com"
+    },
+    {
+      "input": " https://nba.com/knicks ",
+      "expected": "https://nba.com"
+    },
+    {
+      "input": "nba.com/lakers",
+      "expected": "https://nba.com"
+    },
+    {
+      "input": "http://www.example.com",
+      "expected": "http://example.com"
+    },
+    {
+      "input": "https://example.com:8080/a",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "https://example.com.",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "https://example.com./a",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "",
+      "expected": null
+    },
+    {
+      "input": "   ",
+      "expected": null
+    },
+    {
+      "input": null,
+      "expected": null
+    },
+    {
+      "expected": null
+    },
+    {
+      "input": "not a url",
+      "expected": "https://not a url"
+    },
+    {
+      "input": "https://exa mple.com",
+      "expected": "https://exa mple.com"
+    },
+    {
+      "input": "https://[bad",
+      "expected": "https://[bad"
+    },
+    {
+      "input": "https://WWW.EXAMPLE.COM/A",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "www.example.com",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "ftp://example.com/x",
+      "expected": "https://ftp"
+    },
+    {
+      "input": "https://sub.example.com/x",
+      "expected": "https://sub.example.com"
+    },
+    {
+      "input": "https://example.com:99999/x",
+      "expected": "https://example.com/x"
+    },
+    {
+      "input": "example.com:8080",
+      "expected": "https://example.com"
+    },
+    {
+      "input": "https://exa mple.com/",
+      "expected": "https://exa mple.com"
+    },
+    {
+      "input": "https://[bad/",
+      "expected": "https://[bad"
+    }
+  ],
+  "find": [
+    {
+      "sites": "plain",
+      "input": "https://www.example.com/page",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000001"
+    },
+    {
+      "sites": "plain",
+      "input": "example.com",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000001"
+    },
+    {
+      "sites": "plain",
+      "input": "https://SHOP.example.com/x/",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000002"
+    },
+    {
+      "sites": "plain",
+      "input": "https://nope.net",
+      "expectedSiteId": null
+    },
+    {
+      "sites": "plain",
+      "input": "https://example.com.evil.net/x",
+      "expectedSiteId": null
+    },
+    {
+      "sites": "plain",
+      "input": "",
+      "expectedSiteId": null
+    },
+    {
+      "sites": "plain",
+      "input": "   ",
+      "expectedSiteId": null
+    },
+    {
+      "sites": "plain",
+      "input": "www.",
+      "expectedSiteId": null
+    },
+    {
+      "sites": "pathScoped",
+      "input": "https://example.com/en/shop/item",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000012"
+    },
+    {
+      "sites": "pathScoped",
+      "input": "https://example.com/en",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000011"
+    },
+    {
+      "sites": "pathScoped",
+      "input": "https://example.com/english",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000010"
+    },
+    {
+      "sites": "pathScoped",
+      "input": "https://example.com/sec/a",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000013"
+    },
+    {
+      "sites": "pathScoped",
+      "input": "https://example.com/security",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000010"
+    },
+    {
+      "sites": "pathScoped",
+      "input": "https://example.com",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000010"
+    },
+    {
+      "sites": "pathScoped",
+      "input": "https://www.example.com/Sec/",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000013"
+    },
+    {
+      "sites": "pathScoped",
+      "input": "example.com/en/shop",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000012"
+    },
+    {
+      "sites": "equalLength",
+      "input": "https://a.com/x/y",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000020"
+    },
+    {
+      "sites": "equalLength",
+      "input": "a.com/x",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000020"
+    },
+    {
+      "sites": "empty",
+      "input": "https://a.com",
+      "expectedSiteId": null
+    },
+    {
+      "sites": "blankBase",
+      "input": "https://real.com/x",
+      "expectedSiteId": "019ee4aa-0000-7000-8000-000000000031"
+    },
+    {
+      "sites": "blankBase",
+      "input": "https://x.com",
+      "expectedSiteId": null
+    }
+  ],
+  "brands": [
+    {
+      "name": "base url only",
+      "sites": "plain",
+      "baseUrl": "https://www.example.com",
+      "urls": [],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000001"
+      ]
+    },
+    {
+      "name": "base url plus urls on two sites",
+      "sites": "plain",
+      "baseUrl": "https://example.com",
+      "urls": [
+        "https://shop.example.com/men",
+        "https://other.org/"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000001",
+        "019ee4aa-0000-7000-8000-000000000003",
+        "019ee4aa-0000-7000-8000-000000000002"
+      ]
+    },
+    {
+      "name": "no url matches any site",
+      "sites": "plain",
+      "baseUrl": "https://unknown.net",
+      "urls": [
+        "https://alsounknown.net/x"
+      ],
+      "expectedSiteIds": []
+    },
+    {
+      "name": "no urls at all",
+      "sites": "plain",
+      "baseUrl": null,
+      "urls": [],
+      "expectedSiteIds": []
+    },
+    {
+      "name": "blank values are skipped",
+      "sites": "plain",
+      "baseUrl": "  ",
+      "urls": [
+        "",
+        "   ",
+        "https://other.org"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000003"
+      ]
+    },
+    {
+      "name": "origin dedupe keeps the first path (nba.com/knicks, nba.com/lakers)",
+      "sites": "pathScoped",
+      "baseUrl": null,
+      "urls": [
+        "https://example.com/en/shop",
+        "https://example.com/sec"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000012"
+      ]
+    },
+    {
+      "name": "origin dedupe: base url and a sub path on the same origin",
+      "sites": "pathScoped",
+      "baseUrl": "https://example.com",
+      "urls": [
+        "https://example.com/en"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000010"
+      ]
+    },
+    {
+      "name": "longest path prefix wins",
+      "sites": "pathScoped",
+      "baseUrl": "https://example.com/en/shop/item",
+      "urls": [],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000012"
+      ]
+    },
+    {
+      "name": "exact beats prefix",
+      "sites": "pathScoped",
+      "baseUrl": "https://example.com/en",
+      "urls": [],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000011"
+      ]
+    },
+    {
+      "name": "equal-length prefix tie keeps the first site",
+      "sites": "equalLength",
+      "baseUrl": "https://a.com/x/y",
+      "urls": [],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000020"
+      ]
+    },
+    {
+      "name": "schemeless and uppercase candidates",
+      "sites": "plain",
+      "baseUrl": "WWW.EXAMPLE.COM",
+      "urls": [
+        "SHOP.example.com"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000001",
+        "019ee4aa-0000-7000-8000-000000000002"
+      ]
+    },
+    {
+      "name": "duplicate candidate values collapse",
+      "sites": "plain",
+      "baseUrl": "https://other.org",
+      "urls": [
+        "https://other.org",
+        "https://www.other.org/"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000003"
+      ]
+    },
+    {
+      "name": "a candidate that normalizes to nothing is skipped",
+      "sites": "plain",
+      "baseUrl": "www.",
+      "urls": [
+        "https://other.org"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000003"
+      ]
+    },
+    {
+      "name": "zero sites",
+      "sites": "empty",
+      "baseUrl": "https://example.com",
+      "urls": [
+        "https://a.com"
+      ],
+      "expectedSiteIds": []
+    },
+    {
+      "name": "urls are sorted by value before matching",
+      "sites": "plain",
+      "baseUrl": null,
+      "urls": [
+        "https://shop.example.com",
+        "https://other.org",
+        "https://www.example.com"
+      ],
+      "expectedSiteIds": [
+        "019ee4aa-0000-7000-8000-000000000003",
+        "019ee4aa-0000-7000-8000-000000000002",
+        "019ee4aa-0000-7000-8000-000000000001"
+      ]
+    }
+  ]
+}

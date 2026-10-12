@@ -297,7 +297,7 @@ describe('Opportunity View Controller: lean competitor view', function () {
 
   const get = () => controller.getView(context);
 
-  it('dispatches the raw type to exactly six slots with stored totals and real gap targets', async () => {
+  it('dispatches the raw type to exactly the lean root slots with stored totals and real gap targets', async () => {
     const response = await get();
     expect(response.status).to.equal(200);
     expect(response.headers.get('cache-control')).to.equal('no-store');
@@ -306,6 +306,8 @@ describe('Opportunity View Controller: lean competitor view', function () {
       type: TYPE,
       opportunityId: OPPORTUNITY_ID,
       asOf: '2026-01-04T00:00:00.000Z',
+      opportunityUpdatedAt: '2026-01-02T00:00:00.000Z',
+      opportunityStatus: 'NEW',
       summary: expectedSummary(2),
       report: expectedReport(),
       rows: [{
@@ -326,7 +328,10 @@ describe('Opportunity View Controller: lean competitor view', function () {
         website: null,
       }],
     });
-    expect(Object.keys(body)).to.deep.equal(['type', 'opportunityId', 'asOf', 'summary', 'report', 'rows']);
+    expect(Object.keys(body)).to.deep.equal([
+      'type', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
+    ]);
     expect(JSON.stringify(body)).not.to.include('PRIVATE');
     expectStatusReads(context.dataAccess.Suggestion.allByOpportunityIdAndStatus);
     expect(acl.hasAccess.firstCall.args).to.deep.equal([

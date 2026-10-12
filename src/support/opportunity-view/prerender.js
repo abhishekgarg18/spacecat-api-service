@@ -11,7 +11,9 @@
  */
 
 import { isValidUUID } from '@adobe/spacecat-shared-utils';
-import { recordedAsOf, compareText } from './utils.js';
+import {
+  recordedAsOf, opportunityUpdatedAt, opportunityStatus, compareText,
+} from './utils.js';
 
 export const PRERENDER_TYPE = 'prerender';
 
@@ -19,13 +21,16 @@ const ACTIVE_STATUSES = ['NEW', 'PENDING_VALIDATION', 'APPROVED', 'IN_PROGRESS',
 const BUCKETS = ['current', 'fixed', 'ignored'];
 const EDGE_STATUSES = ['STALE', 'LAST_MOD_MISSING', 'LIVE_STALE', 'LIVE_LAST_MOD_MISSING'];
 const EDGE_STATUS_LABELS = ['stale', 'last-mod-missing', 'live-stale', 'live-last-mod-missing'];
-const SOURCE_IDS = ['agenticHits', 'edgeDeployedUrls', 'deployedPrerenderUrls', 'prerenderStatus'];
+const SOURCE_IDS = [
+  'agenticHits', 'edgeDeployedUrls', 'deployedPrerenderUrls', 'prerenderStatus', 'geoExperiments',
+];
 /** Source id to the warning subject the published contract uses. See `sourceState`. */
 const WARNING_SUBJECTS = Object.freeze({
   agenticHits: 'traffic',
   edgeDeployedUrls: 'edge-deployment',
   deployedPrerenderUrls: 'prerender-deployment',
   prerenderStatus: 'scrape-status',
+  geoExperiments: 'experiments',
 });
 
 function object(value) {
@@ -157,6 +162,21 @@ function visibility(row) {
     ? Math.min(100, Math.round((row.wordCountBefore / row.wordCountAfter) * 100)) : 0;
 }
 
+/**
+ * The experiment records as sets of suggestion ids. Prerender has no GA concept, so
+ * `isGAExperience` is not read. A missing source, or a failed read (the loader hands back an empty
+ * input for it), is all empty sets: the rows then reconcile by their stored markers alone.
+ */
+function experimentSets(geo) {
+  const record = object(geo) ? geo : {};
+  const ids = (list) => new Set(Array.isArray(list) ? list : []);
+  return {
+    inProgress: ids(record.inProgressSuggestionIds),
+    completed: ids(record.completedSuggestionIds),
+    failedOrCancelled: ids(record.failedOrCancelledSuggestionIds),
+  };
+}
+
 function sourceState(input) {
   const values = object(input.sourceInputs) ? input.sourceInputs : {};
   const states = object(input.sourceStates) ? input.sourceStates : {};
@@ -165,7 +185,10 @@ function sourceState(input) {
   return {
     status,
     hitsOk: ok('agenticHits'),
+    // A deployment is fixed or not by these two sources alone. The experiment records are not
+    // among them: a failed read leaves the rows to their stored markers (see `experimentSets`).
     bucketCriticalOk: ok('edgeDeployedUrls') && ok('deployedPrerenderUrls'),
+    experiments: experimentSets(values.geoExperiments),
     edge: ok('edgeDeployedUrls') && values.edgeDeployedUrls instanceof Map
       ? values.edgeDeployedUrls : new Map(),
     own: ok('deployedPrerenderUrls') && values.deployedPrerenderUrls instanceof Map
@@ -226,7 +249,8 @@ function enrich(canonical, sources) {
 }
 
 function memberships(row) {
-  const fixed = row.status === 'FIXED' || row.edgeDeployed || row.isDeployed;
+  // An experiment counts as Fixed in the table (the app lists a row in an experiment under Fixed).
+  const fixed = row.status === 'FIXED' || row.edgeDeployed || row.isDeployed || row.inExperiment;
   const ignored = row.status === 'SKIPPED';
   const covered = (row.coveredByDomainWide || row.coveredByPattern) && !row.edgeDeployed;
   const flags = { current: !fixed && !ignored && !covered, fixed, ignored };
@@ -272,7 +296,7 @@ function pathMetrics(row, perUrls) {
 }
 
 function edgeStatus(row) {
-  if (row.edgeOptimizeStatus === 'EXPERIMENT_IN_PROGRESS') {
+  if (row.inExperiment) {
     return 'experiment-in-progress';
   }
   const index = EDGE_STATUSES.indexOf(row.edgeOptimizeStatus);
@@ -283,6 +307,30 @@ function edgeStatus(row) {
     return 'derived-fixed';
   }
   return row.edgeDeployed ? 'deployed' : 'marked-fixed';
+}
+
+/**
+ * Reconciles a row with the experiment records, as the app does on every fetch. Precedence per
+ * suggestion: an in-progress record, then a terminal record (completed over failed or cancelled),
+ * then the stored marker. A completed record sets the status to FIXED; either terminal record
+ * strips the whole `edgeOptimizeStatus` (a stale `STALE` label goes with the experiment marker).
+ * The marker is checked last on purpose: a terminal record has already removed it by the time the
+ * app classifies a row.
+ */
+function reconcileExperiment(row, sets) {
+  if (sets.inProgress.has(row.id)) {
+    return { ...row, inExperiment: true };
+  }
+  const completed = sets.completed.has(row.id);
+  if (completed || sets.failedOrCancelled.has(row.id)) {
+    return {
+      ...row,
+      status: completed ? 'FIXED' : row.status,
+      edgeOptimizeStatus: null,
+      inExperiment: false,
+    };
+  }
+  return { ...row, inExperiment: row.edgeOptimizeStatus === 'EXPERIMENT_IN_PROGRESS' };
 }
 
 const CLASS_ORDER = ['domain', 'path', 'page'];
@@ -337,6 +385,10 @@ function presentRow(enrichedRow, metrics, highImpactScore) {
     deployed: cls === 'page' && enrichedRow.unknown ? null : enrichedRow.isDeployed,
     edgeStatus: bucketMemberships?.includes('fixed') ? edgeStatus(enrichedRow) : null,
     highImpactScore: cls === 'domain' ? null : highImpactScore,
+    // Every class carries its own tab membership, the same predicate the table filters on, so the
+    // summary tally below is the sum of what the rows say. Only a page row can be unknown (null):
+    // the would-be-fixed rows of a failed deployment source.
+    buckets: bucketMemberships,
   };
   if (cls === 'path') {
     row.pathPattern = enrichedRow.pathPattern;
@@ -348,7 +400,6 @@ function presentRow(enrichedRow, metrics, highImpactScore) {
     row.wordCountBefore = enrichedRow.wordCountBefore;
     row.wordCountAfter = enrichedRow.wordCountAfter;
     row.aiSummary = enrichedRow.aiSummary;
-    row.buckets = bucketMemberships;
     row.covered = enrichedRow.unknown ? null : enrichedRow.covered;
     row.valuable = enrichedRow.valuable;
   }
@@ -436,6 +487,11 @@ export function buildPrerenderView(input) {
   const sources = sourceState(input);
   const canonical = canonicalSuggestions(suggestions);
   const enriched = enrich(canonical, sources);
+  // The reconciled status, marker and membership are what the rows and the tab badges show. The
+  // headline figures and the visibility keep reading `enriched`: the app computes them before it
+  // reconciles. The path aggregates read it too, although the app builds its path rows from the
+  // reconciled rows: a record that turns a page FIXED does not move the counts of its path row.
+  const reconciled = enriched.final.map((row) => reconcileExperiment(row, sources.experiments));
   const perUrls = perUrlData(enriched.final, sources.hits);
   const hit = (url) => (sources.hitsOk ? (sources.hits.get(trafficPath(url)) || 0) : null);
   // Live last-4-week traffic is NULL when the hits RPC failed/denied; stored agentic totals
@@ -443,7 +499,7 @@ export function buildPrerenderView(input) {
   const totalTraffic = enriched.final.filter((row) => !row.isDomainWide)
     .reduce((sum, row) => sum + (hit(row.url) || 0), 0);
 
-  const withMetrics = enriched.final.map((row) => {
+  const withMetrics = reconciled.map((row) => {
     let metrics = {
       traffic: hit(row.url), visibility: visibility(row), contentGain: row.contentGainRatio,
     };
@@ -483,10 +539,17 @@ export function buildPrerenderView(input) {
 
   const { report, summaryExtras } = buildReport(opportunity, enriched, sources, perUrls);
 
-  // Bucket badges fold over the full visible page set; covered rows carry no membership and
-  // are counted separately. When a deployment source failed the whole badge object is null.
-  const pageEnriched = enriched.final.filter((row) => !row.isDomainWide && !row.pathType);
-  const bucketOf = (bucket) => pageEnriched
+  /*
+   * Tab badges count every row class (domain, path, page) of the visible set, which is the table's
+   * own count and equals the tally of `rows[].buckets`. There is no hide rule here: when the
+   * domain-wide deployment is live the app additionally shows only the domain row under Fixed, a
+   * client rule over `isDomainWideDeployed` and the row classes. Covered rows carry no membership
+   * and are counted separately, over page rows only (the table has no badge for them). When a
+   * deployment source failed the would-be-fixed page rows are unknown, so `current` and `fixed`
+   * are null, as those rows' `buckets` are.
+   */
+  const pageRows = reconciled.filter((row) => !row.isDomainWide && !row.pathType);
+  const bucketOf = (bucket) => reconciled
     .filter((row) => memberships(row).includes(bucket)).length;
   const summary = {
     avgLlmVisibilityScore: summaryExtras.avgLlmVisibilityScore,
@@ -497,7 +560,7 @@ export function buildPrerenderView(input) {
       fixed: sources.bucketCriticalOk ? bucketOf('fixed') : null,
       ignored: bucketOf('ignored'),
     },
-    covered: pageEnriched.filter((row) => row.covered && memberships(row).length === 0).length,
+    covered: pageRows.filter((row) => row.covered && memberships(row).length === 0).length,
     isDomainWideDeployed: summaryExtras.isDomainWideDeployed,
     scrapeForbidden: summaryExtras.scrapeForbidden,
     scrapingErrorRateHigh: summaryExtras.scrapingErrorRateHigh,
@@ -507,6 +570,8 @@ export function buildPrerenderView(input) {
     type: PRERENDER_TYPE,
     opportunityId: opportunity.id,
     asOf: recordedAsOf(opportunity, suggestions),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary,
     report,
     rows,

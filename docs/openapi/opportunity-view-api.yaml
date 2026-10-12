@@ -146,7 +146,8 @@ site-opportunity-view:
       is not: the projection is pure, so the same request returns the same throw.
 
       The response carries a common identity (`type`, optional `variant`,
-      `opportunityId`, `asOf`) plus the slots the type defines: a meaningful per-type
+      `opportunityId`, `asOf`, `opportunityUpdatedAt`, `opportunityStatus`) plus the slots the
+      type defines: a meaningful per-type
       `summary`, an optional `report`, optional `rows` (grouped rows nest their
       `suggestions[]` with per-suggestion state and content), optional `facets` (only
       for Agentic Errors, commerce store views, and summarization selectors), and an
@@ -156,12 +157,19 @@ site-opportunity-view:
       healthy, and `facets` is omitted by the types that declare no selectors. A slot
       the type does not define is absent, so read both defensively. `asOf` uses only
       recorded timestamps from the opportunity and visible suggestions, never request
-      time.
+      time. `opportunityUpdatedAt` is the opportunity's own `updatedAt` (its `createdAt`
+      when that is absent or invalid), the date the app shows as the opportunity's
+      'Updated' date; `opportunityStatus` is the stored status, passed through, and the
+      view does not gate on it.
 
       Source-independent values distinguish a real `0` from an unavailable `null`; all
       source-dependent bucket, deployment, and traffic fields are nullable and become
-      `null` when their source is unavailable, each with its own warning code. A
-      source that DENIES the caller is not degraded away: the whole view answers 403.
+      `null` when their source is unavailable, each with its own warning code. The
+      exception is Prerender's experiment records: when they cannot be read, its rows are
+      classified from their stored markers alone and `experiments-unavailable` is warned.
+      A source that DENIES the caller is not degraded away: the whole view answers 403,
+      and for Prerender that includes the experiments route
+      (`GET /sites/{siteId}/geo-experiments`).
       Stored opportunity content (reports, dashboards, stored metrics, robots
       document, article) is authorized by the opportunity and is not recomputed from
       the visible suggestion set; suggestion-derived summary/report values are
@@ -244,6 +252,139 @@ site-opportunity-view:
               lists it in Access-Control-Expose-Headers; that list lives in Fastly
               VCL rather than this service, and does not include it today, so a
               browser client sees the status and an empty body only.
+            schema:
+              type: string
+              enum: [input-unavailable, scope-unavailable]
+    security:
+      - session_token: []
+
+org-opportunity-index:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: Organization (SpaceCat) ID
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: |
+        Brand UUID, or the literal `all` for every brand of the organization. The routing layer
+        registers both the concrete `/brands/all/opportunity-views` path and
+        `/brands/{brandId}/opportunity-views`; both run the same handler and resolve to this
+        operation.
+      schema:
+        type: string
+        oneOf:
+          - type: string
+            format: uuid
+          - type: string
+            enum: [all]
+    - name: siteId
+      in: query
+      required: false
+      description: |
+        Narrows the index to one site, which must be in the scope of the organization or brand
+        (else 403). It is the only query parameter: any other key (`locale` and the raw routes'
+        `site_id` alias included), a repeated value or a blank value returns 400.
+      schema:
+        type: string
+        format: uuid
+  get:
+    operationId: getOrgOpportunityIndex
+    summary: List the opportunities of an organization or brand, and whether each has a view
+    description: |
+      Returns the LLMO opportunities an organization or brand has right now, as rows without
+      the `data` blobs, each flagged with whether
+      `GET /sites/{siteId}/opportunity-views/{opportunityId}` has a view for its type, and with the
+      number of live suggestions it holds. Each row also carries the record's stored `tags`, as
+      recorded, so a client can classify it (the Opportunities page lists social and earned
+      records by type or by a `social` or `earned` tag). Rows are opportunity records, not the
+      cards of the Opportunities page.
+
+      **Eligibility.** A record is a row when its status is `NEW` or `IN_PROGRESS`, it carries the
+      `isElmo` tag (case-insensitive and trimmed), and its type is not `meta-tags`,
+      `content-freshness` or `offsite-competitor-analysis`. The type is an open set. An untagged
+      `prerender` or `llm-blocked` record is not a row.
+
+      **Scope.** `brands/all` covers every organization site the caller may view: all of them for
+      a caller FACS does not narrow, only the FACS-viewable ones for a resource-scoped caller.
+      A specific brand covers the visible sites its URLs resolve to (one URL per origin, matched by
+      host and longest path prefix); when none resolves, the whole organization as the caller may
+      see it is in scope, as for `brands/all`, and `scope.brandSiteMatch` says
+      `none-fell-back-to-all`. `siteId` is checked against the scope of the route (403 outside
+      it, a site FACS withholds included). A brand that is no longer active still resolves. The visible
+      sites are the organization's sites that are entitled, enrolled, FACS-visible and configured
+      for LLMO; an administrator is not filtered by entitlement or enrollment.
+
+      **Active suggestions.** `activeSuggestions` counts the opportunity's suggestions in status
+      `NEW`, `IN_PROGRESS`, `PENDING_VALIDATION`, `APPROVED` or `ERROR`. It is a presence signal,
+      not the card's "N issues" and not the view's `summary.buckets.current`. A row of
+      `llm-error-pages-404`, `llm-error-pages-403` or `llm-error-pages-5xx` whose count is zero is
+      not listed (the Opportunities page hides it too); every other type is listed whatever its
+      count. When the count is unavailable, every affected row carries `null` and the response
+      carries warning `suggestions-count-unavailable`: read `null` as unknown, never as zero.
+
+      **Order.** Sites in the organization's site read order, then the stored order within a site
+      (status descending, `updatedAt` descending, id descending). The order follows
+      `sites.updated_at`, so it can change between calls.
+
+      Authorization is the raw organization opportunity routes': access to the organization with
+      the `LLMO` product. A failed access check answers 400, never 503: a non-admin caller
+      without `x-product: LLMO` and an organization without a valid LLMO entitlement are told so,
+      and any other failure of the check answers a fixed message. A failure to
+      read some sites degrades to a partial 200 with `scope.unavailableSiteIds` and warning
+      `opportunities-unavailable`; a failure of the count degrades to `null` counts. A source that
+      decides which rows exist (the site list, the brand, the entitlement, FACS) cannot degrade
+      and answers 503.
+    tags:
+      - opportunities
+    responses:
+      '200':
+        description: The opportunity index
+        headers:
+          cache-control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/LeanOpportunityIndex'
+            examples:
+              allBrands:
+                $ref: './examples.yaml#/opportunity-index-all'
+              brandMatched:
+                $ref: './examples.yaml#/opportunity-index-brand-matched'
+              brandFallback:
+                $ref: './examples.yaml#/opportunity-index-brand-fallback'
+              countsUnavailable:
+                $ref: './examples.yaml#/opportunity-index-counts-unavailable'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404'
+      '500':
+        description: |
+          The projection threw, which it can only do on an unexpected producer shape, or a
+          data-access collection the handler needs is missing (a startup fault). Neither clears
+          on a retry. The body is empty and no header is set.
+      '503':
+        description: |
+          A source that decides which rows exist could not be read. The body is empty;
+          `x-opportunity-view-failure` names the class of failure: `input-unavailable` for the
+          site list or when every site read failed (retry), or `scope-unavailable` when the FACS
+          lookup behind either route, or the brand, entitlement or enrollment lookup behind a
+          brand scope, is down.
+        headers:
+          x-opportunity-view-failure:
+            description: Class of failure; never names an internal source, message or id.
             schema:
               type: string
               enum: [input-unavailable, scope-unavailable]

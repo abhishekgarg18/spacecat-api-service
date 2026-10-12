@@ -14,6 +14,8 @@ import { expect } from 'chai';
 import {
   isoDate,
   recordedAsOf,
+  opportunityUpdatedAt,
+  opportunityStatus,
   safeHttpUrl,
   normalizeSourceUrl,
   extractHostFromUrl,
@@ -23,6 +25,7 @@ import {
   compareText,
   logSafe,
   bareHost,
+  suggestionBuckets,
 } from '../../../src/support/opportunity-view/utils.js';
 
 describe('lean view primitives', () => {
@@ -43,6 +46,43 @@ describe('lean view primitives', () => {
       { updatedAt: '2026-01-03T00:00:00Z' },
     ])).to.equal('2026-01-04T00:00:00.000Z');
     expect(recordedAsOf({})).to.equal(null);
+  });
+
+  it('takes the opportunity header date from updatedAt, then createdAt, and nothing else', () => {
+    expect(opportunityUpdatedAt({
+      updatedAt: '2026-01-02T02:00:00+02:00', createdAt: '2026-01-01',
+    })).to.equal('2026-01-02T00:00:00.000Z');
+    expect(opportunityUpdatedAt({ updatedAt: 'invalid', createdAt: '2026-01-01' }))
+      .to.equal('2026-01-01T00:00:00.000Z');
+    expect(opportunityUpdatedAt({ updatedAt: null, createdAt: '2026-01-01T05:00:00Z' }))
+      .to.equal('2026-01-01T05:00:00.000Z');
+    expect(opportunityUpdatedAt({ updatedAt: '2026-02-30', createdAt: '123' })).to.equal(null);
+    expect(opportunityUpdatedAt({})).to.equal(null);
+  });
+
+  it('is the opportunity operand of recordedAsOf, so the two cannot disagree', () => {
+    [
+      { updatedAt: '2026-01-04T00:00:00Z', createdAt: '2026-01-01' },
+      { updatedAt: 'invalid', createdAt: '2026-01-01' },
+      { updatedAt: null, createdAt: null },
+    ].forEach((opportunity) => {
+      expect(recordedAsOf(opportunity)).to.equal(opportunityUpdatedAt(opportunity));
+    });
+    // A newer suggestion advances asOf and leaves the header date where it was.
+    const opportunity = { updatedAt: '2026-01-04T00:00:00Z' };
+    expect(recordedAsOf(opportunity, [{ updatedAt: '2026-01-09T00:00:00Z' }]))
+      .to.equal('2026-01-09T00:00:00.000Z');
+    expect(opportunityUpdatedAt(opportunity)).to.equal('2026-01-04T00:00:00.000Z');
+  });
+
+  it('passes the stored opportunity status through unmapped and nulls a missing one', () => {
+    ['NEW', 'IN_PROGRESS', 'IGNORED', 'RESOLVED', 'FUTURE_STATUS', ''].forEach((status) => {
+      expect(opportunityStatus({ status })).to.equal(status);
+    });
+    [undefined, null, 0, true, {}, ['NEW']].forEach((status) => {
+      expect(opportunityStatus({ status })).to.equal(null);
+    });
+    expect(opportunityStatus({})).to.equal(null);
   });
 
   it('retains parseable HTTP(S) links and rejects unsafe or incomplete links', () => {
@@ -208,6 +248,25 @@ describe('lean view primitives', () => {
       expect(safe.code).to.equal('ECONNRESET');
       expect(safe.message).to.have.lengthOf(303);
       expect(safe.message.endsWith('...')).to.equal(true);
+    });
+  });
+
+  it('partitions a suggestion into the non-exclusive Current / Fixed / Ignored tabs', () => {
+    const buckets = (status, data) => suggestionBuckets({ status, data });
+    expect(buckets('NEW', {})).to.deep.equal(['current']);
+    expect(buckets('PENDING_VALIDATION', {})).to.deep.equal(['current']);
+    expect(buckets('FIXED', {})).to.deep.equal(['fixed']);
+    expect(buckets('SKIPPED', {})).to.deep.equal(['ignored']);
+    expect(buckets('NEW', { edgeDeployed: true })).to.deep.equal(['fixed']);
+    expect(buckets('NEW', { isDeployed: true })).to.deep.equal(['fixed']);
+    expect(buckets('SKIPPED', { edgeDeployed: true })).to.deep.equal(['fixed', 'ignored']);
+    expect(buckets('NEW', { coveredByDomainWide: true })).to.deep.equal([]);
+    expect(buckets('NEW', { coveredByPattern: true })).to.deep.equal([]);
+    expect(buckets('NEW', { coveredByPattern: true, edgeDeployed: true })).to.deep.equal(['fixed']);
+    // Stored data that is not an object carries no flags: the status alone decides.
+    [undefined, null, 'text', 7, ['x']].forEach((data) => {
+      expect(buckets('NEW', data)).to.deep.equal(['current']);
+      expect(buckets('FIXED', data)).to.deep.equal(['fixed']);
     });
   });
 

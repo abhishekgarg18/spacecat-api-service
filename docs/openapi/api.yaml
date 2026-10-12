@@ -760,6 +760,8 @@ paths:
     $ref: './llmo-api.yaml#/site-traffic-by-url'
   /org/{spaceCatId}/brands/{brandId}/fanout-report:
     $ref: './fanout-report-api.yaml#/fanout-report'
+  /org/{spaceCatId}/brands/{brandId}/opportunity-views:
+    $ref: './opportunity-view-api.yaml#/org-opportunity-index'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/mentions:
     $ref: './market-discovery-api.yaml#/market-discovery-mentions'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/daily-metrics:

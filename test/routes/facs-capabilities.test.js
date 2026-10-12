@@ -14,6 +14,11 @@ import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { expect } from 'chai';
+import { extractRouteParams, findMatchedRouteKey } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
+import {
+  buildAliasLookupsPerProduct,
+  resolveFacsResource,
+} from '@adobe/spacecat-shared-http-utils/src/auth/facs-resource-resolver.js';
 
 import routeFacsCapabilities, { isFacsRebacResource } from '../../src/routes/facs-capabilities.js';
 import { isOpportunityDerivedCollectionRoute } from '../../src/support/facs-composite-resolvers.js';
@@ -214,6 +219,63 @@ describe('routeFacsCapabilities', () => {
       // while reporting nothing at all.
       expect(isOpportunityDerivedCollectionRoute('GET /sites/:siteId/opportunities')).to.equal(true);
       expect(VIEW_ROUTE).to.include('/:opportunityId');
+    });
+  });
+
+  describe('lean opportunity index routes', () => {
+    const INDEX_ALL = 'GET /org/:spaceCatId/brands/all/opportunity-views';
+    const INDEX_BRAND = 'GET /org/:spaceCatId/brands/:brandId/opportunity-views';
+    const { LLMO, ASO, ACO } = routeFacsCapabilities.PRODUCTS_ROUTES;
+    const ORG = '019ee4aa-0000-7000-8000-000000000a01';
+    const BRAND = '019ee4aa-0000-7000-8000-000000000b01';
+    const request = (suffix) => ({ pathInfo: { method: 'GET', suffix } });
+    const resolve = (suffix) => {
+      const context = request(suffix);
+      const routePattern = findMatchedRouteKey(context, LLMO);
+      return resolveFacsResource({
+        productCode: 'LLMO',
+        routePattern,
+        params: extractRouteParams(context, LLMO),
+        aliasLookupsPerProduct: buildAliasLookupsPerProduct(
+          routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES,
+        ),
+      });
+    };
+
+    it('gates both entries for LLMO only, with llmo/can_view', () => {
+      [INDEX_ALL, INDEX_BRAND].forEach((route) => {
+        expect(LLMO[route], route).to.equal('llmo/can_view');
+        expect(ASO[route], route).to.equal(undefined);
+        expect(ACO?.[route], route).to.equal(undefined);
+        expect(routeFacsCapabilities.INTERNAL_ROUTES).to.not.include(route);
+      });
+    });
+
+    it('is not an opportunity-derived collection route (no deferred type filtering)', () => {
+      [INDEX_ALL, INDEX_BRAND].forEach((route) => {
+        expect(isOpportunityDerivedCollectionRoute(route), route).to.equal(false);
+      });
+      // Positive control: a classifier that stopped matching anything would pass the line above.
+      expect(isOpportunityDerivedCollectionRoute('GET /sites/:siteId/opportunities')).to.equal(true);
+    });
+
+    // Registration order is load-bearing: the first matching key wins, and the FACS resolver
+    // treats any present `brandId`, `all` included, as a brand resource id. A map with the
+    // :brandId entry first would 403 `all` for exactly the resource-scoped callers it narrows.
+    it('resolves `all` to the static entry, which names no resource', () => {
+      expect(findMatchedRouteKey(request(`/org/${ORG}/brands/all/opportunity-views`), LLMO))
+        .to.equal(INDEX_ALL);
+      expect(resolve(`/org/${ORG}/brands/all/opportunity-views`)).to.equal(null);
+      const keys = Object.keys(LLMO);
+      expect(keys.indexOf(INDEX_ALL)).to.be.greaterThan(-1);
+      expect(keys.indexOf(INDEX_ALL)).to.be.lessThan(keys.indexOf(INDEX_BRAND));
+    });
+
+    it('resolves a brand UUID to the :brandId entry and its brand resource', () => {
+      expect(findMatchedRouteKey(request(`/org/${ORG}/brands/${BRAND}/opportunity-views`), LLMO))
+        .to.equal(INDEX_BRAND);
+      expect(resolve(`/org/${ORG}/brands/${BRAND}/opportunity-views`))
+        .to.deep.equal({ resourceType: 'brand', resourceId: BRAND, source: 'param' });
     });
   });
 

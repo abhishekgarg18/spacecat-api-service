@@ -105,7 +105,10 @@ describe('lean Agentic Errors view', () => {
         ],
       })],
     }));
-    expect(Object.keys(result)).to.deep.equal(['type', 'opportunityId', 'asOf', 'summary', 'facets', 'rows']);
+    expect(Object.keys(result)).to.deep.equal([
+      'type', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'facets', 'rows',
+    ]);
     expect(result).to.include({ type: 'llm-error-pages-404', opportunityId: 'opp-1', asOf: '2026-10-05T14:40:12.000Z' });
     expect(result.summary).to.deep.equal({ urls: 1, hits: 30 });
     expect(result.rows).to.deep.equal([{
@@ -352,6 +355,14 @@ describe('lean Agentic Errors view', () => {
     const serialized = JSON.stringify(request);
     expect(buildAgenticErrorsView(request)).to.deep.equal(buildAgenticErrorsView(request));
     expect(JSON.stringify(request)).to.equal(serialized);
+  });
+
+  it('emits the opportunity header date and status on every error-page type', () => {
+    ['llm-error-pages-404', 'llm-error-pages-403', 'llm-error-pages-5xx'].forEach((type) => {
+      const result = build(input({ type, opportunity: { status: 'IGNORED' } }));
+      expect(result.opportunityUpdatedAt).to.equal('2026-10-05T14:40:12.000Z');
+      expect(result.opportunityStatus).to.equal('IGNORED');
+    });
   });
 
   it('handles an empty feed with a valid, empty-faceted body', () => {

@@ -7,11 +7,22 @@ GET /sites/{siteId}/opportunity-views/{opportunityId}
 ```
 
 The body is discriminated by the raw opportunity type and carries only the slots that mean
-something for it: `{ type, variant?, opportunityId, asOf, summary, report?, rows?, facets?,
-warnings? }`. No envelope, no pagination, no `schemaVersion`. 28 types across 9 families, gated by
+something for it: `{ type, variant?, opportunityId, asOf, opportunityUpdatedAt, opportunityStatus,
+summary, report?, rows?, facets?, warnings? }`. No envelope, no pagination, no `schemaVersion`. 28 types across 9 families, gated by
 `llmo/can_view` and requiring `opportunity:read` (plus `suggestion:read` for every family that
 projects rows). It is LLMO-only: the route is absent from the ASO and ACO capability maps, and
 carries no product-tier filtering of any kind.
+
+Its collection sibling is the **opportunity index**, one row per eligible LLMO opportunity of an
+organization or brand, flagged with whether a view exists and with its active-suggestion count:
+
+```
+GET /org/{spaceCatId}/brands/all/opportunity-views
+GET /org/{spaceCatId}/brands/{brandId}/opportunity-views
+```
+
+See "Opportunity index" in [`CONTRACT.md`](CONTRACT.md) for the contract and
+"The opportunity index" below for where it lives.
 
 **If you are working on an ABV/LLMO opportunity surface, this is where its view lives.** The
 projection used to be re-derived in each client; it is now server-side, so add or change it here
@@ -29,6 +40,46 @@ rather than in a consumer.
 
 Every builder validates its output against the frozen `LeanOpportunity*` schemas, so the prose
 contract and the code cannot drift apart silently.
+
+## The opportunity index
+
+| Where | What |
+|---|---|
+| `src/controllers/opportunity-view-index.js` | `createIndexHandler`: validates, authorizes, loads, builds, responds. Exported as `getIndex` by `OpportunityViewController`, so no controller joins the positional wiring of `getRouteHandlers`. |
+| `src/support/opportunity-view/index-builder.js` | The pure part: eligibility constants (each names the UI file it mirrors and the pinned revision), `validElmo`, `selectIndexRows`, `buildOpportunityIndex`. |
+| `src/support/opportunity-view/index-sources.js` | The I/O: site list, effective scope (brand, entitlement, FACS), the projected per-site opportunity reads, and `loadActiveSuggestionCounts`, the one caller of `rpc_opportunity_suggestion_counts`. |
+| `src/support/opportunity-view/brand-sites.js` | The brand-to-site matcher, ported from the UI and held to `test/fixtures/opportunity-view/brand-sites-vectors.json`. |
+| `test/it/shared/tests/opportunity-view-index.js` | Integration suite; its fixture is `test/it/postgres/seed-data/opportunity-view-index.js`. It needs the data-service image pinned in `test/it/postgres/docker-compose.yml` to contain the count RPC. |
+
+The body is `{ scope, rows, warnings? }`; a row is `{ id, siteId, siteBaseURL, type, status,
+title, tags, createdAt, updatedAt, hasView, activeSuggestions }`. `tags` is the record's stored
+tags (strings only, in stored order, not trimmed, re-cased or de-duplicated) so a client can
+classify rows the way the app's social and earned lists do, by type or by a `social` or `earned`
+tag; the `isElmo` tag is on every row by eligibility. Rows are records, not UI cards: the
+UI's card selection (one error page per type, lists, synthetic cards, trial gating, titles,
+metrics) is not applied. The index mirrors the UI's eligibility rule at a pinned revision,
+`project-elmo-ui` @`26290d2e7`; when the UI changes that rule (a new excluded type, a new status),
+change the constants in `index-builder.js` and regenerate the vectors if the brand matcher moved.
+
+| Rule | Value |
+|---|---|
+| Status | `NEW`, `IN_PROGRESS`, filtered in the database |
+| Tag | `isElmo` (the server pre-filter is exact, the UI's re-test is case-insensitive and trimmed) |
+| Excluded types | `meta-tags`, `content-freshness`, `offsite-competitor-analysis` |
+| Hidden at zero | `llm-error-pages-404`, `-403` and `-5xx` when `activeSuggestions` is exactly `0` |
+| `hasView` | whether the type has a view family (`4xx`, `5xx`, `403` and unknown types do not) |
+
+Scope: `brands/all` and a brand that matches no visible site both cover every organization site
+the caller may view, which is all of them for a caller FACS does not narrow and only the
+FACS-viewable ones for a resource-scoped caller (`brandSiteMatch: all-brands` and
+`none-fell-back-to-all`). FACS is read once per request, and `?siteId=` is checked against that
+scope (403 outside it).
+
+Three behaviours that look like bugs: a brand that matches no visible site shows the whole
+organization as the caller may see it (as in the app); the row order follows `sites.updated_at`, so
+it can change between calls (as in the app); and the stale duplicates of an error-page type are
+listed, because the index lists records where the app shows one card per type.
+`activeSuggestions: null` means unknown, never zero.
 
 ## Adding or changing a family
 

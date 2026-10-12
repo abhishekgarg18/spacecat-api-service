@@ -11,7 +11,7 @@
  */
 
 import {
-  isoDate, recordedAsOf, safeHttpUrl, compareText,
+  isoDate, recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl, compareText,
   DEFAULT_SUGGESTION_STATUSES,
 } from './utils.js';
 
@@ -143,6 +143,8 @@ export function buildGenericNarrativeView({
     variant,
     opportunityId: opportunity.id,
     asOf,
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary: variant === 'content-optimization' ? {
       projectedTrafficLost: finite(data.projectedTrafficLost),
       projectedTrafficValue: finite(data.projectedTrafficValue),

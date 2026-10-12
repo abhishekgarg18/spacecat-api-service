@@ -24,11 +24,13 @@ import {
   seedOpportunityViewPageMetaFixture,
   seedOpportunityViewPageCommerceFixture,
   seedOpportunityViewPrerenderFixture,
+  seedOpportunityViewIndexFixture,
 } from './seed.js';
 import opportunityViewTests from '../shared/tests/opportunity-view.js';
 import opportunityViewAgenticTests from '../shared/tests/opportunity-view-agentic.js';
 import opportunityViewFamilyTests from '../shared/tests/opportunity-view-families.js';
 import opportunityViewPageTests from '../shared/tests/opportunity-view-pages.js';
+import opportunityViewIndexTests from '../shared/tests/opportunity-view-index.js';
 
 opportunityViewTests(() => ctx.httpClient, async () => {
   await resetPostgres();
@@ -60,4 +62,13 @@ opportunityViewPageTests(() => ctx.httpClient, {
   pageMeta: reseed(seedOpportunityViewPageMetaFixture),
   pageCommerce: reseed(seedOpportunityViewPageCommerceFixture),
   prerender: reseed(seedOpportunityViewPrerenderFixture),
+});
+
+// The opportunity index: its own reset, so its fixture is the only opportunity data it sees
+// besides the baseline. Both groups inside need the data-service image that carries
+// rpc_opportunity_suggestion_counts: the rows group expects no warning and counts the active
+// suggestions independently, the counts group asserts the numbers (see the suite).
+opportunityViewIndexTests(() => ctx.httpClient, async () => {
+  await resetPostgres();
+  await seedOpportunityViewIndexFixture();
 });

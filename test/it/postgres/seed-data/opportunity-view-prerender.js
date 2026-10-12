@@ -33,13 +33,14 @@ import { ORG_1_ID, ENTITLEMENT_1_ID } from '../../shared/seed-ids.js';
 // producer-shape change alone would explain, and `privatePrompt` plus
 // `updated_by` are seeded markers asserted never to reach the response.
 
-// This family's three stored sources are REQUIRED, so the fixture owns its own site in order to
+// This family's four stored sources are REQUIRED, so the fixture owns its own site in order to
 // reproduce production's state for two of them without a mock:
 //   * no `llmo.dataFolder`, so the deployed-prerender-URL sheet resolves to an empty map with
 //     state ok. That matches the real sheet for the captured tenant, which was verified through
 //     the API's own proxy to be `{ total: 0, data: [] }`: the site has no deployed URLs.
 //   * `edgeDeployedUrls` reads Postgres, so the baseline reset already satisfies it.
-// The third, `prerenderStatus`, is an S3 object that the suite seeds into MinIO.
+// The third, `prerenderStatus`, is an S3 object that the suite seeds into MinIO. The fourth,
+// `geoExperiments`, reads the site's experiments: the fixture seeds one IN_PROGRESS record (below).
 export const prerenderSites = [
   {
     id: 'b9111111-1111-4111-b111-111111111111',
@@ -239,5 +240,24 @@ export const prerenderSuggestions = [
     updated_by: 'private-seeder',
     created_at: '2026-01-14T07:43:53.123+00:00',
     updated_at: '2026-04-16T13:48:49.09119+00:00',
+  },
+];
+
+/**
+ * Hand-written, not part of the capture: one IN_PROGRESS experiment on a NEW page suggestion, in
+ * the real `geo_experiments` shape, so the experiments source is exercised against the data
+ * service and not only against stubs. The view puts that page under Fixed with the status
+ * `experiment-in-progress`.
+ */
+export const prerenderExperiments = [
+  {
+    id: 'ec111111-1111-4111-b111-111111111111',
+    name: 'Opportunity-view prerender fixture experiment',
+    type: 'onsite_opportunity_deployment',
+    status: 'IN_PROGRESS',
+    phase: 'deployment_done',
+    site_id: 'b9111111-1111-4111-b111-111111111111',
+    opportunity_id: 'b8111111-1111-4111-b111-111111111111',
+    suggestion_ids: ['5e000002-0000-4000-8000-000000000002'],
   },
 ];

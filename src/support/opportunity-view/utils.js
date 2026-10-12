@@ -33,6 +33,20 @@ export const DEFAULT_SUGGESTION_STATUSES = Object.freeze([
 ]);
 
 /*
+ * The two causes of a bodyless 503, reported in `x-opportunity-view-failure`. Exported so the
+ * OpenAPI enum can be checked against them instead of being kept in step by hand, and emitted
+ * through an allowlist so the header can only ever carry one of these two: the value travels on a
+ * thrown error, and a header assembled from whatever a `viewFailure` happens to hold is one
+ * mistaken assignment away from putting internal detail on the wire.
+ *
+ * Defined here rather than in the controller because the view handler and the opportunity index
+ * handler both emit them, and the controller imports the index handler.
+ */
+export const VIEW_FAILURE_INPUT = 'input-unavailable';
+export const VIEW_FAILURE_SCOPE = 'scope-unavailable';
+export const VIEW_FAILURES = Object.freeze([VIEW_FAILURE_INPUT, VIEW_FAILURE_SCOPE]);
+
+/*
  * The two `sourceInputs` keys the citations source produces. They are constants because the
  * loader writing one and the builder reading the other is exactly how summarization's facets came
  * to be unreachable: `loadViewSources` spread the source into `citationsSheet` + `citationsOptions`
@@ -110,8 +124,28 @@ export function isoDate(value) {
   return new Date(timestamp).toISOString();
 }
 
+/**
+ * The opportunity's own "Updated" date: its `updatedAt`, else its `createdAt`, each normalized by
+ * `isoDate`. It is the first operand of `recordedAsOf` and is shared with it, so the root
+ * `opportunityUpdatedAt` and the opportunity's contribution to `asOf` can never disagree.
+ * Suggestion timestamps never enter here: `asOf` is the data-freshness stamp, this is the header
+ * date.
+ */
+export function opportunityUpdatedAt(opportunity) {
+  return isoDate(opportunity.updatedAt) ?? isoDate(opportunity.createdAt);
+}
+
+/**
+ * The stored opportunity status as it is, with no mapping, so that a consumer gating a page on the
+ * opportunity being active reads the raw value. Only a non-string (a record that carries no
+ * status) becomes null, which keeps the field inside the closed `string | null` contract.
+ */
+export function opportunityStatus(opportunity) {
+  return typeof opportunity.status === 'string' ? opportunity.status : null;
+}
+
 export function recordedAsOf(opportunity, suggestions = []) {
-  const timestamps = [isoDate(opportunity.updatedAt) ?? isoDate(opportunity.createdAt),
+  const timestamps = [opportunityUpdatedAt(opportunity),
     ...suggestions.map((suggestion) => isoDate(suggestion.updatedAt))];
   return timestamps.reduce((latest, value) => (
     value !== null && (latest === null || value > latest) ? value : latest
@@ -127,6 +161,33 @@ export function safeHttpUrl(value) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The Current / Fixed / Ignored tabs a suggestion belongs to, in that order, as the app's
+ * `isSuggestionCurrent/Fixed/Ignored` predicates partition them.
+ *
+ * Membership is not exclusive and can be empty: a skipped suggestion that is also edge-deployed is
+ * both fixed and ignored, and one covered by a domain-wide or pattern rule (and not edge-deployed)
+ * is in no tab at all.
+ *
+ * The plain definition, used by the families that add no tab rule of their own
+ * (`wikipedia-analysis`, `cited-platforms`). Prerender (`memberships` in `prerender.js`) and the
+ * page-suggestion families (`membershipsOf` in `page-suggestions.js`) keep their own, because they
+ * add rules this one does not have: a row in an experiment is fixed, per type an in-progress or
+ * outdated status is fixed or a status filter narrows the current tab, and the product-page tabs
+ * are exclusive.
+ */
+export function suggestionBuckets(suggestion) {
+  // Stored data that is not an object carries no flags (a property read gives undefined).
+  const data = suggestion.data ?? {};
+  const fixed = suggestion.status === 'FIXED' || Boolean(data.edgeDeployed) || Boolean(data.isDeployed);
+  const ignored = suggestion.status === 'SKIPPED';
+  // An edge-deployed row is already fixed, so it is never current whether or not it is covered.
+  const covered = Boolean(data.coveredByDomainWide || data.coveredByPattern);
+  const current = !fixed && !ignored && !covered;
+  const membership = { current, fixed, ignored };
+  return ['current', 'fixed', 'ignored'].filter((bucket) => membership[bucket]);
 }
 
 /**

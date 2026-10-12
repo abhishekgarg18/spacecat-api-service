@@ -1,7 +1,7 @@
 ---
 title: Lean Opportunity View API
 status: implemented
-last_verified: 2026-10-09
+last_verified: 2026-10-12
 ---
 
 # Lean Opportunity View API
@@ -30,6 +30,8 @@ pins that name and the route's LLMO-only gating.
   "variant": "content-optimization",
   "opportunityId": "019ee51b-4d13-72c8-a31c-0315777ab8b5",
   "asOf": "2026-10-05T14:40:12.000Z",
+  "opportunityUpdatedAt": "2026-10-04T09:12:00.000Z",
+  "opportunityStatus": "NEW",
   "summary": { "projectedTrafficLost": 0, "projectedTrafficValue": null },
   "report": {
     "title": "Improve landing-page content",
@@ -43,7 +45,9 @@ pins that name and the route's LLMO-only gating.
 
 - `type` is the stored raw opportunity type, not a new family alias.
 - `variant` is present only where it selects a consumer rendering variant. Classification uses stored type/tags/title before display text is localized; changing locale does not change the variant.
-- `asOf` is the latest valid recorded update among the authorized inputs used by the view, with creation time as a record fallback. It is null when no valid recorded timestamp exists; it is never the request clock or a snapshot token. Hidden suggestions cannot contribute to it.
+- `asOf` is the data-freshness stamp: the latest valid recorded update among the authorized inputs used by the view (the opportunity and its visible suggestions), with creation time as a record fallback. It is not the date the app prints in an opportunity's header; that is `opportunityUpdatedAt`. It is null when no valid recorded timestamp exists; it is never the request clock or a snapshot token. Hidden suggestions cannot contribute to it.
+- `opportunityUpdatedAt` is the opportunity's own `updatedAt`, falling back to its `createdAt` when that is absent or invalid: the date the app shows as the opportunity's "Updated" date. `asOf` is later than it whenever a suggestion changed after the opportunity did. It is null only when neither is a valid timestamp, a state a stored record cannot be in. Use it for "last updated" and `asOf` for freshness; the offsite narrative pages read `report.updatedAt`, which equals it whenever the opportunity's own `updatedAt` is valid.
+- `opportunityStatus` is the stored opportunity status (`NEW`, `IN_PROGRESS`, `IGNORED` or `RESOLVED`), passed through as stored and not enumerated by the schema; null when the record carries none. The view does not gate on it: an `IGNORED` or `RESOLVED` opportunity still returns its rows. A consumer that shows an opportunity only while it is active (the app does so for the offsite narrative, Wikipedia and Cited Platforms pages) reads it.
 - `summary` contains type-specific header metrics. `report` contains curated structured content. `rows`, `facets`, and `warnings` exist only where meaningful for that family.
 - Numeric data is finite numbers or null. Real zero stays zero. Missing, blank, boolean, and non-numeric values do not become fabricated measured zeroes.
 - Record-carried text can be localized; type-invariant copy, formatting, labels, colors, and column/action catalogs belong to consumers or OpenAPI.
@@ -69,11 +73,11 @@ Source-failure policy is in "Stored source states" below, and the short version 
 
 **No product-tier filtering.** The endpoint applies none, and `src/controllers/opportunity-view.js` imports nothing from the ASO Summit PLG surface: no entitlement-tier check, no suggestion-grant lookup. The rows are the opportunity's own authorized suggestions in the declared statuses. A tier limit on LLMO data, if one is ever wanted, needs its own LLMO-scoped model and belongs in a separate decision.
 
-A source-dependent classification that cannot be evaluated is unknown, not a guessed current/fixed classification. Affected `buckets` and deployment state are nullable; clients must handle null safely and cannot infer action eligibility from unknown state. Preserve genuinely known stored facts.
+A source-dependent classification that cannot be evaluated is unknown, not a guessed current/fixed classification. Affected `buckets` and deployment state are nullable; clients must handle null safely and cannot infer action eligibility from unknown state. Preserve genuinely known stored facts. Prerender's experiment records are the one source that is not treated this way: when they cannot be read, its rows are classified from their stored markers alone and the view warns (see "Stored source states").
 
 ## Domain inputs and consumer work
 
-Stored opportunity content is independent of the suggestion feed. Suggestion-derived summaries and report fields use only the authorized visible set and change with it. This includes Prerender averages, affected pages, and segments. External content follows its own authority and never resurrects a row the feed does not hold. The one documented fallback is Wikipedia, which serves the stored report's own embedded recommendations when the feed is empty, flagged as `recommendationSource: "embedded"` with a null `suggestionId` on every row.
+Stored opportunity content is independent of the suggestion feed. Suggestion-derived summaries and report fields use only the authorized visible set and change with it. This includes Prerender averages, affected pages, and segments. External content follows its own authority and never resurrects a row the feed does not hold. The one documented fallback is Wikipedia, which serves the stored report's own embedded recommendations when the feed is empty, flagged as `recommendationSource: "embedded"` with a null `suggestionId` on every row. Embedded rows carry `status: "NEW"` and `buckets: ["current"]`, as the app builds them.
 
 Each family owns its domain calculations. The shell does not summarize returned rows or impose a universal project/filter/facet/sort pipeline.
 
@@ -112,7 +116,7 @@ to regress silently, so it is part of the contract rather than an implementation
 | Page Suggestions | `summarization` | NEW, PENDING_VALIDATION, SKIPPED, FIXED | citations sheet, geo experiments |
 | Page Suggestions | `commerce-product-page-enrichment` | + OUTDATED | commerce config |
 | Page Suggestions | `commerce-product-catalog-enrichment` | + IN_PROGRESS, OUTDATED | commerce config |
-| Prerender | `prerender` | all statuses, one read | edge-deployed URLs, deployed-prerender URLs, scrape status |
+| Prerender | `prerender` | all statuses, one read | edge-deployed URLs, deployed-prerender URLs, scrape status, geo experiments |
 
 A type absent from this table has no view and returns 404 before any suggestion read.
 
@@ -134,17 +138,16 @@ tab at all.
 ### The opportunity's title travels in the report
 
 Competitor, Wikipedia, Robots Blocking and Info Gain carry `report.title`, the same slot and the
-same treatment the narrative families already gave it. The root stays closed at its six fields:
+same treatment the narrative families already gave it. The root stays closed:
 the title is stored, localizable, record-carried text, which is what a report holds, and the
 placeholder a consumer shows for a missing one is its own copy rather than a value this view
 invents.
 
-Cited Platforms carries it too, inside the report that exists when its stored dashboard does.
-Its report being nullable is not a reason to withhold the field: `title` is nullable in every
-family that carries it, so a consumer already needs its own fallback for a stored-null title, and
-the no-dashboard state degrades into that same fallback. Withholding it instead cost the title in
-the state that actually matters, the one where the dashboard is present and the reddit and youtube
-views render it.
+Cited Platforms carries it too, inside a report that always exists. When no dashboard is stored,
+its dashboard-derived sections are empty containers and `hasDashboard` is `false`, so the heading,
+tags and description render in both states and the KPI cards and performance sections render only
+when `hasDashboard` is `true`. `title` is nullable in every family that carries it, so a consumer
+already needs its own fallback for a stored-null title.
 
 Agentic Errors is the one family without it. It has no report and no consumer that reads a title,
 and inventing a container for data nobody reads is what the anti-bloat rule below forbids.
@@ -185,7 +188,7 @@ no `productInfo` at all, so the product-page shape described none of its content
 ### Generic Narrative specifics
 
 - Load NEW, SKIPPED, FIXED; order by status tier, then by suggestion id inside each tier. Retain empty cards. Check ownership and deduplicate IDs across status reads.
-- The response directly projects authorized inputs into `type`, `variant`, `opportunityId`, `asOf`, `summary`, `report`, and `rows`.
+- The response directly projects authorized inputs into `type`, `variant`, `opportunityId`, `asOf`, `opportunityUpdatedAt`, `opportunityStatus`, `summary`, `report`, and `rows`.
 - Content summary metrics parse finite numeric strings/numbers or become null; stored zero is retained. Offsite variants without header metrics use an empty summary object.
 - Report title/description use native locale fallback; guidance and suggestion Markdown are not localized by this endpoint. Only explicit guidance/narrative fields are projected.
 - Rows contain real `id`/`suggestionId`, stored `status`, and string-or-null `suggestionValue`. No raw suggestion data, rank catalogs, header echo, or mutation machinery.
@@ -213,14 +216,14 @@ The persisted suggestion id is the last criterion of every comparator, because i
 
 ## Stored source states
 
-Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied source is never read. Only four of the 28 types read any stored source: `prerender` (edge-deployed URLs, deployed-prerender URLs, scrape status), `summarization` (citations sheet, geo experiments) and the two commerce types (commerce config). The citations sheet is also `unavailable`, always and without any read, for the sites whose brand-presence sheets are served from Postgres (the LLMO data route answers 403 for them): `citations` is `null` on every row, `facets` is omitted and `citations-unavailable` is warned.
+Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied source is never read. Only four of the 28 types read any stored source: `prerender` (edge-deployed URLs, deployed-prerender URLs, scrape status, geo experiments), `summarization` (citations sheet, geo experiments) and the two commerce types (commerce config). The citations sheet is also `unavailable`, always and without any read, for the sites whose brand-presence sheets are served from Postgres (the LLMO data route answers 403 for them): `citations` is `null` on every row, `facets` is omitted and `citations-unavailable` is warned.
 
 **A denial fails the view closed; an outage degrades it.**
 
 | Situation | Result |
 |---|---|
 | Any source `not-authorized` | 403 |
-| Any source `unavailable` | partial 200: the fields that source fed are `null`, with its warning code |
+| Any source `unavailable` | partial 200 with its warning code: the fields only that source can supply are `null`; Prerender's geo experiments are the exception, and its rows fall back to their stored markers |
 | Agentic hits (live traffic) denied or failed | partial 200, warning code, null traffic |
 | Source rejects the query (`status: 400`) | 400 |
 | The feed's own authorization DENIES the caller | 403 |
@@ -228,38 +231,47 @@ Each source resolves to `ok`, `unavailable`, or `not-authorized`, and a denied s
 | Suggestion feed read, or an unresolvable authorization check | bodyless 503 |
 | The projection itself throws | bodyless 500 |
 
-The asymmetry is deliberate. Every denial a source can report comes from site access, the product entitlement, or the caller's own capability on that source's route, so it is an answer about the caller rather than about the data, and a 200 skeleton would weaken it. An outage is not an answer about the caller at all, and each builder already models it: it nulls the dependent fields and emits a distinct code, never a fabricated `0`. That is also what the UI does today, since it fetches these sources separately and renders the page without them.
+The asymmetry is deliberate. Every denial a source can report comes from site access, the product entitlement, or the caller's own capability on that source's route, so it is an answer about the caller rather than about the data, and a 200 skeleton would weaken it. An outage is not an answer about the caller at all, and each builder already models it: it nulls the dependent fields and emits a distinct code, never a fabricated `0`, except that Prerender classifies its rows from their stored markers when the experiment records are down. That is also what the UI does today, since it fetches these sources separately and renders the page without them (a failed experiments list is an empty one there, and the stored markers decide).
 
 Consequences worth knowing:
 
-- Every warning code is `<subject>-<reason>`, where the subject names the **affected data** and not the internal source variable, and the same source carries the same subject in every family. Live traffic is `traffic-*` in Prerender exactly as in the page families; it used to be `agenticHits-*` there, which left no single rule for a consumer. Prerender's other three are `edge-deployment-*`, `prerender-deployment-*` and `scrape-status-*`.
+- Every warning code is `<subject>-<reason>`, where the subject names the **affected data** and not the internal source variable, and the same source carries the same subject in every family. Live traffic is `traffic-*` in Prerender exactly as in the page families. Prerender's other four are `edge-deployment-*`, `prerender-deployment-*`, `scrape-status-*` and `experiments-*`.
 - A source that can only be denied has no `-not-authorized` warning code, and the published enums do not advertise one. Agentic hits (`traffic`) keep both codes, because they are loaded after the denial check.
 - A 503 carries `x-opportunity-view-failure`, either `input-unavailable` (an opportunity or feed read failed: retry) or `scope-unavailable` (the source that resolves a requested scope is down: retrying the same scoped request will not help until configuration returns). The body stays empty either way, so the header names a class of failure and never a source, message or id. Only those two values are emitted: the handler passes the value through an allowlist, and a test compares that allowlist against the published enum in both directions. Browser JavaScript cannot read the header cross-origin unless the edge lists it in `Access-Control-Expose-Headers`, which is Fastly VCL rather than this service and does not include it today, so a browser client sees the status and an empty body only.
 - A 503 means an input read failed and a retry can help. A 500 means the projection threw, which it can only do on an unexpected producer shape, so the same request returns the same throw: retrying is pointless and the log line carries the site, opportunity, type and error.
 - **A source that decides which rows EXIST cannot degrade.** `family.scopedBy` maps a query parameter to the source that resolves it (today: `storeView` to the commerce config). Asked for that scope with the source down, there is no row set to compute, and emitting the empty one reports `rows: []` with zero counts that read as "nothing to fix" while being derived entirely from a failed source. That narrow case fails closed; the same type's unscoped view still degrades. This also answers whether `summary` may be partly null in that situation: it may not, because a scoped summary of an unknown row set has no truthful value at all.
-- Bucket memberships and deployment state stay nullable and must be read as unknown, never as "not deployed".
+- Bucket memberships and deployment state stay nullable and must be read as unknown, never as "not deployed". Prerender's experiment records are not among the sources that null them: while `experiments-unavailable` is present a Prerender row's experiment state may be missing, so a row listed as Current may be in an experiment.
 - `POST /sites/{siteId}/agentic-traffic/hits-by-urls` is on the deliberate `INTERNAL_ROUTES` list (UI only, not exposed to S2S), so an S2S consumer is denied the live-traffic source. Because that source is optional, its views still answer 200 with `traffic-not-authorized` and null traffic rather than failing. `test/support/opportunity-view/source-routes.test.js` holds every source route to one of the two maps, so a rename cannot silently turn into "nothing to check".
 - A caller with no single tenant id (an S2S or admin identity) cannot resolve the summarization GA flag, so that source reports an outage and the view returns 200 with `experiments-unavailable` rather than failing. Before the degrade policy it was a 503, which made summarization unreadable for those callers. That is now the ONLY reason it degrades: the flag context also needs the site's organization id, and the handler did not pass one, so for a while every summarization view reported `experiments-unavailable` whoever asked. The source reads the id from the site entity it already receives rather than relying on the handler to copy it across.
+- **Prerender reads the site's experiments unconditionally**, with no rollout flag and so no flag context: the app lists the experiments of every prerender opportunity, and a service-to-service caller, which carries no tenant, reads them like any other caller. A read failure fails open: the experiment sets are empty, the rows reconcile by their stored markers alone, the view answers 200 and `experiments-unavailable` stays in `warnings`. A denial fails the view closed, as it does for every stored source. The records come from `GET /sites/{siteId}/geo-experiments`, so a caller that route denies (site access, FACS `llmo/can_view`, or, for a service-to-service caller, a missing `site:read`) receives 403 for the Prerender view, where the app renders without experiments.
 
 Denials are classified by error TYPE, not by message. `AccessControlUtil.validateEntitlement` types all four: `UnauthorizedProductError` for an unauthorized tier, `EntitlementDenialError` for a missing entitlement, a missing site enrollment and an unset tier. An earlier version of this endpoint matched two denial MESSAGES instead, which silently misclassified the unset-tier case as an outage. The match is on the error `name` rather than `instanceof`, because both classes set it in their constructor for exactly this purpose and it survives a duplicated module graph (the deploy bundle, esmock in tests) where `instanceof` stops matching.
 
-### One deliberate divergence from the client
+### Experiment reconciliation matches the client
 
-Experiment reconciliation puts the experiment RECORDS above the stored `EXPERIMENT_IN_PROGRESS`
-marker: an in-progress record first, then a terminal record (which clears the marker, and makes a
-completed experiment `FIXED`), and only then the marker, for the case no record mentions the
-suggestion at all. The marker is a denormalised flag that nothing guarantees to clear, so a
-suggestion whose experiment finished could otherwise stay "in experiment" for good and never reach
-`FIXED`.
+Experiment reconciliation, for Prerender and for Summarization's buckets, puts the experiment
+RECORDS above the stored `EXPERIMENT_IN_PROGRESS` marker: an in-progress record first, then a
+terminal record (which clears the marker, makes a completed experiment `FIXED`, and returns a
+failed or cancelled one to its prior state), and only then the marker, for the case no record
+mentions the suggestion at all. An id with an in-progress record is removed from the terminal sets,
+so a fresh redeploy wins over an older terminal record.
 
-`project-elmo-ui` does the opposite: `isSuggestionInExperiment` checks the marker first and returns
-true, so the UI shows that stale suggestion as still experimenting. The failed and cancelled cases
-are the same divergence rather than a separate one: summarization's UI clears only the completed
-marker, so an experiment that fails leaves its suggestion in `fixed` there permanently, while this
-view returns it to `current`. This is the one place the read
-model knowingly does not reproduce the client, because the records come from the experiments table
-and are the authority, while the marker is a copy. Recorded here so the difference is a decision
-rather than a surprise when the two are compared.
+`project-elmo-ui` does the same. It applies `applyTerminalExperimentStatus` to every fetched
+suggestion before its tab classifier runs, and that function strips the marker for a completed and
+for a failed or cancelled experiment alike (`utils/experimentUtils.ts:213-227`).
+`isSuggestionInExperiment` is itself marker-first (`:88-95`) but only ever sees reconciled
+suggestions. Prerender is not behind the GA flag, because the app fetches the experiments of a
+prerender opportunity unconditionally. Its reconciled status feeds the table predicate (a row in an
+experiment is Fixed), the tab `buckets`, the emitted `status` and `edgeStatus`; the header figures,
+`visibility` and `deployed` are computed before reconciliation, as in the app. Path rows and
+`report.segments` aggregate the rows as stored, where the app builds its path rows from the
+reconciled rows: a page that a completed experiment turns `FIXED` counts toward its path row as
+the page is stored.
+
+Every Prerender row class (domain, path, page) carries `buckets`, and `summary.buckets` is the
+tally of those memberships over all three classes, so it equals the tab badges of the app's table.
+The app's one extra rule, that its Fixed tab shows only the domain row while the domain-wide
+deployment is live, is a client filter over the emitted rows and `isDomainWideDeployed`.
 
 ### Six places the read model is deliberately stricter than the client
 
@@ -293,6 +305,17 @@ does not read these as gaps.
   the same site reads as partially optimized there and as unknown here. `estimatedContentGain`
   is gated the same way on the two deployed-URL sources. A consumer separates "no data yet" from
   "source down" by the warning: null with no warning is a site with nothing measured yet.
+
+### One place the view carries more than the app shows
+
+- **Embedded Wikipedia rows carry a `suggestionValue` the app does not show.** When the feed is
+  empty the view serves the stored report's own embedded recommendations
+  (`recommendationSource: "embedded"`, null `suggestionId`). Each such row carries the report copy's
+  `suggestionValue` when it holds a string and `null` otherwise. The app builds its embedded rows
+  from the recommendation fields only (`title`, `description`, `whyMatters`, `expectedResult`,
+  `dataSources`, `priority`, `priorityNote`; `WikipediaAnalysisOpportunity.tsx:201-209`), so the
+  markdown body it falls back to is empty there. A client that mirrors the app ignores
+  `suggestionValue` on a row whose `suggestionId` is null.
 
 ### Two pinned quirks that look like bugs
 
@@ -344,6 +367,55 @@ contract and a client that does not ask for pages must keep getting all of them.
 table above). There is no `Retry-After`: the failures behind a 503 are an opportunity read, a feed
 read or a stored source, and nothing here knows how long any of them will take to recover, so a
 number would be invented. Clients should back off on their own.
+
+## Opportunity index
+
+```http
+GET /org/{spaceCatId}/brands/all/opportunity-views?siteId=<site uuid>
+GET /org/{spaceCatId}/brands/{brandId}/opportunity-views?siteId=<site uuid>
+```
+
+Which opportunities does this brand or organization have right now, and which of them can I open a view for. The index returns **rows from opportunity records, not the cards of the Opportunities page**: one row per eligible record, without the `data`, `guidance` or `description` blobs, in the shape `{ scope, rows, warnings? }`. A row links to its view through `siteId` and `id` (`GET /sites/{siteId}/opportunity-views/{id}`) and says whether that view exists in `hasView`. `tags` is the record's stored tags in stored order, string entries only, neither trimmed, re-cased nor de-duplicated, for client-side classification: the app puts a record in its social or earned list by type or by a `social` or `earned` tag (`hasTag`, case-insensitive and trimmed, in `project-elmo-ui` @`26290d2e7`), and the index does not classify. Every row carries the `isElmo` tag, by eligibility. The executable schemas are `LeanOpportunityIndex*` in `../openapi/schemas.yaml`; the examples are `opportunity-index-*`.
+
+Served by `getIndex`, exported by `OpportunityViewController` (`src/controllers/opportunity-view-index.js` builds it), with the pure part in `src/support/opportunity-view/index-builder.js`, the I/O in `index-sources.js` and the brand-to-site matcher in `brand-sites.js`. Both route entries are registered, the static `all` entry **first** in `src/routes/index.js`, `required-capabilities.js` and the LLMO map of `facs-capabilities.js`: every resolver takes the first matching key, and a `:brandId` entry placed first would hand the FACS resolver `all` as a brand resource id. The index is LLMO-only (`brand:read`, FACS `llmo/can_view`) and, like the view, applies no product-tier filtering and reads no suggestion grants.
+
+**Authorization** of the organization is the raw organization routes': `Organization.findById` (404) and `hasAccess(org, '', 'LLMO')` (403); the route capabilities are theirs too (`brand:read`, FACS `llmo/can_view`). Brand site scoping is not: the raw `brands/:brandId/opportunities` route reads the brand's stored site ids and the opportunities' brand scope, while the index resolves the brand's URLs to sites as the app does (see Scope), falling back as described there. A failure of that access check is a 400, never a 503, as on the raw routes: a non-admin caller without `x-product: LLMO` (`UnauthorizedProductError`) and an organization without a valid LLMO entitlement (`EntitlementDenialError`) get the check's own message, and any other throw gets a fixed message and is logged. Both routes are scoped to the organization sites the caller may view under FACS, read once per request: every organization site for a caller FACS does not narrow, and only the FACS-viewable ones for a resource-scoped caller, who is refused (403) a `siteId` outside that scope. `all` applies nothing beyond FACS (no entitlement, enrollment or LLMO-configuration filter). A specific brand matches only the sites the caller may see (entitled, enrolled, FACS-visible and configured for LLMO), as the UI does; an administrator is not filtered by entitlement or enrollment, as the UI's administrator site list is not, and FACS never narrows an administrator: `facsWrapper` passes administrators through without setting the FACS attributes, and `resolveViewableSiteIds` answers `null` for a request that carries none (`test/support/facs-site-visibility.test.js` pins both). The count RPC adds no authorization surface: only the ids of rows already shown are ever sent to it, never a value from the request.
+
+**Query.** `siteId` (one UUID, must be in the scope, else 403) is the only key. Any other key (`locale` and the raw routes' `site_id` alias included), a repeated or blank value, or a non-UUID is 400 `Invalid opportunity index parameter: <name>`. There is no pagination, search or sort parameter; consumers size their own pages.
+
+### Eligibility
+
+Pinned to the UI revision `project-elmo-ui` @`26290d2e7` (Opportunities page: `hooks/useNewOpportunities.ts`, `utils/dataUtils.ts`, `types/opportunities.ts`). **A change to that rule in the UI (a new excluded type, a new status, another hidden type) requires a change to the index**, in the constants of `index-builder.js`, which name the UI files they mirror.
+
+| Rule | Value |
+|---|---|
+| Status | `NEW`, `IN_PROGRESS` (filtered in the database; terminal rows are never transferred) |
+| Tag | the exact `isElmo` tag on the server pre-filter (`isLlmoOpportunity`, the raw route's own predicate), re-tested case-insensitively and trimmed as the UI does. An untagged `prerender` or `llm-blocked` record is not a row |
+| Type | an open set: every other tagged type is a row, stored as is, with `hasView: false` when the view has no family for it (`4xx`, `5xx`, `403` and unknown types) |
+| Excluded types | `meta-tags` and `content-freshness`, whose rollout flags are off for almost every organization, and `offsite-competitor-analysis`, which the UI always hides. The index evaluates no flag |
+
+### Scope
+
+`brandSiteMatch` says how the scope was resolved. `all-brands`: every organization site the caller may view, whatever its entitlement, enrollment or LLMO configuration: all of them for a caller FACS does not narrow, and only the FACS-viewable ones for a resource-scoped caller. `matched`: the brand's URLs (its base URL, then its accepted URLs sorted by value) were each matched to a visible site by host and longest path prefix, one candidate per origin, as `contexts/BrandContext.tsx` does; the vectors in `test/fixtures/opportunity-view/brand-sites-vectors.json` were produced by running the UI functions (`generate-brand-sites-vectors.mjs`, in the same directory, reruns them against a checkout of the pinned revision). `none-fell-back-to-all`: the brand matched no visible site, so the whole organization as the caller may see it is in scope, which is what the UI shows and the same scope as `all-brands`: every site of the organization for a caller FACS does not narrow, and only the FACS-viewable sites of the organization for a resource-scoped caller (the fallback widens past entitlement, enrollment and the LLMO configuration, never past FACS). `?siteId=` is checked against the scope of the route, so a resource-scoped caller is refused (403) a site FACS withholds from them, on `all` and on the fallback alike. A brand that is no longer active still resolves.
+
+### Active suggestions
+
+`activeSuggestions` is the number of the opportunity's suggestions whose status is `NEW`, `IN_PROGRESS`, `PENDING_VALIDATION`, `APPROVED` or `ERROR` (the UI's active set; a positive allow-list, so `DEPLOYED`, `REJECTED`, `VERIFICATION_*` and `REVERTED` are never active). It comes from one data-service RPC, `rpc_opportunity_suggestion_counts`, called in chunks of at most 500 ids, and counts by opportunity and status only. It answers "does this opportunity hold live suggestions". It is **not** the card's "N issues" and **not** the view's `summary.buckets.current`, which also depends on deployment state: a prerender opportunity can report `buckets.current: 0` while thousands of its suggestions are `NEW`.
+
+- **Zero-active hiding is for three types only**: a row of `llm-error-pages-404`, `llm-error-pages-403` or `llm-error-pages-5xx` whose count is exactly zero is not listed (the UI hides the card because it would open to a blank page). Every other type is listed whatever its count, including `0`.
+- **`null` means unknown, never zero.** If the RPC fails for a chunk (any error, including `42501`, a timeout, a malformed answer, or a missing id in the answer), that chunk's rows carry `activeSuggestions: null`, none of them is hidden, and the response carries warning `suggestions-count-unavailable`. The RPC runs on the service's own credentials, so a failure says nothing about the caller and is never a 4xx or 5xx. Chunks that succeeded keep their numbers.
+
+### Failures
+
+Same policy as the view: a source that decides which rows exist cannot degrade. The site list, the brand lookup, the entitlement and enrollment reads and the FACS lookup (on both routes) answer a bodyless 503 (`x-opportunity-view-failure`: `input-unavailable` or `scope-unavailable`); an unknown organization or brand is 404; a site outside the scope is 403; a failed access check is 400 (see Authorization above). A 500, also bodyless and without the header, is a fault no retry clears: the projection threw on an unexpected producer shape, or a data-access collection the handler needs (`Organization`, `Site` or `Opportunity`) is missing. A site whose opportunity read fails degrades to a partial 200 with `scope.unavailableSiteIds` and warning `opportunities-unavailable`, unless every site failed (503). `warnings` holds only outage codes, in the order `opportunities-unavailable`, `suggestions-count-unavailable`, and is omitted when empty.
+
+### Order
+
+Rows follow the read order of the raw `brands/all/opportunities` feed: sites in the organization's site read order (`sites.updated_at` descending, so the order can change between calls), then within a site the stored order (status descending, so `IN_PROGRESS` before `NEW`, then `updated_at` and id descending). The builder never sorts.
+
+### What the index deliberately does not do
+
+It lists records, so the UI's card selection is not applied: one error-page card per type (stale duplicates are listed, and an older record with active suggestions stays listed when the freshest one is hidden), lists and categories, synthetic cards, trial gating, titles by type, localization (`title` is the stored one and `locale` is rejected), metrics, and the agency home-organization rule. Consumers that need those keep their own assembly.
 
 ## Anti-bloat constraints
 

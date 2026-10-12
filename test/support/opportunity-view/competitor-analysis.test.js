@@ -140,10 +140,11 @@ describe('lean Competitor view', () => {
     return result;
   }
 
-  it('returns exactly six slots, stored totals and seven curated row fields', () => {
+  it('returns exactly the lean root slots, stored totals and seven curated row fields', () => {
     const result = build();
     expect(Object.keys(result)).to.deep.equal([
-      'type', 'opportunityId', 'asOf', 'summary', 'report', 'rows',
+      'type', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
     ]);
     expect(result).to.include({ type: 'offsite-competitor-analysis', opportunityId: 'opportunity' });
     expect(result.summary).to.deep.equal({
@@ -435,6 +436,16 @@ describe('lean Competitor view', () => {
     expect(build(request).asOf).to.equal('2026-10-01T00:00:00.000Z');
     request.opportunity.createdAt = null;
     expect(build(request).asOf).to.equal(null);
+  });
+
+  it('emits the opportunity header date and status apart from asOf', () => {
+    const newer = { ...gap('newer', 'P', 1), updatedAt: '2026-10-09T00:00:00Z' };
+    const request = input({}, [newer]);
+    request.opportunity.status = 'RESOLVED';
+    const result = build(request);
+    expect(result.asOf).to.equal('2026-10-09T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-07T00:00:00.000Z');
+    expect(result.opportunityStatus).to.equal('RESOLVED');
   });
 
   it('is deterministic on frozen input and isolates every returned nested collection', () => {

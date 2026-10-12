@@ -14,6 +14,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { expect } from 'chai';
+import { findMatchedRouteKey } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
 import routeRequiredCapabilities, { INTERNAL_ROUTES } from '../../src/routes/required-capabilities.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -164,6 +165,37 @@ describe('routeRequiredCapabilities', () => {
     it('requires the same opportunity:read capability as GET /sites/:siteId/opportunities', () => {
       expect(routeRequiredCapabilities['GET /sites/:siteId/opportunities']).to.equal('opportunity:read');
       expect(routeRequiredCapabilities[VIEW_ROUTE]).to.equal('opportunity:read');
+    });
+  });
+
+  describe('lean opportunity index routes', () => {
+    const INDEX_ALL = 'GET /org/:spaceCatId/brands/all/opportunity-views';
+    const INDEX_BRAND = 'GET /org/:spaceCatId/brands/:brandId/opportunity-views';
+    const ORG = '019ee4aa-0000-7000-8000-000000000a01';
+    const BRAND = '019ee4aa-0000-7000-8000-000000000b01';
+    const request = (suffix) => ({ pathInfo: { method: 'GET', suffix } });
+
+    it('requires brand:read on both entries, like the raw org opportunity routes', () => {
+      expect(routeRequiredCapabilities['GET /org/:spaceCatId/brands/all/opportunities'])
+        .to.equal('brand:read');
+      expect(routeRequiredCapabilities[INDEX_ALL]).to.equal('brand:read');
+      expect(routeRequiredCapabilities[INDEX_BRAND]).to.equal('brand:read');
+    });
+
+    // The capability lookup takes the first matching key in insertion order, so the static `all`
+    // entry must come before `:brandId`; a map with them swapped resolves `all` to the brand key.
+    it('resolves `all` to the static entry and a brand UUID to the :brandId entry', () => {
+      expect(findMatchedRouteKey(
+        request(`/org/${ORG}/brands/all/opportunity-views`),
+        routeRequiredCapabilities,
+      )).to.equal(INDEX_ALL);
+      expect(findMatchedRouteKey(
+        request(`/org/${ORG}/brands/${BRAND}/opportunity-views`),
+        routeRequiredCapabilities,
+      )).to.equal(INDEX_BRAND);
+      const keys = Object.keys(routeRequiredCapabilities);
+      expect(keys.indexOf(INDEX_ALL)).to.be.greaterThan(-1);
+      expect(keys.indexOf(INDEX_ALL)).to.be.lessThan(keys.indexOf(INDEX_BRAND));
     });
   });
 

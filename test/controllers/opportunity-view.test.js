@@ -183,6 +183,8 @@ describe('Opportunity View Controller: lean narrative view', function () {
       variant: 'content-optimization',
       opportunityId: OPPORTUNITY_ID,
       asOf: '2026-01-03T00:00:00.000Z',
+      opportunityUpdatedAt: '2026-01-02T00:00:00.000Z',
+      opportunityStatus: 'NEW',
       summary: { projectedTrafficLost: 12.5, projectedTrafficValue: 0 },
       report: {
         title: 'Stored title',
@@ -282,7 +284,8 @@ describe('Opportunity View Controller: lean narrative view', function () {
     expect(body.report.source).to.equal('Community');
     expect(body.report.observations).to.equal('Stored community observations');
     expect(Object.keys(body).sort()).to.deep.equal([
-      'asOf', 'opportunityId', 'report', 'rows', 'summary', 'type', 'variant',
+      'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+      'summary', 'type', 'variant',
     ]);
   });
 
@@ -357,7 +360,8 @@ describe('Opportunity View Controller: lean narrative view', function () {
       id: FIXED_ID, suggestionId: FIXED_ID, status: 'FIXED', suggestionValue: null,
     });
     expect(Object.keys(body).sort()).to.deep.equal([
-      'asOf', 'opportunityId', 'report', 'rows', 'summary', 'type', 'variant',
+      'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+      'summary', 'type', 'variant',
     ]);
   });
 
@@ -372,6 +376,31 @@ describe('Opportunity View Controller: lean narrative view', function () {
     expect(body.summary).to.deep.equal({ projectedTrafficLost: 12.5, projectedTrafficValue: 0 });
     expect(body.rows.map((row) => row.id)).to.deep.equal([NEW_ID, SKIPPED_ID]);
     expect(body.asOf).to.equal('2099-01-01T00:00:00.000Z');
+  });
+
+  it('keeps the opportunity header date apart from asOf, which a newer suggestion advances', async () => {
+    context.dataAccess.Suggestion.allByOpportunityIdAndStatus.withArgs(OPPORTUNITY_ID, 'SKIPPED').resolves([
+      suggestionEntity({ id: SKIPPED_ID, status: 'SKIPPED', updatedAt: '2099-01-01T00:00:00.000Z' }),
+    ]);
+    const body = await (await get()).json();
+    expect(body.asOf).to.equal('2099-01-01T00:00:00.000Z');
+    expect(body.opportunityUpdatedAt).to.equal('2026-01-02T00:00:00.000Z');
+  });
+
+  it('falls back to createdAt for the header date, and to null when no valid timestamp exists', async () => {
+    record.updatedAt = 'invalid';
+    expect((await (await get()).json()).opportunityUpdatedAt).to.equal('2026-01-01T00:00:00.000Z');
+    record.createdAt = undefined;
+    expect((await (await get()).json()).opportunityUpdatedAt).to.equal(null);
+  });
+
+  it('emits the stored status of an inactive opportunity and still returns its rows', async () => {
+    record.status = 'RESOLVED';
+    const response = await get();
+    expect(response.status).to.equal(200);
+    const body = await response.json();
+    expect(body.opportunityStatus).to.equal('RESOLVED');
+    expect(body.rows.map((row) => row.id)).to.deep.equal([NEW_ID]);
   });
 
   it('returns a healthy empty 200 with the recorded opportunity timestamp', async () => {

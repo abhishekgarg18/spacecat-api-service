@@ -45,9 +45,16 @@ import {
 import {
   PRERENDER_TYPE, buildPrerenderView, collectPrerenderTrafficUrls,
 } from '../support/opportunity-view/prerender.js';
+import { createIndexHandler } from './opportunity-view-index.js';
 import { readViewQuery, queryForType } from '../support/opportunity-view/parameters.js';
 import { startEarly, unwrapEarly } from '../support/opportunity-view/bounded-concurrency.js';
-import { DEFAULT_SUGGESTION_STATUSES, logSafe } from '../support/opportunity-view/utils.js';
+import {
+  DEFAULT_SUGGESTION_STATUSES,
+  VIEW_FAILURE_INPUT,
+  VIEW_FAILURE_SCOPE,
+  VIEW_FAILURES,
+  logSafe,
+} from '../support/opportunity-view/utils.js';
 import {
   loadViewSources,
   loadAgenticHits,
@@ -69,15 +76,10 @@ import {
 const VIEW_DEFAULT_STATUSES = DEFAULT_SUGGESTION_STATUSES;
 
 /*
- * The two causes of a bodyless 503, reported in `x-opportunity-view-failure`. Exported so the
- * OpenAPI enum can be checked against them instead of being kept in step by hand, and emitted
- * through an allowlist so the header can only ever carry one of these two: the value travels on a
- * thrown error, and a header assembled from whatever a `viewFailure` happens to hold is one
- * mistaken assignment away from putting internal detail on the wire.
+ * The two causes of a bodyless 503 (`x-opportunity-view-failure`) live in `utils.js`, next to the
+ * helpers the opportunity index handler shares, and are re-exported here for existing importers.
  */
-export const VIEW_FAILURE_INPUT = 'input-unavailable';
-export const VIEW_FAILURE_SCOPE = 'scope-unavailable';
-export const VIEW_FAILURES = Object.freeze([VIEW_FAILURE_INPUT, VIEW_FAILURE_SCOPE]);
+export { VIEW_FAILURE_INPUT, VIEW_FAILURE_SCOPE, VIEW_FAILURES };
 
 const VIEW_FAMILIES = [
   {
@@ -139,6 +141,21 @@ const VIEW_FAMILIES = [
 const VIEW_FAMILY_BY_TYPE = new Map(VIEW_FAMILIES
   .flatMap((family) => family.types.map((type) => [type, family])));
 
+/** Every stored type the dispatch table has a view for (what `hasOpportunityView` accepts). */
+export const VIEWABLE_TYPES = Object.freeze([...VIEW_FAMILY_BY_TYPE.keys()]);
+
+/**
+ * Whether a stored opportunity type has a view family, i.e. whether
+ * `GET /sites/:siteId/opportunity-views/:opportunityId` can answer for it. The opportunity index
+ * reports it per row as `hasView`.
+ *
+ * @param {string} type The stored opportunity type.
+ * @returns {boolean} True when the dispatch table has a family for `type`.
+ */
+export function hasOpportunityView(type) {
+  return VIEW_FAMILY_BY_TYPE.has(type);
+}
+
 /** The suggestion statuses `type` loads, or null when the family reads no suggestions. */
 function viewStatuses(family, type) {
   if (family.read !== 'statuses') {
@@ -153,9 +170,10 @@ function viewStatuses(family, type) {
  * A denial fails the whole view closed, because every denial a source can report comes from site
  * access, the product entitlement, or the caller's own capability on that source's route: it is
  * an answer about the caller, not about the data, and answering it with a 200 skeleton would
- * weaken it. An OUTAGE is not a failure of the view: each builder nulls the fields that source
- * fed and emits the documented warning code, which is both what the UI does today and what the
- * published schema has always described. Fail-closing on an outage made all of that unreachable.
+ * weaken it. An OUTAGE is not a failure of the view: each builder emits the documented warning
+ * code and either nulls the fields only that source can supply or falls back the way the UI
+ * does, which is what the UI shows today. Fail-closing on an outage would make all of that
+ * unreachable.
  */
 function deniedSource(states) {
   return Object.values(states ?? {}).includes(SOURCE_STATES.NOT_AUTHORIZED);
@@ -504,6 +522,9 @@ function OpportunityViewController(ctx) {
 
   return {
     getView,
+    // The collection sibling of `getView`, exported here so no controller is added to the
+    // positional wiring of `getRouteHandlers`. Its collections are checked per request.
+    getIndex: createIndexHandler(ctx, { accessControlUtil, hasView: hasOpportunityView }),
   };
 }
 

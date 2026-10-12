@@ -10,6 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
+import { isValidUUID } from '@adobe/spacecat-shared-utils';
 import { isValidLocale } from '../../utils/validations.js';
 
 const AGENTIC = ['period', 'agentType', 'userAgent', 'category', 'country'];
@@ -23,8 +24,8 @@ const PLATFORMS = new Set([
 const SCALARS = new Set(['locale', 'storeView', 'platform', 'channel', 'citationWindow']);
 const CITATION_WINDOW = 'last-4-weeks';
 
-function invalid(parameter) {
-  const error = new Error(`Invalid opportunity view parameter: ${parameter}`);
+function invalid(parameter, subject = 'view') {
+  const error = new Error(`Invalid opportunity ${subject} parameter: ${parameter}`);
   error.status = 400;
   // The marker the handler requires before echoing a message: a `status` alone is not proof the
   // error came from this module, and an upstream client's 400 must not reach the caller verbatim.
@@ -65,6 +66,43 @@ export function readViewQuery(data) {
       throw invalid(key);
     }
     query[key] = Array.isArray(value) ? [...value] : value;
+  });
+  return query;
+}
+
+/*
+ * The opportunity index takes exactly one query key. The grammar is closed on purpose: `locale`
+ * (the index does not localize), the raw routes' `site_id` alias and every unknown key are
+ * rejected, and so is a repeated or blank `siteId`, so a typo is a 400 instead of an unfiltered
+ * answer.
+ */
+const INDEX_PARAMETERS = new Set(['siteId']);
+
+/**
+ * Validates the query of `GET /org/:spaceCatId/brands/:brandId/opportunity-views`.
+ *
+ * Throws the same error shape as {@link readViewQuery} (`status` 400 and `parameter` set), so the
+ * handler echoes only rejections this module produced.
+ *
+ * @param {object|null|undefined} data The request's query data.
+ * @returns {{ siteId?: string }} The accepted query.
+ */
+export function readIndexQuery(data) {
+  if (data === null || data === undefined) {
+    return {};
+  }
+  if (typeof data !== 'object' || Array.isArray(data)) {
+    throw invalid('query', 'index');
+  }
+  const query = {};
+  Object.entries(data).forEach(([key, value]) => {
+    if (!INDEX_PARAMETERS.has(key)) {
+      throw invalid(key, 'index');
+    }
+    if (typeof value !== 'string' || !isValidUUID(value)) {
+      throw invalid(key, 'index');
+    }
+    query[key] = value;
   });
   return query;
 }

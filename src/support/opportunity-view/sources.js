@@ -19,7 +19,7 @@
  *
  * Two entry points, both returning the smallest internal shape the pure builders need:
  *   - `loadViewSources(context, input)` loads only the extras a raw opportunity type consumes
- *     (prerender overlays, commerce config, summarization citations/experiments) as
+ *     (prerender overlays and experiments, commerce config, summarization citations/experiments) as
  *     `{ values, states }`, where `states` is one of `ok` / `unavailable` / `not-authorized`.
  *   - `loadAgenticHits(context, input, urls)` looks up the last four whole weeks of Agentic hits
  *     for already-collected row URLs as `{ value: Map|null, state }`.
@@ -79,7 +79,9 @@ export const SOURCE_STATES = Object.freeze({
 
 /** Which native extras each raw opportunity type consumes; every other type loads nothing. */
 const EXTRAS_BY_TYPE = Object.freeze({
-  prerender: Object.freeze(['edgeDeployedUrls', 'deployedPrerenderUrls', 'prerenderStatus']),
+  prerender: Object.freeze([
+    'edgeDeployedUrls', 'deployedPrerenderUrls', 'prerenderStatus', 'geoExperiments',
+  ]),
   'commerce-product-page-enrichment': Object.freeze(['commerceConfig']),
   'commerce-product-catalog-enrichment': Object.freeze(['commerceConfig']),
   summarization: Object.freeze(['citationsSheet', 'geoExperiments']),
@@ -974,7 +976,7 @@ async function citationsSheet(context, input, stats) {
 }
 
 /* -------------------------------------------------------------------------------------------- */
-/* Summarization GA experiments source.                                                          */
+/* Geo experiments source (summarization behind the GA flag, prerender always).                  */
 /* -------------------------------------------------------------------------------------------- */
 
 function experimentInput(isGAExperience) {
@@ -1024,11 +1026,18 @@ async function summarizationGA(context, site, siteEntity) {
   return enabled;
 }
 
+/**
+ * The site's experiments for this opportunity, as the ids of the suggestions each state covers.
+ *
+ * Summarization reads them only behind its GA flag. Prerender has no GA concept: the app lists the
+ * experiments of a prerender opportunity unconditionally and reconciles its rows against them, so
+ * this source never evaluates the flag for it, and builds no flag context (a service-to-service
+ * caller, which carries no tenant, cannot).
+ */
 async function geoExperiments(context, {
   siteEntity, site, opportunity, suggestions = [],
 }) {
-  const isGAExperience = await summarizationGA(context, site, siteEntity);
-  if (!isGAExperience) {
+  if (opportunity.type === 'summarization' && !await summarizationGA(context, site, siteEntity)) {
     return experimentInput(false);
   }
   await assertSiteAccess(context, siteEntity);
@@ -1188,7 +1197,13 @@ export async function loadViewSources(context, input = {}) {
         opportunityId: input.opportunity?.id ?? null,
         ...logSafe(error),
       });
-      values[id] = null;
+      // A prerender view renders without experiments when the list cannot be read, as the app does
+      // (a failed list is an empty one): the rows reconcile by their stored markers alone and the
+      // `unavailable` state keeps the warning. A denial still fails the view closed, and
+      // summarization keeps an unavailable source unknown.
+      const failOpen = id === 'geoExperiments' && state === SOURCE_STATES.UNAVAILABLE
+        && input.opportunity?.type === 'prerender';
+      values[id] = failOpen ? experimentInput(true) : null;
       states[id] = state;
       if (id === CITATIONS_INPUT) {
         values[CITATIONS_OPTIONS_INPUT] = null;

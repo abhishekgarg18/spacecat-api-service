@@ -703,6 +703,7 @@ describe('getRouteHandlers', () => {
 
   beforeEach(() => {
     mockOpportunityViewController.getView = sinon.stub();
+    mockOpportunityViewController.getIndex = sinon.stub();
   });
 
   it('segregates static and dynamic routes', () => {
@@ -1172,6 +1173,8 @@ describe('getRouteHandlers', () => {
       'GET /org/:spaceCatId/opportunities/count',
       'GET /org/:spaceCatId/brands/all/opportunities',
       'GET /org/:spaceCatId/brands/:brandId/opportunities',
+      'GET /org/:spaceCatId/brands/all/opportunity-views',
+      'GET /org/:spaceCatId/brands/:brandId/opportunity-views',
       'GET /organizations/:organizationId/projects',
       'GET /organizations/:organizationId/projects/:projectId/sites',
       'GET /organizations/:organizationId/by-project-name/:projectName/sites',
@@ -1643,6 +1646,29 @@ describe('getRouteHandlers', () => {
         // type-scoped item branch on `routeParams.opportunityId`, so renaming it would silently
         // drop this route to the "any site binding grants it" branch if ASO is ever added.
         params: { siteId: SITE, opportunityId: 'opp-1' },
+      });
+    // The opportunity index: one handler, two entries, and their order is load-bearing.
+    const INDEX_ALL = 'GET /org/:spaceCatId/brands/all/opportunity-views';
+    const INDEX_BRAND = 'GET /org/:spaceCatId/brands/:brandId/opportunity-views';
+    expect(dynamicRoutes[INDEX_ALL].handler).to.equal(mockOpportunityViewController.getIndex);
+    expect(dynamicRoutes[INDEX_ALL].paramNames).to.deep.equal(['spaceCatId']);
+    expect(dynamicRoutes[INDEX_BRAND].handler).to.equal(mockOpportunityViewController.getIndex);
+    expect(dynamicRoutes[INDEX_BRAND].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(Object.keys(dynamicRoutes).indexOf(INDEX_ALL))
+      .to.be.lessThan(Object.keys(dynamicRoutes).indexOf(INDEX_BRAND));
+    const ORG = '019ee4aa-0000-7000-8000-000000000a01';
+    const BRAND = '019ee4aa-0000-7000-8000-000000000b01';
+    // `all` resolves to the static twin: no `brandId` param may reach the handler (nor the FACS
+    // resolver, which would take it for a brand resource id).
+    expect(matchPath('GET', `/org/${ORG}/brands/all/opportunity-views`, { staticRoutes, dynamicRoutes }))
+      .to.deep.equal({
+        handler: mockOpportunityViewController.getIndex,
+        params: { spaceCatId: ORG },
+      });
+    expect(matchPath('GET', `/org/${ORG}/brands/${BRAND}/opportunity-views`, { staticRoutes, dynamicRoutes }))
+      .to.deep.equal({
+        handler: mockOpportunityViewController.getIndex,
+        params: { spaceCatId: ORG, brandId: BRAND },
       });
     // The opportunity item path exposes no `/view` subresource.
     expect(matchPath('GET', `/sites/${SITE}/opportunities/opp-1/view`, routes)).to.equal(null);

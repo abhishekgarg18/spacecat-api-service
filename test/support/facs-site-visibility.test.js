@@ -11,7 +11,12 @@
  */
 
 import { expect } from 'chai';
+import { facsWrapper } from '@adobe/spacecat-shared-http-utils';
+import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
 
+import routeFacsCapabilities from '../../src/routes/facs-capabilities.js';
+import { compositeResolvers } from '../../src/support/facs-composite-resolvers.js';
+import { secondaryResolvers } from '../../src/support/facs-secondary-resolvers.js';
 import { resolveViewableSiteIds } from '../../src/support/facs-site-visibility.js';
 
 describe('resolveViewableSiteIds', () => {
@@ -79,6 +84,42 @@ describe('resolveViewableSiteIds', () => {
     };
     const result = await resolveViewableSiteIds(context, orgWith('org1'));
     expect(result).to.equal(null);
+  });
+
+  // `resolveViewableSiteIds` has no administrator check of its own: it narrows whenever the request
+  // carries `attributes.facs`. An administrator is never narrowed because `facsWrapper` bypasses
+  // internal identities before it sets that attribute, and an absent attribute answers null.
+  // The opportunity index relies on this when it assumes FACS never narrows an administrator.
+  describe('an administrator', () => {
+    it('answers null for an administrator, whom facsWrapper passes through without setting attributes.facs', async () => {
+      const administrator = new AuthInfo()
+        .withType('jwt')
+        .withAuthenticated(true)
+        .withProfile({ user_id: 'admin@AdobeID', is_admin: true });
+      const noop = () => {};
+      const context = {
+        log: {
+          info: noop, warn: noop, error: noop, debug: noop,
+        },
+        pathInfo: {
+          method: 'GET',
+          suffix: '/org/org-uuid/brands/all/opportunity-views',
+          headers: { 'x-product': 'LLMO' },
+        },
+        attributes: { authInfo: administrator },
+      };
+      let downstream;
+      const wrapped = facsWrapper(async (request, wrappedContext) => {
+        downstream = wrappedContext;
+        return resolveViewableSiteIds(wrappedContext, orgWith('org1'));
+      }, { routeFacsCapabilities, secondaryResolvers, compositeResolvers });
+
+      const result = await wrapped({}, context);
+
+      expect(downstream, 'the wrapper must reach the handler').to.equal(context);
+      expect(downstream.attributes).to.not.have.property('facs');
+      expect(result).to.equal(null);
+    });
   });
 
   it('returns a 503 Response when PostgREST is unavailable', async () => {

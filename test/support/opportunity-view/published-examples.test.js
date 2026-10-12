@@ -67,3 +67,96 @@ describe('published lean opportunity-view examples', () => {
       .to.deep.equal([]);
   });
 });
+
+/*
+ * The opportunity index has its own examples and its own root schema. They are named
+ * `opportunity-index-*`, not `lean-opportunity-*`, because the harness above validates every
+ * `lean-opportunity*` example against the view union and a differently named example is never
+ * validated at all. The `LeanOpportunity*` schemas share one ajv group, so the index schemas
+ * resolve their own `$ref`s.
+ */
+describe('published opportunity index examples', () => {
+  const directory = new URL('../../../docs/openapi/', import.meta.url);
+  const load = (file) => yaml.load(readFileSync(new URL(file, directory), 'utf8'));
+
+  let validate;
+  let examples;
+
+  before(() => {
+    const schemas = load('schemas.yaml');
+    const ajv = new Ajv({ strict: false, allErrors: true });
+    addFormats(ajv);
+    ajv.addSchema(Object.fromEntries(Object.entries(schemas)
+      .filter(([name]) => name.startsWith('LeanOpportunity'))), 'lean');
+    validate = ajv.compile({ $ref: 'lean#/LeanOpportunityIndex' });
+    examples = Object.entries(load('examples.yaml'))
+      .filter(([name]) => name.startsWith('opportunity-index-'));
+  });
+
+  const values = () => examples.map(([, example]) => example.value);
+  const rows = () => values().flatMap((value) => value.rows);
+
+  it('ships the four documented examples', () => {
+    expect(examples.map(([name]) => name).sort()).to.deep.equal([
+      'opportunity-index-all',
+      'opportunity-index-brand-fallback',
+      'opportunity-index-brand-matched',
+      'opportunity-index-counts-unavailable',
+    ]);
+  });
+
+  it('every example validates against LeanOpportunityIndex', () => {
+    const failures = examples
+      .filter(([, example]) => !validate(example.value))
+      .map(([name]) => `${name}: ${JSON.stringify(validate.errors)}`);
+    expect(failures, failures.join('\n')).to.deep.equal([]);
+  });
+
+  it('together they show what a consumer has to handle', () => {
+    expect(new Set(rows().map((row) => row.hasView))).to.deep.equal(new Set([true, false]));
+    expect(new Set(values().map((value) => value.scope.brandSiteMatch)))
+      .to.deep.equal(new Set(['all-brands', 'matched', 'none-fell-back-to-all']));
+    const withUnavailable = values().filter((value) => value.scope.unavailableSiteIds);
+    expect(withUnavailable).to.have.length(1);
+    expect(withUnavailable[0].warnings).to.include('opportunities-unavailable');
+    expect(withUnavailable[0].scope.unavailableSiteIds.every((id) => (
+      withUnavailable[0].scope.siteIds.includes(id)))).to.equal(true);
+    const errorPages = ['llm-error-pages-404', 'llm-error-pages-403', 'llm-error-pages-5xx'];
+    // A zero on a type the hiding rule does not cover, and a positive count.
+    expect(rows().some((row) => row.activeSuggestions === 0 && !errorPages.includes(row.type)))
+      .to.equal(true);
+    expect(rows().some((row) => row.activeSuggestions > 0)).to.equal(true);
+    // A zero-active error-page row would not be listed at all.
+    expect(rows().filter((row) => errorPages.includes(row.type) && row.activeSuggestions === 0))
+      .to.deep.equal([]);
+  });
+
+  it('shows the degraded count: null on every row, with its warning', () => {
+    const degraded = values().filter((value) => value.warnings?.includes('suggestions-count-unavailable'));
+    expect(degraded).to.have.length(1);
+    expect(degraded[0].rows.length).to.be.greaterThan(0);
+    degraded[0].rows.forEach((row) => expect(row.activeSuggestions).to.equal(null));
+    // Only the degraded example carries a null.
+    values().filter((value) => value !== degraded[0]).flatMap((value) => value.rows)
+      .forEach((row) => expect(row.activeSuggestions).to.be.a('number'));
+  });
+
+  it('rows carry exactly the eleven documented keys and no heavy content', () => {
+    rows().forEach((row) => {
+      expect(Object.keys(row)).to.have.members([
+        'id', 'siteId', 'siteBaseURL', 'type', 'status', 'title', 'tags', 'createdAt', 'updatedAt',
+        'hasView', 'activeSuggestions',
+      ]);
+    });
+  });
+
+  it('every row lists its tags, `isElmo` among them, and the examples show a social and an earned one', () => {
+    rows().forEach((row) => {
+      expect(row.tags).to.be.an('array').that.includes('isElmo');
+      row.tags.forEach((tag) => expect(tag).to.be.a('string'));
+    });
+    const tags = rows().flatMap((row) => row.tags);
+    expect(tags).to.include('social');
+    expect(tags).to.include('earned');
+  });
+});

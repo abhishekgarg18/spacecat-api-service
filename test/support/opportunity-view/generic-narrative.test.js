@@ -73,7 +73,7 @@ describe('lean Generic Narrative view', () => {
     return result;
   }
 
-  it('returns only the seven lean slots and curated content fields', () => {
+  it('returns only the lean root slots and curated content fields', () => {
     const request = input({
       telemetry: 'PRIVATE',
       scopeId: 'PRIVATE',
@@ -84,7 +84,8 @@ describe('lean Generic Narrative view', () => {
     });
     const result = build(request);
     expect(Object.keys(result)).to.deep.equal([
-      'type', 'variant', 'opportunityId', 'asOf', 'summary', 'report', 'rows',
+      'type', 'variant', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
     ]);
     expect(result).to.include({ type: 'generic-opportunity', variant: 'content-optimization' });
     expect(result.summary).to.deep.equal({
@@ -401,6 +402,16 @@ describe('lean Generic Narrative view', () => {
     expect(result.report.createdAt).to.equal(null);
     expect(result.report.updatedAt).to.equal(null);
     expect(result.asOf).to.equal(null);
+  });
+
+  it('emits the opportunity header date and status apart from asOf', () => {
+    const newer = {
+      id: 'newer', status: 'NEW', data: {}, updatedAt: '2026-10-09T00:00:00Z',
+    };
+    const result = build(input({ status: 'IGNORED' }, [newer]));
+    expect(result.asOf).to.equal('2026-10-09T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-07T00:00:00.000Z');
+    expect(result.opportunityStatus).to.equal('IGNORED');
   });
 
   it('allows HTTP(S) URLs only and uses the first safe source alias', () => {

@@ -158,7 +158,7 @@ function normalizeNullableText(value, fieldName) {
  * e.g. "https://example.com/products" -> { base: "https://example.com", path: "/products" }
  * A root path "/" is treated as no path (empty string).
  */
-function parseUrlParts(urlString) {
+export function parseUrlParts(urlString) {
   try {
     const u = new URL(urlString);
     const base = `${u.protocol}//${u.host}`;

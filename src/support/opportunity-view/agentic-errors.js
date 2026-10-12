@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { recordedAsOf, compareText } from './utils.js';
+import {
+  recordedAsOf, opportunityUpdatedAt, opportunityStatus, compareText,
+} from './utils.js';
 
 /**
  * Lean Agentic Errors read model for `llm-error-pages-404`, `-403` and `-5xx`.
@@ -536,6 +538,8 @@ export function buildAgenticErrorsView({ opportunity, suggestions = [], query = 
     type,
     opportunityId: opportunity.id,
     asOf: recordedAsOf(opportunity, accepted),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary: {
       urls: visible.length,
       hits: visible.reduce((sum, row) => sum + row.total, 0),

@@ -188,6 +188,9 @@ function input(dashboard = redditDashboard(), suggestions = [v1('r1')], type = '
     opportunity: {
       id: 'opportunity',
       type,
+      title: 'Cited platforms',
+      description: 'Overview.',
+      tags: ['isElmo', 'cited'],
       data: dashboard === null ? {} : { dashboard },
       updatedAt: '2026-10-07T00:00:00Z',
       createdAt: '2026-10-01',
@@ -230,10 +233,11 @@ describe('lean Cited Platforms view', () => {
     ]);
   });
 
-  it('returns the seven lean slots with per-type reddit summary cards and no presentation metadata', () => {
+  it('returns the lean root slots with per-type reddit summary cards and no presentation metadata', () => {
     const result = build();
     expect(Object.keys(result)).to.deep.equal([
-      'type', 'variant', 'opportunityId', 'asOf', 'summary', 'report', 'rows',
+      'type', 'variant', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
     ]);
     expect(result).to.include({ type: 'reddit-analysis', variant: 'v1', opportunityId: 'opportunity' });
     expect(result.summary).to.deep.equal({
@@ -353,6 +357,53 @@ describe('lean Cited Platforms view', () => {
       .to.deep.equal({ videos: [], comments: ['c1'] });
   });
 
+  it('puts the header members before the dashboard sections and flags a stored dashboard', () => {
+    const { report } = build();
+    expect(Object.keys(report)).to.deep.equal([
+      'title', 'description', 'tags', 'hasDashboard', 'sentiment', 'marketLandscape',
+      'marketTracking', 'insightSources', 'topics',
+    ]);
+    expect(report).to.include({ title: 'Cited platforms', description: 'Overview.', hasDashboard: true });
+    expect(report.tags).to.deep.equal(['isElmo', 'cited']);
+  });
+
+  it('treats a stored empty dashboard as present, and a missing or non-object one as absent', () => {
+    const empty = build(input({}, [])).report;
+    expect(empty.hasDashboard).to.equal(true);
+    expect(empty.sentiment).to.deep.equal([]);
+    expect(empty.marketTracking).to.deep.equal({ surfaces: [], brands: [] });
+    expect(empty.insightSources).to.deep.equal({ threads: [] });
+    ['dashboard', [redditDashboard()]].forEach((stored) => {
+      const request = input(null, []);
+      request.opportunity.data = { dashboard: stored };
+      expect(build(request).report.hasDashboard, JSON.stringify(stored)).to.equal(false);
+    });
+    const missing = input(null, []);
+    missing.opportunity.data = undefined;
+    expect(build(missing).report.hasDashboard).to.equal(false);
+    // Absent, the empty sections are still keyed by every surface of the type.
+    const youtube = build(input(null, [], 'youtube-analysis')).report;
+    expect(youtube.insightSources).to.deep.equal({ videos: [], comments: [] });
+    expect(youtube.topics).to.deep.equal({ videos: [], comments: [] });
+    const cited = build(input(null, [], 'cited-analysis')).report;
+    expect(cited.insightSources).to.deep.equal({ pages: [] });
+    expect(cited.topics).to.deep.equal({ pages: [] });
+  });
+
+  it('keeps only string tags and a string description, and nulls the rest', () => {
+    const request = input(redditDashboard(), []);
+    request.opportunity.tags = ['isElmo', 7, null, { name: 'x' }, ['y'], 'reddit'];
+    expect(build(request).report.tags).to.deep.equal(['isElmo', 'reddit']);
+    request.opportunity.tags = undefined;
+    expect(build(request).report.tags).to.deep.equal([]);
+    request.opportunity.description = 7;
+    expect(build(request).report.description).to.equal(null);
+    request.opportunity.description = '';
+    expect(build(request).report.description).to.equal('');
+    request.opportunity.title = undefined;
+    expect(build(request).report.title).to.equal(null);
+  });
+
   it('keeps the report-wide plane identical and present as the feed shrinks to empty', () => {
     const full = build();
     [[v1('r1')], []].forEach((suggestions) => {
@@ -363,9 +414,19 @@ describe('lean Cited Platforms view', () => {
     });
   });
 
-  it('returns a null report but a full null-filled summary when no dashboard is stored', () => {
+  it('returns the report header and empty dashboard sections, plus a null-filled summary, when no dashboard is stored', () => {
     const result = build(input(null, []));
-    expect(result.report).to.equal(null);
+    expect(result.report).to.deep.equal({
+      title: 'Cited platforms',
+      description: 'Overview.',
+      tags: ['isElmo', 'cited'],
+      hasDashboard: false,
+      sentiment: [],
+      marketLandscape: [],
+      marketTracking: { surfaces: [], brands: [] },
+      insightSources: { threads: [] },
+      topics: { threads: [] },
+    });
     expect(result.summary).to.deep.equal({
       brand: { name: null, domain: null },
       period: { start: null, end: null },
@@ -494,6 +555,15 @@ describe('lean Cited Platforms view', () => {
     expect(build(request).asOf).to.equal(null);
   });
 
+  it('emits the opportunity header date and status apart from asOf', () => {
+    const request = input(redditDashboard(), [v1('r1', {}, { updatedAt: '2026-10-09T00:00:00Z' })]);
+    request.opportunity.status = 'IN_PROGRESS';
+    const result = build(request);
+    expect(result.asOf).to.equal('2026-10-09T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-07T00:00:00.000Z');
+    expect(result.opportunityStatus).to.equal('IN_PROGRESS');
+  });
+
   it('is deterministic on frozen input and isolates every returned nested collection', () => {
     const request = input(redditDashboard(), [v2('s', 2, 'Visibility', [brief('b1')])]);
     const original = structuredClone(request);
@@ -514,6 +584,25 @@ describe('lean Cited Platforms view', () => {
         expect(validateRoot(example), JSON.stringify(validateRoot.errors)).to.equal(true);
       }
     });
+  });
+
+  it('publishes the report header members as required, and the report as never null', () => {
+    const result = build();
+    expect(validate(structuredClone(result))).to.equal(true);
+    const nullReport = structuredClone(result);
+    nullReport.report = null;
+    expect(validate(nullReport)).to.equal(false);
+    ['description', 'tags', 'hasDashboard'].forEach((member) => {
+      const missing = structuredClone(result);
+      delete missing.report[member];
+      expect(validate(missing), member).to.equal(false);
+    });
+    const wrongType = structuredClone(result);
+    wrongType.report.hasDashboard = 'yes';
+    expect(validate(wrongType)).to.equal(false);
+    wrongType.report.hasDashboard = true;
+    wrongType.report.tags = 'isElmo';
+    expect(validate(wrongType)).to.equal(false);
   });
 
   it('conforms to the published LeanOpportunityCitedView across all three types and both variants', () => {

@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { recordedAsOf, compareText } from './utils.js';
+import {
+  recordedAsOf, opportunityUpdatedAt, opportunityStatus, compareText,
+} from './utils.js';
 
 function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -110,6 +112,8 @@ export function buildRobotsBlockingView({ opportunity, suggestions = [] }) {
     type: 'llm-blocked',
     opportunityId: opportunity.id,
     asOf: recordedAsOf(opportunity, visible.filter(object)),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary: {
       blockedRecommendations: rows.length,
       byStatus,

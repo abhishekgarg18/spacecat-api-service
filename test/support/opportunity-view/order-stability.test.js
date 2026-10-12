@@ -76,12 +76,19 @@ const prerenderSources = {
     deployedPrerenderUrls: new Map(),
     prerenderStatus: {},
     agenticHits: new Map(),
+    geoExperiments: {
+      isGAExperience: true,
+      inProgressSuggestionIds: [],
+      completedSuggestionIds: [],
+      failedOrCancelledSuggestionIds: [],
+    },
   },
   sourceStates: {
     edgeDeployedUrls: 'ok',
     deployedPrerenderUrls: 'ok',
     prerenderStatus: 'ok',
     agenticHits: 'ok',
+    geoExperiments: 'ok',
   },
 };
 

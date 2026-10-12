@@ -16,6 +16,7 @@ import addFormats from 'ajv-formats';
 import { expect } from 'chai';
 import yaml from 'js-yaml';
 import { buildWikipediaView } from '../../../src/support/opportunity-view/wikipedia-analysis.js';
+import { DEFAULT_SUGGESTION_STATUSES } from '../../../src/support/opportunity-view/utils.js';
 
 const UNSAFE_URL = ['javascript', 'alert(1)'].join(':');
 
@@ -113,10 +114,11 @@ describe('lean Wikipedia view', () => {
   let validate;
   let validateRoot;
   let examples;
+  let schemas;
 
   before(() => {
     const directory = new URL('../../../docs/openapi/', import.meta.url);
-    const schemas = yaml.load(readFileSync(new URL('schemas.yaml', directory), 'utf8'));
+    schemas = yaml.load(readFileSync(new URL('schemas.yaml', directory), 'utf8'));
     examples = yaml.load(readFileSync(new URL('examples.yaml', directory), 'utf8'));
     const ajv = new Ajv({ strict: false, allErrors: true });
     addFormats(ajv);
@@ -139,10 +141,11 @@ describe('lean Wikipedia view', () => {
     return request;
   }
 
-  it('returns six slots with brand/peer metrics, article, comparison and priority-sorted rows', () => {
+  it('returns the lean root slots with brand/peer metrics, article, comparison and priority-sorted rows', () => {
     const result = build();
     expect(Object.keys(result)).to.deep.equal([
-      'type', 'opportunityId', 'asOf', 'summary', 'report', 'rows',
+      'type', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
     ]);
     expect(result).to.include({ type: 'wikipedia-analysis', opportunityId: 'opportunity' });
     expect(result.summary.metrics).to.deep.equal({
@@ -200,6 +203,8 @@ describe('lean Wikipedia view', () => {
     expect(result.rows[0]).to.deep.equal({
       id: 's-ref',
       suggestionId: 's-ref',
+      status: 'NEW',
+      buckets: ['current'],
       reportItemId: 'REF_1',
       priority: 'CRITICAL',
       title: 'Add authoritative citations',
@@ -208,7 +213,10 @@ describe('lean Wikipedia view', () => {
       expectedResult: 'Higher citation likelihood.',
       dataSources: '<ul><li>Reuters</li></ul>',
       priorityNote: 'Gap vs competitors',
+      suggestionValue: null,
     });
+    expect(result.rows[1]).to.include({ id: 's-info', status: 'SKIPPED' });
+    expect(result.rows[1].buckets).to.deep.equal(['ignored']);
     expect(JSON.stringify(result)).not.to.include('PRIVATE');
   });
 
@@ -263,6 +271,12 @@ describe('lean Wikipedia view', () => {
     expect(embedded.rows.map((row) => [row.id, row.suggestionId, row.reportItemId])).to.deep.equal([
       ['embedded-0', null, 'REF_1'], ['embedded-1', null, 'INFO_1'],
     ]);
+    // The app builds an embedded row as a new, current recommendation, and so does the view.
+    embedded.rows.forEach((row) => {
+      expect(row.status).to.equal('NEW');
+      expect(row.buckets).to.deep.equal(['current']);
+      expect(row.suggestionValue).to.equal(null);
+    });
     // A single persisted row wins outright: the report's own copies are a fallback, not a merge.
     const persisted = build(input());
     expect(persisted.report.recommendationSource).to.equal('persisted');
@@ -294,6 +308,74 @@ describe('lean Wikipedia view', () => {
       expect(result.rows).to.have.length(2);
       expect(result.summary.metrics.citations).to.deep.equal({ value: null, avg: null });
     });
+  });
+
+  it('carries each persisted row\'s own status', () => {
+    const statuses = ['NEW', 'PENDING_VALIDATION', 'SKIPPED', 'FIXED'];
+    const result = build(input({
+      suggestions: statuses.map((status) => ({ id: `s-${status}`, status, data: recommendation(status) })),
+    }));
+    expect(result.rows.map((row) => [row.id, row.status])).to.deep.equal(
+      statuses.map((status) => [`s-${status}`, status]).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+    );
+  });
+
+  it('puts each row in the Current, Fixed and Ignored tabs by the same rule as the cited rows', () => {
+    const cases = [
+      ['fixed', 'FIXED', {}, ['fixed']],
+      // Not exclusive: a skipped row that is also edge-deployed is in both tabs.
+      ['skipped-edge', 'SKIPPED', { edgeDeployed: true }, ['fixed', 'ignored']],
+      // Covered by a broader rule and not deployed: in no tab at all.
+      ['domain-wide', 'NEW', { coveredByDomainWide: true }, []],
+    ];
+    const result = build(input({
+      suggestions: cases.map(([id, status, extra]) => ({
+        id, status, data: { ...recommendation(id), ...extra },
+      })),
+    }));
+    const byId = Object.fromEntries(result.rows.map((row) => [row.id, row.buckets]));
+    cases.forEach(([id, , , expected]) => expect(byId[id], id).to.deep.equal(expected));
+  });
+
+  it('buckets a persisted row whose stored data is not an object by its status alone', () => {
+    const result = build(input({
+      suggestions: [
+        { id: 'a', status: 'FIXED', data: 'text' },
+        { id: 'b', status: 'NEW', data: ['x'] },
+        { id: 'c', status: 'SKIPPED' },
+      ],
+    }));
+    expect(result.rows.map((row) => [row.id, row.status, row.buckets])).to.deep.equal([
+      ['a', 'FIXED', ['fixed']], ['b', 'NEW', ['current']], ['c', 'SKIPPED', ['ignored']],
+    ]);
+  });
+
+  it('serves the stored suggestion value as text and nulls anything else', () => {
+    const values = {
+      text: 'Rewrite the **lead**.', empty: '', number: 7, list: ['x'], absent: undefined,
+    };
+    const result = build(input({
+      suggestions: Object.entries(values).map(([id, suggestionValue]) => ({
+        id, status: 'NEW', data: { ...recommendation(id), suggestionValue },
+      })),
+    }));
+    const byId = Object.fromEntries(result.rows.map((row) => [row.id, row.suggestionValue]));
+    expect(byId).to.deep.equal({
+      text: 'Rewrite the **lead**.', empty: '', number: null, list: null, absent: null,
+    });
+  });
+
+  it('serves the suggestion value of an embedded row from the report\'s own copy', () => {
+    const fa = analysis({
+      suggestions: [{ ...recommendation('REF_1'), suggestionValue: 'Embedded body.' }, 'malformed'],
+    });
+    const result = build(wrap(fa, { suggestions: [] }));
+    expect(result.report.recommendationSource).to.equal('embedded');
+    expect(result.rows.map((row) => [row.id, row.status, row.buckets, row.suggestionValue]))
+      .to.deep.equal([
+        ['embedded-0', 'NEW', ['current'], 'Embedded body.'],
+        ['embedded-1', 'NEW', ['current'], null],
+      ]);
   });
 
   it('separates persisted identity from repeated or missing report-item labels', () => {
@@ -337,6 +419,16 @@ describe('lean Wikipedia view', () => {
     expect(build(stale).asOf).to.equal(null);
   });
 
+  it('emits the opportunity header date and status apart from asOf', () => {
+    const request = input();
+    request.opportunity.status = 'IGNORED';
+    request.suggestions[1].updatedAt = '2026-10-09T00:00:00Z';
+    const result = build(request);
+    expect(result.asOf).to.equal('2026-10-09T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-07T00:00:00.000Z');
+    expect(result.opportunityStatus).to.equal('IGNORED');
+  });
+
   it('is deterministic on frozen input and isolates returned nested collections', () => {
     const request = input();
     const original = structuredClone(request);
@@ -362,7 +454,33 @@ describe('lean Wikipedia view', () => {
     privateArticle.report.article.telemetry = 'PRIVATE';
     expect(validate(privateArticle)).to.equal(false);
     const privateRow = structuredClone(result);
-    privateRow.rows[0].status = 'NEW';
+    privateRow.rows[0].telemetry = 'PRIVATE';
     expect(validate(privateRow)).to.equal(false);
+  });
+
+  it('publishes exactly the statuses the view reads as the closed row status enum', () => {
+    // The row status is the suggestion's own, and the controller loads (and re-filters to) only
+    // these statuses, so the enum is the read set, not the wider model or database status enum.
+    expect(schemas.LeanOpportunityWikipediaRow.properties.status.enum)
+      .to.deep.equal([...DEFAULT_SUGGESTION_STATUSES]);
+  });
+
+  it('publishes the row status, bucket and suggestion value members as required and closed', () => {
+    const result = build();
+    expect(validate(structuredClone(result))).to.equal(true);
+    ['status', 'buckets', 'suggestionValue'].forEach((member) => {
+      const missing = structuredClone(result);
+      delete missing.rows[0][member];
+      expect(validate(missing), member).to.equal(false);
+    });
+    const unknownStatus = structuredClone(result);
+    unknownStatus.rows[0].status = 'OUTDATED';
+    expect(validate(unknownStatus)).to.equal(false);
+    const unknownBucket = structuredClone(result);
+    unknownBucket.rows[0].buckets = ['archived'];
+    expect(validate(unknownBucket)).to.equal(false);
+    const notText = structuredClone(result);
+    notText.rows[0].suggestionValue = 7;
+    expect(validate(notText)).to.equal(false);
   });
 });

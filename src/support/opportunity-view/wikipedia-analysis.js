@@ -11,7 +11,8 @@
  */
 
 import {
-  isoDate, recordedAsOf, safeHttpUrl, compareText,
+  isoDate, recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl, compareText,
+  suggestionBuckets,
 } from './utils.js';
 
 const PRIORITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'];
@@ -138,11 +139,17 @@ function priorityRank(priority) {
   return index < 0 ? PRIORITIES.length : index;
 }
 
-function recommendationRow(id, suggestionId, data) {
+/**
+ * A persisted row takes its status and tab membership from the suggestion. An embedded fallback row
+ * has no suggestion: the app builds it as a new, current recommendation, and so does this.
+ */
+function recommendationRow(id, suggestion, data) {
   const record = object(data) ? data : {};
   return {
     id,
-    suggestionId,
+    suggestionId: suggestion === null ? null : suggestion.id,
+    status: suggestion === null ? 'NEW' : suggestion.status,
+    buckets: suggestion === null ? ['current'] : suggestionBuckets(suggestion),
     reportItemId: text(record.id),
     priority: text(record.priority),
     title: text(record.title),
@@ -151,6 +158,7 @@ function recommendationRow(id, suggestionId, data) {
     expectedResult: text(record.expectedResult),
     dataSources: text(record.dataSources),
     priorityNote: text(record.priorityNote),
+    suggestionValue: text(record.suggestionValue),
   };
 }
 
@@ -162,7 +170,7 @@ function rowsOf(suggestions, analysis) {
     ? analysis.suggestions.map((item, index) => recommendationRow(`embedded-${index}`, null, item))
     : suggestions
       .filter((suggestion) => object(suggestion) && text(suggestion.id))
-      .map((suggestion) => recommendationRow(suggestion.id, suggestion.id, suggestion.data));
+      .map((suggestion) => recommendationRow(suggestion.id, suggestion, suggestion.data));
   // Priority, then id: the id tiebreak makes the order total, because equal-priority rows would
   // otherwise keep the storage order of the feed, which is not stable across reads.
   rows.sort((a, b) => (priorityRank(a.priority) - priorityRank(b.priority))
@@ -180,6 +188,8 @@ export function buildWikipediaView({ opportunity, suggestions = [] }) {
     type: 'wikipedia-analysis',
     opportunityId: opportunity.id,
     asOf: recordedAsOf(opportunity, visible),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary: { metrics: metricsOf(analysis) },
     report: {
       title: text(opportunity.title),

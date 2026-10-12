@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { recordedAsOf, safeHttpUrl } from './utils.js';
+import {
+  recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl,
+} from './utils.js';
 
 const DISPLAY_LIMIT = 10;
 
@@ -252,6 +254,8 @@ export function buildInfoGainView({ opportunity }) {
     type: 'info-gain',
     opportunityId: opportunity.id,
     asOf: recordedAsOf(opportunity),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary: { urls: rows.length, avgTenPointScore, scoredUrls: scores.length },
     report: {
       title: text(opportunity.title),

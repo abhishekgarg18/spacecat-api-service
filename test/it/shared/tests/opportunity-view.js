@@ -33,12 +33,15 @@ export default function opportunityViewTests(getHttpClient, resetData) {
       expect(res.status).to.equal(200);
       expect(res.headers.get('cache-control')).to.equal('no-store');
       expect(Object.keys(res.body).sort()).to.deep.equal([
-        'asOf', 'opportunityId', 'report', 'rows', 'summary', 'type', 'variant',
+        'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+        'summary', 'type', 'variant',
       ]);
       expect(res.body.type).to.equal('generic-opportunity');
       expect(res.body.variant).to.equal('content-optimization');
       expect(res.body.opportunityId).to.equal(CONTENT_ID);
       expect(res.body.asOf).to.equal('2026-01-05T00:00:00.000Z');
+      expect(res.body.opportunityUpdatedAt).to.equal('2026-01-02T00:00:00.000Z');
+      expect(res.body.opportunityStatus).to.equal('NEW');
       expect(res.body.summary).to.deep.equal({
         projectedTrafficLost: 12.5, projectedTrafficValue: 0,
       });
@@ -116,6 +119,8 @@ export default function opportunityViewTests(getHttpClient, resetData) {
         variant: 'earned-content',
         opportunityId: EARNED_ID,
         asOf: '2026-01-03T00:00:00.000Z',
+        opportunityUpdatedAt: '2026-01-02T00:00:00.000Z',
+        opportunityStatus: 'NEW',
         summary: {},
         report: {
           title: 'Partner - Synthetic coverage',
@@ -149,6 +154,8 @@ export default function opportunityViewTests(getHttpClient, resetData) {
         variant: 'social-community',
         opportunityId: SOCIAL_ID,
         asOf: '2026-01-03T00:00:00.000Z',
+        opportunityUpdatedAt: '2026-01-02T00:00:00.000Z',
+        opportunityStatus: 'NEW',
         summary: {},
         report: {
           title: 'Social - Synthetic discussion',
@@ -203,7 +210,8 @@ export default function opportunityViewTests(getHttpClient, resetData) {
         suggestionValue: 'Stored social card',
       }]);
       expect(Object.keys(res.body).sort()).to.deep.equal([
-        'asOf', 'opportunityId', 'report', 'rows', 'summary', 'type', 'variant',
+        'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+        'summary', 'type', 'variant',
       ]);
     });
 
@@ -215,6 +223,8 @@ export default function opportunityViewTests(getHttpClient, resetData) {
         variant: 'content-optimization',
         opportunityId: EMPTY_ID,
         asOf: '2026-01-02T00:00:00.000Z',
+        opportunityUpdatedAt: '2026-01-02T00:00:00.000Z',
+        opportunityStatus: 'NEW',
         summary: { projectedTrafficLost: null, projectedTrafficValue: null },
         report: {
           title: 'Synthetic empty canonical report',

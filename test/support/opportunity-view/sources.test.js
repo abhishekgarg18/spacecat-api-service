@@ -2033,6 +2033,87 @@ describe('lean Opportunity view native sources', () => {
     expect(result.states.geoExperiments).to.equal(SOURCE_STATES.UNAVAILABLE);
   });
 
+  /* ---- Prerender experiments source -------------------------------------------------------- */
+
+  /*
+   * Prerender reads the site's experiments with no feature flag: the app lists them for every
+   * prerender opportunity and reconciles its rows against them. The GA flag belongs to
+   * summarization alone, so a prerender read needs neither the flag nor a flag context.
+   */
+  function prerenderExperiments() {
+    asType('prerender', 'llmo');
+    llmo = {};
+    input.suggestions = ['a', 'b', 'c', 'd'].map((id) => ({ id, status: 'NEW', data: { url: `${BASE_URL}/${id}` } }));
+  }
+
+  it('reads the experiments of a prerender opportunity without evaluating the GA flag', async () => {
+    prerenderExperiments();
+    gaFlag.resolves(false);
+    context.dataAccess.GeoExperiment.allBySiteId.resolves({
+      data: [
+        experiment('IN_PROGRESS', ['a']),
+        experiment('COMPLETED', ['b', 'b']),
+        experiment('FAILED', ['c']),
+        experiment('CANCELLED', ['d', 'not-in-feed']),
+        experiment('IN_PROGRESS', ['foreign-id'], 'other-opportunity'),
+      ],
+    });
+    const result = await loadViewSources(context, input);
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.OK);
+    expect(result.values.geoExperiments).to.deep.equal({
+      isGAExperience: true,
+      inProgressSuggestionIds: ['a'],
+      completedSuggestionIds: ['b'],
+      failedOrCancelledSuggestionIds: ['c', 'd'],
+    });
+    expect(gaFlag.called).to.equal(false);
+    expect(context.dataAccess.GeoExperiment.allBySiteId.firstCall.args).to.deep.equal([SITE_ID]);
+  });
+
+  it('reads prerender experiments for a caller with no tenant, which summarization cannot flag-evaluate', async () => {
+    // A service-to-service identity carries no tenant. The flag context summarization needs
+    // requires exactly one, so it reports unavailable; prerender never builds that context.
+    context.attributes.authInfo.isS2SConsumer = () => true;
+    context.attributes.authInfo.getTenantIds = () => [];
+    context.dataAccess.GeoExperiment.allBySiteId.resolves({ data: [experiment('IN_PROGRESS', ['a'])] });
+    summarizationExperiments();
+    expect((await loadViewSources(context, input)).states.geoExperiments)
+      .to.equal(SOURCE_STATES.UNAVAILABLE);
+    prerenderExperiments();
+    const result = await loadViewSources(context, input);
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.OK);
+    expect(result.values.geoExperiments.inProgressSuggestionIds).to.deep.equal(['a']);
+    expect(gaFlag.called).to.equal(false);
+  });
+
+  it('fails a prerender experiments read failure open, and a denial closed', async () => {
+    prerenderExperiments();
+    const empty = {
+      isGAExperience: true,
+      inProgressSuggestionIds: [],
+      completedSuggestionIds: [],
+      failedOrCancelledSuggestionIds: [],
+    };
+    context.dataAccess.GeoExperiment.allBySiteId.rejects(new Error('private experiment database failure'));
+    let result = await loadViewSources(context, input);
+    // The state stays `unavailable`, so the view keeps its warning; the value is the empty input.
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.UNAVAILABLE);
+    expect(result.values.geoExperiments).to.deep.equal(empty);
+    // The other stored sources are read on their own.
+    expect(result.states.deployedPrerenderUrls).to.equal(SOURCE_STATES.OK);
+    context.dataAccess.GeoExperiment.allBySiteId.resolves({ data: null });
+    result = await loadViewSources(context, input);
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.UNAVAILABLE);
+    expect(result.values.geoExperiments).to.deep.equal(empty);
+
+    context.dataAccess.GeoExperiment.allBySiteId.resetHistory();
+    hasAccess.resolves(false);
+    result = await loadViewSources(context, input);
+    expect(result.states.geoExperiments).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+    expect(result.values.geoExperiments).to.equal(null);
+    expect(context.dataAccess.GeoExperiment.allBySiteId.called).to.equal(false);
+  });
+
   /* ---- S2S capability enforcement --------------------------------------------------------- */
 
   it('requires the native source S2S capability rather than the outer detail capability', async () => {
@@ -2043,6 +2124,7 @@ describe('lean Opportunity view native sources', () => {
     expect(prerender.states.edgeDeployedUrls).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
     expect(prerender.states.deployedPrerenderUrls).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
     expect(prerender.states.prerenderStatus).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
+    expect(prerender.states.geoExperiments).to.equal(SOURCE_STATES.NOT_AUTHORIZED);
     summarizationExperiments();
     expect((await loadViewSources(context, input)).states.geoExperiments)
       .to.equal(SOURCE_STATES.NOT_AUTHORIZED);

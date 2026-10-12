@@ -30,6 +30,8 @@
 
 import {
   recordedAsOf,
+  opportunityUpdatedAt,
+  opportunityStatus,
   safeHttpUrl,
   compareText,
   DEFAULT_SUGGESTION_STATUSES,
@@ -633,11 +635,10 @@ function experimentSets(config, input, sources) {
  * current state. The marker is a denormalised flag that nothing guarantees to clear, so it is the
  * fallback for the case the records do not cover.
  *
- * Note this is a deliberate DIVERGENCE from the client it replaces: `isSuggestionInExperiment` in
- * `project-elmo-ui` checks the marker first and returns true, so the UI shows the same stale
- * suggestion as still experimenting. That is a bug there rather than behaviour worth reproducing,
- * and it is called out in CONTRACT.md so the difference is a decision on the record and not a
- * surprise when someone compares the two.
+ * The client reaches the same result: it applies the terminal experiment records to every fetched
+ * suggestion before classifying tabs (`applyTerminalExperimentStatus`), so its marker-first
+ * `isSuggestionInExperiment` only ever sees reconciled suggestions. See CONTRACT.md "Experiment
+ * reconciliation matches the client".
  */
 function reconcile(suggestion, experiments) {
   if (!experiments?.active) {
@@ -1288,6 +1289,8 @@ export function buildPageSuggestionsView(input) {
     type,
     opportunityId: input.opportunity.id,
     asOf: recordedAsOf(input.opportunity, records(input.suggestions)),
+    opportunityUpdatedAt: opportunityUpdatedAt(input.opportunity),
+    opportunityStatus: opportunityStatus(input.opportunity),
     summary: summaryOf(type, config, rows, tallies, context.bucketsEvaluable),
   };
   const facets = facetsOf(config, input, sources);

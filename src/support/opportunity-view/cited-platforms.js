@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { recordedAsOf, safeHttpUrl } from './utils.js';
+import {
+  recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl, suggestionBuckets,
+} from './utils.js';
 
 export const CITED_PLATFORMS_TYPES = Object.freeze([
   'reddit-analysis', 'youtube-analysis', 'cited-analysis',
@@ -239,12 +241,18 @@ function trackingOf(performance, present) {
   return { surfaces: surfaceIds, brands: [...brands.values()] };
 }
 
-function reportOf(type, dashboard, sources, opportunity) {
+// The report always exists, because the page heading, tag pills and description do not depend on
+// a stored dashboard. Without one the dashboard-derived sections are the empty containers of an
+// empty `performance`, and `hasDashboard` says which case it is.
+function reportOf(type, dashboard, sources, opportunity, hasDashboard) {
   const performance = record(record(dashboard.analytics).performance);
   const surfaces = SURFACES[type];
   const present = surfaces.filter(([key]) => object(at(performance, `mentions.${key}`)));
   return {
     title: text(opportunity.title),
+    description: text(opportunity.description),
+    tags: strings(opportunity.tags),
+    hasDashboard,
     sentiment: surfaces.filter(([key]) => object(at(performance, `sentiment.${key}`)))
       .map(([key, surface]) => ({ surface, ...sentimentOf(at(performance, `sentiment.${key}`)) })),
     marketLandscape: present.map(([key, surface]) => ({
@@ -260,16 +268,6 @@ function reportOf(type, dashboard, sources, opportunity) {
 }
 
 // --- Recommendation feed (the authorized suggestion set) ----------------------------------------
-
-function buckets(suggestion) {
-  const data = record(suggestion.data);
-  const fixed = suggestion.status === 'FIXED' || Boolean(data.edgeDeployed) || Boolean(data.isDeployed);
-  const ignored = suggestion.status === 'SKIPPED';
-  const covered = Boolean(data.coveredByDomainWide || data.coveredByPattern) && !data.edgeDeployed;
-  const current = !fixed && !ignored && !covered;
-  const membership = { current, fixed, ignored };
-  return ['current', 'fixed', 'ignored'].filter((bucket) => membership[bucket]);
-}
 
 function normalizeUrl(raw) {
   const value = text(raw)?.trim();
@@ -335,7 +333,7 @@ function v1Row(suggestion, sources) {
     persona: text(data.persona),
     expectedOutcome: text(data.expectedOutcome),
     actionItems: strings(data.actionItems),
-    buckets: buckets(suggestion),
+    buckets: suggestionBuckets(suggestion),
     bindings: bindings(data.bindings),
     evidence: resolveEvidence(data, sources),
     createdAt: text(suggestion.createdAt),
@@ -452,8 +450,10 @@ export function buildCitedPlatformsView({ opportunity, suggestions = [] }) {
     variant,
     opportunityId: opportunity.id,
     asOf: recordedAsOf(opportunity, visible),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary: summaryOf(type, dashboard ?? {}),
-    report: dashboard ? reportOf(type, dashboard, sources, opportunity) : null,
+    report: reportOf(type, dashboard ?? {}, sources, opportunity, dashboard !== null),
     rows,
   };
 }

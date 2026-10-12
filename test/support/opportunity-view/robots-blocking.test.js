@@ -89,10 +89,11 @@ describe('lean Robots blocking view', () => {
     return result;
   }
 
-  it('returns the six-slot document view with the NORMAL summary, report and rows oracle', () => {
+  it('returns the document view with the NORMAL summary, report and rows oracle', () => {
     const result = build();
     expect(Object.keys(result)).to.deep.equal([
-      'type', 'opportunityId', 'asOf', 'summary', 'report', 'rows',
+      'type', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
     ]);
     expect(result).to.include({ type: 'llm-blocked', opportunityId: 'opp' });
     expect(result.summary).to.deep.equal({
@@ -235,6 +236,16 @@ describe('lean Robots blocking view', () => {
     const stale = input({ suggestions: [] });
     stale.opportunity.updatedAt = '2026-02-30';
     expect(build(stale).asOf).to.equal(null);
+  });
+
+  it('emits the opportunity header date and status apart from asOf', () => {
+    const request = input();
+    request.opportunity.status = 'RESOLVED';
+    request.suggestions[0].updatedAt = '2026-10-09T00:00:00Z';
+    const result = build(request);
+    expect(result.asOf).to.equal('2026-10-09T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-05T00:00:00.000Z');
+    expect(result.opportunityStatus).to.equal('RESOLVED');
   });
 
   it('is deterministic on frozen input and isolates returned nested collections', () => {

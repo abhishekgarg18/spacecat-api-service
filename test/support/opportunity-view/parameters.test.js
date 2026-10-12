@@ -11,7 +11,7 @@
  */
 
 import { expect } from 'chai';
-import { readViewQuery, queryForType } from '../../../src/support/opportunity-view/parameters.js';
+import { readViewQuery, readIndexQuery, queryForType } from '../../../src/support/opportunity-view/parameters.js';
 
 const AGENTIC = 'llm-error-pages-5xx';
 const invalid = (fn) => expect(fn).to.throw().with.property('status', 400);
@@ -81,5 +81,48 @@ describe('lean view parameters', () => {
         invalid(() => queryForType(type, { storeView: 'store' }));
         expect(queryForType(type, { locale: 'en_us' })).to.deep.equal({ locale: 'en_us' });
       });
+  });
+});
+
+describe('lean opportunity index parameters', () => {
+  const SITE = '019ee4aa-0000-7000-8000-000000000a01';
+
+  it('accepts an absent query and a single site UUID', () => {
+    expect(readIndexQuery(undefined)).to.deep.equal({});
+    expect(readIndexQuery(null)).to.deep.equal({});
+    expect(readIndexQuery({})).to.deep.equal({});
+    expect(readIndexQuery({ siteId: SITE })).to.deep.equal({ siteId: SITE });
+  });
+
+  it('rejects every key but siteId, including locale and the raw routes\' site_id alias', () => {
+    ['locale', 'site_id', 'brandId', 'limit', 'cursor', 'type', 'status'].forEach((key) => {
+      invalid(() => readIndexQuery({ [key]: SITE }));
+    });
+    invalid(() => readIndexQuery({ siteId: SITE, locale: 'fr_fr' }));
+  });
+
+  it('rejects a non-object query, a repeated, blank, non-string or non-UUID siteId', () => {
+    [[], 'siteId', 3, { siteId: [SITE, SITE] }, { siteId: [SITE] }, { siteId: '' },
+      { siteId: '  ' }, { siteId: null }, { siteId: 7 }, { siteId: 'all' },
+      { siteId: 'not-a-uuid' }].forEach((query) => {
+      invalid(() => readIndexQuery(query));
+    });
+  });
+
+  it('throws the view reader\'s error shape, naming the index and the offending parameter', () => {
+    let error;
+    try {
+      readIndexQuery({ locale: 'fr_fr' });
+    } catch (e) {
+      error = e;
+    }
+    expect(error.status).to.equal(400);
+    expect(error.parameter).to.equal('locale');
+    expect(error.message).to.equal('Invalid opportunity index parameter: locale');
+    try {
+      readViewQuery({ nope: 'x' });
+    } catch (e) {
+      expect(e.message).to.equal('Invalid opportunity view parameter: nope');
+    }
   });
 });

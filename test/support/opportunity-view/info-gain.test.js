@@ -133,10 +133,11 @@ describe('lean Info Gain view', () => {
     return result;
   }
 
-  it('returns six slots with infogain-sorted ordinal rows, brand and the finite-mean headline', () => {
+  it('returns the lean root slots with infogain-sorted ordinal rows, brand and the finite-mean headline', () => {
     const result = build();
     expect(Object.keys(result)).to.deep.equal([
-      'type', 'opportunityId', 'asOf', 'summary', 'report', 'rows',
+      'type', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
     ]);
     expect(result).to.include({ type: 'info-gain', opportunityId: 'opp' });
     expect(result.summary).to.deep.equal({ urls: 3, avgTenPointScore: 6, scoredUrls: 3 });
@@ -319,6 +320,15 @@ describe('lean Info Gain view', () => {
     });
     expect(build(input(data({ brandOverview: { brandName: 7 }, suggestions: [] }))).report.brand)
       .to.equal(null);
+  });
+
+  it('emits the opportunity header date and status, which here equal asOf', () => {
+    const request = input();
+    request.opportunity.status = 'IN_PROGRESS';
+    const result = build(request);
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-07T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal(result.asOf);
+    expect(result.opportunityStatus).to.equal('IN_PROGRESS');
   });
 
   it('is deterministic on frozen input and isolates returned nested collections', () => {

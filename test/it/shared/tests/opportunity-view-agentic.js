@@ -28,7 +28,8 @@ export default function opportunityViewAgenticTests(getHttpClient, resetData) {
       expect(res.headers.get('cache-control')).to.equal('no-store');
       // No variant, no report and no warnings: this family carries none of those slots.
       expect(Object.keys(res.body).sort()).to.deep.equal([
-        'asOf', 'facets', 'opportunityId', 'rows', 'summary', 'type',
+        'asOf', 'facets', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'rows',
+        'summary', 'type',
       ]);
       expect(res.body.type).to.equal('llm-error-pages-5xx');
       expect(res.body.opportunityId).to.equal(AGENTIC_ID);
@@ -49,6 +50,9 @@ export default function opportunityViewAgenticTests(getHttpClient, resetData) {
       // in one call, so freshness sees all 25 while only the 22 become rows.
       expect(res.body.rows).to.have.lengthOf(22);
       expect(res.body.asOf).to.equal('2026-10-05T14:40:12.144Z');
+      // The opportunity's own date, earlier than the newest suggestion that sets asOf.
+      expect(res.body.opportunityUpdatedAt).to.equal('2026-10-05T14:40:12.095Z');
+      expect(res.body.opportunityStatus).to.equal('NEW');
       const urls = res.body.rows.map((row) => row.url);
       ['/product/item-01', '/product/item-04', '/product/item-06']
         .forEach((url) => expect(urls, url).to.not.include(url));

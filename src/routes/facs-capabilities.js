@@ -461,6 +461,10 @@ const routeFacsCapabilities = {
       'GET /org/:spaceCatId/opportunities/count': 'llmo/can_view',
       'GET /org/:spaceCatId/brands/all/opportunities': 'llmo/can_view',
       'GET /org/:spaceCatId/brands/:brandId/opportunities': 'llmo/can_view',
+      // The static `all` entry must stay before `:brandId`: a `:brandId` match would hand the FACS
+      // resolver `all` as a brand resource id.
+      'GET /org/:spaceCatId/brands/all/opportunity-views': 'llmo/can_view',
+      'GET /org/:spaceCatId/brands/:brandId/opportunity-views': 'llmo/can_view',
 
       // Agentic traffic (site-scoped)
       'GET /sites/:siteId/agentic-traffic/kpis': 'llmo/can_view',

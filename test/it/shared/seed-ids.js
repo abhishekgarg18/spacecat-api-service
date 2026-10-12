@@ -361,3 +361,43 @@ export const NON_EXISTENT_CONN_ID = 'ac999999-9999-4999-b999-999999999999';
 export const NON_EXISTENT_TICKET_ID = 'ad999999-9999-4999-b999-999999999999';
 // Logical suggestion ID — no FK (suggestions live in DynamoDB)
 export const TASK_MGMT_SUGGESTION_ID = 'af111111-1111-4111-b111-111111111111';
+
+// ── Opportunity index fixture (seedOpportunityViewIndexFixture) ──
+// UUID v7 on purpose, so an id-version bug cannot hide behind the v4 baseline ids.
+// All three sites are ORG_1's, enrolled in ENTITLEMENT_1 (LLMO) and configured for LLMO. Their
+// `updated_at` values differ, so the site read order is A, B, C. C is path-scoped on B's host.
+export const INDEX_SITE_A_ID = '019ee4aa-0000-7000-8000-000000000a01'; // https://index-a.example.test
+export const INDEX_SITE_B_ID = '019ee4aa-0000-7000-8000-000000000a02'; // https://index-b.example.test
+export const INDEX_SITE_C_ID = '019ee4aa-0000-7000-8000-000000000a03'; // https://index-b.example.test/en
+// Resolves to A (its base site) and C (its /en URLs, which share one origin and are deduped).
+export const INDEX_BRAND_ID = '019ee4aa-0000-7000-8000-000000000b01';
+// Base site is SITE_2: LLMO-configured, but the baseline enrolls only SITE_1 and SITE_4, so it is
+// not a visible site and the brand matches none. Enrolling SITE_2 in the baseline changes that.
+export const INDEX_BRAND_UNMATCHED_ID = '019ee4aa-0000-7000-8000-000000000b02';
+
+const oppty = (n) => `019ee51b-0000-7000-8000-${String(n).padStart(12, '0')}`;
+
+// Opportunity ids by what the fixture uses them for.
+export const INDEX_OPPTY = Object.freeze({
+  // Site A
+  errorPage404AllTerminal: oppty(1), // hidden: no active suggestion
+  errorPage5xxActive: oppty(2), // listed: IN_PROGRESS, APPROVED, ERROR (3 active)
+  wikipediaNoSuggestions: oppty(3), // listed with 0: not an error-page type
+  prerenderLarge: oppty(4), // listed with 1100 active suggestions
+  metaTags: oppty(5), // excluded type
+  resolved: oppty(6), // terminal status
+  ignored: oppty(7), // terminal status
+  // Site B
+  llmBlockedTagged: oppty(11),
+  llmBlockedUntagged: oppty(12), // admitted by type, but untagged: not a row
+  prerenderUntagged: oppty(13), // not a row
+  contentFreshness: oppty(14), // excluded type
+  competitorAnalysis: oppty(15), // excluded type
+  legacy4xx: oppty(16), // listed, no view
+  unknownType: oppty(17), // listed, no view
+  upperCaseTag: oppty(18), // ISELMO on a type the server predicate admits only by exact tag
+  largeData: oppty(19), // listed; a 200 kB data blob that must never reach the response
+  // Site C
+  citedPending: oppty(21), // listed with 2 (PENDING_VALIDATION)
+  errorPage403Approved: oppty(22), // listed with 1 (APPROVED)
+});

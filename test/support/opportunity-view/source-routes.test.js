@@ -66,6 +66,18 @@ describe('Opportunity-view source routes stay bound to the native routes', () =>
       // Pattern resolution, not a key lookup: some of these routes carry path parameters.
       expect(resolve(method, path, LLMO_ROUTES), route).to.not.be.empty;
     });
+
+    /*
+     * The FACS gate on the view route has already admitted the caller, so a source read can only
+     * refuse a caller the view admitted if it asks for more. It asks for exactly the same: the
+     * capability and the resource (`:siteId`, through the same secondary resolver) are the view
+     * route's own. (The S2S capability differs per source and is documented: an S2S consumer
+     * needs `site:read` for the routes that map to it.)
+     */
+    it(`${route} needs the LLMO FACS capability the view route needs`, () => {
+      expect(resolve(method, path, LLMO_ROUTES), route)
+        .to.deep.equal(resolve('GET', 'opportunity-views/:opportunityId', LLMO_ROUTES));
+    });
   });
 });
 

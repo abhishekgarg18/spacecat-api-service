@@ -1885,6 +1885,8 @@ lean-opportunity-narrative-content:
     variant: content-optimization
     opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
     asOf: '2026-10-07T08:30:00.000Z'
+    opportunityUpdatedAt: '2026-10-07T08:30:00.000Z'
+    opportunityStatus: NEW
     summary:
       projectedTrafficLost: 0
       projectedTrafficValue: 42000
@@ -1915,6 +1917,8 @@ lean-opportunity-narrative-social:
     variant: social-community
     opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
     asOf: '2026-10-07T08:30:00.000Z'
+    opportunityUpdatedAt: '2026-10-07T08:30:00.000Z'
+    opportunityStatus: NEW
     summary: {}
     report:
       title: Social - Answer community questions
@@ -1935,12 +1939,14 @@ lean-opportunity-narrative-social:
     rows: []
 
 lean-opportunity-narrative-earned:
-  summary: Curated earned report with unavailable dates and no visible cards
+  summary: Curated earned report with no visible cards
   value:
     type: backlinks-analysis
     variant: earned-content
     opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
-    asOf: null
+    asOf: '2026-10-07T08:30:00.000Z'
+    opportunityUpdatedAt: '2026-10-07T08:30:00.000Z'
+    opportunityStatus: NEW
     summary: {}
     report:
       title: Partner - Supply accurate source material
@@ -1954,8 +1960,8 @@ lean-opportunity-narrative-earned:
       articleUrl: https://example.test/article
       issueType: Coverage gap
       topic: Product information
-      createdAt: null
-      updatedAt: null
+      createdAt: '2026-10-01T00:00:00.000Z'
+      updatedAt: '2026-10-07T08:30:00.000Z'
     rows: []
 
 lean-opportunity-competitor:
@@ -1964,6 +1970,8 @@ lean-opportunity-competitor:
     type: offsite-competitor-analysis
     opportunityId: 7b1d4a8e-1f2c-4d3e-9a5b-6c7d8e9f0a1b
     asOf: '2026-10-07T08:30:00.000Z'
+    opportunityUpdatedAt: '2026-10-07T08:30:00.000Z'
+    opportunityStatus: NEW
     summary:
       totalGaps: 7
       distinctCompetitors: 4
@@ -2054,6 +2062,8 @@ lean-opportunity-agentic-5xx:
     type: llm-error-pages-5xx
     opportunityId: 019ee51b-6d2a-7a41-9f3e-2b7c8d9e0a1b
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       urls: 296
       hits: 3724
@@ -2100,6 +2110,8 @@ lean-opportunity-agentic-404:
     type: llm-error-pages-404
     opportunityId: 019ee51b-6d2a-7a41-9f3e-2b7c8d9e0a1c
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       urls: 2
       hits: 58
@@ -2141,15 +2153,17 @@ lean-opportunity-prerender:
     type: prerender
     opportunityId: 019ee602-7c1b-7b52-8a4f-3c8d9e0a1b2c
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       avgLlmVisibilityScore: 98
-      affectedPages: 3
-      estimatedContentGain: 3
+      affectedPages: 2
+      estimatedContentGain: 4
       buckets:
         current: 3
         fixed: 1
         ignored: 0
-      covered: 5000
+      covered: 0
       isDomainWideDeployed: false
       scrapeForbidden: false
       scrapingErrorRateHigh: false
@@ -2172,9 +2186,10 @@ lean-opportunity-prerender:
         edgeDeployed: false
         derivedFixedFrom: []
         dateDeployed: null
-        deployed: true
-        edgeStatus: deployed
+        deployed: false
+        edgeStatus: null
         highImpactScore: null
+        buckets: [current]
       - id: path:/seg0/*
         class: path
         url: /seg0/*
@@ -2189,6 +2204,7 @@ lean-opportunity-prerender:
         deployed: false
         edgeStatus: null
         highImpactScore: null
+        buckets: [current]
         pathPattern: /seg0/*
         urlCount: 12
         urlCountFixed: 0
@@ -2202,7 +2218,7 @@ lean-opportunity-prerender:
         visibility: 20
         contentGain: 4.5
         edgeDeployed: false
-        derivedFixedFrom: [headings, faq]
+        derivedFixedFrom: []
         dateDeployed: null
         deployed: false
         edgeStatus: null
@@ -2213,6 +2229,26 @@ lean-opportunity-prerender:
         buckets: [current]
         covered: false
         valuable: true
+      - id: page:https://www.example.com/b
+        class: page
+        url: https://www.example.com/b
+        suggestionId: 019ee602-aaaa-7b52-8a4f-000000000004
+        status: IN_PROGRESS
+        traffic: null
+        visibility: 35
+        contentGain: 3.5
+        edgeDeployed: false
+        derivedFixedFrom: []
+        dateDeployed: null
+        deployed: false
+        edgeStatus: experiment-in-progress
+        highImpactScore: null
+        wordCountBefore: 200
+        wordCountAfter: 570
+        aiSummary: A running experiment compares the prerendered page against the original.
+        buckets: [fixed]
+        covered: false
+        valuable: null
     warnings: [traffic-unavailable]
 
 lean-opportunity-robots:
@@ -2221,6 +2257,8 @@ lean-opportunity-robots:
     type: llm-blocked
     opportunityId: 019ee611-8a2c-7c63-9b50-4d9e0a1b2c3d
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       blockedRecommendations: 3
       byStatus:
@@ -2264,6 +2302,8 @@ lean-opportunity-cited-v1:
     variant: v1
     opportunityId: 019ee620-9b3d-7d74-8c61-5e0a1b2c3d4e
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       brand:
         name: Acme
@@ -2278,6 +2318,9 @@ lean-opportunity-cited-v1:
         overallSentimentThreads: favorable
     report:
       title: Reddit mentions of the brand
+      description: Threads where assistants and people discuss the brand.
+      tags: [isElmo, reddit]
+      hasDashboard: true
       sentiment:
         - surface: threads
           score: 0.6
@@ -2385,6 +2428,8 @@ lean-opportunity-cited-v2:
     variant: v2
     opportunityId: 019ee620-9b3d-7d74-8c61-5e0a1b2c3d4f
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       brand:
         name: Acme
@@ -2399,6 +2444,9 @@ lean-opportunity-cited-v2:
         overallSentimentPages: favorable
     report:
       title: Where assistants cite the brand
+      description: Pages that assistants cite when they answer questions about the brand.
+      tags: [isElmo, cited]
+      hasDashboard: true
       sentiment:
         - surface: content
           score: 0.6
@@ -2479,6 +2527,8 @@ lean-opportunity-page-faq:
     type: faq
     opportunityId: 019ee633-ab4e-7e85-9d72-6f0a1b2c3d50
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-04T09:12:00.000Z'
+    opportunityStatus: NEW
     summary:
       urls: 12
       items: 31
@@ -2550,6 +2600,8 @@ lean-opportunity-page-summarization:
     type: summarization
     opportunityId: 019ee633-ab4e-7e85-9d72-6f0a1b2c3d51
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       urls: 8
       items: 8
@@ -2595,6 +2647,8 @@ lean-opportunity-page-commerce:
     type: commerce-product-page-enrichment
     opportunityId: 019ee633-ab4e-7e85-9d72-6f0a1b2c3d52
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       urls: 3
       items: 3
@@ -2634,6 +2688,8 @@ lean-opportunity-wikipedia:
     type: wikipedia-analysis
     opportunityId: 019ee644-bc5f-7f96-8e83-70a1b2c3d453
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       metrics:
         citations:
@@ -2698,6 +2754,8 @@ lean-opportunity-wikipedia:
     rows:
       - id: s1
         suggestionId: s1
+        status: NEW
+        buckets: [current]
         reportItemId: REF_1
         priority: CRITICAL
         title: Add authoritative citations
@@ -2706,6 +2764,7 @@ lean-opportunity-wikipedia:
         expectedResult: Higher citation count and fewer maintenance tags.
         dataSources: Industry press and company filings.
         priorityNote: null
+        suggestionValue: null
 
 lean-opportunity-info-gain:
   summary: Info Gain report-only top-10 slice with snapshot-local ids
@@ -2713,6 +2772,8 @@ lean-opportunity-info-gain:
     type: info-gain
     opportunityId: 019ee655-cd60-7fa7-9f94-81a1b2c3d454
     asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
     summary:
       urls: 3
       avgTenPointScore: 6
@@ -2821,3 +2882,163 @@ lean-opportunity-info-gain:
                   keyFinding: Yield correlates with ratio.
                   linkLabel: Study
                   linkUrl: https://example.test/study
+
+opportunity-index-all:
+  summary: Opportunity index for all brands of an organization, with a zero count on a listed type
+  value:
+    scope:
+      orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
+      brandId: null
+      siteId: null
+      siteIds:
+        - 019ee4aa-0000-7000-8000-000000000a01
+        - 019ee4aa-0000-7000-8000-000000000a02
+      brandSiteMatch: all-brands
+    rows:
+      - id: 019ee51b-4d13-72c8-a31c-0315777ab8b5
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: llm-error-pages-404
+        status: IN_PROGRESS
+        title: 'Agentic Traffic: 404 errors'
+        tags:
+          - isElmo
+          - tech-geo
+        createdAt: '2026-09-30T08:12:44.120Z'
+        updatedAt: '2026-10-10T21:03:09.551Z'
+        hasView: true
+        activeSuggestions: 14
+      - id: 019ee51b-6f20-7a31-8d52-1c9b44f0a3e7
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: wikipedia-analysis
+        status: NEW
+        title: Wikipedia presence
+        tags:
+          - isElmo
+          - earned
+        createdAt: '2026-09-18T07:00:00.000Z'
+        updatedAt: '2026-10-02T07:00:00.000Z'
+        hasView: true
+        activeSuggestions: 0
+      - id: 019ee51b-8a02-7b11-a0d4-6a8e0c2f77d1
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: 4xx
+        status: NEW
+        title: Client errors
+        tags:
+          - isElmo
+          - tech-geo
+        createdAt: '2026-09-12T10:00:00.000Z'
+        updatedAt: '2026-10-09T10:00:00.000Z'
+        hasView: false
+        activeSuggestions: 0
+
+opportunity-index-brand-matched:
+  summary: Opportunity index for one brand whose URLs matched one site
+  value:
+    scope:
+      orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
+      brandId: 019ee4aa-0000-7000-8000-000000000b01
+      siteId: null
+      siteIds:
+        - 019ee4aa-0000-7000-8000-000000000a02
+      brandSiteMatch: matched
+    rows:
+      - id: 019ee51c-0b44-7d90-9c6e-52a7d3e10f08
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: prerender
+        status: NEW
+        title: Prerender
+        tags:
+          - isElmo
+          - Content Gain
+        createdAt: '2026-09-21T09:30:00.000Z'
+        updatedAt: '2026-10-08T09:30:00.000Z'
+        hasView: true
+        activeSuggestions: 2285
+      - id: 019ee51c-2e57-7a0c-b4f3-8d1c6a90e2b4
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: reddit-analysis
+        status: NEW
+        title: Reddit conversations
+        tags:
+          - isElmo
+          - social
+        createdAt: '2026-09-24T11:15:00.000Z'
+        updatedAt: '2026-10-05T14:40:12.000Z'
+        hasView: true
+        activeSuggestions: 6
+
+opportunity-index-brand-fallback:
+  summary: Brand matching no visible site, so the organization's sites the caller may see are in scope; one site unreadable
+  value:
+    scope:
+      orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
+      brandId: 019ee4aa-0000-7000-8000-000000000b02
+      siteId: null
+      siteIds:
+        - 019ee4aa-0000-7000-8000-000000000a01
+        - 019ee4aa-0000-7000-8000-000000000a02
+      unavailableSiteIds:
+        - 019ee4aa-0000-7000-8000-000000000a02
+      brandSiteMatch: none-fell-back-to-all
+    rows:
+      - id: 019ee51b-4d13-72c8-a31c-0315777ab8b5
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: llm-error-pages-404
+        status: IN_PROGRESS
+        title: 'Agentic Traffic: 404 errors'
+        tags:
+          - isElmo
+          - tech-geo
+        createdAt: '2026-09-30T08:12:44.120Z'
+        updatedAt: '2026-10-10T21:03:09.551Z'
+        hasView: true
+        activeSuggestions: 14
+    warnings:
+      - opportunities-unavailable
+
+opportunity-index-counts-unavailable:
+  summary: The suggestion count failed, so every count is unknown and no row is hidden
+  value:
+    scope:
+      orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
+      brandId: null
+      siteId: 019ee4aa-0000-7000-8000-000000000a01
+      siteIds:
+        - 019ee4aa-0000-7000-8000-000000000a01
+      brandSiteMatch: all-brands
+    rows:
+      - id: 019ee51b-4d13-72c8-a31c-0315777ab8b5
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: llm-error-pages-404
+        status: IN_PROGRESS
+        title: 'Agentic Traffic: 404 errors'
+        tags:
+          - isElmo
+          - tech-geo
+        createdAt: '2026-09-30T08:12:44.120Z'
+        updatedAt: '2026-10-10T21:03:09.551Z'
+        hasView: true
+        activeSuggestions: null
+      - id: 019ee51b-6f20-7a31-8d52-1c9b44f0a3e7
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: wikipedia-analysis
+        status: NEW
+        title: Wikipedia presence
+        tags:
+          - isElmo
+          - earned
+        createdAt: '2026-09-18T07:00:00.000Z'
+        updatedAt: '2026-10-02T07:00:00.000Z'
+        hasView: true
+        activeSuggestions: null
+    warnings:
+      - suggestions-count-unavailable

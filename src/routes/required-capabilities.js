@@ -485,6 +485,9 @@ const routeRequiredCapabilities = {
   'GET /org/:spaceCatId/opportunities/count': 'brand:read',
   'GET /org/:spaceCatId/brands/all/opportunities': 'brand:read',
   'GET /org/:spaceCatId/brands/:brandId/opportunities': 'brand:read',
+  // The static `all` entry must stay before `:brandId`: capability lookup takes the first match.
+  'GET /org/:spaceCatId/brands/all/opportunity-views': 'brand:read',
+  'GET /org/:spaceCatId/brands/:brandId/opportunity-views': 'brand:read',
 
   'GET /organizations/:organizationId/projects': 'project:read',
   'GET /organizations/:organizationId/projects/:projectId/sites': 'site:read',

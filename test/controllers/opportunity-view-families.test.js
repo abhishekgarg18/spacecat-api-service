@@ -182,7 +182,15 @@ const FAMILIES = {
     read: 'all',
     usesHits: true,
     extras: () => ({
-      edgeDeployedUrls: new Map(), deployedPrerenderUrls: new Map(), prerenderStatus: { pages: [] },
+      edgeDeployedUrls: new Map(),
+      deployedPrerenderUrls: new Map(),
+      prerenderStatus: { pages: [] },
+      geoExperiments: {
+        isGAExperience: true,
+        inProgressSuggestionIds: [],
+        completedSuggestionIds: [],
+        failedOrCancelledSuggestionIds: [],
+      },
     }),
     data: () => ({ scrapeForbidden: false, privatePrompt: 'PRIVATE' }),
     suggestions: () => [],
@@ -433,6 +441,34 @@ describe('Opportunities Controller: lean view family dispatch', function () {
         const body = await response.json();
         expect(body.type).to.equal(type === 'llm-blocked' ? 'llm-blocked' : type);
         expect(body.opportunityId).to.equal(OPPORTUNITY_ID);
+        validateBody(family, body);
+      });
+    });
+  });
+
+  describe('every family carries the opportunity header date and status beside asOf', () => {
+    ALL_TYPES.forEach((type) => {
+      it(`${type} emits opportunityUpdatedAt and opportunityStatus right after asOf`, async () => {
+        arrangeFamily(type);
+        const body = await (await get()).json();
+        const keys = Object.keys(body);
+        expect(keys.slice(keys.indexOf('asOf'), keys.indexOf('asOf') + 3))
+          .to.deep.equal(['asOf', 'opportunityUpdatedAt', 'opportunityStatus']);
+        expect(body.opportunityUpdatedAt).to.equal('2026-01-02T00:00:00.000Z');
+        expect(body.opportunityStatus).to.equal('NEW');
+      });
+    });
+
+    // The status is passed through whatever it is; the dispatch never gates on it. One type each.
+    Object.values(FAMILIES).forEach((family) => {
+      const [type] = family.types;
+      it(`${type} emits the stored status of an inactive opportunity and still answers 200`, async () => {
+        record.status = 'IGNORED';
+        arrangeFamily(type);
+        const response = await get();
+        expect(response.status).to.equal(200);
+        const body = await response.json();
+        expect(body.opportunityStatus).to.equal('IGNORED');
         validateBody(family, body);
       });
     });
@@ -985,12 +1021,15 @@ describe('Opportunities Controller: lean view family dispatch', function () {
      * code the builders emit, and the published schema documents, unreachable.
      */
     it('a stored-source outage degrades the view to a partial 200 with its warning code', async () => {
-      arrangeFamily('prerender');
+      const family = arrangeFamily('prerender');
       loadViewSources.resolves({
-        values: {
-          edgeDeployedUrls: null, deployedPrerenderUrls: new Map(), prerenderStatus: { pages: [] },
+        values: { ...family.extras(), edgeDeployedUrls: null },
+        states: {
+          edgeDeployedUrls: 'unavailable',
+          deployedPrerenderUrls: 'ok',
+          prerenderStatus: 'ok',
+          geoExperiments: 'ok',
         },
-        states: { edgeDeployedUrls: 'unavailable', deployedPrerenderUrls: 'ok', prerenderStatus: 'ok' },
       });
       const response = await get();
       expect(response.status).to.equal(200);
@@ -1010,6 +1049,7 @@ describe('Opportunities Controller: lean view family dispatch', function () {
     [
       ['summarization', 'citationsSheet', 'citations-unavailable'],
       ['summarization', 'geoExperiments', 'experiments-unavailable'],
+      ['prerender', 'geoExperiments', 'experiments-unavailable'],
       ['commerce-product-page-enrichment', 'commerceConfig', 'store-views-unavailable'],
     ].forEach(([type, source, code]) => {
       it(`${type}: a ${source} outage degrades to a partial 200 with ${code}`, async () => {
@@ -1130,15 +1170,63 @@ describe('Opportunities Controller: lean view family dispatch', function () {
     });
 
     it('a source denial still fails the whole view closed with 403', async () => {
-      arrangeFamily('prerender');
+      const family = arrangeFamily('prerender');
       loadViewSources.resolves({
-        values: {
-          edgeDeployedUrls: null, deployedPrerenderUrls: new Map(), prerenderStatus: { pages: [] },
+        values: { ...family.extras(), edgeDeployedUrls: null },
+        states: {
+          edgeDeployedUrls: 'not-authorized',
+          deployedPrerenderUrls: 'ok',
+          prerenderStatus: 'ok',
+          geoExperiments: 'ok',
         },
-        states: { edgeDeployedUrls: 'not-authorized', deployedPrerenderUrls: 'ok', prerenderStatus: 'ok' },
       });
       const response = await get();
       expect(response.status).to.equal(403);
+    });
+
+    it('a denied prerender experiments source fails the whole view closed with 403', async () => {
+      const family = arrangeFamily('prerender');
+      loadViewSources.resolves({
+        values: { ...family.extras(), geoExperiments: null },
+        states: {
+          edgeDeployedUrls: 'ok',
+          deployedPrerenderUrls: 'ok',
+          prerenderStatus: 'ok',
+          geoExperiments: 'not-authorized',
+        },
+      });
+      const response = await get();
+      expect(response.status).to.equal(403);
+      expect(await response.text()).to.not.include('experiment');
+    });
+
+    it('reconciles prerender rows with the experiment records the sources deliver', async () => {
+      const family = arrangeFamily('prerender', {
+        suggestions: [{
+          id: 's-exp',
+          status: 'NEW',
+          data: {
+            url: 'https://www.example.com/exp', wordCountBefore: 100, wordCountAfter: 500, contentGainRatio: 5,
+          },
+        }],
+        extras: {
+          ...FAMILIES.prerender.extras(),
+          geoExperiments: {
+            isGAExperience: true,
+            inProgressSuggestionIds: ['s-exp'],
+            completedSuggestionIds: [],
+            failedOrCancelledSuggestionIds: [],
+          },
+        },
+      });
+      const response = await get();
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      validateBody(family, body);
+      expect(body.rows[0]).to.include({ edgeStatus: 'experiment-in-progress' });
+      expect(body.rows[0].buckets).to.deep.equal(['fixed']);
+      expect(body.summary.buckets).to.deep.equal({ current: 0, fixed: 1, ignored: 0 });
+      expect(body).to.not.have.property('warnings');
     });
 
     it('agentic-hits denial degrades the traffic column to warnings, not a failure', async () => {

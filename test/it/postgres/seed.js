@@ -43,8 +43,20 @@ import { pageTocOpportunities, pageTocSuggestions } from './seed-data/opportunit
 import { pageMetaOpportunities, pageMetaSuggestions } from './seed-data/opportunity-view-page-meta.js';
 import { pageCommerceOpportunities, pageCommerceSuggestions } from './seed-data/opportunity-view-page-commerce.js';
 import {
-  prerenderOpportunities, prerenderSuggestions, prerenderSites, prerenderSiteEnrollments,
+  prerenderOpportunities,
+  prerenderSuggestions,
+  prerenderSites,
+  prerenderSiteEnrollments,
+  prerenderExperiments,
 } from './seed-data/opportunity-view-prerender.js';
+import {
+  indexSites,
+  indexSiteEnrollments,
+  indexBrands,
+  indexBrandUrls,
+  indexOpportunities,
+  indexSuggestions,
+} from './seed-data/opportunity-view-index.js';
 import { opportunitySemanticEmbedding } from './seed-data/opportunity-semantic-embedding.js';
 import { semanticQueryEmbedding } from './seed-data/semantic-query-embedding.js';
 import { suggestionSemanticEmbedding } from './seed-data/suggestion-semantic-embedding.js';
@@ -91,7 +103,7 @@ const POSTGRES_DB = 'mysticat';
  * (Bulk inserts require uniform keys across all objects - PGRST102 - and seed
  * data has optional fields, so we insert individually but parallelize across tables.)
  */
-async function insertRows(table, rows, { asWriter = false } = {}) {
+async function insertRows(table, rows, { asWriter = false, batch = false } = {}) {
   // Most tables grant INSERT to postgrest_anon (default), so the unauthenticated
   // seed works. Append-only audit tables revoke anon INSERT (writer-only), so
   // pass { asWriter: true } to seed them with the postgrest_writer JWT.
@@ -102,7 +114,9 @@ async function insertRows(table, rows, { asWriter = false } = {}) {
   if (asWriter) {
     headers.Authorization = `Bearer ${POSTGREST_WRITER_JWT}`;
   }
-  for (const row of rows) {
+  // `batch` posts all rows in one request, which needs the same keys on every row (PGRST102): the
+  // fixtures that seed thousands of rows use it to stay fast.
+  for (const row of batch ? [rows] : rows) {
     const res = await fetch(`${POSTGREST_URL}/${table}`, {
       method: 'POST',
       headers,
@@ -619,7 +633,23 @@ export async function seedOpportunityViewPrerenderFixture() {
   await insertRows('site_enrollments', prerenderSiteEnrollments);
   await insertRows('opportunities', prerenderOpportunities);
   await insertRows('suggestions', prerenderSuggestions);
-}/**
+  await insertRows('geo_experiments', prerenderExperiments);
+}
+
+/**
+ * Lean opportunity index fixture: three LLMO sites of ORG_1 (one path-scoped), two brands, every
+ * record class the index has a rule for, and suggestions in every status the data service defines.
+ */
+export async function seedOpportunityViewIndexFixture() {
+  await insertRows('sites', indexSites);
+  await insertRows('site_enrollments', indexSiteEnrollments);
+  await insertRows('brands', indexBrands);
+  await insertRows('brand_urls', indexBrandUrls);
+  await insertRows('opportunities', indexOpportunities);
+  await insertRows('suggestions', indexSuggestions, { batch: true });
+}
+
+/**
  * Resets the PostgreSQL database: truncates all tables, then re-seeds baseline.
  * Called by each test suite in before() for full isolation.
  */

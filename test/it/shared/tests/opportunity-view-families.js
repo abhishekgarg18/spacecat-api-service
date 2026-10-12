@@ -33,10 +33,16 @@ const ID = {
 const path = (id) => `/sites/${SITE_1_ID}/opportunity-views/${id}`;
 
 /** Shared across every family: the response envelope, hygiene and the rejected legacy controls. */
-function assertCommonShape(body, { type, id, keys }) {
+function assertCommonShape(body, {
+  type, id, keys, updatedAt,
+}) {
   expect(Object.keys(body).sort()).to.deep.equal(keys);
   expect(body.type).to.equal(type);
   expect(body.opportunityId).to.equal(id);
+  // The opportunity's own header date and stored status, apart from `asOf`, which also covers the
+  // visible suggestions. Every seeded opportunity is NEW.
+  expect(body.opportunityUpdatedAt).to.equal(updatedAt);
+  expect(body.opportunityStatus).to.equal('NEW');
   const serialized = JSON.stringify(body);
   expect(serialized).to.not.include('not public');
   expect(serialized).to.not.include('private-seeder');
@@ -56,7 +62,11 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       assertCommonShape(res.body, {
         type: 'cited-analysis',
         id: ID.cited,
-        keys: ['asOf', 'opportunityId', 'report', 'rows', 'summary', 'type', 'variant'],
+        keys: [
+          'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+          'summary', 'type', 'variant',
+        ],
+        updatedAt: '2026-09-11T15:25:18.540Z',
       });
       expect(res.body.variant).to.equal('v1');
       expect(res.body.asOf).to.equal('2026-09-11T15:25:18.696Z');
@@ -68,8 +78,10 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       });
       // Every curated surface of the stored dashboard survives, not a flattened subset.
       expect(Object.keys(res.body.report).sort()).to.deep.equal([
-        'insightSources', 'marketLandscape', 'marketTracking', 'sentiment', 'title', 'topics',
+        'description', 'hasDashboard', 'insightSources', 'marketLandscape', 'marketTracking',
+        'sentiment', 'tags', 'title', 'topics',
       ]);
+      expect(res.body.report.hasDashboard).to.equal(true);
     });
 
     it('user: drops the OUTDATED cards this family does not load', async () => {
@@ -94,7 +106,11 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       assertCommonShape(res.body, {
         type: 'wikipedia-analysis',
         id: ID.wikipedia,
-        keys: ['asOf', 'opportunityId', 'report', 'rows', 'summary', 'type'],
+        keys: [
+          'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+          'summary', 'type',
+        ],
+        updatedAt: '2026-10-02T11:13:31.000Z',
       });
       expect(res.body.asOf).to.equal('2026-10-02T11:13:31.000Z');
       // Structured metric objects, not stringified summaries: each is a value plus a peer average.
@@ -116,6 +132,10 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       res.body.rows.forEach((row) => {
         expect(row.suggestionId, row.id).to.be.a('string');
         expect(row.reportItemId, row.id).to.be.a('string');
+        // The fixture's loaded rows are all NEW and carry no deployment or coverage flag.
+        expect(row.status, row.id).to.equal('NEW');
+        expect(row.buckets, row.id).to.deep.equal(['current']);
+        expect(row.suggestionValue, row.id).to.equal(null);
       });
       expect(new Set(res.body.rows.map((r) => r.suggestionId)).size)
         .to.equal(res.body.rows.length);
@@ -132,7 +152,11 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       assertCommonShape(res.body, {
         type: 'llm-blocked',
         id: ID.robots,
-        keys: ['asOf', 'opportunityId', 'report', 'rows', 'summary', 'type'],
+        keys: [
+          'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+          'summary', 'type',
+        ],
+        updatedAt: '2026-10-05T06:54:15.552Z',
       });
       expect(res.body.asOf).to.equal('2026-10-05T06:54:15.630Z');
       expect(res.body.rows).to.have.lengthOf(10);
@@ -168,7 +192,11 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       assertCommonShape(res.body, {
         type: 'info-gain',
         id: ID.infoGain,
-        keys: ['asOf', 'opportunityId', 'report', 'rows', 'summary', 'type'],
+        keys: [
+          'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+          'summary', 'type',
+        ],
+        updatedAt: '2026-04-01T21:35:24.292Z',
       });
       expect(res.body.asOf).to.equal('2026-04-01T21:35:24.292Z');
       expect(res.body.summary).to.deep.equal({
@@ -204,7 +232,11 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       assertCommonShape(res.body, {
         type: 'offsite-competitor-analysis',
         id: ID.competitor,
-        keys: ['asOf', 'opportunityId', 'report', 'rows', 'summary', 'type'],
+        keys: [
+          'asOf', 'opportunityId', 'opportunityStatus', 'opportunityUpdatedAt', 'report', 'rows',
+          'summary', 'type',
+        ],
+        updatedAt: '2026-09-24T06:23:50.728Z',
       });
       expect(res.body.asOf).to.equal('2026-09-24T06:23:50.728Z');
       // The decisive invariant: totalGaps is the stored fact for all 40 gaps, while visibleGaps

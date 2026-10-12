@@ -837,6 +837,10 @@ export default function getRouteHandlers(
     'GET /org/:spaceCatId/opportunities/count': llmoOpportunitiesController.getOpportunityCount,
     'GET /org/:spaceCatId/brands/all/opportunities': llmoOpportunitiesController.getBrandOpportunities,
     'GET /org/:spaceCatId/brands/:brandId/opportunities': llmoOpportunitiesController.getBrandOpportunities,
+    // Registration order is load-bearing: the static `all` entry must precede `:brandId`, or the
+    // route matcher and the FACS resolver would take `all` for a brand id.
+    'GET /org/:spaceCatId/brands/all/opportunity-views': opportunityViewController.getIndex,
+    'GET /org/:spaceCatId/brands/:brandId/opportunity-views': opportunityViewController.getIndex,
 
     // PLG Routes
     'POST /plg/onboard': plgOnboardingController.onboard,

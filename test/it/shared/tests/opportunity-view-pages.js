@@ -12,7 +12,7 @@
 
 /*
  * The two families that consume native sources: page suggestions (optional agentic hits) and
- * prerender (three REQUIRED stored sources).
+ * prerender (four REQUIRED stored sources, the experiments one included).
  *
  * Page suggestions is covered through three types on purpose, because the family's per-type
  * suggestion-status set is the thing most likely to regress silently: `toc` loads the default
@@ -36,6 +36,8 @@ const COMMERCE_ID = 'b7111111-1111-4111-b111-111111111111';
 const PRERENDER_ID = 'b8111111-1111-4111-b111-111111111111';
 // The prerender fixture owns this site; see seed-data/opportunity-view-prerender.js.
 const PRERENDER_SITE_ID = 'b9111111-1111-4111-b111-111111111111';
+// The suggestion the fixture's IN_PROGRESS experiment covers.
+const EXPERIMENT_SUGGESTION_ID = '5e000002-0000-4000-8000-000000000002';
 
 // Must match S3_SCRAPER_BUCKET in test/it/env.js and the key prerenderStatus reads.
 const SCRAPER_BUCKET = 'dummy-scraper-bucket';
@@ -102,6 +104,10 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
           expect(res.headers.get('cache-control')).to.equal('no-store');
           expect(res.body.type).to.equal(type);
           expect(res.body.opportunityId).to.equal(id);
+          // The opportunity's own date never runs ahead of asOf, which also covers the suggestions.
+          expect(res.body.opportunityStatus).to.equal('NEW');
+          expect(res.body.opportunityUpdatedAt).to.be.a('string');
+          expect(res.body.opportunityUpdatedAt <= res.body.asOf).to.equal(true);
           expect(res.body.rows).to.have.lengthOf(visible);
           expect(res.body.summary).to.deep.equal(summary);
           const serialized = JSON.stringify(res.body);
@@ -176,6 +182,11 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
         expect(res.headers.get('cache-control')).to.equal('no-store');
         expect(res.body.type).to.equal('prerender');
         expect(res.body.opportunityId).to.equal(PRERENDER_ID);
+        expect(res.body.opportunityStatus).to.equal('NEW');
+        expect(res.body.opportunityUpdatedAt).to.be.a('string');
+        expect(res.body.opportunityUpdatedAt <= res.body.asOf).to.equal(true);
+        // The experiments source resolved too, against the seeded GeoExperiment record.
+        expect(res.body.warnings ?? []).to.not.include('experiments-unavailable');
         // The scrape status resolved, so the headline is a real score rather than a null.
         expect(res.body.summary.avgLlmVisibilityScore).to.be.a('number');
         expect(res.body.summary.avgLlmVisibilityScore).to.be.within(0, 100);
@@ -198,6 +209,26 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
             expect(suggestion.edgeDeployed, row.id).to.be.a('boolean');
           });
         });
+      });
+
+      it('gives every row its tab membership and tallies them all in summary.buckets', async () => {
+        const res = await getHttpClient().admin.get(PRERENDER_PATH);
+        expect(res.status).to.equal(200);
+        res.body.rows.forEach((row) => expect(row.buckets, row.id).to.be.an('array'));
+        // Every class counts, including the domain row; a page-only tally would be one short.
+        ['current', 'fixed', 'ignored'].forEach((bucket) => {
+          expect(res.body.summary.buckets[bucket], bucket)
+            .to.equal(res.body.rows.filter((row) => row.buckets.includes(bucket)).length);
+        });
+      });
+
+      it('reconciles a page row with the in-progress experiment record', async () => {
+        const res = await getHttpClient().admin.get(PRERENDER_PATH);
+        expect(res.status).to.equal(200);
+        const row = res.body.rows.find((r) => r.suggestionId === EXPERIMENT_SUGGESTION_ID);
+        // Without the record this page is covered by the domain-wide rule and sits in no tab.
+        expect(row).to.include({ class: 'page', status: 'NEW', edgeStatus: 'experiment-in-progress' });
+        expect(row.buckets).to.deep.equal(['fixed']);
       });
 
       it('nulls the score when the scrape has not run, rather than inventing a zero', async () => {
@@ -229,6 +260,9 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
         expect(res.body.summary.buckets.fixed).to.equal(null);
         // ... while the counts that source never fed keep their real values.
         expect(res.body.summary.buckets.ignored).to.equal(0);
+        // Domain and path rows read their stored facts, so only page rows can be unknown.
+        res.body.rows.filter((row) => row.class !== 'page')
+          .forEach((row) => expect(row.buckets, row.id).to.be.an('array'));
         expect(res.body.summary.isDomainWideDeployed).to.equal(true);
         expect(res.body.rows).to.be.an('array').that.is.not.empty;
       });

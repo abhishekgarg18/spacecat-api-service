@@ -10,7 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { recordedAsOf, safeHttpUrl, compareText } from './utils.js';
+import {
+  recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl, compareText,
+} from './utils.js';
 
 function object(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -182,6 +184,8 @@ export function buildCompetitorAnalysisView({ opportunity, suggestions = [] }) {
     type: 'offsite-competitor-analysis',
     opportunityId: opportunity.id,
     asOf: recordedAsOf(opportunity, visible),
+    opportunityUpdatedAt: opportunityUpdatedAt(opportunity),
+    opportunityStatus: opportunityStatus(opportunity),
     summary: {
       totalGaps: finite(data.totalGaps),
       distinctCompetitors: finite(data.distinctCompetitors),

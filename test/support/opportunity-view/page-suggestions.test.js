@@ -73,6 +73,25 @@ describe('lean Page Suggestions view', () => {
     expect(Object.isFrozen(PAGE_TYPES)).to.equal(true);
   });
 
+  it('emits the opportunity header date and status apart from asOf on every page type', () => {
+    PAGE_TYPES.forEach((type) => {
+      const request = input(type, []);
+      request.opportunity.status = 'IGNORED';
+      const result = build(request);
+      const keys = Object.keys(result);
+      expect(keys.slice(keys.indexOf('asOf'), keys.indexOf('asOf') + 3), type)
+        .to.deep.equal(['asOf', 'opportunityUpdatedAt', 'opportunityStatus']);
+      expect(result.opportunityUpdatedAt, type).to.equal('2026-10-05T14:40:12.000Z');
+      expect(result.opportunityStatus, type).to.equal('IGNORED');
+    });
+    const newer = input('faq', [{
+      id: 'newer', status: 'NEW', updatedAt: '2026-10-09T00:00:00Z', data: { url: 'https://example.test/a' },
+    }]);
+    const result = build(newer);
+    expect(result.asOf).to.equal('2026-10-09T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-05T14:40:12.000Z');
+  });
+
   it('rejects an unknown type and a missing opportunity', () => {
     expect(() => buildPageSuggestionsView({ opportunity: { id: 'x', type: 'nope' }, suggestions: [] }))
       .to.throw('Unsupported page-suggestions type');

@@ -21,6 +21,14 @@ import {
 
 const UUID = '00000000-0000-4000-8000-000000000001';
 
+/** The experiments source for a site with none: a healthy, empty read. */
+const noExperiments = () => ({
+  isGAExperience: true,
+  inProgressSuggestionIds: [],
+  completedSuggestionIds: [],
+  failedOrCancelledSuggestionIds: [],
+});
+
 function suggestion(id, data = {}, status = 'NEW', extra = {}) {
   return {
     id,
@@ -47,9 +55,14 @@ function input(overrides = {}) {
       edgeDeployedUrls: new Map(),
       deployedPrerenderUrls: new Map(),
       prerenderStatus: { pages: [] },
+      geoExperiments: noExperiments(),
     },
     sourceStates: {
-      agenticHits: 'ok', edgeDeployedUrls: 'ok', deployedPrerenderUrls: 'ok', prerenderStatus: 'ok',
+      agenticHits: 'ok',
+      edgeDeployedUrls: 'ok',
+      deployedPrerenderUrls: 'ok',
+      prerenderStatus: 'ok',
+      geoExperiments: 'ok',
     },
     ...overrides,
   };
@@ -67,6 +80,9 @@ function withStates(states, overrides = {}) {
 
 const pageRow = (view, suffix) => view.rows
   .find((row) => row.class === 'page' && row.url.endsWith(suffix));
+
+/** The number of rows, of any class, that sit in a tab: what the tab badge counts. */
+const tally = (view, bucket) => view.rows.filter((row) => row.buckets?.includes(bucket)).length;
 
 describe('lean Prerender view', () => {
   let validate;
@@ -95,11 +111,26 @@ describe('lean Prerender view', () => {
   it('returns the lean two-plane envelope with no query, paging or telemetry fields', () => {
     const result = build();
     expect(Object.keys(result)).to.deep.equal([
-      'type', 'opportunityId', 'asOf', 'summary', 'report', 'rows',
+      'type', 'opportunityId', 'asOf', 'opportunityUpdatedAt', 'opportunityStatus',
+      'summary', 'report', 'rows',
     ]);
     expect(result).to.include({ type: 'prerender', opportunityId: 'opportunity' });
     expect(result).to.not.have.property('warnings');
     expect(JSON.stringify(result)).to.not.include('provenance');
+  });
+
+  it('emits the opportunity header date and status apart from asOf', () => {
+    const opportunity = {
+      ...input().opportunity, createdAt: '2026-10-01', updatedAt: '2026-10-05T00:00:00Z',
+    };
+    const request = input({
+      opportunity: { ...opportunity, status: 'RESOLVED' },
+      suggestions: [suggestion('newer', {}, 'NEW', { updatedAt: '2026-10-09T00:00:00Z' })],
+    });
+    const result = build(request);
+    expect(result.asOf).to.equal('2026-10-09T00:00:00.000Z');
+    expect(result.opportunityUpdatedAt).to.equal('2026-10-05T00:00:00.000Z');
+    expect(result.opportunityStatus).to.equal('RESOLVED');
   });
 
   it('reproduces the pinned G1 visibility oracle with real numeric fields', () => {
@@ -134,6 +165,7 @@ describe('lean Prerender view', () => {
     expect(path.url).to.equal('/blog/*');
     expect(path.id).to.equal('path:/blog/*');
     expect(path).to.include({ pathPattern: '/blog/*', urlCountFixed: 0, valuable: null });
+    expect(path.buckets).to.deep.equal(['current']);
     expect(path).to.not.have.property('aiSummary');
     expect(path).to.have.property('highImpactScore');
   });
@@ -197,7 +229,10 @@ describe('lean Prerender view', () => {
     }, { suggestions }));
     expect(result.rows).to.have.length(5153);
     expect(result.rows[0].class).to.equal('domain');
-    expect(result.summary.buckets).to.deep.equal({ current: 3, fixed: 1, ignored: 0 });
+    // 3 pages, 148 paths and the domain row are Current: the badge counts every row class.
+    expect(result.summary.buckets).to.deep.equal({ current: 152, fixed: 1, ignored: 0 });
+    expect(['current', 'fixed', 'ignored'].map((bucket) => tally(result, bucket)))
+      .to.deep.equal([152, 1, 0]);
     expect(result.summary.covered).to.equal(5000);
     expect(result.rows.filter((row) => row.class === 'path')).to.have.length(148);
     expect(result.rows.filter((row) => row.class === 'domain')).to.have.length(1);
@@ -223,6 +258,72 @@ describe('lean Prerender view', () => {
     expect(pageRow(result, '/cov').buckets).to.deep.equal([]);
     expect(pageRow(result, '/cov').covered).to.equal(true);
     expect(result.summary.covered).to.equal(1);
+  });
+
+  it('gives every row class its tab membership and counts all of them in summary.buckets', () => {
+    const result = build(input({
+      suggestions: [
+        suggestion('dom', { isDomainWide: true, allowedRegexPatterns: ['/*'] }),
+        suggestion('p-cur', { allowedRegexPatterns: ['/cur/*'] }),
+        suggestion('p-fix', { allowedRegexPatterns: ['/fix/*'], edgeDeployed: true }),
+        suggestion('p-skip', { allowedRegexPatterns: ['/skip/*'] }, 'SKIPPED'),
+        suggestion('page-cur'),
+        suggestion('page-fix', {}, 'FIXED'),
+      ],
+    }));
+    const buckets = (cls, suffix) => result.rows
+      .find((row) => row.class === cls && row.url.endsWith(suffix)).buckets;
+    expect(result.rows.find((row) => row.class === 'domain').buckets).to.deep.equal(['current']);
+    expect(buckets('path', '/cur/*')).to.deep.equal(['current']);
+    expect(buckets('path', '/fix/*')).to.deep.equal(['fixed']);
+    expect(buckets('path', '/skip/*')).to.deep.equal(['ignored']);
+    expect(buckets('page', '/page-cur')).to.deep.equal(['current']);
+    expect(buckets('page', '/page-fix')).to.deep.equal(['fixed']);
+    // Page-only would read 1/1/0: the domain row and two path rows are tabs too.
+    expect(result.summary.buckets).to.deep.equal({ current: 3, fixed: 2, ignored: 1 });
+    expect(result.rows.every((row) => Array.isArray(row.buckets))).to.equal(true);
+  });
+
+  it('keeps summary.buckets equal to the tally of rows[].buckets for every kind of set', () => {
+    const base = [
+      suggestion('dom', { isDomainWide: true, allowedRegexPatterns: ['/*'] }),
+      suggestion('path', { allowedRegexPatterns: ['/p/*'] }),
+    ];
+    const sets = {
+      empty: [],
+      'pages only': [suggestion('a'), suggestion('b', {}, 'FIXED'), suggestion('c', {}, 'SKIPPED')],
+      'deployed and skipped': [
+        suggestion('ignored', {}, 'SKIPPED'),
+        suggestion('ignored-deployed', { edgeDeployed: true }, 'SKIPPED'),
+      ],
+      'covered, deployed and plain': [
+        ...base,
+        suggestion('cov', { coveredByPattern: 'true' }),
+        suggestion('dep', { edgeDeployed: true }),
+        suggestion('plain'),
+      ],
+      // The domain-wide deployment hides undeployed path rows and covers the pages, yet the badge
+      // is still the tally of what the rows say: the app's Fixed-tab rule is a client filter.
+      'domain-wide deployed': [
+        suggestion('dom', { isDomainWide: true, allowedRegexPatterns: ['/*'] }, 'FIXED'),
+        suggestion('hidden-path', { allowedRegexPatterns: ['/hidden/*'] }),
+        suggestion('deployed-path', { allowedRegexPatterns: ['/shown/*'] }, 'FIXED'),
+        suggestion('fixed-page', {}, 'FIXED'),
+        suggestion('covered-page'),
+      ],
+    };
+    Object.entries(sets).forEach(([name, suggestions]) => {
+      const result = build(input({ suggestions }));
+      expect(result.summary.buckets, name).to.deep.equal({
+        current: tally(result, 'current'),
+        fixed: tally(result, 'fixed'),
+        ignored: tally(result, 'ignored'),
+      });
+    });
+    const deployed = build(input({ suggestions: sets['domain-wide deployed'] }));
+    expect(deployed.summary.isDomainWideDeployed).to.equal(true);
+    expect(deployed.rows.map((row) => row.id)).to.not.include('path:/hidden/*');
+    expect(deployed.summary.buckets).to.deep.equal({ current: 0, fixed: 3, ignored: 0 });
   });
 
   it('dedupes before enrichment, keeping the raw numeric edgeDeployed quirk', () => {
@@ -292,6 +393,194 @@ describe('lean Prerender view', () => {
     expect(result.rows).to.have.length(3);
   });
 
+  describe('experiment reconciliation', () => {
+    const MARKER = { edgeOptimizeStatus: 'EXPERIMENT_IN_PROGRESS' };
+    const experiments = (fields) => ({ ...noExperiments(), ...fields });
+    const reconciled = (geo, suggestions) => build(withSources(
+      { geoExperiments: experiments(geo) },
+      { suggestions },
+    ));
+
+    it('places a row with an in-progress record under Fixed, with or without a stored marker', () => {
+      const suggestions = [suggestion('a'), suggestion('b'), suggestion('c', MARKER)];
+      const before = reconciled({}, suggestions);
+      expect(pageRow(before, '/a').buckets).to.deep.equal(['current']);
+      // The marker alone is enough: no record has stripped it.
+      expect(pageRow(before, '/c').buckets).to.deep.equal(['fixed']);
+      expect(pageRow(before, '/c').edgeStatus).to.equal('experiment-in-progress');
+      expect(before.summary.buckets).to.deep.equal({ current: 2, fixed: 1, ignored: 0 });
+
+      const after = reconciled({ inProgressSuggestionIds: ['a'] }, suggestions);
+      expect(pageRow(after, '/a')).to.include({ status: 'NEW', deployed: false, covered: false });
+      expect(pageRow(after, '/a').buckets).to.deep.equal(['fixed']);
+      expect(pageRow(after, '/a').edgeStatus).to.equal('experiment-in-progress');
+      expect(pageRow(after, '/b').buckets).to.deep.equal(['current']);
+      expect(after.summary.buckets).to.deep.equal({ current: 1, fixed: 2, ignored: 0 });
+    });
+
+    it('reports a completed record as FIXED and clears the marker label', () => {
+      const result = reconciled(
+        { completedSuggestionIds: ['a', 'b'] },
+        [suggestion('a', MARKER), suggestion('b', { edgeOptimizeStatus: 'STALE' }), suggestion('c')],
+      );
+      expect(pageRow(result, '/a').status).to.equal('FIXED');
+      expect(pageRow(result, '/a').buckets).to.deep.equal(['fixed']);
+      // Neither the experiment marker nor a stale label survives the record: the label comes from
+      // the deployment flags, which say nothing here.
+      expect(pageRow(result, '/a').edgeStatus).to.equal('marked-fixed');
+      expect(pageRow(result, '/b').edgeStatus).to.equal('marked-fixed');
+      expect(pageRow(result, '/a').deployed).to.equal(false);
+      expect(pageRow(result, '/c')).to.include({ status: 'NEW' });
+      expect(result.summary.buckets).to.deep.equal({ current: 1, fixed: 2, ignored: 0 });
+    });
+
+    it('puts a failed or cancelled record back to its stored state and drops the whole marker', () => {
+      const result = reconciled({ failedOrCancelledSuggestionIds: ['a', 'b'] }, [
+        suggestion('a', MARKER),
+        suggestion('b', { edgeOptimizeStatus: 'STALE', edgeDeployed: true }),
+        suggestion('c', { edgeOptimizeStatus: 'STALE', edgeDeployed: true }),
+      ]);
+      expect(pageRow(result, '/a')).to.include({ status: 'NEW', edgeStatus: null });
+      expect(pageRow(result, '/a').buckets).to.deep.equal(['current']);
+      // The stale label goes with the record; without one it is kept.
+      expect(pageRow(result, '/b').edgeStatus).to.equal('deployed');
+      expect(pageRow(result, '/c').edgeStatus).to.equal('stale');
+    });
+
+    it('ranks an in-progress record over both terminal ones, and completed over failed', () => {
+      const result = reconciled({
+        inProgressSuggestionIds: ['a', 'd'],
+        // The loader already removes in-progress ids from these; the builder does not rely on it.
+        completedSuggestionIds: ['a', 'b', 'c'],
+        failedOrCancelledSuggestionIds: ['b', 'c', 'd'],
+      }, [suggestion('a'), suggestion('b'), suggestion('c', MARKER), suggestion('d', MARKER)]);
+      expect(pageRow(result, '/a')).to.include({ status: 'NEW', edgeStatus: 'experiment-in-progress' });
+      expect(pageRow(result, '/d')).to.include({ status: 'NEW', edgeStatus: 'experiment-in-progress' });
+      expect(pageRow(result, '/b').status).to.equal('FIXED');
+      expect(pageRow(result, '/c').status).to.equal('FIXED');
+      expect(pageRow(result, '/c').edgeStatus).to.equal('marked-fixed');
+    });
+
+    it('reconciles every row class and keeps summary.buckets the tally of the rows', () => {
+      const result = reconciled(
+        { inProgressSuggestionIds: ['dom'], completedSuggestionIds: ['path'] },
+        [
+          suggestion('dom', { isDomainWide: true, allowedRegexPatterns: ['/*'] }),
+          suggestion('path', { allowedRegexPatterns: ['/p/*'] }),
+          suggestion('page'),
+        ],
+      );
+      const domain = result.rows.find((row) => row.class === 'domain');
+      const path = result.rows.find((row) => row.class === 'path');
+      expect(domain).to.include({ status: 'NEW', edgeStatus: 'experiment-in-progress' });
+      expect(domain.buckets).to.deep.equal(['fixed']);
+      expect(path).to.include({ status: 'FIXED', edgeStatus: 'marked-fixed' });
+      expect(path.buckets).to.deep.equal(['fixed']);
+      expect(result.summary.buckets).to.deep.equal({ current: 1, fixed: 2, ignored: 0 });
+      expect(result.summary.isDomainWideDeployed).to.equal(false);
+    });
+
+    it('counts a covered row in an experiment as Fixed, not as covered', () => {
+      const suggestions = [suggestion('a', { coveredByPattern: 'true' }), suggestion('b', { coveredByPattern: 'true' })];
+      const result = reconciled({ inProgressSuggestionIds: ['a'] }, suggestions);
+      expect(pageRow(result, '/a').buckets).to.deep.equal(['fixed']);
+      expect(pageRow(result, '/a').covered).to.equal(true);
+      expect(pageRow(result, '/b').buckets).to.deep.equal([]);
+      expect(result.summary.covered).to.equal(1);
+    });
+
+    it('known divergence: path aggregates use the unreconciled rows (the app reconciles first)', () => {
+      const suggestions = [
+        suggestion('a'),
+        suggestion('c', { wordCountBefore: 400 }, 'IN_PROGRESS'),
+        suggestion('path', { allowedRegexPatterns: ['/c/*'], url: 'https://www.example.com/c' }),
+      ];
+      const sources = {
+        agenticHits: new Map([['/a', 300], ['/c', 80]]),
+        edgeDeployedUrls: new Map(),
+        deployedPrerenderUrls: new Map(),
+        prerenderStatus: { pages: [] },
+      };
+      const run = (geo) => build(input({
+        suggestions,
+        sourceInputs: { ...sources, geoExperiments: experiments(geo) },
+      }));
+      const plain = run({});
+      const withRecord = run({ completedSuggestionIds: ['c'] });
+      expect(pageRow(withRecord, '/c').status).to.equal('FIXED');
+      expect(withRecord.summary.buckets).to.not.deep.equal(plain.summary.buckets);
+      // Known divergence from the app, pinned on purpose. The app builds its path rows from the
+      // reconciled rows, where this page would now count as fixed. The path row does not follow:
+      // it reads the rows as stored.
+      expect(withRecord.rows.find((row) => row.class === 'path'))
+        .to.deep.equal(plain.rows.find((row) => row.class === 'path'));
+    });
+
+    it('ignores a malformed experiments value or list', () => {
+      const result = reconciled({
+        inProgressSuggestionIds: [7, null, 'a'],
+        completedSuggestionIds: 'b',
+        failedOrCancelledSuggestionIds: { 0: 'c' },
+      }, [suggestion('a'), suggestion('b'), suggestion('c')]);
+      expect(result.rows.map((row) => row.buckets)).to.deep.equal([['fixed'], ['current'], ['current']]);
+      expect(pageRow(result, '/b').status).to.equal('NEW');
+      const bare = build(withSources({ geoExperiments: 'not-an-object' }, { suggestions: [suggestion('a')] }));
+      expect(pageRow(bare, '/a').buckets).to.deep.equal(['current']);
+    });
+
+    it('fails open when the experiments could not be read: markers reconcile, nothing is unknown', () => {
+      const suggestions = [
+        suggestion('a'),
+        suggestion('marked', MARKER),
+        suggestion('fixed', {}, 'FIXED'),
+        suggestion('skipped', {}, 'SKIPPED'),
+        suggestion('path', { allowedRegexPatterns: ['/p/*'], ...MARKER }),
+      ];
+      // The loader's value for a failed read is the empty input; a denial never reaches a builder.
+      for (const geoExperiments of [noExperiments(), null]) {
+        const result = build(withStates({ geoExperiments: 'unavailable' }, {
+          suggestions,
+          sourceInputs: {
+            agenticHits: new Map(),
+            edgeDeployedUrls: new Map(),
+            deployedPrerenderUrls: new Map(),
+            prerenderStatus: { pages: [] },
+            geoExperiments,
+          },
+        }));
+        expect(result.warnings).to.deep.equal(['experiments-unavailable']);
+        expect(pageRow(result, '/a')).to.include({ deployed: false, covered: false });
+        expect(pageRow(result, '/a').buckets).to.deep.equal(['current']);
+        // A stored marker still places the row under Fixed; no record is there to strip it.
+        expect(pageRow(result, '/marked').buckets).to.deep.equal(['fixed']);
+        expect(pageRow(result, '/marked').edgeStatus).to.equal('experiment-in-progress');
+        expect(pageRow(result, '/fixed').buckets).to.deep.equal(['fixed']);
+        expect(pageRow(result, '/skipped').buckets).to.deep.equal(['ignored']);
+        expect(result.rows.find((row) => row.class === 'path').buckets).to.deep.equal(['fixed']);
+        expect(result.rows.every((row) => Array.isArray(row.buckets))).to.equal(true);
+        expect(result.summary.buckets).to.deep.equal({ current: 1, fixed: 3, ignored: 1 });
+        expect(result.summary.estimatedContentGain).to.be.a('number');
+      }
+    });
+
+    it('lists the experiments warning last, after the other stored sources', () => {
+      const result = build(withStates({
+        agenticHits: 'unavailable',
+        edgeDeployedUrls: 'unavailable',
+        deployedPrerenderUrls: 'unavailable',
+        prerenderStatus: 'unavailable',
+        geoExperiments: 'unavailable',
+      }, { suggestions: [suggestion('a')] }));
+      expect(result.warnings).to.deep.equal([
+        'traffic-unavailable',
+        'edge-deployment-unavailable',
+        'prerender-deployment-unavailable',
+        'scrape-status-unavailable',
+        'experiments-unavailable',
+      ]);
+    });
+  });
+
   it('maps the edge status vocabulary including the honest empty experiment state', () => {
     const result = build(input({
       suggestions: [suggestion(UUID, { edgeOptimizeStatus: 'EXPERIMENT_IN_PROGRESS' }, 'FIXED')],
@@ -338,6 +627,7 @@ describe('lean Prerender view', () => {
         edgeDeployedUrls: new Map(),
         deployedPrerenderUrls: new Map(),
         prerenderStatus: { pages: [] },
+        geoExperiments: noExperiments(),
       },
     }));
     const path = result.rows.find((row) => row.class === 'path');
@@ -361,6 +651,27 @@ describe('lean Prerender view', () => {
       }
     });
 
+    it('keeps domain and path buckets as arrays and the tally honest when a deployment source fails', () => {
+      const result = build(withStates({ edgeDeployedUrls: 'unavailable' }, {
+        suggestions: [
+          suggestion('dom', { isDomainWide: true, allowedRegexPatterns: ['/*'] }),
+          suggestion('path', { allowedRegexPatterns: ['/p/*'] }),
+          suggestion('a'),
+          suggestion('skipped', {}, 'SKIPPED'),
+        ],
+      }));
+      // Only a would-be-fixed page row is unknown; domain and path rows read their stored facts,
+      // exactly as their `deployed` and `edgeStatus` already did.
+      expect(result.rows.filter((row) => row.class !== 'page').map((row) => row.buckets))
+        .to.deep.equal([['current'], ['current']]);
+      expect(pageRow(result, '/a').buckets).to.equal(null);
+      expect(pageRow(result, '/skipped').buckets).to.deep.equal(['ignored']);
+      expect(result.summary.buckets).to.deep.equal({
+        current: null, fixed: null, ignored: tally(result, 'ignored'),
+      });
+      expect(result.summary.buckets.ignored).to.equal(1);
+    });
+
     it('preserves a known stored FIXED fact even when both bucket sources fail', () => {
       const result = build(withStates(
         { edgeDeployedUrls: 'unavailable', deployedPrerenderUrls: 'unavailable' },
@@ -381,7 +692,11 @@ describe('lean Prerender view', () => {
         const result = build(withSources({ prerenderStatus: null }, {
           suggestions: [suggestion('a')],
           sourceStates: {
-            agenticHits: 'ok', edgeDeployedUrls: 'ok', deployedPrerenderUrls: 'ok', prerenderStatus: state,
+            agenticHits: 'ok',
+            edgeDeployedUrls: 'ok',
+            deployedPrerenderUrls: 'ok',
+            prerenderStatus: state,
+            geoExperiments: 'ok',
           },
         }));
         expect(result.summary.avgLlmVisibilityScore).to.equal(null);
@@ -403,6 +718,7 @@ describe('lean Prerender view', () => {
           edgeDeployedUrls: new Map(),
           deployedPrerenderUrls: new Map(),
           prerenderStatus: { pages: [] },
+          geoExperiments: noExperiments(),
         },
       }));
       expect(result.rows.find((row) => row.class === 'domain').traffic).to.equal(100);
@@ -431,7 +747,11 @@ describe('lean Prerender view', () => {
     const missing = build(withSources({ prerenderStatus: null }, {
       suggestions: [suggestion('a')],
       sourceStates: {
-        agenticHits: 'ok', edgeDeployedUrls: 'ok', deployedPrerenderUrls: 'ok', prerenderStatus: 'unavailable',
+        agenticHits: 'ok',
+        edgeDeployedUrls: 'ok',
+        deployedPrerenderUrls: 'ok',
+        prerenderStatus: 'unavailable',
+        geoExperiments: 'ok',
       },
     }));
     expect(missing.summary.avgLlmVisibilityScore).to.equal(null);
@@ -447,7 +767,11 @@ describe('lean Prerender view', () => {
     const neverAudited = build(withSources({ prerenderStatus: null }, {
       suggestions: [suggestion('a')],
       sourceStates: {
-        agenticHits: 'ok', edgeDeployedUrls: 'ok', deployedPrerenderUrls: 'ok', prerenderStatus: 'ok',
+        agenticHits: 'ok',
+        edgeDeployedUrls: 'ok',
+        deployedPrerenderUrls: 'ok',
+        prerenderStatus: 'ok',
+        geoExperiments: 'ok',
       },
     }));
     expect(neverAudited.summary.avgLlmVisibilityScore).to.equal(null);
@@ -458,7 +782,11 @@ describe('lean Prerender view', () => {
     const sourceDown = build(withSources({ prerenderStatus: null }, {
       suggestions: [suggestion('a')],
       sourceStates: {
-        agenticHits: 'ok', edgeDeployedUrls: 'ok', deployedPrerenderUrls: 'ok', prerenderStatus: 'unavailable',
+        agenticHits: 'ok',
+        edgeDeployedUrls: 'ok',
+        deployedPrerenderUrls: 'ok',
+        prerenderStatus: 'unavailable',
+        geoExperiments: 'ok',
       },
     }));
     expect(sourceDown.summary.avgLlmVisibilityScore).to.equal(null);
@@ -477,6 +805,7 @@ describe('lean Prerender view', () => {
         edgeDeployedUrls: new Map(),
         deployedPrerenderUrls: new Map(),
         prerenderStatus: { pages: [] },
+        geoExperiments: noExperiments(),
       },
     }));
     const score = (suffix) => pageRow(result, `/${suffix}`).highImpactScore;
@@ -496,6 +825,7 @@ describe('lean Prerender view', () => {
         edgeDeployedUrls: new Map(),
         deployedPrerenderUrls: new Map(),
         prerenderStatus: { pages: [] },
+        geoExperiments: noExperiments(),
       },
     }));
     expect(result.rows).to.have.length(105);
@@ -574,5 +904,15 @@ describe('lean Prerender view', () => {
     expect(example, 'examples.yaml lean-opportunity-prerender').to.be.an('object');
     expect(validate(example), JSON.stringify(validate.errors)).to.equal(true);
     expect(validateRoot(example), JSON.stringify(validateRoot.errors)).to.equal(true);
+  });
+
+  it('publishes an example whose summary.buckets is the tally of its own rows', () => {
+    const example = examples['lean-opportunity-prerender'].value;
+    expect(example.summary.isDomainWideDeployed).to.equal(false);
+    expect(example.rows.map((row) => row.class)).to.deep.equal(['domain', 'path', 'page', 'page']);
+    expect(example.summary.buckets).to.deep.equal({
+      current: tally(example, 'current'), fixed: tally(example, 'fixed'), ignored: tally(example, 'ignored'),
+    });
+    expect(example.summary.buckets).to.deep.equal({ current: 3, fixed: 1, ignored: 0 });
   });
 });
