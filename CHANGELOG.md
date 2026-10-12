@@ -1,3 +1,10 @@
+## [1.854.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.854.0...v1.854.1) (2026-10-12)
+
+
+### Bug Fixes
+
+* **serenity:** durably deduplicate CSV import Slack alerts ([#148](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/148)) ([c62349d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c62349dbb44ba6b3d66a2e5f6d5a63825ac0bc2c)), closes [#33](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/33) [#144](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/144)
+
 ## Unreleased
 
 ### Bug Fixes
