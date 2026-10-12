@@ -1,3 +1,10 @@
+## [1.852.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.852.0...v1.852.1) (2026-10-12)
+
+
+### Bug Fixes
+
+* **elements:** pass upstream Semrush 404 through as 404 instead of 502 ([#145](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/145)) ([f1ce8ae](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f1ce8ae995736a23ef2aca3f1884f7f88a1d28ed))
+
 # [1.852.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.851.1...v1.852.0) (2026-10-12)
 
 
