@@ -97,6 +97,104 @@ describe('market-tracking-trends definitions', () => {
         filters: [{ op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_project' }] }],
       });
     });
+
+    describe('facet filters (category/origin/source/type/intent/topic)', () => {
+      it('turns a single categories value into one CBF_tags or-block AND member', () => {
+        const payload = buildMarketMentionsTrendPayload({
+          ...range, categories: ['category__Foo__Foo'],
+        });
+        expect(payload.filters.advanced.filters).to.deep.equal([
+          { op: 'or', filters: [{ op: 'eq', val: 'category__Foo__Foo', col: 'CBF_tags' }] },
+        ]);
+      });
+
+      it('merges categories/origin/source/type into a single shared CBF_tags or-block', () => {
+        const payload = buildMarketCitationsTrendPayload({
+          ...range,
+          categories: ['category__Foo__Foo'],
+          origin: 'human',
+          source: 'semrush',
+          type: 'branded',
+        });
+        expect(payload.filters.advanced.filters).to.deep.equal([
+          {
+            op: 'or',
+            filters: [
+              { op: 'eq', val: 'category__Foo__Foo', col: 'CBF_tags' },
+              { op: 'eq', val: 'origin__human', col: 'CBF_tags' },
+              { op: 'eq', val: 'source__semrush', col: 'CBF_tags' },
+              { op: 'eq', val: 'type__branded', col: 'CBF_tags' },
+            ],
+          },
+        ]);
+      });
+
+      it('gives intent its own independent CBF_intent or-block', () => {
+        const payload = buildMarketMentionsTrendPayload({ ...range, intent: 'commercial' });
+        expect(payload.filters.advanced.filters).to.deep.equal([
+          { op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }] },
+        ]);
+      });
+
+      it('gives topic its own independent CBF_topic or-block', () => {
+        const payload = buildMarketCitationsTrendPayload({
+          ...range, topic: 'Furniture and Home Goods Retailers',
+        });
+        expect(payload.filters.advanced.filters).to.deep.equal([
+          {
+            op: 'or',
+            filters: [{ op: 'eq', val: 'Furniture and Home Goods Retailers', col: 'CBF_topic' }],
+          },
+        ]);
+      });
+
+      it('keeps the legacy tagPaths/category faceted filter and the new categories '
+        + 'shared facet block as separate AND members', () => {
+        const payload = buildMarketMentionsTrendPayload({
+          ...range,
+          tagPaths: ['audience__b2b'],
+          categories: ['category__Foo__Foo'],
+        });
+        expect(payload.filters.advanced.filters).to.deep.equal([
+          { op: 'or', filters: [{ op: 'eq', val: 'audience__b2b', col: 'CBF_tags' }] },
+          { op: 'or', filters: [{ op: 'eq', val: 'category__Foo__Foo', col: 'CBF_tags' }] },
+        ]);
+      });
+
+      it('adds project scoping, the shared facet block, and intent/topic as four '
+        + 'independent AND members (in that order)', () => {
+        const payload = buildMarketMentionsTrendPayload({
+          ...range,
+          projectIds: ['p1'],
+          categories: ['category__Foo__Foo'],
+          intent: 'commercial',
+          topic: 'Furniture and Home Goods Retailers',
+        });
+        expect(payload.filters.advanced.filters).to.deep.equal([
+          { op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_project' }] },
+          { op: 'or', filters: [{ op: 'eq', val: 'category__Foo__Foo', col: 'CBF_tags' }] },
+          { op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }] },
+          {
+            op: 'or',
+            filters: [{ op: 'eq', val: 'Furniture and Home Goods Retailers', col: 'CBF_topic' }],
+          },
+        ]);
+      });
+
+      it('adds no block for blank-only category/origin/source/type/intent/topic values, '
+        + 'and still omits advanced entirely when nothing else applies', () => {
+        const payload = buildMarketMentionsTrendPayload({
+          ...range,
+          categories: ['', ''],
+          origin: '',
+          source: '',
+          type: undefined,
+          intent: '',
+          topic: '',
+        });
+        expect(payload.filters).to.not.have.property('advanced');
+      });
+    });
   });
 
   describe('transformMarketTrackingTrends', () => {
@@ -410,6 +508,8 @@ describe('market-tracking-trends definitions', () => {
         promptsCited: null,
         sourceTotalPrompts: null,
         averagePosition: 3.2,
+        shareOfVoice: 0.05,
+        visibility: 0.12,
       }],
     });
 
@@ -454,6 +554,49 @@ describe('market-tracking-trends definitions', () => {
         sourceTotalPrompts: null,
         averagePosition: null,
       });
+    });
+
+    it('returns null shareOfVoice/visibility for a competitor when y__sov/y__visibility are absent (enriched shape only)', () => {
+      const raw = {
+        blocks: {
+          lines: [
+            {
+              x: '2026-09-06', legend: 'Lovesac', y__mentions: 10, y__sov: 0.5, y__visibility: 0.6,
+            },
+            { x: '2026-09-06', legend: 'Rival', y__mentions: 4 },
+          ],
+        },
+      };
+      const [row] = transformMarketTrackingTrends(raw, undefined, 'Lovesac', { granularity: 'day' });
+      expect(row.competitors[0]).to.include({ name: 'Rival', shareOfVoice: null, visibility: null });
+    });
+
+    it('clamps a competitor visibility into [0,1] and does not source it from the citations element', () => {
+      const raw = {
+        blocks: {
+          lines: [
+            {
+              x: '2026-09-06', legend: 'Lovesac', y__mentions: 10, y__visibility: 0.6,
+            },
+            {
+              x: '2026-09-06', legend: 'Rival', y__mentions: 4, y__visibility: 1.4,
+            },
+          ],
+        },
+      };
+      const citationsOnly = {
+        blocks: {
+          lines: [
+            {
+              x: '2026-09-06', legend: 'Rival', y__mentions: 2, y__visibility: 0.9,
+            },
+          ],
+        },
+      };
+      const [row] = transformMarketTrackingTrends(raw, citationsOnly, 'Lovesac', { granularity: 'day' });
+      // Clamped to 1 (not the raw 1.4), and unaffected by the citations element's own
+      // y__visibility (0.9) for the same legend — only TRENDS_MV feeds this field today.
+      expect(row.competitors[0]).to.include({ name: 'Rival', visibility: 1 });
     });
   });
 });

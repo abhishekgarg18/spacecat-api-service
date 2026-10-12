@@ -3247,7 +3247,12 @@ describe('Sites Controller', () => {
   it('logs error and returns zeroed metrics when rum query fails', async () => {
     const rumApiClient = {
       query: sandbox.stub().rejects(new Error('RUM query failed')),
-      retrieveDomainkey: sandbox.stub().resolves('domain-key'),
+      // Reject (rather than resolve a truthy domainkey) so the shared wwwUrlResolver's
+      // hasBundleData() probe is never reached — that helper hits the real
+      // bundles.aem.page over HTTPS when given a usable domainkey, which is unmocked
+      // here and would otherwise leak a live network call out of this unit test
+      // (domain value isn't asserted below, so this doesn't change test intent).
+      retrieveDomainkey: sandbox.stub().rejects(new Error('No domain key')),
     };
     const s3 = {
       s3Client: { send: sandbox.stub().resolves({ Body: { transformToString: () => '[]' } }) },

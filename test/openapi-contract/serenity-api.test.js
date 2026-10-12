@@ -632,6 +632,8 @@ const FIXTURES = {
           promptsCited: 40,
           sourceTotalPrompts: 672,
           averagePosition: null,
+          shareOfVoice: 0.07,
+          visibility: 0.15,
         }],
       };
       return {

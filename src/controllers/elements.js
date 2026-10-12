@@ -359,6 +359,63 @@ function tagFilterParams(query) {
   return { tagPaths: normalized };
 }
 
+/**
+ * Single-value "shared facet" query params for `getMarketTrackingTrends` and
+ * `getCompetitorSummary` — `category`/`origin`/`source`/`type` (LLMO-7xxx). Each is a
+ * client-supplied, already fully-qualified `CBF_tags` value (e.g. `category__Foo__Foo`,
+ * `origin__human`, `source__semrush`, `type__branded`) forwarded to the element payload
+ * builder VERBATIM via the existing `categories` param — no reformatting/validation
+ * beyond non-blank, since the client is expected to supply the correct full path.
+ *
+ * ⚠️ `category` here intentionally differs from sibling routes (e.g. `getPrompts`'s
+ * `category`/`categoryId`): it does NOT accept the `categoryId` alias, and it does NOT
+ * OR into the legacy `tagPath`/`category` faceted-family block from
+ * {@link buildFacetedTagFilters} — it lands in its own separate ANDed `advanced` block
+ * (merged with `origin`/`source`/`type`, see {@link buildSharedFacetFilter} in
+ * market-tracking-trends.js). Semrush does not yet have category IDs for this facet —
+ * only the full tag path is supported — so there is no `categoryId` to alias here; this
+ * is a deliberate divergence from sibling routes, not an oversight.
+ *
+ * At most ONE of the four may be supplied: Semrush cannot yet AND these facets
+ * independently against this element (see {@link buildSharedFacetFilter} in
+ * market-tracking-trends.js) — allowing two at once would silently OR them together
+ * rather than erroring, which is misleading, so this is rejected outright until that
+ * upstream gap is closed.
+ *
+ * `intent`/`topic` are independent single values forwarded as-is to their own
+ * `CBF_intent`/`CBF_topic` filters — no mutual-exclusion constraint with each other
+ * or with the four facets above.
+ *
+ * @param {object} query - Extracted query params.
+ * @returns {{ categories?: string[], intent?: string, topic?: string }}
+ * @throws {ErrorWithStatusCode} 400 (`code: 'multipleFacetFilters'`) when more than
+ *   one of `category`/`origin`/`source`/`type` is supplied.
+ */
+function facetFilterParams(query) {
+  const facets = ['category', 'origin', 'source', 'type']
+    .filter((key) => hasText(query?.[key]));
+  if (facets.length > 1) {
+    const error = new ErrorWithStatusCode(
+      `Only one of category, origin, source, type may be provided at a time (received: ${facets.join(', ')})`,
+      400,
+    );
+    error.code = 'multipleFacetFilters';
+    throw error;
+  }
+
+  const out = {};
+  if (facets.length === 1) {
+    out.categories = [String(query[facets[0]]).trim()];
+  }
+  if (hasText(query?.intent)) {
+    out.intent = String(query.intent).trim();
+  }
+  if (hasText(query?.topic)) {
+    out.topic = String(query.topic).trim();
+  }
+  return out;
+}
+
 function rejectUnsupportedTagFilter(query) {
   if (Array.isArray(query?.tagPath) && query.tagPath.length > 0) {
     const error = new ErrorWithStatusCode(
@@ -2646,7 +2703,12 @@ export default function ElementsController(context, log, env) {
    * (default: 28-day trailing window), `model`/`platform` (default search-gpt),
    * `projectId`/`project_id` (CSV of Semrush project UUIDs to scope to;
    * absent → aggregate across every project the brand owns), `siteId`/`site_id`
-   * (cross-check only — must belong to `:brandId`).
+   * (cross-check only — must belong to `:brandId`). Also: at most ONE of
+   * `category`/`origin`/`source`/`type` (each a full, pre-formatted `CBF_tags` value,
+   * e.g. `category__Foo__Foo`, `origin__human` — forwarded verbatim; 400
+   * `multipleFacetFilters` if more than one is supplied), plus independent single
+   * values `intent` (→ `CBF_intent`) and `topic` (→ `CBF_topic`). See
+   * {@link facetFilterParams}.
    */
   /* c8 ignore start -- market-tracking-trends POC endpoint; unit tests intentionally deferred */
   const getMarketTrackingTrends = async (ctx) => {
@@ -2748,6 +2810,7 @@ export default function ElementsController(context, log, env) {
         brandName: brand.name,
         granularity,
         ...tagFilterParams(query),
+        ...facetFilterParams(query),
       });
       return cachedOk(result);
     } catch (e) {
@@ -3077,6 +3140,7 @@ export default function ElementsController(context, log, env) {
         projectIds,
         brandName: brand.name,
         ...tagFilterParams(query),
+        ...facetFilterParams(query),
       });
       return cachedOk(result);
     } catch (e) {

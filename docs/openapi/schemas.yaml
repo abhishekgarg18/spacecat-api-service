@@ -15540,15 +15540,38 @@ SerenityMarketTrackingTrendsEnriched:
               competitors:
                 type: array
                 description: |
-                  Per-competitor explicit counts (no rates), sorted by
+                  Per-competitor explicit counts plus the two per-competitor rate fields
+                  surfaced today (`shareOfVoice`, `visibility`), sorted by
                   `mentionOccurrences` desc then `name`.
                 items:
                   allOf:
                     - $ref: '#/SerenityMarketTrackingCounts'
                     - type: object
-                      required: [name]
+                      required: [name, shareOfVoice, visibility]
                       properties:
                         name: { type: string }
+                        shareOfVoice:
+                          type: [number, 'null']
+                          format: double
+                          minimum: 0
+                          maximum: 1
+                          description: |
+                            The competitor's own Share of Voice this bucket (raw `y__sov`
+                            from the mentions element, clamped 0-1), independent of the
+                            brand's `shareOfVoice` above. `null` when Semrush did not send
+                            the raw field for this competitor/bucket.
+                        visibility:
+                          type: [number, 'null']
+                          format: double
+                          minimum: 0
+                          maximum: 1
+                          description: |
+                            The competitor's own visibility this bucket (raw
+                            `y__visibility` from the mentions element only, clamped 0-1),
+                            independent of the brand's `brandVisibility` above. `null`
+                            when Semrush did not send the raw field for this
+                            competitor/bucket. The citations element's per-competitor
+                            source visibility is not yet surfaced here.
     pointsTotal:
       type: integer
       minimum: 0

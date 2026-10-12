@@ -477,6 +477,28 @@ Follow these steps in order. Steps 1–4 are contained within `src/support/eleme
    'GET /v2/orgs/:spaceCatId/serenity/my-new-element': elementsController.getMyNewElement,
    ```
 
+7. **Add or update the per-element reference doc** in
+   [`docs/semrush-element-id-reference/`](../semrush-element-id-reference/). This is **required**
+   for every new element UUID, and whenever an existing element's supported payload changes (e.g.
+   a new filter param is added to its definition file):
+   - File name: `<element-uuid>.md` (one file per UUID — if the UUID is shared across sections,
+     see the `⚠️ Shared UUID` convention used in
+     [`b5281393-ee98-4c38-9ed5-3437b0c450c3.md`](../semrush-element-id-reference/b5281393-ee98-4c38-9ed5-3437b0c450c3.md)
+     and note it there instead of creating a second file).
+   - Required sections, in this order (use the file above as the template):
+     1. Header/metadata block (`Constant`, `Type`, `Status` if shared).
+     2. `## What this element returns` — response shape, field-by-field.
+     3. `## Supported payload` — every filter/param the builder accepts, plus a generated sample
+        request payload (produce it by actually invoking the builder function — don't hand-write
+        it).
+     4. `## Sample response` — a real captured response, with any notable field behavior called
+        out.
+     5. `## Screenshot (Semrush Report Builder)` — a screenshot of the element as configured in
+        Report Builder, saved to `docs/semrush-element-id-reference/images/<element-uuid>.png`
+        and embedded via `![alt](./images/<element-uuid>.png)`.
+   - A PR that adds a new element or extends a definition file's accepted params without a
+     matching update here is incomplete.
+
 ---
 
 ## All Known Element IDs

@@ -36,11 +36,71 @@ import { buildFacetedTagFilters } from './prompts.js';
  *     the generic field name) and `y__visibility` (source visibility =
  *     prompts_with_mentions / total_prompts).
  *
- * `y__sov`/`y__visibility` are only meaningful for the tracked brand's own row (the
- * legend matching `brandName`); competitor rows only ever surface mentions/citations.
+ * `y__visibility` and `y__sov` ARE both per-legend (brand and competitors alike) —
+ * Semrush computes them the same way for every row, there's nothing brand-specific
+ * about the metric itself. They're surfaced per-competitor too, but only in the
+ * enriched/`granularity` response shape (`competitors[].visibility` /
+ * `competitors[].shareOfVoice`, see {@link transformMarketTrackingTrends}), and so far
+ * only for the TRENDS_MV (mentions) element — MARKET_CITATIONS_TREND's per-competitor
+ * `y__visibility` (source visibility) is not yet surfaced here, pending a follow-up.
+ * The legacy `weeklyTrends` shape's `competitors[]` still carry only mentions/citations.
  */
 
-/* c8 ignore start -- market-tracking-trends payload builders; unit tests intentionally deferred */
+/**
+ * Builds the single merged `CBF_tags` OR-block for `categories`/`origin`/`source`/`type`.
+ *
+ * ⚠️ Semrush gap (verified live, to be revisited): these four facets cannot yet be
+ * AND'd independently against this element — they must all land in ONE `or` block of
+ * plain `eq`/`CBF_tags` filters, e.g.
+ * `{ op: 'or', filters: [
+ *   { op: 'eq', val: 'category__Foo__Foo', col: 'CBF_tags' },
+ *   { op: 'eq', val: 'origin__human', col: 'CBF_tags' },
+ *   { op: 'eq', val: 'source__semrush', col: 'CBF_tags' },
+ *   { op: 'eq', val: 'type__branded', col: 'CBF_tags' },
+ * ] }`. This is independent of (and additive to) the legacy `tagPaths`/`category`
+ * faceted-family filtering from {@link buildFacetedTagFilters} — both can be present
+ * on the same request as separate `advanced` AND-members.
+ *
+ * ⚠️ `origin`/`source`/`type` are NOT reachable from the API today: the controller's
+ * `facetFilterParams` forwards whichever single facet query param the client supplied
+ * (`category`/`origin`/`source`/`type`) as an already-fully-qualified value via
+ * `categories` ONLY — it never populates these three separately. They're kept here,
+ * bare-value (not pre-prefixed) and self-prefixing, as forward-compatible plumbing for
+ * once the Semrush AND-limitation above is lifted and these facets can be wired as
+ * independent filters (the way `intent`/`topic` already are) instead of funneling
+ * through the shared `categories` OR-block. Do NOT wire a caller's pre-formatted
+ * `category`/`origin`/`source`/`type` query value into these params as-is — they
+ * expect a bare value and will double-prefix (e.g. `origin__origin__human`).
+ *
+ * @param {object} params
+ * @param {string[]} [params.categories] - Pre-formatted `CBF_tags` values (the caller
+ *   supplies the full tag path, e.g. `category__Foo__Foo`); multiple values are OR'd in.
+ * @param {string} [params.origin] - Single pre-value (e.g. `human`); sent as `origin__<val>`.
+ *   Not yet reachable from the API — see note above.
+ * @param {string} [params.source] - Single pre-value (e.g. `semrush`); sent as `source__<val>`.
+ *   Not yet reachable from the API — see note above.
+ * @param {string} [params.type] - Single pre-value (e.g. `branded`); sent as `type__<val>`.
+ *   Not yet reachable from the API — see note above.
+ * @returns {object|null} The merged OR filter node, or `null` when nothing was supplied.
+ */
+function buildSharedFacetFilter({
+  categories, origin, source, type,
+}) {
+  const values = [
+    ...(Array.isArray(categories) ? categories.filter(hasText) : []),
+    ...(hasText(origin) ? [`origin__${origin}`] : []),
+    ...(hasText(source) ? [`source__${source}`] : []),
+    ...(hasText(type) ? [`type__${type}`] : []),
+  ];
+  if (values.length === 0) {
+    return null;
+  }
+  return {
+    op: 'or',
+    filters: values.map((val) => ({ op: 'eq', val, col: 'CBF_tags' })),
+  };
+}
+
 /**
  * Builds the bucketed payload for a market-tracking trend `line` element.
  * Shape verified against the live MFE: top-level `auto_bucketing` (`"week"` by default;
@@ -62,11 +122,19 @@ import { buildFacetedTagFilters } from './prompts.js';
  *   single selected region → one id; the aggregate "all regions" view → every project
  *   the brand owns. Empty → no project scoping (workspace-wide).
  * @param {string} params.projectCol - `CBF_project` (mentions) or `CBF_projects` (citations).
+ * @param {string[]} [params.categories] - See {@link buildSharedFacetFilter}; multiple
+ *   pre-formatted `CBF_tags` values, merged with `origin`/`source`/`type` into one OR block.
+ * @param {string} [params.origin] - Single value → `origin__<val>` (merged, see above).
+ * @param {string} [params.source] - Single value → `source__<val>` (merged, see above).
+ * @param {string} [params.type] - Single value → `type__<val>` (merged, see above).
+ * @param {string} [params.intent] - Single value → its own independent `CBF_intent` OR-block.
+ * @param {string} [params.topic] - Single value → its own independent `CBF_topic` OR-block.
  * @param {string} [params.granularity='week'] - `day` | `week` | `month`.
  * @returns {object} Elements API request payload.
  */
 function buildMarketTrendPayload({
   model, platform, startDate, endDate, projectIds = [], projectCol, tagPaths, category,
+  categories, origin, source, type, intent, topic,
   granularity = 'week',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
@@ -83,6 +151,18 @@ function buildMarketTrendPayload({
     });
   }
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  const sharedFacetFilter = buildSharedFacetFilter({
+    categories, origin, source, type,
+  });
+  if (sharedFacetFilter) {
+    advancedFilters.push(sharedFacetFilter);
+  }
+  if (hasText(intent)) {
+    advancedFilters.push({ op: 'or', filters: [{ op: 'eq', val: intent, col: 'CBF_intent' }] });
+  }
+  if (hasText(topic)) {
+    advancedFilters.push({ op: 'or', filters: [{ op: 'eq', val: topic, col: 'CBF_topic' }] });
+  }
   return {
     auto_bucketing: toAutoBucketing(granularity),
     filters: {
@@ -108,7 +188,6 @@ export function buildMarketMentionsTrendPayload(params = {}) {
 export function buildMarketCitationsTrendPayload(params = {}) {
   return buildMarketTrendPayload({ ...params, projectCol: 'CBF_projects' });
 }
-/* c8 ignore stop */
 
 // Raw TRENDS_MV / MARKET_CITATIONS_TREND count + position keys surfaced verbatim when the
 // caller opts into the enriched shape (`options.granularity`). Keyed by the response field
@@ -170,8 +249,15 @@ function addCount(target, field, value) {
  * `mentionOccurrences`, `promptsMentioned`, `totalPrompts`, `citationOccurrences`,
  * `promptsCited`, `sourceTotalPrompts` and `averagePosition` (`null` when Semrush did not
  * send the raw field), and `competitors[]` with the same explicit count fields +
- * `averagePosition`. There are deliberately NO `mentions`/`citations` aliases and no
- * week-only fields in enriched rows. Rates are never added to competitors.
+ * `averagePosition` + `shareOfVoice` + `visibility` (each competitor's own `y__sov` /
+ * `y__visibility` from the mentions (TRENDS_MV) element, independent of the brand's;
+ * `null` when Semrush did not send it). There are deliberately NO `mentions`/`citations`
+ * aliases and no week-only fields in enriched rows.
+ * `brandVisibility`/`sourceVisibility` (the bucket-level, brand-only fields) are never
+ * added to competitors — `competitors[].visibility` is a separate, per-competitor field
+ * sourced from the same raw `y__visibility` key, mentions element only for now; the
+ * citations element's per-competitor `y__visibility` (source visibility) is not yet
+ * surfaced.
  *
  * @param {object} mentionsRaw - Raw TRENDS_MV response (mentions, share of voice,
  *   brand visibility).
@@ -209,7 +295,13 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
     let comp = bucket.competitors.get(name);
     if (!comp) {
       comp = {
-        name, mentions: 0, citations: 0, counts: {}, averagePosition: undefined,
+        name,
+        mentions: 0,
+        citations: 0,
+        counts: {},
+        averagePosition: undefined,
+        shareOfVoice: undefined,
+        visibility: undefined,
       };
       bucket.competitors.set(name, comp);
     }
@@ -244,6 +336,23 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
         const position = finiteOrNull(line.y__position);
         if (position !== null) {
           target.averagePosition = position;
+        }
+        // Competitors' own y__sov / y__visibility (unlike the brand's, assigned below
+        // via brandFields) are otherwise discarded — each competitor's enriched row
+        // should carry its own share of voice + visibility alongside averagePosition,
+        // the same per-legend rates Semrush already returns on this (mentions) element
+        // (enriched shape only; legacy competitors[] stays unchanged). The citations
+        // element's per-competitor y__visibility (source visibility) is not surfaced
+        // here yet.
+        if (!isBrand) {
+          const sov = finiteOrNull(line.y__sov);
+          if (sov !== null) {
+            target.shareOfVoice = Math.min(1, Math.max(0, sov));
+          }
+          const visibility = finiteOrNull(line.y__visibility);
+          if (visibility !== null) {
+            target.visibility = Math.min(1, Math.max(0, visibility));
+          }
         }
       }
       if (isBrand) {
@@ -297,6 +406,8 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
     name: comp.name,
     ...explicitCounts(comp),
     averagePosition: comp.averagePosition ?? null,
+    shareOfVoice: comp.shareOfVoice ?? null,
+    visibility: comp.visibility ?? null,
   });
 
   const enrichedRow = (bucket) => {

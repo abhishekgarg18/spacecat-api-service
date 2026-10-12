@@ -4327,6 +4327,12 @@ v2-serenity-market-tracking-trends:
       `startDate` and `endDate` must be supplied together or not at all — a
       half-supplied range falls back to the full default as a unit. The resolved
       span is capped at 366 days (400 otherwise).
+
+      Optional facet filters: at most ONE of `category`/`origin`/`source`/`type`
+      (full, pre-formatted `CBF_tags` values forwarded verbatim; more than one is
+      a 400 `multipleFacetFilters`), plus independent single values `intent`
+      (`CBF_intent`) and `topic` (`CBF_topic`). See the parameter descriptions
+      below.
     operationId: listSerenityMarketTrackingTrends
     security:
       - session_token: []
@@ -4413,6 +4419,59 @@ v2-serenity-market-tracking-trends:
           Optional cross-check: must resolve to the same brand as `:brandId`
           (400 otherwise). Alias `site_id`. Does not itself narrow the query.
         schema: { type: string }
+      - name: category
+        in: query
+        required: false
+        description: |
+          Full, pre-formatted `CBF_tags` category path (e.g.
+          `category__Furniture and Home Goods Retailers__Furniture and Home Goods
+          Retailers`), forwarded verbatim. At most ONE of `category`/`origin`/
+          `source`/`type` may be supplied — Semrush cannot yet AND these facets
+          independently against this element, so more than one is a 400
+          (`multipleFacetFilters`) naming the params received, rather than
+          silently ORing them together.
+        schema: { type: string }
+      - name: origin
+        in: query
+        required: false
+        description: |
+          Full, pre-formatted `CBF_tags` origin value (e.g. `origin__human`),
+          forwarded verbatim. See `category` for the mutual-exclusion rule shared
+          by `category`/`origin`/`source`/`type`.
+        schema: { type: string }
+      - name: source
+        in: query
+        required: false
+        description: |
+          Full, pre-formatted `CBF_tags` source value (e.g. `source__semrush`),
+          forwarded verbatim. See `category` for the mutual-exclusion rule shared
+          by `category`/`origin`/`source`/`type`.
+        schema: { type: string }
+      - name: type
+        in: query
+        required: false
+        description: |
+          Full, pre-formatted `CBF_tags` type value (e.g. `type__branded`),
+          forwarded verbatim. See `category` for the mutual-exclusion rule shared
+          by `category`/`origin`/`source`/`type`.
+        schema: { type: string }
+      - name: intent
+        in: query
+        required: false
+        description: |
+          Single value (e.g. `commercial`) forwarded verbatim to its own
+          `CBF_intent` filter. Independent of `category`/`origin`/`source`/`type`
+          and of `topic` — no mutual exclusion.
+        schema: { type: string }
+      - name: topic
+        in: query
+        required: false
+        description: |
+          Single value (e.g. `Furniture and Home Goods Retailers`) forwarded
+          verbatim to its own `CBF_topic` filter. Independent of
+          `category`/`origin`/`source`/`type` and of `intent` — no mutual
+          exclusion.
+        schema: { type: string }
     responses:
       '200':
         description: Market tracking trends retrieved (legacy or enriched shape).
@@ -4460,6 +4519,8 @@ v2-serenity-market-tracking-trends:
                           promptsCited: 40
                           sourceTotalPrompts: 672
                           averagePosition: null
+                          shareOfVoice: 0.07
+                          visibility: 0.15
                   pointsTotal: 1
                   pointsReturned: 1
                   truncated: false

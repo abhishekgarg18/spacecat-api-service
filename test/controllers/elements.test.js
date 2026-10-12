@@ -2485,6 +2485,51 @@ describe('ElementsController', () => {
         expect(serviceStub.getMarketTrackingTrends.called).to.equal(false);
       });
 
+      it('market-tracking-trends forwards a single category/origin/source/type as categories', async () => {
+        const cases = [
+          ['category', 'category__Furniture and Home Goods Retailers__Furniture and Home Goods Retailers'],
+          ['origin', 'origin__human'],
+          ['source', 'source__semrush'],
+          ['type', 'type__branded'],
+        ];
+        // eslint-disable-next-line no-restricted-syntax
+        for (const [key, value] of cases) {
+          const ctx = bpCtx('market-tracking-trends', `?${key}=${encodeURIComponent(value)}`);
+          // eslint-disable-next-line no-await-in-loop
+          const res = await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
+          expect(res.status, key).to.equal(200);
+          expect(serviceStub.getMarketTrackingTrends.lastCall.args[1].categories, key)
+            .to.deep.equal([value]);
+        }
+      });
+
+      it('market-tracking-trends forwards intent and topic independently of each other and of the facets', async () => {
+        const ctx = bpCtx('market-tracking-trends', '?intent=commercial&topic=Furniture%20and%20Home%20Goods%20Retailers&category=category__Foo__Foo');
+        await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
+        const params = serviceStub.getMarketTrackingTrends.lastCall.args[1];
+        expect(params.intent).to.equal('commercial');
+        expect(params.topic).to.equal('Furniture and Home Goods Retailers');
+        expect(params.categories).to.deep.equal(['category__Foo__Foo']);
+      });
+
+      it('market-tracking-trends rejects more than one of category/origin/source/type with a 400', async () => {
+        const ctx = bpCtx('market-tracking-trends', '?category=category__Foo__Foo&origin=origin__human');
+        const res = await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
+        expect(res.status).to.equal(400);
+        const body = await readBody(res);
+        expect(body.error).to.equal('multipleFacetFilters');
+        expect(body.message).to.match(/Only one of category, origin, source, type/);
+        expect(body.message).to.match(/received: category, origin/);
+        expect(serviceStub.getMarketTrackingTrends.called).to.equal(false);
+      });
+
+      it('market-tracking-trends omits categories/intent/topic when none are supplied', async () => {
+        const ctx = bpCtx('market-tracking-trends', '?startDate=2026-09-03&endDate=2026-10-02');
+        await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
+        const params = serviceStub.getMarketTrackingTrends.lastCall.args[1];
+        expect(params).to.not.have.any.keys('categories', 'intent', 'topic');
+      });
+
       it('sentiment-overview omits granularity when absent and rejects an unknown value', async () => {
         const ctx = bpCtx('sentiment-overview', '?startDate=2026-09-03&endDate=2026-10-02');
         const res = await ElementsController(ctx, fakeLog(), ENV).listSentimentOverview(ctx);

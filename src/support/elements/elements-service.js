@@ -1078,6 +1078,21 @@ export function createElementsService(transport, log) {
      * @param {string} [params.projectId] - Single Semrush project UUID (one region).
      * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
      * @param {string} params.brandName - Tracked brand display name (matches its legend).
+     * @param {string[]} [params.categories] - Pre-formatted `CBF_tags` values (e.g.
+     *   `category__Foo__Foo`); merged with `origin`/`source`/`type` into one shared
+     *   OR-block (Semrush gap — these facets can't yet be AND'd independently; see
+     *   {@link buildSharedFacetFilter} in market-tracking-trends.js).
+     * @param {string} [params.origin] - Single value (e.g. `human`), merged as above. Not
+     *   yet reachable from the controller (which forwards the client's single chosen
+     *   facet query param via `categories` only) — kept as forward-compatible plumbing
+     *   for once Semrush can AND these facets independently; see the note on
+     *   {@link buildSharedFacetFilter} in market-tracking-trends.js.
+     * @param {string} [params.source] - Single value (e.g. `semrush`), merged as above. Not
+     *   yet reachable from the controller — see `origin` note above.
+     * @param {string} [params.type] - Single value (e.g. `branded`), merged as above. Not
+     *   yet reachable from the controller — see `origin` note above.
+     * @param {string} [params.intent] - Single value → its own independent `CBF_intent` filter.
+     * @param {string} [params.topic] - Single value → its own independent `CBF_topic` filter.
      * @param {'day'|'week'|'month'} [params.granularity] - Bucket size. Absent → legacy
      *   weekly payload + exactly `{ weeklyTrends }`; present (including `week`) →
      *   exactly `{ granularity, trends, pointsTotal, pointsReturned, truncated }` with the
@@ -1089,6 +1104,7 @@ export function createElementsService(transport, log) {
     /* c8 ignore start -- market-tracking-trends POC endpoint; unit tests intentionally deferred */
     async getMarketTrackingTrends(workspaceId, {
       model, platform, startDate, endDate, projectId, projectIds, brandName, tagPaths, category,
+      categories, origin, source, type, intent, topic,
       granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
@@ -1104,6 +1120,12 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             tagPaths,
             category,
+            categories,
+            origin,
+            source,
+            type,
+            intent,
+            topic,
             granularity: granularity || 'week',
           }),
         ),
@@ -1118,6 +1140,12 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             tagPaths,
             category,
+            categories,
+            origin,
+            source,
+            type,
+            intent,
+            topic,
             granularity: granularity || 'week',
           }),
         ),
@@ -1152,11 +1180,19 @@ export function createElementsService(transport, log) {
      * @param {string} [params.projectId] - Single Semrush project UUID (one region).
      * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
      * @param {string} params.brandName - Tracked brand display name (excluded from the result).
+     * @param {string[]} [params.categories] - See {@link getMarketTrackingTrends}'s
+     *   `categories`/`origin`/`source`/`type` merged-OR-block note; same semantics here.
+     * @param {string} [params.origin] - See above.
+     * @param {string} [params.source] - See above.
+     * @param {string} [params.type] - See above.
+     * @param {string} [params.intent] - Single value → independent `CBF_intent` filter.
+     * @param {string} [params.topic] - Single value → independent `CBF_topic` filter.
      * @returns {Promise<{competitors: Array<{name: string, mentions: number, citations: number}>}>}
      */
     /* c8 ignore start -- competitor-summary POC endpoint; unit tests intentionally deferred */
     async getCompetitorSummary(workspaceId, {
       model, platform, startDate, endDate, projectId, projectIds, brandName, tagPaths, category,
+      categories, origin, source, type, intent, topic,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [mentions, citations] = await Promise.all([
@@ -1171,6 +1207,12 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             tagPaths,
             category,
+            categories,
+            origin,
+            source,
+            type,
+            intent,
+            topic,
           }),
         ),
         transport.fetchElement(
@@ -1184,6 +1226,12 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             tagPaths,
             category,
+            categories,
+            origin,
+            source,
+            type,
+            intent,
+            topic,
           }),
         ),
       ]);

@@ -73,11 +73,55 @@ ambiguous legacy `mentions`/`citations` aliases are NOT repeated in `trends` (le
 | `promptsCited` | MARKET_CITATIONS_TREND `y__prompts_with_mentions` | Distinct prompts citing the brand (Semrush UI "Citations") |
 | `sourceTotalPrompts` | MARKET_CITATIONS_TREND `y__total_prompts` | Source-visibility denominator |
 
-Enriched `competitors[]` carry `name` plus the same explicit count fields and `averagePosition`
-(each `null` where Semrush did not return it for that legend); rates are never added to
-competitors. Example (2026-09-06 capture, US-en + US-es, search-gpt, day): Lovesac
-`mentionOccurrences` 5552 / `promptsMentioned` 3104 / `totalPrompts` 7837; West Elm
-`mentionOccurrences` 1084 / `promptsMentioned` 941.
+Enriched `competitors[]` carry `name` plus the same explicit count fields, `averagePosition`,
+`shareOfVoice` and `visibility` (each `null` where Semrush did not return it for that legend)
+— each competitor's own `y__sov`/`y__visibility` from the mentions (TRENDS_MV) element,
+independent of the brand's `shareOfVoice`/`brandVisibility` above. `brandVisibility`/
+`sourceVisibility` (the brand-only, bucket-level fields) are never added to competitors;
+`competitors[].visibility` is a separate per-competitor field, mentions element only for
+now — the citations element's per-competitor source visibility is not yet surfaced. Example
+(2026-09-06 capture, US-en + US-es, search-gpt, day): Lovesac `mentionOccurrences` 5552 /
+`promptsMentioned` 3104 / `totalPrompts` 7837; West Elm `mentionOccurrences` 1084 /
+`promptsMentioned` 941.
+
+```json
+{
+  "granularity": "day",
+  "trends": [
+    {
+      "period": "2026-07-05",
+      "date": "2026-07-05",
+      "shareOfVoice": 0.42,
+      "brandVisibility": 0.61,
+      "sourceVisibility": 0.33,
+      "mentionOccurrences": 900,
+      "promptsMentioned": 410,
+      "totalPrompts": 672,
+      "citationOccurrences": 5000,
+      "promptsCited": 222,
+      "sourceTotalPrompts": 672,
+      "averagePosition": 1.7,
+      "competitors": [
+        {
+          "name": "Rival One",
+          "mentionOccurrences": 150,
+          "promptsMentioned": 90,
+          "totalPrompts": 672,
+          "citationOccurrences": 300,
+          "promptsCited": 40,
+          "sourceTotalPrompts": 672,
+          "averagePosition": null,
+          "shareOfVoice": 0.07,
+          "visibility": 0.15
+        }
+      ]
+    }
+  ],
+  "pointsTotal": 1,
+  "pointsReturned": 1,
+  "truncated": false
+}
+```
 
 ### Response shape
 
