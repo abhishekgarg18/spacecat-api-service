@@ -1,3 +1,10 @@
+## [1.856.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.1...v1.856.2) (2026-10-13)
+
+
+### Bug Fixes
+
+* **llmo:** narrow org-wide opportunity routes and the index brand scope to FACS-viewable sites (LLMO-8383) ([#156](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/156)) ([3014ecb](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/3014ecbc3b0757c5df03aa6c0fa725c79190528e))
+
 ## [1.856.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.0...v1.856.1) (2026-10-13)
 
 
