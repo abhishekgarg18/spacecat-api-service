@@ -160,6 +160,10 @@ const routeFacsCapabilities = {
     'POST /sites/:siteId/prompt-suggestion-schedules', // authorizeWrite (admin || S2S cap)
     // Job-owned brand promptPreferences — admin-or-S2S (brand:write); not a customer FACS surface.
     'PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences', // admin || S2S brand:write
+    // Brand-context prefill (LLMO-8282) — admin-or-S2S (brand:write); not a customer FACS surface.
+    // Opening it to customers or IMS technical accounts means reclassifying it under LLMO
+    // `can_configure` and replacing the controller's admin-or-S2S gate.
+    'POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill', // admin || S2S brand:write
     // OAE validation jobs — triggered internally (e.g. the edge-deploy flow) or by other
     // spacecat services, not a customer-facing FACS surface.
     'POST /sites/:siteId/llmo/oae-validation/jobs',

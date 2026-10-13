@@ -1631,6 +1631,80 @@ export async function setBrandPromptPreferences({
   return { matched: row?.matched === true, changed: row?.changed === true };
 }
 
+/** `updated_by` marker for a brand_context written by the prefill route (LLMO-8282). */
+export const BRAND_CONTEXT_PREFILL_UPDATED_BY = 'brand-context-prefill';
+
+/**
+ * Writes a generated `brand_context` once per brand (LLMO-8282).
+ *
+ * One conditional UPDATE writes the draft and stamps `brand_context_prefilled_at`, only while
+ * `brand_context IS NULL AND brand_context_prefilled_at IS NULL`. A customer value that lands
+ * first is never overwritten, and a customer who clears a pre-filled draft never gets it back
+ * (API writes store a blank value as NULL, so without the marker "never written" and "cleared"
+ * would be the same state). Nothing clears the marker. Soft-deleted brands are skipped.
+ * The update moves `updated_at` (BEFORE UPDATE trigger). A PATCH that sends `expectedUpdatedAt`
+ * from before the prefill gets `409 brand_stale_write`; one without it overwrites the draft.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId - SpaceCat organization UUID
+ * @param {string} params.brandId - Brand UUID
+ * @param {string} params.brandContext - Generated text (sanitized, trimmed and capped here too)
+ * @param {object} params.postgrestClient - PostgREST client
+ * @returns {Promise<{prefilled: boolean, found: boolean}>} `prefilled` is false when the brand
+ *   already has a brand_context or was pre-filled before. `found` is false when the brand is
+ *   deleted or not in the organization (nothing is written then either).
+ */
+export async function prefillBrandContext({
+  organizationId,
+  brandId,
+  brandContext,
+  postgrestClient,
+}) {
+  if (!postgrestClient?.from) {
+    throw new Error('PostgREST client is required');
+  }
+  const value = normalizeNullableText(brandContext, 'brandContext');
+  if (!value) {
+    const error = new Error('brandContext must be a non-empty string');
+    error.status = 400;
+    throw error;
+  }
+  // The PostgREST message can carry schema detail; keep it on `cause` (logged by the caller)
+  // and out of the 500 body.
+  const failed = (cause) => new Error('Failed to prefill brand context', { cause });
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({
+      brand_context: value,
+      brand_context_prefilled_at: new Date().toISOString(),
+      updated_by: BRAND_CONTEXT_PREFILL_UPDATED_BY,
+    })
+    .eq('organization_id', organizationId)
+    .eq('id', brandId)
+    .neq('status', 'deleted')
+    .is('brand_context', null)
+    .is('brand_context_prefilled_at', null)
+    .select('id');
+  if (error) {
+    throw failed(error);
+  }
+  if (Array.isArray(data) && data.length > 0) {
+    return { prefilled: true, found: true };
+  }
+  // Nothing written: tell "has a value or was pre-filled before" apart from a deleted brand.
+  const { data: live, error: readError } = await postgrestClient
+    .from('brands')
+    .select('id')
+    .eq('organization_id', organizationId)
+    .eq('id', brandId)
+    .neq('status', 'deleted')
+    .maybeSingle();
+  if (readError) {
+    throw failed(readError);
+  }
+  return { prefilled: false, found: Boolean(live) };
+}
+
 /**
  * True when the site is a Semrush market mirror — i.e. it is linked to a brand
  * via a `brand_sites` row tagged `type='serenity'`. These rows are written ONLY

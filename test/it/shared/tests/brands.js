@@ -256,6 +256,113 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
     });
   });
 
+  describe('Brands v2 brand-context-prefill (LLMO-8282)', () => {
+    before(() => resetData());
+
+    async function createBlankBrand(http, name) {
+      const createRes = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name,
+        region: ['US'],
+        status: 'pending',
+      });
+      expect(createRes.status).to.equal(201);
+      expect(createRes.body.brandContext).to.equal(null);
+      return createRes.body;
+    }
+
+    const prefillUrl = (brandId) => `/v2/orgs/${ORG_1_ID}/brands/${brandId}/brand-context-prefill`;
+
+    it('fills a blank brandContext once and never overwrites an existing value', async () => {
+      const http = getHttpClient();
+      const { id: brandId, updatedAt: createdAt } = await createBlankBrand(http, 'Brand Context Prefill Brand');
+
+      const first = await http.admin.post(prefillUrl(brandId), { brandContext: '  Generated draft  ' });
+      expect(first.status).to.equal(200);
+      expect(first.body).to.deep.equal({ prefilled: true });
+
+      const afterFirst = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(afterFirst.body.brandContext).to.equal('Generated draft');
+      expect(afterFirst.body.updatedBy).to.equal('brand-context-prefill');
+      expect(afterFirst.body.updatedAt).to.not.equal(createdAt);
+
+      const second = await http.admin.post(prefillUrl(brandId), { brandContext: 'Another draft' });
+      expect(second.status).to.equal(200);
+      expect(second.body).to.deep.equal({ prefilled: false });
+
+      const afterSecond = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(afterSecond.body.brandContext).to.equal('Generated draft');
+      expect(afterSecond.body.updatedAt).to.equal(afterFirst.body.updatedAt);
+    });
+
+    it('does not pre-fill again after the customer clears the draft', async () => {
+      const http = getHttpClient();
+      const { id: brandId } = await createBlankBrand(http, 'Brand Context Prefill Cleared Brand');
+
+      const first = await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
+      expect(first.body).to.deep.equal({ prefilled: true });
+
+      const cleared = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`, { brandContext: '' });
+      expect(cleared.status).to.equal(200);
+      expect(cleared.body.brandContext).to.equal(null);
+
+      const again = await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
+      expect(again.status).to.equal(200);
+      expect(again.body).to.deep.equal({ prefilled: false });
+
+      const after = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(after.body.brandContext).to.equal(null);
+    });
+
+    it('returns 404 for a deleted brand', async () => {
+      const http = getHttpClient();
+      const { id: brandId } = await createBlankBrand(http, 'Brand Context Prefill Deleted Brand');
+      const deleted = await http.admin.delete(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(deleted.status).to.be.oneOf([200, 204]);
+
+      const response = await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
+      expect(response.status).to.equal(404);
+    });
+
+    it('lets an S2S consumer with brand:write prefill with a session scoped to the brand org', async () => {
+      const http = getHttpClient();
+      const { id: brandId } = await createBlankBrand(http, 'Brand Context Prefill S2S Brand');
+
+      // CONSUMER_2 holds brand:write; this token's tenants claim names ORG_1, as a
+      // /auth/s2s/login session minted for ORG_1's imsOrgId (or one of its site baseURLs) does.
+      const response = await http.s2sSentimentRead.post(prefillUrl(brandId), { brandContext: 'S2S draft' });
+      expect(response.status).to.equal(200);
+      expect(response.body).to.deep.equal({ prefilled: true });
+
+      const after = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(after.body.brandContext).to.equal('S2S draft');
+    });
+
+    it('rejects an S2S consumer with brand:write whose session is not scoped to the brand org', async () => {
+      const http = getHttpClient();
+      const { id: brandId } = await createBlankBrand(http, 'Brand Context Prefill Unscoped Brand');
+
+      // Same consumer, but the token carries no ORG_1 tenant: the capability gate passes
+      // and the organization access check rejects it.
+      const response = await http.s2sConsumerReadAll.post(prefillUrl(brandId), { brandContext: 'S2S draft' });
+      expect(response.status).to.equal(403);
+
+      const after = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
+      expect(after.body.brandContext).to.equal(null);
+    });
+
+    it('rejects a non-admin caller with 403 and a blank value with 400', async () => {
+      const http = getHttpClient();
+      const url = prefillUrl(BRAND_1_ID);
+
+      const forbiddenRes = await http.user.post(url, { brandContext: 'Generated draft' });
+      expect(forbiddenRes.status).to.equal(403);
+
+      const blankRes = await http.admin.post(url, { brandContext: '   ' });
+      expect(blankRes.status).to.equal(400);
+      expect(blankRes.body.message).to.equal('brandContext must be a non-empty string');
+    });
+  });
+
   describe('Brands v2 aliases (regions) + competitors (aliases) round-trip', () => {
     before(() => resetData());
 

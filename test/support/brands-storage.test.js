@@ -42,6 +42,7 @@ import {
   listRegions,
   setBrandClaimsEnabled,
   setBrandPromptPreferences,
+  prefillBrandContext,
   readSerenityFlagScopes,
   withSerenityState,
   normalizeBrandName,
@@ -4757,6 +4758,120 @@ describe('brands-storage', () => {
       await expect(setBrandPromptPreferences({
         organizationId: ORG_ID, brandId: BRAND_ID, promptPreferences: {}, postgrestClient: {},
       })).to.be.rejectedWith('PostgREST client is required');
+    });
+  });
+
+  describe('prefillBrandContext (LLMO-8282)', () => {
+    function prefillClient(updateResult, readResult = { data: { id: BRAND_ID }, error: null }) {
+      const updateQuery = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        is: sinon.stub().returnsThis(),
+        select: sinon.stub().resolves(updateResult),
+      };
+      const readQuery = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves(readResult),
+      };
+      const from = sinon.stub();
+      from.onFirstCall().returns(updateQuery);
+      from.onSecondCall().returns(readQuery);
+      return { updateQuery, readQuery, postgrestClient: { from } };
+    }
+
+    const prefill = (postgrestClient, brandContext = 'x') => prefillBrandContext({
+      organizationId: ORG_ID, brandId: BRAND_ID, brandContext, postgrestClient,
+    });
+
+    it('writes the draft and the marker only on a never-prefilled blank brand', async () => {
+      const clock = sinon.useFakeTimers(new Date('2026-10-13T12:00:00.000Z'));
+      try {
+        const { updateQuery, postgrestClient } = prefillClient(
+          { data: [{ id: BRAND_ID }], error: null },
+        );
+
+        const result = await prefill(postgrestClient, '  Who we are\u200B  ');
+
+        expect(result).to.deep.equal({ prefilled: true, found: true });
+        expect(postgrestClient.from).to.have.been.calledOnceWith('brands');
+        expect(updateQuery.update).to.have.been.calledOnceWith({
+          brand_context: 'Who we are',
+          brand_context_prefilled_at: '2026-10-13T12:00:00.000Z',
+          updated_by: 'brand-context-prefill',
+        });
+        expect(updateQuery.eq).to.have.been.calledWith('organization_id', ORG_ID);
+        expect(updateQuery.eq).to.have.been.calledWith('id', BRAND_ID);
+        expect(updateQuery.neq).to.have.been.calledOnceWith('status', 'deleted');
+        expect(updateQuery.is).to.have.been.calledTwice;
+        expect(updateQuery.is).to.have.been.calledWith('brand_context', null);
+        expect(updateQuery.is).to.have.been.calledWith('brand_context_prefilled_at', null);
+        expect(updateQuery.select).to.have.been.calledOnceWith('id');
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('reports not prefilled when the live brand already has a value or was prefilled before', async () => {
+      const { readQuery, postgrestClient } = prefillClient({ data: [], error: null });
+      expect(await prefill(postgrestClient)).to.deep.equal({ prefilled: false, found: true });
+      expect(postgrestClient.from).to.have.been.calledTwice;
+      expect(readQuery.select).to.have.been.calledOnceWith('id');
+      expect(readQuery.eq).to.have.been.calledWith('organization_id', ORG_ID);
+      expect(readQuery.eq).to.have.been.calledWith('id', BRAND_ID);
+      expect(readQuery.neq).to.have.been.calledOnceWith('status', 'deleted');
+    });
+
+    it('reports not found when nothing matched and the brand is deleted or gone', async () => {
+      const { postgrestClient } = prefillClient(
+        { data: null, error: null },
+        { data: null, error: null },
+      );
+      expect(await prefill(postgrestClient)).to.deep.equal({ prefilled: false, found: false });
+    });
+
+    it('throws a generic error and keeps the PostgREST detail on cause', async () => {
+      const pgError = { message: 'column brands.brand_context_prefilled_at does not exist' };
+      const { postgrestClient } = prefillClient({ data: null, error: pgError });
+      const err = await prefill(postgrestClient).catch((e) => e);
+      expect(err.message).to.equal('Failed to prefill brand context');
+      expect(err.status).to.equal(undefined);
+      expect(err.cause).to.equal(pgError);
+      expect(postgrestClient.from).to.have.been.calledOnce;
+    });
+
+    it('throws a generic error when the follow-up read fails', async () => {
+      const readError = { message: 'read boom' };
+      const { postgrestClient } = prefillClient(
+        { data: [], error: null },
+        { data: null, error: readError },
+      );
+      const err = await prefill(postgrestClient).catch((e) => e);
+      expect(err.message).to.equal('Failed to prefill brand context');
+      expect(err.cause).to.equal(readError);
+    });
+
+    it('rejects a blank value with a 400 and never writes', async () => {
+      const { postgrestClient } = prefillClient({ data: [], error: null });
+      const err = await prefill(postgrestClient, ' \u200B ').catch((e) => e);
+      expect(err.message).to.equal('brandContext must be a non-empty string');
+      expect(err.status).to.equal(400);
+      expect(postgrestClient.from).to.not.have.been.called;
+    });
+
+    it('rejects an oversize or non-string value with a 400', async () => {
+      const { postgrestClient } = prefillClient({ data: [], error: null });
+      const tooLong = await prefill(postgrestClient, 'x'.repeat(4001)).catch((e) => e);
+      expect(tooLong.status).to.equal(400);
+      const notString = await prefill(postgrestClient, 42).catch((e) => e);
+      expect(notString.status).to.equal(400);
+      expect(postgrestClient.from).to.not.have.been.called;
+    });
+
+    it('throws without a PostgREST client', async () => {
+      await expect(prefill({})).to.be.rejectedWith('PostgREST client is required');
     });
   });
 

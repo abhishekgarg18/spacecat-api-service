@@ -26,8 +26,9 @@ import {
  * Consumer 1 — ACTIVE with site:read + site:write (no readAll). Used as the "lacks the
  *   capability" persona for readAll and entitlement:create denial paths.
  * Consumer 2 — ACTIVE with site:readAll + organization:readAll + trialUser:read +
- *   entitlement:create. Used to exercise the readAll, trialUser:read, and
- *   entitlement:create (SITES-50526) capability grant paths.
+ *   entitlement:create + brand:write. Used to exercise the readAll, trialUser:read,
+ *   entitlement:create (SITES-50526) and brand:write (LLMO-8282 brand-context-prefill)
+ *   capability grant paths.
  *
  * Format: snake_case (v3 / PostgreSQL / PostgREST)
  */
@@ -59,6 +60,7 @@ export const consumers = [
       'brand:read',
       'trialUser:read',
       'entitlement:create',
+      'brand:write',
     ],
     revoked_at: null,
     created_at: '2026-01-15T10:00:00.000Z',

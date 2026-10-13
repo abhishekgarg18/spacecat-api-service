@@ -164,6 +164,8 @@ paths:
     $ref: './brands-v2-api.yaml#/v2-brand-associated-brand-status-for-org'
   /v2/orgs/{spaceCatId}/brands/{brandId}/prompt-preferences:
     $ref: './brands-v2-api.yaml#/v2-brand-prompt-preferences-for-org'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context-prefill:
+    $ref: './brands-v2-api.yaml#/v2-brand-context-prefill-for-org'
   /v2/orgs/{spaceCatId}/sites/{siteId}/brand:
     $ref: './brands-v2-api.yaml#/v2-brand-for-org-site'
   /v2/orgs/{spaceCatId}/categories:

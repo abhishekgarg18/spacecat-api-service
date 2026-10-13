@@ -642,6 +642,67 @@ v2-brand-prompt-preferences-for-org:
       '503':
         description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
 
+v2-brand-context-prefill-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID or exact brand name)
+      schema:
+        type: string
+  post:
+    tags:
+      - brands
+    summary: Pre-fill a blank brandContext with a generated draft (v2)
+    description: |
+      Writes `brandContext` once per brand, only while the brand's current value is blank
+      (LLMO-8282: mystique pre-fills the Brands Management "Brand context" field from its
+      `a_brand_context` template). One conditional update writes the draft and stamps the
+      durable `brand_context_prefilled_at` marker, only while both are NULL. So a value the
+      customer saved first is never overwritten, and a customer who clears a pre-filled
+      draft never gets it back; the call then returns `{ "prefilled": false }` and changes
+      nothing. A deleted brand is 404.
+
+      Admin, or an S2S consumer holding `brand:write` (so the writer does not need
+      `organization:write`). A successful write sets `updatedBy` to `brand-context-prefill`
+      and moves `updatedAt`. An editor that saves with `expectedUpdatedAt` from before the
+      prefill gets `409 brand_stale_write` instead of erasing the draft; a save without
+      `expectedUpdatedAt` overwrites it.
+    operationId: prefillBrandContextForOrgV2
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/V2BrandContextPrefillInput'
+    responses:
+      '200':
+        description: Whether the draft was written
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandContextPrefillResult'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: Caller is not an admin or an S2S consumer with brand:write, or has no access to the organization
+      '404':
+        description: Organization or brand not found, or the brand is deleted
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
 v2-brand-social-status-for-org:
   parameters:
     - name: spaceCatId

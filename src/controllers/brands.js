@@ -35,7 +35,11 @@ import {
 
 import { ErrorWithStatusCode, getImsUserToken, resolveSemrushImsToken } from '../support/utils.js';
 import { hostnameFromUrlString } from '../support/url-utils.js';
-import { BRAND_GUIDANCE_MAX_LENGTH, codePointLength } from '../support/brand-guidance.js';
+import {
+  BRAND_GUIDANCE_MAX_LENGTH,
+  codePointLength,
+  sanitizeGuidanceText,
+} from '../support/brand-guidance.js';
 import {
   STATUS_BAD_REQUEST,
 } from '../utils/constants.js';
@@ -83,6 +87,7 @@ import {
   getBrandAliases,
   readSerenityFlagScopes,
   setBrandPromptPreferences,
+  prefillBrandContext,
   withSerenityState,
 } from '../support/brands-storage.js';
 import {
@@ -3272,6 +3277,29 @@ function BrandsController(ctx, log, env) {
   };
 
   /**
+   * Gate for job-owned brand write routes: admin, or an S2S consumer holding brand:write.
+   * Shared by prompt-preferences and brand-context-prefill so the two cannot drift.
+   *
+   * @returns {Promise<{ denied?: object, actor: string }>} `denied` is the 403 to return;
+   *   `actor` is `admin` or the S2S clientId, for the caller's audit log line.
+   */
+  const authorizeBrandWriteJob = async (route, requestId, deniedMessage) => {
+    if (accessControlUtil.hasAdminAccess()) {
+      return { actor: 'admin' };
+    }
+    /** @type {{ allowed: boolean, reason?: string, clientId?: string, consumerId?: string }} */
+    const s2sResult = await accessControlUtil.hasS2SCapability(CAP_BRAND_WRITE);
+    const clientId = s2sResult.clientId || 'n/a';
+    const consumerId = s2sResult.consumerId || 'n/a';
+    if (!s2sResult.allowed) {
+      log.info(`[acl] Denied ${route} - reason=${s2sResult.reason} clientId=${clientId} consumerId=${consumerId} requestId=${requestId}`);
+      return { denied: forbidden(deniedMessage), actor: clientId };
+    }
+    log.info(`[s2s] ${route} granted clientId=${clientId} consumerId=${consumerId} capability=${CAP_BRAND_WRITE} requestId=${requestId}`);
+    return { actor: clientId };
+  };
+
+  /**
    * PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences
    * Replaces the brand's job-owned promptPreferences (full replace; `{}` clears it).
    * Admin or an S2S consumer with brand:write (the DRS prompt-preference job). Writes
@@ -3291,17 +3319,13 @@ function BrandsController(ctx, log, env) {
         return badRequest('Brand ID required');
       }
 
-      const isAdmin = accessControlUtil.hasAdminAccess();
-      /** @type {{ allowed: boolean, reason?: string, clientId?: string, consumerId?: string }} */
-      const s2sResult = isAdmin
-        ? { allowed: false, reason: 'admin-bypass' }
-        : await accessControlUtil.hasS2SCapability(CAP_BRAND_WRITE);
-      if (!isAdmin && !s2sResult.allowed) {
-        log.info(`[acl] Denied ${route} - reason=${s2sResult.reason} clientId=${s2sResult.clientId || 'n/a'} consumerId=${s2sResult.consumerId || 'n/a'} requestId=${requestId}`);
-        return forbidden('Only admins or S2S consumers with brand:write can set promptPreferences');
-      }
-      if (s2sResult.allowed) {
-        log.info(`[s2s] ${route} granted clientId=${s2sResult.clientId || 'n/a'} consumerId=${s2sResult.consumerId || 'n/a'} capability=${CAP_BRAND_WRITE} requestId=${requestId}`);
+      const { denied } = await authorizeBrandWriteJob(
+        route,
+        requestId,
+        'Only admins or S2S consumers with brand:write can set promptPreferences',
+      );
+      if (denied) {
+        return denied;
       }
 
       const { promptPreferences } = context.data || {};
@@ -3341,6 +3365,85 @@ function BrandsController(ctx, log, env) {
       return ok(/** @type {any} */ ({ promptPreferences }));
     } catch (error) {
       log.error(`Error setting prompt preferences for brand ${brandId} in organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill
+   * Writes a generated brandContext once per brand, only while the field is blank and the
+   * brand was never pre-filled (LLMO-8282: mystique pre-fills the Brands Management
+   * "Brand context" field from its a_brand_context template). Admin or an S2S consumer with
+   * brand:write, so the writer does not need organization:write. A brand that already has a
+   * value, or was pre-filled before (even if the customer cleared it since), is left
+   * untouched: 200 `{ prefilled: false }`. A missing or deleted brand is 404.
+   */
+  const prefillBrandContextForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+    const requestId = context?.invocation?.id || 'unknown';
+    const route = 'POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill';
+    let brandUuid;
+
+    try {
+      if (!isValidUUID(spaceCatId)) {
+        return badRequest('Organization ID must be a valid UUID');
+      }
+      if (!hasText(brandId)) {
+        return badRequest('Brand ID required');
+      }
+
+      const { denied, actor } = await authorizeBrandWriteJob(
+        route,
+        requestId,
+        'Only admins or S2S consumers with brand:write can prefill brandContext',
+      );
+      if (denied) {
+        return denied;
+      }
+
+      const { brandContext } = context.data || {};
+      const value = typeof brandContext === 'string' ? sanitizeGuidanceText(brandContext).trim() : '';
+      if (!hasText(value)) {
+        return badRequest('brandContext must be a non-empty string');
+      }
+      if (codePointLength(value) > BRAND_GUIDANCE_MAX_LENGTH) {
+        return badRequest(`brandContext must be at most ${BRAND_GUIDANCE_MAX_LENGTH} characters`);
+      }
+
+      const organization = await getOrganizationOrNotFound(spaceCatId);
+      if (organization.status) {
+        return organization;
+      }
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+
+      const unavailable = requirePostgrestForV2Config(context);
+      if (unavailable) {
+        return unavailable;
+      }
+      const { postgrestClient } = context.dataAccess.services;
+
+      brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
+      if (!brandUuid) {
+        return notFound('Brand not found');
+      }
+
+      const { prefilled, found } = await prefillBrandContext({
+        organizationId: spaceCatId,
+        brandId: brandUuid,
+        brandContext: value,
+        postgrestClient,
+      });
+      if (!found) {
+        return notFound('Brand not found');
+      }
+      log.info(`[brand-context-prefill] brand=${brandUuid} org=${spaceCatId} prefilled=${prefilled} actor=${actor} requestId=${requestId}`);
+      return ok(/** @type {any} */ ({ prefilled }));
+    } catch (error) {
+      const brandRef = brandUuid || JSON.stringify(brandId);
+      const detail = error?.cause?.message ? ` (${error.cause.message})` : '';
+      log.error(`Error prefilling brand context for brand ${brandRef} in organization ${spaceCatId}${detail}:`, error);
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -3883,6 +3986,7 @@ function BrandsController(ctx, log, env) {
     createBrandForOrg,
     updateBrandForOrg,
     setBrandPromptPreferencesForOrg,
+    prefillBrandContextForOrg,
     deleteBrandForOrg,
     activateBrandForOrg,
     transitionBrandStatusForOrg,

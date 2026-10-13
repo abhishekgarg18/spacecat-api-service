@@ -8545,6 +8545,288 @@ describe('Brands Controller', () => {
       });
     });
 
+    describe('POST .../brand-context-prefill (LLMO-8282)', () => {
+      const DRAFT = 'Who we are\n- Brand: Acme [To confirm]';
+
+      async function buildPrefillController({
+        hasAdminAccess = () => true,
+        hasAccess = async () => true,
+        hasS2SCapability = sinon.stub().resolves({ allowed: false, reason: 'no-capability' }),
+        prefillBrandContext = sinon.stub().resolves({ prefilled: true, found: true }),
+        resolveBrandUuid = sinon.stub().resolves(BRAND_UUID),
+      } = {}) {
+        const updateBrand = sinon.stub().resolves({ id: BRAND_UUID });
+        const Mocked = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/access-control-util.js': {
+            default: {
+              fromContext: () => ({ hasAccess, hasAdminAccess, hasS2SCapability }),
+            },
+          },
+          '../../src/support/brands-storage.js': { updateBrand, prefillBrandContext },
+          '../../src/support/prompts-storage.js': { resolveBrandUuid },
+        });
+        return {
+          controller: Mocked.default(context, loggerStub, mockEnv),
+          prefillBrandContext,
+          updateBrand,
+        };
+      }
+
+      const customerAuth = { getType: () => 'ims', profile: { email: 'user@test.com' } };
+      const s2sAuth = {
+        getType: () => 'jwt',
+        isS2SConsumer: () => true,
+        isS2SAdmin: () => false,
+        profile: { email: 'mystique@service' },
+      };
+
+      function prefillRequest(authInfo, data, params = {}) {
+        return {
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID, ...params },
+          data,
+          dataAccess: mockDataAccess,
+          attributes: { authInfo },
+          invocation: { id: 'req-1' },
+        };
+      }
+
+      it('lets an S2S consumer with brand:write prefill a blank brandContext', async () => {
+        const hasS2SCapability = sinon.stub().resolves({ allowed: true, clientId: 'mystique', consumerId: 'c1' });
+        const { controller, prefillBrandContext, updateBrand } = await buildPrefillController(
+          { hasAdminAccess: () => false, hasS2SCapability },
+        );
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(s2sAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({ prefilled: true });
+        expect(hasS2SCapability).to.have.been.calledWith('brand:write');
+        expect(prefillBrandContext).to.have.been.calledOnceWith(sinon.match({
+          organizationId: ORGANIZATION_ID,
+          brandId: BRAND_UUID,
+          brandContext: DRAFT,
+        }));
+        expect(updateBrand).to.not.have.been.called;
+        expect(loggerStub.info).to.have.been.calledWithMatch(/\[s2s\] POST .*brand-context-prefill granted clientId=mystique/);
+        expect(loggerStub.info).to.have.been.calledWithMatch(
+          `[brand-context-prefill] brand=${BRAND_UUID} org=${ORGANIZATION_ID} prefilled=true actor=mystique requestId=req-1`,
+        );
+      });
+
+      it('lets an admin prefill without an S2S capability check', async () => {
+        const hasS2SCapability = sinon.stub().resolves({ allowed: false });
+        const { controller, prefillBrandContext } = await buildPrefillController(
+          { hasS2SCapability },
+        );
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(200);
+        expect(hasS2SCapability).to.not.have.been.called;
+        expect(prefillBrandContext).to.have.been.calledOnce;
+        expect(loggerStub.info).to.have.been.calledWithMatch(/\[brand-context-prefill\] .*prefilled=true actor=admin /);
+      });
+
+      it('logs placeholders when the S2S grant carries no ids and there is no invocation id', async () => {
+        const hasS2SCapability = sinon.stub().resolves({ allowed: true });
+        const { controller } = await buildPrefillController(
+          { hasAdminAccess: () => false, hasS2SCapability },
+        );
+        const response = await controller.prefillBrandContextForOrg({
+          ...prefillRequest(s2sAuth, { brandContext: DRAFT }),
+          invocation: undefined,
+        });
+        expect(response.status).to.equal(200);
+        expect(loggerStub.info).to.have.been.calledWithMatch(/granted clientId=n\/a consumerId=n\/a capability=brand:write requestId=unknown/);
+      });
+
+      it('returns prefilled false when the brand has a brandContext or was prefilled before', async () => {
+        const { controller } = await buildPrefillController({
+          prefillBrandContext: sinon.stub().resolves({ prefilled: false, found: true }),
+        });
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({ prefilled: false });
+      });
+
+      it('returns 403 for a customer', async () => {
+        const hasS2SCapability = sinon.stub().resolves({ allowed: false, reason: 'not-s2s' });
+        const { controller, prefillBrandContext } = await buildPrefillController(
+          { hasAdminAccess: () => false, hasS2SCapability },
+        );
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(403);
+        expect((await response.json()).message).to.equal('Only admins or S2S consumers with brand:write can prefill brandContext');
+        expect(prefillBrandContext).to.not.have.been.called;
+        expect(loggerStub.info).to.have.been.calledWithMatch(/\[acl\] Denied POST .*brand-context-prefill - reason=not-s2s clientId=n\/a consumerId=n\/a requestId=req-1/);
+      });
+
+      it('returns 403 for an S2S consumer without brand:write and logs its ids', async () => {
+        const hasS2SCapability = sinon.stub().resolves({
+          allowed: false, reason: 'missing-capability', clientId: 'other-job', consumerId: 'c9',
+        });
+        const { controller, prefillBrandContext } = await buildPrefillController(
+          { hasAdminAccess: () => false, hasS2SCapability },
+        );
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(s2sAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(403);
+        expect(prefillBrandContext).to.not.have.been.called;
+        expect(loggerStub.info).to.have.been.calledWithMatch(/\[acl\] Denied POST .*brand-context-prefill - reason=missing-capability clientId=other-job consumerId=c9 requestId=req-1/);
+      });
+
+      it('returns 403 when the caller has no access to the organization', async () => {
+        const { controller, prefillBrandContext } = await buildPrefillController(
+          { hasAccess: async () => false },
+        );
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(403);
+        expect(prefillBrandContext).to.not.have.been.called;
+      });
+
+      [
+        ['missing', undefined, 'brandContext must be a non-empty string'],
+        ['null', null, 'brandContext must be a non-empty string'],
+        ['a number', 42, 'brandContext must be a non-empty string'],
+        ['whitespace only', '  \n\t ', 'brandContext must be a non-empty string'],
+        ['only unsafe characters', '\u200B\u202E', 'brandContext must be a non-empty string'],
+        ['oversize', 'x'.repeat(4001), 'brandContext must be at most 4000 characters'],
+      ].forEach(([label, value, message]) => {
+        it(`returns 400 for ${label}`, async () => {
+          const { controller, prefillBrandContext } = await buildPrefillController();
+          const response = await controller.prefillBrandContextForOrg(
+            prefillRequest(customerAuth, { brandContext: value }),
+          );
+          expect(response.status).to.equal(400);
+          expect((await response.json()).message).to.equal(message);
+          expect(prefillBrandContext).to.not.have.been.called;
+        });
+      });
+
+      it('returns 400 when no body is sent', async () => {
+        const { controller } = await buildPrefillController();
+        const response = await controller.prefillBrandContextForOrg({
+          ...prefillRequest(customerAuth),
+          data: undefined,
+        });
+        expect(response.status).to.equal(400);
+      });
+
+      it('accepts exactly 4000 characters after trimming', async () => {
+        const { controller, prefillBrandContext } = await buildPrefillController();
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: `  ${'x'.repeat(4000)}  ` }),
+        );
+        expect(response.status).to.equal(200);
+        expect(prefillBrandContext).to.have.been.calledOnceWith(sinon.match({ brandContext: 'x'.repeat(4000) }));
+      });
+
+      it('passes the sanitized, trimmed value to storage', async () => {
+        const { controller, prefillBrandContext } = await buildPrefillController();
+        await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: '  Who we are\u200B  ' }),
+        );
+        expect(prefillBrandContext).to.have.been.calledOnceWith(sinon.match({ brandContext: 'Who we are' }));
+      });
+
+      it('returns 400 for a bad organization id or missing brand id', async () => {
+        const { controller } = await buildPrefillController();
+        const badOrg = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }, { spaceCatId: 'nope' }),
+        );
+        expect(badOrg.status).to.equal(400);
+        const noBrand = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }, { brandId: '' }),
+        );
+        expect(noBrand.status).to.equal(400);
+        const noParams = await controller.prefillBrandContextForOrg({
+          ...prefillRequest(customerAuth, { brandContext: DRAFT }),
+          params: undefined,
+        });
+        expect(noParams.status).to.equal(400);
+      });
+
+      it('returns 404 when the organization does not exist', async () => {
+        mockDataAccess.Organization.findById.resolves(null);
+        const { controller, prefillBrandContext } = await buildPrefillController();
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(404);
+        expect(prefillBrandContext).to.not.have.been.called;
+      });
+
+      it('returns 503 when PostgREST is not available', async () => {
+        const { controller } = await buildPrefillController();
+        const response = await controller.prefillBrandContextForOrg({
+          ...prefillRequest(customerAuth, { brandContext: DRAFT }),
+          dataAccess: { ...mockDataAccess, services: {} },
+        });
+        expect(response.status).to.equal(503);
+      });
+
+      it('returns 404 without echoing the brand id when the brand does not resolve', async () => {
+        const { controller, prefillBrandContext } = await buildPrefillController(
+          { resolveBrandUuid: sinon.stub().resolves(null) },
+        );
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }, { brandId: 'Acme Brand' }),
+        );
+        expect(response.status).to.equal(404);
+        expect((await response.json()).message).to.equal('Brand not found');
+        expect(prefillBrandContext).to.not.have.been.called;
+      });
+
+      it('returns 404 when the brand is soft-deleted', async () => {
+        const { controller, prefillBrandContext } = await buildPrefillController({
+          prefillBrandContext: sinon.stub().resolves({ prefilled: false, found: false }),
+        });
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(404);
+        expect((await response.json()).message).to.equal('Brand not found');
+        expect(prefillBrandContext).to.have.been.calledOnce;
+      });
+
+      it('returns a generic 500 and logs the storage detail with the brand UUID', async () => {
+        const { controller } = await buildPrefillController({
+          prefillBrandContext: sinon.stub().rejects(
+            new Error('Failed to prefill brand context', { cause: { message: 'pg detail' } }),
+          ),
+        });
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }),
+        );
+        expect(response.status).to.equal(500);
+        expect((await response.json()).message).to.equal('Failed to prefill brand context');
+        expect(loggerStub.error).to.have.been.calledWithMatch(
+          `Error prefilling brand context for brand ${BRAND_UUID} in organization ${ORGANIZATION_ID} (pg detail):`,
+        );
+      });
+
+      it('logs the quoted brand reference when it fails before the brand resolves', async () => {
+        const { controller } = await buildPrefillController({
+          resolveBrandUuid: sinon.stub().rejects(new Error('boom')),
+        });
+        const response = await controller.prefillBrandContextForOrg(
+          prefillRequest(customerAuth, { brandContext: DRAFT }, { brandId: 'Acme Brand' }),
+        );
+        expect(response.status).to.equal(500);
+        expect(loggerStub.error).to.have.been.calledWithMatch(
+          `Error prefilling brand context for brand "Acme Brand" in organization ${ORGANIZATION_ID}:`,
+        );
+      });
+    });
+
     describe('primary-site re-point (serenity-docs#349)', () => {
       const OLD_SITE = '0b4dcf79-fe5f-410b-b11f-641f0bf56da3';
       const NEW_SITE = 'b2222222-2222-4222-b222-222222222222';

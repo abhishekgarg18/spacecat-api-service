@@ -13,6 +13,7 @@ CRUD management for brands within an organization. Brands group one or more site
 | POST | `/v2/orgs/:spaceCatId/brands` | Create a new brand |
 | PATCH | `/v2/orgs/:spaceCatId/brands/:brandId` | Update a brand (partial) |
 | PUT | `/v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences` | Replace the brand's job-owned `promptPreferences` (admin or S2S `brand:write`) |
+| POST | `/v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill` | Write a generated `brandContext` once per brand, only while it is blank (admin or S2S `brand:write`) |
 | DELETE | `/v2/orgs/:spaceCatId/brands/:brandId` | Soft-delete a brand |
 | GET | `/v2/orgs/:spaceCatId/brands/:brandId/prompts` | List prompts for a brand |
 | POST | `/v2/orgs/:spaceCatId/brands/:brandId/prompts` | Create prompts for a brand |
@@ -86,6 +87,7 @@ All brand endpoints return and accept the same shape:
 - `competitors` — each entry includes `name`, `url` (nullable), and `regions`; accepts plain strings or `{ name }` objects on write
 - `siteIds` — read-only, resolved from `urls` via the `brand_sites` join table
 - `promptPreferences` — **job/admin-only** object of mined prompt-generation preferences (structure / phrasing / topic / branding / products / prompt_examples), written wholesale by the prompt-preference mining job over S2S and consumed by prompt generation. Defaults to `{}`. Read-only on POST/PATCH (silently stripped, for every caller); set it with `PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences`.
+- `brandContext` — customer-editable claims-extraction context (≤ 4000 characters; blank is stored as `null`). While it is blank, mystique may pre-fill it with a generated draft through `POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill`, at most once per brand (the durable `brands.brand_context_prefilled_at` marker): a customer who clears the draft does not get it back. Such a write has `updatedBy: "brand-context-prefill"`.
 
 **Semrush-bound configuration:** supplied brand `region` and alias, competitor,
 social, earned and associated-brand `regions` are accepted but stored and returned
@@ -247,6 +249,20 @@ Replaces the brand's job-owned `promptPreferences` (full replace; send `{}` to c
 **Does not move `updatedAt` / `updatedBy`.** `updatedAt` is the brand editor's optimistic-lock token (`expectedUpdatedAt` on PATCH), so a job write never makes an open editor fail with `409 brand_stale_write`. The write goes through the data-service RPC `wrpc_set_brand_prompt_preferences`.
 
 **Response:** `200` with `{ "promptPreferences": { ... } }`, or `404` if the organization or brand is not found.
+
+---
+
+## POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill
+
+Writes a generated `brandContext` once per brand, only while the brand's current value is blank (LLMO-8282). mystique calls it at the end of an `a_brand_context` run to pre-fill the Brands Management "Brand context" field with its template.
+
+**Access:** admin, or an S2S consumer holding the `brand:write` capability (so the writer does not need `organization:write`). Everyone else gets `403`.
+
+**Request body:** `{ "brandContext": "..." }`. Unsafe control/invisible/bidi characters are stripped and the value is trimmed; it must still be non-empty and at most 4000 characters, otherwise `400`.
+
+**Never overwrites, and only once.** One conditional update writes the draft and stamps `brands.brand_context_prefilled_at`, only while `brand_context IS NULL AND brand_context_prefilled_at IS NULL` and the brand is not deleted. So a value the customer saved first wins, and a customer who clears a pre-filled draft never gets it back. Either way the call returns `{ "prefilled": false }` and changes nothing. A successful write sets `updatedBy` to `brand-context-prefill` and moves `updatedAt`. An editor that saves with `expectedUpdatedAt` from before the prefill gets `409 brand_stale_write` instead of erasing the draft; a save without `expectedUpdatedAt` overwrites it.
+
+**Response:** `200` with `{ "prefilled": true | false }`, or `404` if the organization or brand is not found or the brand is deleted.
 
 ---
 

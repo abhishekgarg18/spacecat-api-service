@@ -7641,7 +7641,12 @@ CustomerConfigBrand:
         - string
         - 'null'
       maxLength: 4000
-      description: Optional claims extraction context for this brand. Blank values clear the stored value.
+      description: >-
+        Optional claims extraction context for this brand. Blank values clear the stored value.
+        While it is blank, mystique may pre-fill it with a generated draft through
+        POST /v2/orgs/{spaceCatId}/brands/{brandId}/brand-context-prefill, at most once per
+        brand: a customer who clears the draft does not get it back (`updatedBy` is then
+        `brand-context-prefill`).
       example: "Adobe Photoshop is Adobe's image editing product for creative professionals."
     mentionSentimentGuidance:
       type:
@@ -8861,6 +8866,35 @@ V2BrandPromptPreferences:
             - what will this bag resell for in 5 years
             - is this watch a good investment for resale
             - resale value of limited edition sneakers
+
+V2BrandContextPrefillInput:
+  type: object
+  required:
+    - brandContext
+  properties:
+    brandContext:
+      type: string
+      minLength: 1
+      maxLength: 4000
+      description: >-
+        Generated draft. Unsafe control/invisible/bidi characters are stripped and the value
+        is trimmed before storage; it must still be non-empty and at most 4000 characters
+        (Unicode code points).
+  example:
+    brandContext: "Who we are\n- Brand: Example Brand [To confirm]"
+
+V2BrandContextPrefillResult:
+  type: object
+  required:
+    - prefilled
+  properties:
+    prefilled:
+      type: boolean
+      description: >-
+        true when the draft was written; false when the brand already had a brandContext or
+        was pre-filled before (even if the customer cleared it since), and nothing changed.
+  example:
+    prefilled: true
 
 V2BrandUpdateInput:
   type: object

@@ -333,6 +333,9 @@ const routeRequiredCapabilities = {
   // Job-owned promptPreferences (DRS prompt-preference mining). Admin-or-S2S under a
   // dedicated brand:write so the job does not need organization:write.
   'PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences': CAP_BRAND_WRITE,
+  // LLMO-8282: mystique pre-fills a blank brandContext from its a_brand_context template.
+  // Same narrow brand:write, so mystique does not need organization:write.
+  'POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill': CAP_BRAND_WRITE,
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId/status': 'organization:write',
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId/socials/status': 'organization:write',
   'PATCH /v2/orgs/:spaceCatId/brands/:brandId/urls/status': 'organization:write',
