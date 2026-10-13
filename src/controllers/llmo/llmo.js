@@ -1527,7 +1527,7 @@ function LlmoController(ctx) {
       }
 
       // Delegate to the brand claims handler for the actual processing
-      return await handleBrandClaims(context);
+      return await handleBrandClaims(context, siteValidation.site);
     } catch (error) {
       log.error(`Error getting brand claims for site ${siteId}: ${error.message}`);
       return badRequest(cleanupHeaderValue(error.message));
@@ -1546,7 +1546,7 @@ function LlmoController(ctx) {
       }
 
       // Delegate to the brand claims weeks handler for the actual processing
-      return await handleBrandClaimsWeeks(context);
+      return await handleBrandClaimsWeeks(context, siteValidation.site);
     } catch (error) {
       log.error(`Error listing brand claims weeks for site ${siteId}: ${error.message}`);
       return badRequest(cleanupHeaderValue(error.message));

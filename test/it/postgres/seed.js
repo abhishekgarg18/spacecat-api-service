@@ -21,8 +21,10 @@ import {
   ABV_CONSUMER_IMS_ORG_ID,
   BRAND_CLAIMS_EMPTY_BRAND_ID,
   BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
+  BRAND_CLAIMS_SECOND_BRAND_ID,
   FLAT_MODE_BRAND_ID,
   ORG_1_ID,
+  SITE_1_ID,
   SITE_2_ID,
 } from '../shared/seed-ids.js';
 import { organizations } from './seed-data/organizations.js';
@@ -397,6 +399,34 @@ export async function seedFlatModeBrandFixture() {
     status: 'pending',
     origin: 'human',
     regions: ['us'],
+    updated_by: 'seed',
+  }]);
+}
+
+/**
+ * Optional per-test fixture: a second active ORG_1 brand linked to SITE_1 through a
+ * brand_sites row, so the Brand Claims ITs exercise explicit scope on a multi-brand
+ * site. Anchored at SITE_2 to satisfy the active-brand constraint without conflicting
+ * with `brands_base_site_unique`, which BRAND_1 holds for SITE_1. NOT part of the baseline
+ * seed — brand-count ITs assume ORG_1 holds only BRAND_1; cleared by the next
+ * resetPostgres (organizations CASCADE).
+ */
+export async function seedBrandClaimsSecondBrandFixture() {
+  await insertRows('brands', [{
+    id: BRAND_CLAIMS_SECOND_BRAND_ID,
+    organization_id: ORG_1_ID,
+    name: 'Second Claims IT Brand',
+    site_id: SITE_2_ID,
+    status: 'active',
+    origin: 'human',
+    regions: ['us'],
+    updated_by: 'seed',
+  }]);
+  await insertRows('brand_sites', [{
+    organization_id: ORG_1_ID,
+    brand_id: BRAND_CLAIMS_SECOND_BRAND_ID,
+    site_id: SITE_1_ID,
+    paths: ['/'],
     updated_by: 'seed',
   }]);
 }

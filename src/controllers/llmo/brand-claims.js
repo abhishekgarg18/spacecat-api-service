@@ -11,15 +11,23 @@
  */
 
 import {
-  badRequest, notFound, accepted, internalServerError, createResponse,
+  badRequest, notFound, accepted, internalServerError, createResponse, forbidden,
+  normalizeImsOrgId, FT_MAC_FACS_PERMISSIONS,
 } from '@adobe/spacecat-shared-http-utils';
+import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
+import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
 import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
 import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { cachedOk } from '../../support/cached-response.js';
 import { dateToIsoWeek } from '../../support/elements/week-utils.js';
 import { isValidLocale } from '../../utils/validations.js';
 import { postSlackMessage } from '../../utils/slack/base.js';
-import { getBrandById } from '../../support/brands-storage.js';
+import { brandBelongsToSite, getBrandById } from '../../support/brands-storage.js';
+import { requirePostgrest } from '../../support/postgrest-availability.js';
+import {
+  listResourceIdsWithCapability,
+  resolveSubjectGroupIds,
+} from '../../support/state-access-mapping-utils.js';
 import {
   PRODUCT_FEEDBACK_UUID_V4_RE,
   storeProductFeedback,
@@ -44,35 +52,95 @@ const PRODUCT_FEEDBACK_SCOPES = ['report', 'claim_cluster'];
 const PRODUCT_FEEDBACK_ENTRY_POINTS = ['report_overview', 'claim_details', 'claim_inline'];
 
 /**
- * List the ISO-week (`YYYY-Www`) run folders under a site's brand-claims prefix,
- * newest first. Zero-padded `YYYY-Www` sorts lexicographically, so a descending
- * string sort orders the weeks chronologically. Non-week folders (e.g. a legacy
- * flat file's sibling) are ignored. Throws on an S3 failure — callers decide
- * whether to fall back or surface the error.
- *
- * @returns {Promise<{ weeks: string[], prefix: string }>} descending week segments.
+ * Legacy site prefix for unbound/model reads and the same-brand history fallback.
  */
-async function listWeekFolders(s3, bucketName, siteId, log) {
-  const prefix = `${CLAIMS_PREFIX}/${siteId}/`;
-  const res = await s3.s3Client.send(new ListObjectsV2Command({
-    Bucket: bucketName,
-    Prefix: prefix,
-    Delimiter: '/',
-  }));
-  // One folder per ISO week keeps this well under the 1000-prefix page limit
-  // (~19 years), so pagination is intentionally omitted; warn if that changes.
+function sitePrefix(siteId) {
+  return `${CLAIMS_PREFIX}/${siteId}/`;
+}
+
+/**
+ * Brand delivery scope comes from the authorized site's organization and brand.
+ * The routing site is never part of the brand-scoped object key.
+ */
+function brandPrefix(organizationId, brandId) {
+  return `${CLAIMS_PREFIX}/org_${organizationId}/brand_${brandId}/`;
+}
+
+/**
+ * List the immediate child folder names under `prefix`. Throws on an S3 failure —
+ * callers surface the error rather than treating it as an empty listing.
+ */
+async function listChildFolders(s3, bucketName, prefix, log) {
+  let res;
+  try {
+    res = await s3.s3Client.send(new ListObjectsV2Command({
+      Bucket: bucketName,
+      Prefix: prefix,
+      Delimiter: '/',
+    }));
+  } catch (err) {
+    log.warn(`Failed to list brand claims folders under ${prefix}: ${err.message}`);
+    throw err;
+  }
+  // One folder per ISO week keeps this well under the 1000-prefix
+  // page limit, so pagination is intentionally omitted; warn if that changes.
   if (res.IsTruncated) {
-    log.warn(`Brand claims week listing truncated for site ${siteId}; week resolution may be incomplete`);
+    log.warn(`Brand claims folder listing truncated under ${prefix}; week discovery may be incomplete`);
   }
-  const weeks = [];
-  for (const cp of res.CommonPrefixes || []) {
-    const seg = cp.Prefix.slice(prefix.length).replace(/\/$/, '');
-    if (WEEK_RE.test(seg)) {
-      weeks.push(seg);
-    }
-  }
+  return (res.CommonPrefixes || [])
+    .filter((cp) => cp.Prefix.startsWith(prefix))
+    .map((cp) => cp.Prefix.slice(prefix.length).replace(/\/$/, ''));
+}
+
+/**
+ * List the ISO-week (`YYYY-Www`) run folders under a brand-claims prefix,
+ * newest first. Zero-padded `YYYY-Www` sorts lexicographically, so a descending
+ * string sort orders the weeks chronologically. Non-week folders are ignored.
+ * Throws on an S3 failure, which callers surface rather than treating it as
+ * missing history.
+ *
+ * @returns {Promise<string[]>} descending week segments.
+ */
+async function listWeekFolders(s3, bucketName, prefix, log) {
+  const weeks = (await listChildFolders(s3, bucketName, prefix, log))
+    .filter((seg) => WEEK_RE.test(seg));
   weeks.sort((a, b) => (a < b ? 1 : -1)); // newest first
-  return { weeks, prefix };
+  return weeks;
+}
+
+const brandAuthUnavailable = () => createResponse({ message: 'Brand authorization temporarily unavailable' }, 503);
+
+/**
+ * Loads `brandId` from the brand registry and returns it only when it is a live
+ * (not deleted) brand of the site's organization linked to the site; null
+ * otherwise. Lookup failures are thrown to the caller.
+ */
+async function findLinkedBrand(postgrestClient, site, brandId) {
+  const brand = await getBrandById(site.getOrganizationId(), brandId, postgrestClient);
+  if (!brand || brand.status === 'deleted' || !brandBelongsToSite(brand, site.getId())) {
+    return null;
+  }
+  return brand;
+}
+
+function isNotFoundError(err) {
+  return err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404;
+}
+
+/**
+ * HEAD `key`: true when it exists, false on a 404; any other fault is rethrown to
+ * the caller's shared error mapping.
+ */
+async function objectExists(s3, bucketName, key) {
+  try {
+    await s3.s3Client.send(new HeadObjectCommand({ Bucket: bucketName, Key: key }));
+    return true;
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      return false;
+    }
+    throw err;
+  }
 }
 
 // Audit type + 7-day cooldown for on-demand Brand Claims runs (LLMO-7263). Trial
@@ -91,20 +159,147 @@ const MODEL_RE = /^[\w.-]+$/;
 // segments (S3 key injection) just like MODEL_RE.
 
 /**
- * Latest run key for a site: the lexically-greatest `YYYY-Www` folder under the
- * site prefix. Returns null when no week folder exists yet (caller falls back to
- * the legacy flat key).
+ * Explicit brands prefer the new prefix, then the old site/brand prefix.
+ * Requests without a brand retain the independent site-level layout.
  */
-async function latestWeekKey(s3, bucketName, siteId, log) {
-  try {
-    const { weeks, prefix } = await listWeekFolders(s3, bucketName, siteId, log);
-    return weeks.length ? `${prefix}${weeks[0]}/data.json.gz` : null;
-  } catch (err) {
-    // Best-effort: a listing failure falls back to the legacy flat key rather
-    // than failing the request (a genuinely missing object still 404s at HEAD).
-    log.warn(`Failed to list brand claims weeks for site ${siteId}: ${err.message}`);
-    return null;
+function runPrefixes(site, brandId) {
+  return brandId
+    ? [
+      brandPrefix(site.getOrganizationId(), brandId),
+      `${sitePrefix(site.getId())}brands/${brandId}/`,
+    ]
+    : [sitePrefix(site.getId())];
+}
+
+async function listRunWeeks(s3, bucketName, prefixes, log) {
+  const listings = await Promise.all(
+    prefixes.map((prefix) => listWeekFolders(s3, bucketName, prefix, log)),
+  );
+  return [...new Set(listings.flat())].sort((a, b) => (a < b ? 1 : -1));
+}
+
+function layoutOf(site, brandId, key) {
+  if (brandId && runPrefixes(site, brandId).some((prefix) => key.startsWith(prefix))) {
+    return 'brand';
   }
+  return WEEK_RE.test(key.slice(sitePrefix(site.getId()).length).split('/')[0]) ? 'site' : 'flat';
+}
+
+/**
+ * Whether the caller is subject to FACS evaluation on this request. Mirrors the
+ * facsWrapper bypasses that admit a request without any capability check:
+ * internal identities, the IMS channel without FACS claims, and the
+ * env-configured Adobe internal orgs. Enrollment follows the shared live product
+ * flag rather than the session's enrollment snapshot.
+ */
+async function isFacsEnforced(context) {
+  const authInfo = context.attributes?.authInfo;
+  if (!authInfo) {
+    return false;
+  }
+  const authType = authInfo.getType?.();
+  if (
+    authInfo.isAdmin?.()
+    || authInfo.isS2SAdmin?.()
+    || authInfo.isS2SConsumer?.()
+    || authInfo.isReadOnlyAdmin?.()
+    || authType === 'legacyApiKey'
+    || authType === 'scopedApiKey'
+  ) {
+    return false;
+  }
+  if (authType === 'ims' && !authInfo.getFacsPermissions?.()?.length) {
+    return false;
+  }
+  const internalOrgs = (context.env?.FACS_EXCEPTION_INTERNAL_ORGS || '')
+    .split(',')
+    .map((s) => normalizeImsOrgId(s.trim()))
+    .filter(Boolean);
+  const tenantId = authInfo.getTenantIds?.()?.[0];
+  if (tenantId && internalOrgs.includes(normalizeImsOrgId(tenantId))) {
+    return false;
+  }
+  const flagKey = FT_MAC_FACS_PERMISSIONS[EntitlementModel.PRODUCT_CODES.LLMO];
+  if (!flagKey) {
+    return true;
+  }
+  if (!hasText(tenantId)) {
+    throw new Error('Tenant required for brand FACS evaluation');
+  }
+  return LaunchDarklyClient.createFrom(context)
+    .isFlagEnabledForIMSOrg(flagKey, normalizeImsOrgId(tenantId));
+}
+
+/**
+ * Authorizes an explicit `brandId` before it selects an S3 key. The route is
+ * site-scoped, so the FACS wrapper only proves access to the site; the brand
+ * must additionally (1) exist in the site's organization, not be deleted, and
+ * be linked to this site, else 404 — not distinguishing "other org" from
+ * "unknown" — and (2) when FACS is enforced and the session does not carry
+ * `llmo/can_view` org-wide, carry a per-brand `llmo/can_view` grant, else 403.
+ *
+ * @returns {Promise<Response|null>} an error response, or null when authorized.
+ */
+async function authorizeExplicitBrand(context, site, brandId) {
+  const { log, dataAccess } = context;
+  const siteId = site.getId();
+  const postgrestGuard = requirePostgrest(context, {
+    errorMessage: 'Brand authorization temporarily unavailable',
+  });
+  if (postgrestGuard) {
+    log.error(`Brand claims brand authorization unavailable for site ${siteId}: PostgREST client missing`);
+    return postgrestGuard;
+  }
+  const { postgrestClient } = dataAccess.services;
+  const organizationId = site.getOrganizationId();
+  try {
+    if (!await findLinkedBrand(postgrestClient, site, brandId)) {
+      log.info(`Brand claims denied for site ${siteId}: brand ${brandId} not found, deleted or not linked to the site`);
+      return notFound('Brand not found');
+    }
+
+    const authInfo = context.attributes?.authInfo;
+    if (!await isFacsEnforced(context) || authInfo.hasFacsPermission?.('llmo/can_view')) {
+      return null;
+    }
+    const organization = await dataAccess.Organization.findById(organizationId);
+    const imsOrgId = organization?.getImsOrgId?.();
+    if (!imsOrgId) {
+      log.error(`Brand claims brand authorization unavailable for site ${siteId}: organization ${organizationId} has no IMS org`);
+      return brandAuthUnavailable();
+    }
+    const capable = await listResourceIdsWithCapability(postgrestClient, {
+      imsOrgId,
+      product: EntitlementModel.PRODUCT_CODES.LLMO,
+      resourceType: 'brand',
+      resourceId: brandId,
+      subjectId: authInfo.getProfile?.()?.sub,
+      subjectGroupIds: resolveSubjectGroupIds(context),
+      capability: 'llmo/can_view',
+    });
+    if (!capable.has(brandId)) {
+      log.info(`Brand claims denied for site ${siteId}: caller lacks llmo/can_view on brand ${brandId}`);
+      return forbidden('View capability is required for this brand');
+    }
+    return null;
+  } catch (err) {
+    log.error(`Brand claims brand authorization failed for site ${siteId}, brand ${brandId}: ${err.name}: ${err.message}`);
+    return brandAuthUnavailable();
+  }
+}
+
+/**
+ * Candidate keys for the newest week across the requested scope's prefixes.
+ * New brand objects win over old same-brand objects for that week.
+ * Requests without a brand retain the legacy flat fallback.
+ */
+async function latestRunCandidates(s3, bucketName, site, brandId, log) {
+  const prefixes = runPrefixes(site, brandId);
+  const [newest] = await listRunWeeks(s3, bucketName, prefixes, log);
+  if (newest) {
+    return prefixes.map((prefix) => `${prefix}${newest}/data.json.gz`);
+  }
+  return brandId ? [] : [`${sitePrefix(site.getId())}data.json.gz`];
 }
 
 /**
@@ -112,21 +307,28 @@ async function latestWeekKey(s3, bucketName, siteId, log) {
  * Data files are .json.gz and can exceed Lambda's 6MB response limit,
  * so this endpoint returns a presigned URL rather than the data directly.
  *
- * Runs are stored per ISO week (`{siteId}/{YYYY-Www}/data.json.gz`). With no
- * selector, the latest week is served (falling back to the legacy flat
- * `{siteId}/data.json.gz` for sites not yet migrated). A `week` (`YYYY-Www`, as
- * returned by the weeks-listing endpoint) keys that week directly; a `date`
- * (`YYYY-MM-DD`) resolves to its ISO week; `week` wins if both are set. A
- * `model` selects a legacy flat `{model}.json.gz` file, unchanged.
+ * Explicit brands read `org_{organizationId}/brand_{brandId}/{YYYY-Www}/data.json.gz`.
+ * Missing brand objects fall back to `{siteId}/brands/{brandId}/{YYYY-Www}/data.json.gz`.
+ * Neither layout falls back to site-only or sibling-brand reports.
+ * Requests without `brandId` retain legacy site-level weeks and the flat
+ * fallback when no week exists. A `week`
+ * (`YYYY-Www`, as returned by the weeks-listing endpoint) keys that week
+ * directly; a `date` (`YYYY-MM-DD`) resolves to its ISO week; `week` wins if both
+ * are set. A `model` selects the legacy site-level `{model}.json.gz` file and
+ * ignores brand/week/date/locale selection. An explicit `brandId` must belong
+ * to the site and, under FACS enforcement, be viewable by the caller
+ * (see `authorizeExplicitBrand`). The response's `layout` is `brand`, `site`
+ * or `flat`.
  *
  * @param {object} context - The request context containing log, s3, env, and params
+ * @param {object} site - The site the route addresses, already access-checked.
  * @returns {Promise<Response>} The brand claims presigned URL response
  */
-export async function handleBrandClaims(context) {
+export async function handleBrandClaims(context, site) {
   const { log, s3 } = context;
   const { siteId } = context.params;
   const {
-    model, date, week, locale,
+    model, date, week, locale, brandId: requestedBrandId,
   } = context.data;
 
   if (!s3 || !s3.s3Client) {
@@ -152,31 +354,32 @@ export async function handleBrandClaims(context) {
     return badRequest('Invalid locale parameter: expected e.g. ja_jp');
   }
 
-  // Model files are managed flat (not week-partitioned) and take precedence;
+  // `brandId` is interpolated into an S3 key, so it is validated before any key is
+  // built, even when `model` (which is not brand-scoped) makes it unused.
+  if (requestedBrandId !== undefined && requestedBrandId !== null
+    && (typeof requestedBrandId !== 'string'
+      || (hasText(requestedBrandId) && !isValidUUID(requestedBrandId)))) {
+    return badRequest('Invalid brandId parameter: expected a UUID');
+  }
+
   // `week` (a `YYYY-Www` returned by the weeks-listing endpoint) keys its folder
-  // directly; `date` resolves to its ISO week; otherwise default to the legacy
-  // flat key and upgrade it to the latest week (via a list) inside the try below.
-  // `week` and `date` are two spellings of the same selector — `week` wins when
-  // both are set (it needs no date→week conversion). Each is validated only in
-  // the branch that uses it.
-  let s3Key;
-  if (model) {
-    s3Key = `${CLAIMS_PREFIX}/${siteId}/${model}.json.gz`;
-  } else if (week) {
+  // directly; `date` resolves to its ISO week. They are two spellings of the same
+  // selector — `week` wins when both are set. Each is validated only in the branch
+  // that uses it; both are ignored when `model` is set.
+  let selectedWeek = null;
+  if (!model && week) {
     if (!WEEK_RE.test(week)) {
       return badRequest('Invalid week parameter: expected YYYY-Www format');
     }
-    s3Key = `${CLAIMS_PREFIX}/${siteId}/${week}/data.json.gz`;
-  } else if (date) {
+    selectedWeek = week;
+  } else if (!model && date) {
     // Round-trip parse (UTC): rejects unparseable dates AND ones JS silently
     // rolls over (e.g. 2026-02-30 -> Mar 2), which would key the wrong week.
     const parsed = new Date(`${date}T00:00:00Z`);
     if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
       return badRequest('Invalid date parameter: expected YYYY-MM-DD format');
     }
-    s3Key = `${CLAIMS_PREFIX}/${siteId}/${dateToIsoWeek(date)}/data.json.gz`;
-  } else {
-    s3Key = `${CLAIMS_PREFIX}/${siteId}/data.json.gz`;
+    selectedWeek = dateToIsoWeek(date);
   }
 
   let selectorLog = '';
@@ -185,57 +388,78 @@ export async function handleBrandClaims(context) {
   } else if (date) {
     selectorLog = `, date: ${date}`;
   }
+  if (hasText(requestedBrandId)) {
+    selectorLog += `, brandId: ${requestedBrandId}`;
+  }
   log.info(`Getting brand claims for site ${siteId}, model: ${model || 'default'}${selectorLog}`);
+
+  if (!model && hasText(requestedBrandId)) {
+    const denied = await authorizeExplicitBrand(context, site, requestedBrandId.toLowerCase());
+    if (denied) {
+      return denied;
+    }
+  }
+
+  const brandId = !model && hasText(requestedBrandId) ? requestedBrandId.toLowerCase() : null;
+  let s3Key = model
+    ? `${sitePrefix(siteId)}${model}.json.gz`
+    : `${sitePrefix(siteId)}data.json.gz`;
 
   try {
     const { getSignedUrl, GetObjectCommand } = s3;
 
-    if (!model && !week && !date) {
-      const latest = await latestWeekKey(s3, bucketName, siteId, log);
-      if (latest) {
-        s3Key = latest;
-      }
-    }
-
-    // Localization: when a valid `locale` is requested, prefer the localized
-    // sibling that mystique writes next to the resolved English file
-    // (`data.json.gz` -> `data.<locale>.json.gz`, in the same week/flat folder),
-    // and transparently fall back to English when that sibling does not exist.
-    // getSignedUrl never checks existence, so an explicit HeadObject is the only
-    // way to detect a missing localized file. `servedLocale` reports which one
-    // the caller actually got so the UI can tell whether it fell back.
-    let servedLocale = 'default';
-    let verified = false;
-    const localizedKey = useLocale ? s3Key.replace(/data\.json\.gz$/, `data.${locale}.json.gz`) : s3Key;
-    // The regex-replace only produces a distinct key when the resolved English key ends
-    // in `data.json.gz` (true for every default-family branch today). Guard on
-    // `localizedKey !== s3Key` so that if a future key shape ever breaks that invariant,
-    // the replace no-op can't make us HEAD the English object and then report
-    // `servedLocale = locale` for an English file — a silent misreport.
-    if (useLocale && localizedKey !== s3Key) {
-      try {
-        await s3.s3Client.send(new HeadObjectCommand({ Bucket: bucketName, Key: localizedKey }));
-        s3Key = localizedKey;
-        servedLocale = locale;
-        verified = true; // localized object confirmed present; no second HEAD needed
-      } catch (localeError) {
-        if (localeError.name === 'NotFound' || localeError.$metadata?.httpStatusCode === 404) {
-          log.info(`Localized brand claims not found for site ${siteId} locale ${locale}; falling back to English`);
-        } else {
-          throw localeError; // NoSuchBucket / transient faults -> shared handler below
-        }
-      }
+    let candidates;
+    if (model) {
+      candidates = [s3Key];
+    } else if (selectedWeek) {
+      candidates = runPrefixes(site, brandId)
+        .map((prefix) => `${prefix}${selectedWeek}/data.json.gz`);
+    } else {
+      candidates = await latestRunCandidates(s3, bucketName, site, brandId, log);
     }
 
     // Presigning a GetObject URL is an offline operation and never checks that
-    // the object exists, so without this HeadObject the endpoint would happily
-    // hand out a URL that 404s on fetch. Verify existence first and return a
-    // clean 404 otherwise (mirrors getFanoutReport). Skipped only when the
-    // localized HEAD above already confirmed this exact key. This also lets
-    // callers use the endpoint as a cheap availability probe (e.g. an "all
-    // brands" view).
-    if (!verified) {
-      await s3.s3Client.send(new HeadObjectCommand({ Bucket: bucketName, Key: s3Key }));
+    // the object exists, so each candidate is HEADed and the first existing one is
+    // served; a clean 404 is returned when none exists (mirrors getFanoutReport).
+    // This also lets callers use the endpoint as a cheap availability probe.
+    //
+    // Localization: when a valid `locale` is requested, each candidate's localized
+    // sibling (`data.json.gz` -> `data.<locale>.json.gz`, in the same folder) is
+    // preferred over its English file, and English over the next candidate.
+    // `servedLocale` reports which one the caller actually got so the UI can tell
+    // whether it fell back.
+    let servedLocale = 'default';
+    let found = false;
+    const triedKeys = [];
+    for (const candidate of candidates) {
+      s3Key = candidate;
+      const localizedKey = useLocale ? candidate.replace(/data\.json\.gz$/, `data.${locale}.json.gz`) : candidate;
+      // The regex-replace only produces a distinct key when the candidate ends in
+      // `data.json.gz` (true for every default-family candidate). Guard on
+      // `localizedKey !== candidate` so a future key shape can't make us HEAD the
+      // English object and then report `servedLocale = locale` for an English file.
+      if (useLocale && localizedKey !== candidate) {
+        triedKeys.push(localizedKey);
+        // eslint-disable-next-line no-await-in-loop -- candidates are tried in preference order
+        if (await objectExists(s3, bucketName, localizedKey)) {
+          s3Key = localizedKey;
+          servedLocale = locale;
+          found = true;
+          break;
+        }
+        log.info(`Localized brand claims not found for site ${siteId} locale ${locale}; falling back to English`);
+      }
+      triedKeys.push(candidate);
+      // eslint-disable-next-line no-await-in-loop -- candidates are tried in preference order
+      if (await objectExists(s3, bucketName, candidate)) {
+        found = true;
+        break;
+      }
+    }
+
+    if (!found) {
+      log.warn(`Brand claims file not found for site ${siteId}; tried ${triedKeys.join(', ')}`);
+      return notFound(`Brand claims data not found for site ${siteId}`);
     }
 
     const command = new GetObjectCommand({
@@ -245,9 +469,13 @@ export async function handleBrandClaims(context) {
 
     const expiresIn = 60 * 60; // 1 hour
     const url = await getSignedUrl(s3.s3Client, command, { expiresIn });
+    const layout = layoutOf(site, brandId, s3Key);
+    log.info(`Serving brand claims for site ${siteId}, brand ${brandId || 'none'}, layout ${layout}`);
 
     return cachedOk({
       siteId,
+      brandId,
+      layout,
       model: model || 'default',
       requestedLocale: useLocale ? locale : null,
       servedLocale,
@@ -255,10 +483,8 @@ export async function handleBrandClaims(context) {
       expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
     });
   } catch (s3Error) {
-    if (s3Error.name === 'NotFound' || s3Error.$metadata?.httpStatusCode === 404) {
-      log.warn(`Brand claims file not found for site ${siteId} at ${s3Key}`);
-      return notFound(`Brand claims data not found for site ${siteId}`);
-    }
+    // Missing objects never reach here: `objectExists` turns a 404 into "try the
+    // next candidate", and exhausting the candidates returns 404 above.
     if (s3Error.name === 'NoSuchBucket') {
       log.error(`S3 bucket ${bucketName} not found`);
       return badRequest('S3 storage is not properly configured for this environment');
@@ -275,17 +501,22 @@ export async function handleBrandClaims(context) {
 
 /**
  * Lists the ISO weeks (`YYYY-Www`) for which a brand-claims run exists for a
- * site, newest first, capped at `limit` (default 15, max 52). The UI uses this
- * to offer a week picker instead of only ever showing the latest run; a listed
- * week is fetched directly via `GET .../brand-claims?week=<YYYY-Www>` (or the
- * `?date=<any-date-in-that-week>` alternative). Returns an empty list (not a
- * 404) when no week-partitioned runs exist, so the caller can distinguish
- * "no history yet" from a hard failure.
+ * site's brand, newest first, capped at `limit` (default 15, max 52). The UI uses
+ * this to offer a week picker instead of only ever showing the latest run; a
+ * listed week is fetched directly via `GET .../brand-claims?week=<YYYY-Www>` (or
+ * the `?date=<any-date-in-that-week>` alternative). With a `brandId` the weeks
+ * are that brand's deduplicated new and old run folders; without one they are the legacy site-level
+ * run folders only. Returns an empty list (not a 404)
+ * when no week-partitioned runs exist, so the caller can distinguish "no history
+ * yet" from a hard failure.
+ *
+ * An explicit `brandId` is authorized as in `handleBrandClaims`.
  *
  * @param {object} context - The request context containing log, s3, and params.
- * @returns {Promise<Response>} `{ siteId, weeks, count }`.
+ * @param {object} site - The site the route addresses, already access-checked.
+ * @returns {Promise<Response>} `{ siteId, brandId, weeks, count }`.
  */
-export async function handleBrandClaimsWeeks(context) {
+export async function handleBrandClaimsWeeks(context, site) {
   const { log, s3 } = context;
   const { siteId } = context.params;
 
@@ -298,6 +529,13 @@ export async function handleBrandClaimsWeeks(context) {
     return badRequest('S3 bucket is not configured for this environment');
   }
 
+  const requestedBrandId = context.data?.brandId;
+  if (requestedBrandId !== undefined && requestedBrandId !== null
+    && (typeof requestedBrandId !== 'string'
+      || (hasText(requestedBrandId) && !isValidUUID(requestedBrandId)))) {
+    return badRequest('Invalid brandId parameter: expected a UUID');
+  }
+
   // Optional `limit`: parsed leniently, then clamped to [1, MAX_WEEKS_LIMIT];
   // a missing or non-numeric value falls back to the default rather than 400ing.
   const rawLimit = Number.parseInt(context.data?.limit, 10);
@@ -305,12 +543,23 @@ export async function handleBrandClaimsWeeks(context) {
     ? Math.min(Math.max(rawLimit, 1), MAX_WEEKS_LIMIT)
     : DEFAULT_WEEKS_LIMIT;
 
-  log.info(`Listing brand claims weeks for site ${siteId} (limit ${limit})`);
+  const brandLog = hasText(requestedBrandId) ? `, brandId: ${requestedBrandId}` : '';
+  log.info(`Listing brand claims weeks for site ${siteId} (limit ${limit})${brandLog}`);
+
+  if (hasText(requestedBrandId)) {
+    const denied = await authorizeExplicitBrand(context, site, requestedBrandId.toLowerCase());
+    if (denied) {
+      return denied;
+    }
+  }
 
   try {
-    const { weeks } = await listWeekFolders(s3, bucketName, siteId, log);
+    const brandId = hasText(requestedBrandId) ? requestedBrandId.toLowerCase() : null;
+    const weeks = await listRunWeeks(s3, bucketName, runPrefixes(site, brandId), log);
     const limited = weeks.slice(0, limit);
-    return cachedOk({ siteId, weeks: limited, count: limited.length });
+    return cachedOk({
+      siteId, brandId, weeks: limited, count: limited.length,
+    });
   } catch (s3Error) {
     // Keep infra details (bucket name, SDK message) in the log only; never echo
     // them to external callers. A missing bucket is a misconfiguration (400);

@@ -300,6 +300,12 @@ export const ACTIVATE_CONFLICT_BRAND_ID = 'ac000000-b000-4000-8000-000000000002'
 // elements IT (seedFlatModeBrandFixture) for the 404 subWorkspaceRequired case.
 export const FLAT_MODE_BRAND_ID = 'af000000-b000-4000-8000-000000000001';
 
+// ── Brand Claims multi-brand IT (ORG_1) ──
+// A second active ORG_1 brand anchored at SITE_2 and linked to SITE_1 through brand_sites,
+// seeded only by the Brand Claims ITs (seedBrandClaimsSecondBrandFixture) to exercise
+// separate site-level and explicitly selected brand scopes on a multi-brand site.
+export const BRAND_CLAIMS_SECOND_BRAND_ID = 'bc333333-3333-4333-b333-333333333333';
+
 // ── ENTITLEMENT_3 (LLMO, PAID, ORG_3) ──
 
 export const ENTITLEMENT_3_ID = 'dd333333-3333-4333-b333-333333333333';

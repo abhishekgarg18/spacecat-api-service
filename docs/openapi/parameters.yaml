@@ -632,3 +632,23 @@ referralPlatform:
   schema:
     type: string
     example: 'openai,google'
+brandClaimsBrandId:
+  name: brandId
+  in: query
+  required: false
+  description: >
+    Brand whose brand-claims runs to use. With a `brandId`, only that brand's
+    runs are read: prefer `brand_claims/llmo/org_{organizationId}/brand_{brandId}/`,
+    falling back to `brand_claims/llmo/{siteId}/brands/{brandId}/` for the same week.
+    Week discovery merges and deduplicates both brand prefixes.
+    The organization is derived from the authorized site; the brand UUID is
+    canonicalized to lowercase. Without one, only the legacy site-level runs
+    under `brand_claims/llmo/{siteId}/` are read;
+    no brand is inferred from storage. Explicit-brand requests never read
+    site-only or sibling-brand artifacts.
+    Supply a single UUID value; repeated or bracketed array-valued `brandId`
+    query parameters are rejected with HTTP 400.
+  schema:
+    type: string
+    format: uuid
+    example: '1b4e28ba-2fa1-11d2-883f-0016d3cca427'

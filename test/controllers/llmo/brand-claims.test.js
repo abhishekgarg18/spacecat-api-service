@@ -15,6 +15,8 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { Request } from '@adobe/fetch';
+import bodyData from '@adobe/helix-shared-body-data';
 import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 
 use(sinonChai);
@@ -23,8 +25,99 @@ const TEST_SITE_ID = 'test-site-id';
 const TEST_PRESIGNED_URL = 'https://s3.amazonaws.com/test-bucket/brand_claims/llmo/test-site-id/2026-W17/data.json.gz?X-Amz-Signature=abc123';
 const FLAT_KEY = `brand_claims/llmo/${TEST_SITE_ID}/data.json.gz`;
 
+const TEST_BRAND_ID = '0f8c2b1e-3c4d-4e5f-8a9b-1c2d3e4f5a6b';
+const OTHER_BRAND_ID = '7a1b2c3d-4e5f-4a6b-9c8d-0e1f2a3b4c5d';
+const SITE_PREFIX = `brand_claims/llmo/${TEST_SITE_ID}/`;
+const BRANDS_PREFIX = `${SITE_PREFIX}brands/`;
+const brandPrefix = (brandId, organizationId = 'org-1') => `brand_claims/llmo/org_${organizationId}/brand_${brandId}/`;
+const legacyBrandPrefix = (brandId) => `${BRANDS_PREFIX}${brandId}/`;
+
 function weekPrefix(week) {
-  return { Prefix: `brand_claims/llmo/${TEST_SITE_ID}/${week}/` };
+  return { Prefix: `${SITE_PREFIX}${week}/` };
+}
+
+function brandWeekPrefix(brandId, week) {
+  return { Prefix: `${brandPrefix(brandId)}${week}/` };
+}
+
+function brandFolder(brandId) {
+  return { Prefix: `${brandPrefix(brandId)}` };
+}
+
+function listByPrefix(foldersByPrefix) {
+  return (command) => Promise.resolve({
+    CommonPrefixes: foldersByPrefix[command.input.Prefix] || [],
+  });
+}
+
+const s3Commands = (stub, Type) => stub.getCalls()
+  .map((c) => c.args[0])
+  .filter((cmd) => cmd instanceof Type);
+
+const mockSite = { getId: () => TEST_SITE_ID, getOrganizationId: () => 'org-1' };
+
+const facsAuthInfo = (overrides = {}) => ({
+  getType: () => 'jwt',
+  isAdmin: () => false,
+  isS2SAdmin: () => false,
+  isS2SConsumer: () => false,
+  isReadOnlyAdmin: () => false,
+  getFacsPermissions: () => ['llmo/can_view_brand'],
+  getProfile: () => ({ facs_enabled: true, sub: 'user-1' }),
+  getTenantIds: () => ['TENANT@AdobeOrg'],
+  hasFacsPermission: () => false,
+  ...overrides,
+});
+
+// Brand-authorization collaborators, shared by the handleBrandClaims and
+// handleBrandClaimsWeeks suites; reset to the "authorized" defaults per test.
+const authStubs = {};
+
+function resetAuthStubs() {
+  authStubs.getBrandById = sinon.stub().resolves({ id: TEST_BRAND_ID, baseSiteId: TEST_SITE_ID });
+  authStubs.requirePostgrest = sinon.stub().returns(null);
+  authStubs.listResourceIdsWithCapability = sinon.stub().resolves(new Set([TEST_BRAND_ID]));
+  authStubs.resolveSubjectGroupIds = sinon.stub().returns(['group-1']);
+  authStubs.isFlagEnabledForIMSOrg = sinon.stub().resolves(true);
+  authStubs.createLaunchDarklyClient = sinon.stub().returns({
+    isFlagEnabledForIMSOrg: authStubs.isFlagEnabledForIMSOrg,
+  });
+}
+
+const authModuleMocks = () => ({
+  '@adobe/spacecat-shared-launchdarkly-client': {
+    LaunchDarklyClient: {
+      createFrom: (...args) => authStubs.createLaunchDarklyClient(...args),
+    },
+  },
+  '../../../src/support/brands-storage.js': {
+    getBrandById: (...args) => authStubs.getBrandById(...args),
+  },
+  '../../../src/support/postgrest-availability.js': {
+    requirePostgrest: (...args) => authStubs.requirePostgrest(...args),
+  },
+  '../../../src/support/state-access-mapping-utils.js': {
+    listResourceIdsWithCapability: (...args) => authStubs.listResourceIdsWithCapability(...args),
+    resolveSubjectGroupIds: (...args) => authStubs.resolveSubjectGroupIds(...args),
+  },
+});
+
+const mockDataAccess = () => ({
+  services: { postgrestClient: { from: () => {} } },
+  Organization: {
+    findById: sinon.stub().resolves({ getImsOrgId: () => 'ABC123@AdobeOrg' }),
+  },
+});
+
+function existingKeys(keys) {
+  return (command) => {
+    if (keys.includes(command.input.Key)) {
+      return Promise.resolve({});
+    }
+    const err = new Error('Not Found');
+    err.name = 'NotFound';
+    return Promise.reject(err);
+  };
 }
 
 describe('handleBrandClaims', () => {
@@ -53,11 +146,13 @@ describe('handleBrandClaims', () => {
     }),
   };
 
-  before(async () => {
+  before(async function loadModule() {
+    this.timeout(10000);
     const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
       '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      ...authModuleMocks(),
     });
-    handleBrandClaims = mod.handleBrandClaims;
+    handleBrandClaims = (ctx, site = mockSite) => mod.handleBrandClaims(ctx, site);
   });
 
   beforeEach(() => {
@@ -67,13 +162,14 @@ describe('handleBrandClaims', () => {
       warn: sinon.stub(),
     };
 
+    resetAuthStubs();
     listResult = { CommonPrefixes: [] }; // no week folders → fall back to flat key
     listBehavior = () => Promise.resolve(listResult);
     headBehavior = () => Promise.resolve({}); // object exists
 
     mockS3Send = sinon.stub().callsFake((command) => {
       if (command instanceof ListObjectsV2Command) {
-        return listBehavior();
+        return listBehavior(command);
       }
       if (command instanceof HeadObjectCommand) {
         return headBehavior(command);
@@ -88,6 +184,7 @@ describe('handleBrandClaims', () => {
       params: { siteId: TEST_SITE_ID },
       data: {},
       env: { ENV: 'dev' },
+      dataAccess: mockDataAccess(),
       s3: {
         s3Client: mockS3Client,
         s3Bucket: 'test-bucket',
@@ -113,15 +210,17 @@ describe('handleBrandClaims', () => {
     expect(body.model).to.equal('default');
     expect(body.presignedUrl).to.equal(TEST_PRESIGNED_URL);
 
-    // Listed once, then HeadObject + presign on the latest week key.
-    const listCmd = mockS3Send.getCall(0).args[0];
-    expect(listCmd).to.be.instanceOf(ListObjectsV2Command);
-    expect(listCmd.input.Prefix).to.equal(`brand_claims/llmo/${TEST_SITE_ID}/`);
-    expect(listCmd.input.Delimiter).to.equal('/');
+    // Only the site weeks are listed (never `brands/`), then HeadObject + presign
+    // on the latest week key.
+    const lists = s3Commands(mockS3Send, ListObjectsV2Command);
+    expect(lists.map((cmd) => cmd.input.Prefix)).to.deep.equal([SITE_PREFIX]);
+    lists.forEach((cmd) => expect(cmd.input.Delimiter).to.equal('/'));
+    expect(body.brandId).to.equal(null);
+    expect(body.layout).to.equal('site');
 
-    const headCmd = mockS3Send.getCall(1).args[0];
-    expect(headCmd).to.be.instanceOf(HeadObjectCommand);
-    expect(headCmd.input.Key).to.equal(`brand_claims/llmo/${TEST_SITE_ID}/2026-W17/data.json.gz`);
+    const heads = s3Commands(mockS3Send, HeadObjectCommand);
+    expect(heads.map((cmd) => cmd.input.Key))
+      .to.deep.equal([`brand_claims/llmo/${TEST_SITE_ID}/2026-W17/data.json.gz`]);
     expect(signedKey()).to.equal(`brand_claims/llmo/${TEST_SITE_ID}/2026-W17/data.json.gz`);
   });
 
@@ -131,8 +230,9 @@ describe('handleBrandClaims', () => {
     const result = await handleBrandClaims(baseContext);
 
     expect(result.status).to.equal(200);
-    const headCmd = mockS3Send.getCall(1).args[0];
-    expect(headCmd.input.Key).to.equal(FLAT_KEY);
+    expect((await result.json()).layout).to.equal('flat');
+    expect(s3Commands(mockS3Send, HeadObjectCommand).map((cmd) => cmd.input.Key))
+      .to.deep.equal([FLAT_KEY]);
     expect(signedKey()).to.equal(FLAT_KEY);
   });
 
@@ -144,25 +244,27 @@ describe('handleBrandClaims', () => {
     expect(signedKey()).to.equal(`brand_claims/llmo/${TEST_SITE_ID}/2026-W09/data.json.gz`);
   });
 
-  it('serves the week for an explicit date without listing', async () => {
+  it('serves the week for an explicit date without listing weeks', async () => {
     const context = { ...baseContext, data: { date: '2026-04-22' } };
 
     const result = await handleBrandClaims(context);
 
     expect(result.status).to.equal(200);
-    // No list call — the date maps directly to a week key.
-    expect(mockS3Send.getCall(0).args[0]).to.be.instanceOf(HeadObjectCommand);
+    // Nothing is listed — the date maps directly to a week key.
+    expect(s3Commands(mockS3Send, ListObjectsV2Command)).to.have.length(0);
+    expect(s3Commands(mockS3Send, HeadObjectCommand)).to.have.length(1);
     expect(signedKey()).to.equal(`brand_claims/llmo/${TEST_SITE_ID}/2026-W17/data.json.gz`);
   });
 
-  it('serves an explicit week without listing', async () => {
+  it('serves an explicit week without listing weeks', async () => {
     const context = { ...baseContext, data: { week: '2026-W17' } };
 
     const result = await handleBrandClaims(context);
 
     expect(result.status).to.equal(200);
-    // No list call — the week keys its folder directly.
-    expect(mockS3Send.getCall(0).args[0]).to.be.instanceOf(HeadObjectCommand);
+    // Nothing is listed — the week keys its folder directly.
+    expect(s3Commands(mockS3Send, ListObjectsV2Command)).to.have.length(0);
+    expect(s3Commands(mockS3Send, HeadObjectCommand)).to.have.length(1);
     expect(signedKey()).to.equal(`brand_claims/llmo/${TEST_SITE_ID}/2026-W17/data.json.gz`);
   });
 
@@ -237,16 +339,715 @@ describe('handleBrandClaims', () => {
     expect(mockLog.warn).to.have.been.calledWithMatch(/listing truncated/);
   });
 
-  it('falls back to the legacy flat key when listing fails', async () => {
+  it('returns 500 rather than serving the flat key when listing fails', async () => {
     listBehavior = () => Promise.reject(new Error('boom'));
 
     const result = await handleBrandClaims(baseContext);
 
-    expect(result.status).to.equal(200);
-    const headCmd = mockS3Send.getCall(1).args[0];
-    expect(headCmd.input.Key).to.equal(FLAT_KEY);
-    expect(signedKey()).to.equal(FLAT_KEY);
-    expect(mockLog.warn).to.have.been.calledWithMatch(/Failed to list brand claims weeks/);
+    expect(result.status).to.equal(500);
+    expect((await result.json()).message).to.equal('Unable to retrieve brand claims');
+    expect(s3Commands(mockS3Send, HeadObjectCommand)).to.have.length(0);
+    expect(mockGetSignedUrl).not.to.have.been.called;
+    expect(mockLog.warn).to.have.been.calledWith(
+      `Failed to list brand claims folders under ${SITE_PREFIX}: boom`,
+    );
+  });
+
+  describe('brand scoping', () => {
+    const brandKey = (brandId, week, file = 'data.json.gz') => `${brandPrefix(brandId)}${week}/${file}`;
+    const legacyBrandKey = (brandId, week, file = 'data.json.gz') => `${legacyBrandPrefix(brandId)}${week}/${file}`;
+    const siteKey = (week, file = 'data.json.gz') => `${SITE_PREFIX}${week}/${file}`;
+
+    it('serves the latest brand week for an explicit brandId, lowercased, without listing brands', async () => {
+      listBehavior = listByPrefix({
+        [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W18')],
+        [SITE_PREFIX]: [weekPrefix('2026-W17')],
+      });
+      const context = { ...baseContext, data: { brandId: TEST_BRAND_ID.toUpperCase() } };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(200);
+      const body = await result.json();
+      expect(body.brandId).to.equal(TEST_BRAND_ID);
+      expect(body.layout).to.equal('brand');
+      expect(signedKey()).to.equal(brandKey(TEST_BRAND_ID, '2026-W18'));
+      expect(authStubs.getBrandById).to.have.been.calledWith('org-1', TEST_BRAND_ID);
+      const listedPrefixes = mockS3Send.getCalls()
+        .map((c) => c.args[0])
+        .filter((cmd) => cmd instanceof ListObjectsV2Command)
+        .map((cmd) => cmd.input.Prefix);
+      expect(listedPrefixes).to.not.include(BRANDS_PREFIX);
+    });
+
+    it('returns 400 for a brandId that is not a UUID, before touching S3', async () => {
+      const context = { ...baseContext, data: { brandId: '../other-site' } };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Invalid brandId parameter: expected a UUID');
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    [
+      ['a repeated query parameter', [TEST_BRAND_ID, OTHER_BRAND_ID]],
+      ['a bracketed query parameter', [TEST_BRAND_ID]],
+      ['an empty array', []],
+      ['an object', { id: TEST_BRAND_ID }],
+      ['a number', 42],
+      ['a boolean', true],
+    ].forEach(([label, brandId]) => {
+      it(`returns 400 for brandId from ${label} without reading legacy data`, async () => {
+        const result = await handleBrandClaims({ ...baseContext, data: { brandId } });
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.equal('Invalid brandId parameter: expected a UUID');
+        expect(authStubs.getBrandById).not.to.have.been.called;
+        expect(mockS3Send).not.to.have.been.called;
+        expect(mockGetSignedUrl).not.to.have.been.called;
+      });
+    });
+
+    it('retains legacy site reads for an empty brandId query parameter', async () => {
+      listResult = { CommonPrefixes: [weekPrefix('2026-W17')] };
+
+      const result = await handleBrandClaims({ ...baseContext, data: { brandId: '' } });
+
+      expect(result.status).to.equal(200);
+      expect((await result.json()).brandId).to.equal(null);
+      expect(signedKey()).to.equal(siteKey('2026-W17'));
+      expect(authStubs.getBrandById).not.to.have.been.called;
+    });
+
+    it('rejects an array brandId even when a legacy model is selected', async () => {
+      const result = await handleBrandClaims({
+        ...baseContext, data: { model: 'gpt-4.1', brandId: [TEST_BRAND_ID] },
+      });
+
+      expect(result.status).to.equal(400);
+      expect(mockS3Send).not.to.have.been.called;
+      expect(mockGetSignedUrl).not.to.have.been.called;
+    });
+
+    [
+      `brandId=${TEST_BRAND_ID}&brandId=${OTHER_BRAND_ID}`,
+      `brandId[]=${TEST_BRAND_ID}`,
+      `brandId[0]=${TEST_BRAND_ID}`,
+    ].forEach((query) => {
+      it(`rejects array brandId parsed by request middleware: ${query}`, async () => {
+        const handler = bodyData((request, context) => handleBrandClaims(context));
+
+        const result = await handler(new Request(`https://example.com/claims?${query}`), baseContext);
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.equal('Invalid brandId parameter: expected a UUID');
+        expect(mockS3Send).not.to.have.been.called;
+        expect(mockGetSignedUrl).not.to.have.been.called;
+      });
+    });
+
+    it('serves the site layout on a multi-brand site when no brandId is given, without listing brands', async () => {
+      listBehavior = listByPrefix({
+        [BRANDS_PREFIX]: [brandFolder(TEST_BRAND_ID), brandFolder(OTHER_BRAND_ID)],
+        [SITE_PREFIX]: [weekPrefix('2026-W16')],
+      });
+
+      const result = await handleBrandClaims(baseContext);
+
+      expect(result.status).to.equal(200);
+      const body = await result.json();
+      expect(body.brandId).to.equal(null);
+      expect(body.layout).to.equal('site');
+      expect(signedKey()).to.equal(siteKey('2026-W16'));
+      expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+        .to.deep.equal([SITE_PREFIX]);
+      expect(authStubs.getBrandById).not.to.have.been.called;
+    });
+
+    it('serves the site week for an explicit week without a brandId, even when brand folders exist', async () => {
+      listBehavior = listByPrefix({ [BRANDS_PREFIX]: [brandFolder(TEST_BRAND_ID)] });
+      const context = { ...baseContext, data: { week: '2026-W17' } };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(200);
+      expect((await result.json()).brandId).to.equal(null);
+      expect(signedKey()).to.equal(siteKey('2026-W17'));
+      expect(authStubs.getBrandById).not.to.have.been.called;
+    });
+
+    it('returns 404 for an explicit brand with no run, without falling back to the site report', async () => {
+      listBehavior = listByPrefix({
+        [brandPrefix(TEST_BRAND_ID)]: [],
+        [SITE_PREFIX]: [weekPrefix('2026-W17')],
+      });
+      const context = { ...baseContext, data: { brandId: TEST_BRAND_ID } };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(404);
+      expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+        .to.deep.equal([brandPrefix(TEST_BRAND_ID), legacyBrandPrefix(TEST_BRAND_ID)]);
+      expect(s3Commands(mockS3Send, HeadObjectCommand)).to.have.length(0);
+      expect(mockGetSignedUrl).not.to.have.been.called;
+    });
+
+    it('returns 404 for an explicit brand week that is missing, even when the site has that week', async () => {
+      headBehavior = existingKeys([
+        siteKey('2026-W17'),
+        legacyBrandKey(OTHER_BRAND_ID, '2026-W17'),
+        brandKey(OTHER_BRAND_ID, '2026-W17'),
+        `${brandPrefix(TEST_BRAND_ID, 'other-org')}2026-W17/data.json.gz`,
+      ]);
+      const context = { ...baseContext, data: { brandId: TEST_BRAND_ID, week: '2026-W17' } };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(404);
+      expect(s3Commands(mockS3Send, HeadObjectCommand).map((cmd) => cmd.input.Key))
+        .to.deep.equal([
+          brandKey(TEST_BRAND_ID, '2026-W17'),
+          legacyBrandKey(TEST_BRAND_ID, '2026-W17'),
+        ]);
+      expect(mockGetSignedUrl).not.to.have.been.called;
+    });
+
+    it('falls back to the old same-brand week after a missing new object', async () => {
+      headBehavior = existingKeys([legacyBrandKey(TEST_BRAND_ID, '2026-W17')]);
+      const result = await handleBrandClaims({
+        ...baseContext, data: { brandId: TEST_BRAND_ID.toUpperCase(), week: '2026-W17' },
+      });
+
+      expect(result.status).to.equal(200);
+      const body = await result.json();
+      expect(body.brandId).to.equal(TEST_BRAND_ID);
+      expect(body.layout).to.equal('brand');
+      expect(signedKey()).to.equal(legacyBrandKey(TEST_BRAND_ID, '2026-W17'));
+      expect(s3Commands(mockS3Send, HeadObjectCommand).map((cmd) => cmd.input.Key))
+        .to.deep.equal([
+          brandKey(TEST_BRAND_ID, '2026-W17'),
+          legacyBrandKey(TEST_BRAND_ID, '2026-W17'),
+        ]);
+      expect(authStubs.getBrandById).to.have.been.calledOnce;
+    });
+
+    it('prefers the new object when both same-brand layouts contain the week', async () => {
+      headBehavior = existingKeys([
+        brandKey(TEST_BRAND_ID, '2026-W17'),
+        legacyBrandKey(TEST_BRAND_ID, '2026-W17'),
+      ]);
+      const result = await handleBrandClaims({
+        ...baseContext, data: { brandId: TEST_BRAND_ID, week: '2026-W17' },
+      });
+
+      expect(result.status).to.equal(200);
+      expect(signedKey()).to.equal(brandKey(TEST_BRAND_ID, '2026-W17'));
+      expect(s3Commands(mockS3Send, HeadObjectCommand)).to.have.length(1);
+    });
+
+    it('prefers new English over an old localized sibling', async () => {
+      headBehavior = existingKeys([
+        brandKey(TEST_BRAND_ID, '2026-W17'),
+        legacyBrandKey(TEST_BRAND_ID, '2026-W17', 'data.ja_jp.json.gz'),
+      ]);
+      const result = await handleBrandClaims({
+        ...baseContext,
+        data: { brandId: TEST_BRAND_ID, week: '2026-W17', locale: 'ja_jp' },
+      });
+
+      expect(result.status).to.equal(200);
+      expect((await result.json()).servedLocale).to.equal('default');
+      expect(signedKey()).to.equal(brandKey(TEST_BRAND_ID, '2026-W17'));
+      expect(s3Commands(mockS3Send, HeadObjectCommand)).to.have.length(2);
+    });
+
+    [
+      ['data.ja_jp.json.gz', 'ja_jp'],
+      ['data.json.gz', 'default'],
+    ].forEach(([file, servedLocale]) => {
+      it(`falls back to the old brand's ${file} for a date-selected localized request`, async () => {
+        headBehavior = existingKeys([legacyBrandKey(TEST_BRAND_ID, '2026-W17', file)]);
+        const result = await handleBrandClaims({
+          ...baseContext,
+          data: { brandId: TEST_BRAND_ID, date: '2026-04-22', locale: 'ja_jp' },
+        });
+
+        expect(result.status).to.equal(200);
+        const body = await result.json();
+        expect(body.layout).to.equal('brand');
+        expect(body.requestedLocale).to.equal('ja_jp');
+        expect(body.servedLocale).to.equal(servedLocale);
+        expect(signedKey()).to.equal(legacyBrandKey(TEST_BRAND_ID, '2026-W17', file));
+        expect(s3Commands(mockS3Send, HeadObjectCommand).map((cmd) => cmd.input.Key))
+          .to.deep.equal([
+            brandKey(TEST_BRAND_ID, '2026-W17', 'data.ja_jp.json.gz'),
+            brandKey(TEST_BRAND_ID, '2026-W17'),
+            legacyBrandKey(TEST_BRAND_ID, '2026-W17', 'data.ja_jp.json.gz'),
+            ...(servedLocale === 'default' ? [legacyBrandKey(TEST_BRAND_ID, '2026-W17')] : []),
+          ]);
+      });
+    });
+
+    it('serves the latest old same-brand run when no new weeks exist', async () => {
+      listBehavior = listByPrefix({
+        [legacyBrandPrefix(TEST_BRAND_ID)]: [
+          { Prefix: `${legacyBrandPrefix(TEST_BRAND_ID)}2026-W17/` },
+        ],
+      });
+      headBehavior = existingKeys([legacyBrandKey(TEST_BRAND_ID, '2026-W17')]);
+
+      const result = await handleBrandClaims({ ...baseContext, data: { brandId: TEST_BRAND_ID } });
+
+      expect(result.status).to.equal(200);
+      expect(signedKey()).to.equal(legacyBrandKey(TEST_BRAND_ID, '2026-W17'));
+    });
+
+    it('selects the newest brand week across both layouts', async () => {
+      listBehavior = listByPrefix({
+        [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W17')],
+        [legacyBrandPrefix(TEST_BRAND_ID)]: [
+          { Prefix: `${legacyBrandPrefix(TEST_BRAND_ID)}2026-W18/` },
+        ],
+      });
+      headBehavior = existingKeys([
+        brandKey(TEST_BRAND_ID, '2026-W17'),
+        legacyBrandKey(TEST_BRAND_ID, '2026-W18'),
+      ]);
+
+      const result = await handleBrandClaims({ ...baseContext, data: { brandId: TEST_BRAND_ID } });
+
+      expect(result.status).to.equal(200);
+      expect(signedKey()).to.equal(legacyBrandKey(TEST_BRAND_ID, '2026-W18'));
+    });
+
+    it('does not fall back on a non-404 storage error', async () => {
+      const error = new Error('Access denied');
+      error.name = 'AccessDenied';
+      headBehavior = () => Promise.reject(error);
+
+      const result = await handleBrandClaims({
+        ...baseContext, data: { brandId: TEST_BRAND_ID, week: '2026-W17' },
+      });
+
+      expect(result.status).to.equal(500);
+      expect(s3Commands(mockS3Send, HeadObjectCommand)).to.have.length(1);
+      expect(mockGetSignedUrl).not.to.have.been.called;
+    });
+
+    it('uses the authorized site organization, not a caller-supplied organization', async () => {
+      const site = { getId: () => TEST_SITE_ID, getOrganizationId: () => 'org-2' };
+      const context = {
+        ...baseContext,
+        data: { brandId: TEST_BRAND_ID, week: '2026-W17', organizationId: 'caller-org' },
+      };
+
+      const result = await handleBrandClaims(context, site);
+
+      expect(result.status).to.equal(200);
+      expect(authStubs.getBrandById).to.have.been.calledWith('org-2', TEST_BRAND_ID);
+      expect(signedKey()).to.equal(`${brandPrefix(TEST_BRAND_ID, 'org-2')}2026-W17/data.json.gz`);
+    });
+
+    it('shares the brand artifact across linked routing sites in the same organization', async () => {
+      authStubs.getBrandById.resolves({
+        baseSiteId: TEST_SITE_ID, siteIds: [TEST_SITE_ID, 'linked-site'],
+      });
+      const site = { getId: () => 'linked-site', getOrganizationId: () => 'org-1' };
+      const context = {
+        ...baseContext,
+        params: { siteId: 'linked-site' },
+        data: { brandId: TEST_BRAND_ID, date: '2026-04-22' },
+      };
+
+      const result = await handleBrandClaims(context, site);
+
+      expect(result.status).to.equal(200);
+      expect((await result.json()).siteId).to.equal('linked-site');
+      expect(signedKey()).to.equal(brandKey(TEST_BRAND_ID, '2026-W17'));
+    });
+
+    it('serves the brand localized report, then its English one, never the site report', async () => {
+      headBehavior = existingKeys([
+        brandKey(TEST_BRAND_ID, '2026-W17'),
+        siteKey('2026-W17', 'data.ja_jp.json.gz'),
+      ]);
+      const context = {
+        ...baseContext,
+        data: { brandId: TEST_BRAND_ID, week: '2026-W17', locale: 'ja_jp' },
+      };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(200);
+      const body = await result.json();
+      expect(body.servedLocale).to.equal('default');
+      expect(body.layout).to.equal('brand');
+      expect(s3Commands(mockS3Send, HeadObjectCommand).map((cmd) => cmd.input.Key)).to.deep.equal([
+        brandKey(TEST_BRAND_ID, '2026-W17', 'data.ja_jp.json.gz'),
+        brandKey(TEST_BRAND_ID, '2026-W17'),
+      ]);
+      expect(signedKey()).to.equal(brandKey(TEST_BRAND_ID, '2026-W17'));
+    });
+
+    it('serves the older brand week, not a newer site week', async () => {
+      listBehavior = listByPrefix({
+        [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W15')],
+        [SITE_PREFIX]: [weekPrefix('2026-W16')],
+      });
+      const context = { ...baseContext, data: { brandId: TEST_BRAND_ID } };
+
+      await handleBrandClaims(context);
+
+      expect(signedKey()).to.equal(brandKey(TEST_BRAND_ID, '2026-W15'));
+    });
+
+    it('ignores brandId for a model file', async () => {
+      const context = { ...baseContext, data: { model: 'gpt-4.1', brandId: TEST_BRAND_ID } };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(200);
+      expect((await result.json()).brandId).to.equal(null);
+      expect(signedKey()).to.equal(`${SITE_PREFIX}gpt-4.1.json.gz`);
+    });
+  });
+
+  describe('explicit brandId authorization', () => {
+    const withAuth = (authInfo, extra = {}) => ({
+      ...baseContext,
+      ...extra,
+      attributes: { authInfo },
+      data: { brandId: TEST_BRAND_ID, week: '2026-W17' },
+    });
+
+    it('returns 404 for a brand that does not exist in the site organization', async () => {
+      authStubs.getBrandById.resolves(null);
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(404);
+      expect((await result.json()).message).to.equal('Brand not found');
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('returns 404 for a deleted brand', async () => {
+      authStubs.getBrandById.resolves({ baseSiteId: TEST_SITE_ID, status: 'deleted' });
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(404);
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('returns 404 for a brand of the organization that is not linked to this site', async () => {
+      authStubs.getBrandById.resolves({ baseSiteId: 'other-site', siteIds: ['another-site'] });
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(404);
+      expect(mockLog.info).to.have.been.calledWithMatch(/not found, deleted or not linked to the site/);
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('accepts a brand linked to the site through siteIds', async () => {
+      authStubs.getBrandById.resolves({ baseSiteId: null, siteIds: [TEST_SITE_ID] });
+
+      const result = await handleBrandClaims(withAuth(undefined));
+
+      expect(result.status).to.equal(200);
+    });
+
+    it('returns 403 when FACS is enforced and the caller lacks llmo/can_view on the brand', async () => {
+      authStubs.listResourceIdsWithCapability.resolves(new Set([OTHER_BRAND_ID]));
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(403);
+      expect((await result.json()).message).to.equal('View capability is required for this brand');
+      expect(authStubs.listResourceIdsWithCapability).to.have.been.calledWithMatch(
+        sinon.match.any,
+        {
+          imsOrgId: 'ABC123@AdobeOrg',
+          resourceType: 'brand',
+          resourceId: TEST_BRAND_ID,
+          subjectId: 'user-1',
+          subjectGroupIds: ['group-1'],
+          capability: 'llmo/can_view',
+        },
+      );
+      expect(authStubs.isFlagEnabledForIMSOrg).to.have.been.calledWith('FF_LLMO-3026', 'TENANT@AdobeOrg');
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('serves the brand when the caller holds a per-brand llmo/can_view grant', async () => {
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(200);
+      expect(authStubs.listResourceIdsWithCapability).to.have.been.calledOnce;
+    });
+
+    [false, undefined].forEach((snapshot) => {
+      it(`enforces live FACS when the JWT enrollment snapshot is ${snapshot}`, async () => {
+        authStubs.listResourceIdsWithCapability.resolves(new Set());
+        const authInfo = facsAuthInfo({
+          getProfile: () => ({ facs_enabled: snapshot, sub: 'user-1' }),
+        });
+
+        const result = await handleBrandClaims(withAuth(authInfo));
+
+        expect(result.status).to.equal(403);
+        expect(authStubs.isFlagEnabledForIMSOrg).to.have.been.calledWith('FF_LLMO-3026', 'TENANT@AdobeOrg');
+        expect(mockS3Send).not.to.have.been.called;
+      });
+    });
+
+    it('does not require a brand grant when live FACS is disabled despite the JWT snapshot', async () => {
+      authStubs.isFlagEnabledForIMSOrg.resolves(false);
+      authStubs.listResourceIdsWithCapability.resolves(new Set());
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(200);
+      expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
+    });
+
+    it('fails closed without reading S3 when the live FACS lookup fails', async () => {
+      authStubs.isFlagEnabledForIMSOrg.rejects(new Error('flag evaluation unavailable'));
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(503);
+      expect(mockLog.error).to.have.been.calledWithMatch(/flag evaluation unavailable/);
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('inherits the shared disabled-policy fallback when SDK initialization fails', async () => {
+      const { LaunchDarklyClient } = await esmock('@adobe/spacecat-shared-launchdarkly-client', {}, {
+        '@launchdarkly/node-server-sdk': {
+          init: () => ({
+            waitForInitialization: () => Promise.reject(new Error('SDK initialization unavailable')),
+          }),
+        },
+      });
+      const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
+        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        ...authModuleMocks(),
+        '@adobe/spacecat-shared-launchdarkly-client': { LaunchDarklyClient },
+      });
+      authStubs.listResourceIdsWithCapability.resolves(new Set());
+      const context = withAuth(facsAuthInfo(), {
+        env: { ...baseContext.env, LD_SDK_KEY: 'claims-test-sdk-key' },
+      });
+
+      const result = await mod.handleBrandClaims(context, mockSite);
+
+      expect(result.status).to.equal(200);
+      expect(mockLog.error).to.have.been.calledWithMatch(/Error evaluating flag/);
+      expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
+      expect(mockS3Send).to.have.been.called;
+    });
+
+    it('fails closed when the FACS request has no tenant to evaluate', async () => {
+      const result = await handleBrandClaims(withAuth(facsAuthInfo({
+        getTenantIds: () => [],
+      })));
+
+      expect(result.status).to.equal(503);
+      expect(authStubs.createLaunchDarklyClient).not.to.have.been.called;
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('enforces FACS without a rollout lookup when the shared LLMO flag is retired', async () => {
+      authStubs.listResourceIdsWithCapability.resolves(new Set());
+      const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
+        '@adobe/spacecat-shared-http-utils': {
+          ...mockHttpUtils,
+          FT_MAC_FACS_PERMISSIONS: {},
+        },
+        ...authModuleMocks(),
+      });
+      const context = withAuth(facsAuthInfo({
+        getProfile: () => ({ facs_enabled: false, sub: 'user-1' }),
+      }));
+
+      const result = await mod.handleBrandClaims(context, mockSite);
+
+      expect(result.status).to.equal(403);
+      expect(authStubs.createLaunchDarklyClient).not.to.have.been.called;
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('skips the per-brand check when the session carries llmo/can_view org-wide', async () => {
+      const authInfo = facsAuthInfo({ hasFacsPermission: () => true });
+      const result = await handleBrandClaims(withAuth(authInfo));
+
+      expect(result.status).to.equal(200);
+      expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
+    });
+
+    [
+      ['an admin', { isAdmin: () => true }],
+      ['an S2S admin', { isS2SAdmin: () => true }],
+      ['an S2S consumer', { isS2SConsumer: () => true }],
+      ['a read-only admin', { isReadOnlyAdmin: () => true }],
+      ['a legacy API key', { getType: () => 'legacyApiKey' }],
+      ['a scoped API key', { getType: () => 'scopedApiKey' }],
+      ['an IMS token without FACS claims', { getType: () => 'ims', getFacsPermissions: () => [] }],
+    ].forEach(([label, overrides]) => {
+      it(`does not require a per-brand grant for ${label}`, async () => {
+        const result = await handleBrandClaims(withAuth(facsAuthInfo(overrides)));
+
+        expect(result.status).to.equal(200);
+        expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
+      });
+    });
+
+    it('enforces an IMS token that carries FACS claims', async () => {
+      authStubs.listResourceIdsWithCapability.resolves(new Set());
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo({ getType: () => 'ims' })));
+
+      expect(result.status).to.equal(403);
+    });
+
+    it('does not require a per-brand grant for a configured internal org', async () => {
+      const context = withAuth(facsAuthInfo(), {
+        env: { ENV: 'dev', FACS_EXCEPTION_INTERNAL_ORGS: 'other@AdobeOrg, TENANT@AdobeOrg' },
+      });
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(200);
+      expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
+    });
+
+    it('enforces a caller whose org is not in the internal-org list', async () => {
+      authStubs.listResourceIdsWithCapability.resolves(new Set());
+      const context = withAuth(facsAuthInfo({ getTenantIds: () => ['EXTERNAL'] }), {
+        env: { ENV: 'dev', FACS_EXCEPTION_INTERNAL_ORGS: 'TENANT@AdobeOrg' },
+      });
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(403);
+      expect(authStubs.isFlagEnabledForIMSOrg).to.have.been.calledWith('FF_LLMO-3026', 'EXTERNAL@AdobeOrg');
+    });
+
+    it('returns 503 when PostgREST is unavailable', async () => {
+      authStubs.requirePostgrest.returns({ status: 503, json: async () => ({}) });
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(503);
+      expect(mockLog.error).to.have.been.calledWithMatch(/PostgREST client missing/);
+      expect(authStubs.getBrandById).not.to.have.been.called;
+    });
+
+    it('returns 503 when the site organization has no IMS org', async () => {
+      const context = withAuth(facsAuthInfo());
+      context.dataAccess.Organization.findById.resolves(null);
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(503);
+      expect((await result.json()).message).to.equal('Brand authorization temporarily unavailable');
+      expect(mockLog.error).to.have.been.calledWithMatch(/has no IMS org/);
+    });
+
+    it('returns 503 when the brand lookup throws', async () => {
+      authStubs.getBrandById.rejects(new Error('db down'));
+
+      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
+
+      expect(result.status).to.equal(503);
+      expect(mockLog.error).to.have.been.calledWithMatch(/authorization failed .*: db down/);
+      expect(mockS3Send).not.to.have.been.called;
+    });
+
+    it('does not authorize a brandId that is ignored for a model file', async () => {
+      const context = { ...withAuth(facsAuthInfo()), data: { model: 'gpt-4.1', brandId: TEST_BRAND_ID } };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(200);
+      expect(authStubs.getBrandById).not.to.have.been.called;
+    });
+  });
+
+  describe('lookup diagnostics', () => {
+    const brandKey = (week, file = 'data.json.gz') => `${brandPrefix(TEST_BRAND_ID)}${week}/${file}`;
+
+    it('logs every key it tried, localized ones included, on a 404', async () => {
+      headBehavior = existingKeys([]);
+      const context = {
+        ...baseContext,
+        data: { brandId: TEST_BRAND_ID, week: '2026-W17', locale: 'ja_jp' },
+      };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(404);
+      expect(mockLog.warn).to.have.been.calledWith(
+        `Brand claims file not found for site ${TEST_SITE_ID}; tried ${[
+          brandKey('2026-W17', 'data.ja_jp.json.gz'),
+          brandKey('2026-W17'),
+          `${legacyBrandPrefix(TEST_BRAND_ID)}2026-W17/data.ja_jp.json.gz`,
+          `${legacyBrandPrefix(TEST_BRAND_ID)}2026-W17/data.json.gz`,
+        ].join(', ')}`,
+      );
+    });
+
+    it('serves a brand-scoped localized report with the brand layout', async () => {
+      headBehavior = existingKeys([brandKey('2026-W17', 'data.ja_jp.json.gz')]);
+      const context = {
+        ...baseContext,
+        data: { brandId: TEST_BRAND_ID, week: '2026-W17', locale: 'ja_jp' },
+      };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(200);
+      const body = await result.json();
+      expect(body.servedLocale).to.equal('ja_jp');
+      expect(body.layout).to.equal('brand');
+      expect(signedKey()).to.equal(brandKey('2026-W17', 'data.ja_jp.json.gz'));
+    });
+
+    it('returns 500 when the HEAD of a later candidate fails with a non-404 error', async () => {
+      headBehavior = (command) => {
+        if (command.input.Key === brandKey('2026-W17', 'data.ja_jp.json.gz')) {
+          const err = new Error('Not Found');
+          err.name = 'NotFound';
+          return Promise.reject(err);
+        }
+        const err = new Error('throttled');
+        err.name = 'SlowDown';
+        return Promise.reject(err);
+      };
+      const context = {
+        ...baseContext,
+        data: { brandId: TEST_BRAND_ID, week: '2026-W17', locale: 'ja_jp' },
+      };
+
+      const result = await handleBrandClaims(context);
+
+      expect(result.status).to.equal(500);
+      expect(mockLog.error).to.have.been.calledWithMatch(/throttled/);
+      expect(mockGetSignedUrl).not.to.have.been.called;
+    });
+
+    it('serves the flat key, not a brand folder, when the site has no week folder', async () => {
+      listBehavior = listByPrefix({ [BRANDS_PREFIX]: [brandFolder(TEST_BRAND_ID)] });
+
+      const result = await handleBrandClaims(baseContext);
+
+      expect(result.status).to.equal(200);
+      const body = await result.json();
+      expect(body.brandId).to.equal(null);
+      expect(body.layout).to.equal('flat');
+      expect(signedKey()).to.equal(FLAT_KEY);
+    });
   });
 
   it('serves a specific model from the legacy flat key without listing', async () => {
@@ -500,7 +1301,7 @@ describe('handleBrandClaims', () => {
     expect((await result.json()).message).to.equal(`Brand claims data not found for site ${TEST_SITE_ID}`);
     expect(mockGetSignedUrl).not.to.have.been.called;
     expect(mockLog.warn).to.have.been.calledWith(
-      `Brand claims file not found for site ${TEST_SITE_ID} at ${FLAT_KEY}`,
+      `Brand claims file not found for site ${TEST_SITE_ID}; tried ${FLAT_KEY}`,
     );
   });
 
@@ -584,20 +1385,23 @@ describe('handleBrandClaimsWeeks', () => {
     internalServerError: (message) => ({ status: 500, json: async () => ({ message }) }),
   };
 
-  before(async () => {
+  before(async function loadModule() {
+    this.timeout(10000);
     const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
       '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      ...authModuleMocks(),
     });
-    handleBrandClaimsWeeks = mod.handleBrandClaimsWeeks;
+    handleBrandClaimsWeeks = (ctx, site = mockSite) => mod.handleBrandClaimsWeeks(ctx, site);
   });
 
   beforeEach(() => {
     mockLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+    resetAuthStubs();
     listBehavior = () => Promise.resolve({ CommonPrefixes: [] });
 
     mockS3Send = sinon.stub().callsFake((command) => {
       if (command instanceof ListObjectsV2Command) {
-        return listBehavior();
+        return listBehavior(command);
       }
       return Promise.resolve({});
     });
@@ -607,6 +1411,7 @@ describe('handleBrandClaimsWeeks', () => {
       params: { siteId: TEST_SITE_ID },
       data: {},
       env: { ENV: 'dev' },
+      dataAccess: mockDataAccess(),
       s3: { s3Client: { send: mockS3Send }, s3Bucket: 'test-bucket' },
     };
   });
@@ -623,11 +1428,11 @@ describe('handleBrandClaimsWeeks', () => {
     expect(body.siteId).to.equal(TEST_SITE_ID);
     expect(body.weeks).to.deep.equal(['2026-W17', '2026-W16', '2026-W15']);
     expect(body.count).to.equal(3);
+    expect(body.brandId).to.equal(null);
 
-    const listCmd = mockS3Send.getCall(0).args[0];
-    expect(listCmd).to.be.instanceOf(ListObjectsV2Command);
-    expect(listCmd.input.Prefix).to.equal(`brand_claims/llmo/${TEST_SITE_ID}/`);
-    expect(listCmd.input.Delimiter).to.equal('/');
+    const lists = s3Commands(mockS3Send, ListObjectsV2Command);
+    expect(lists.map((cmd) => cmd.input.Prefix)).to.deep.equal([SITE_PREFIX]);
+    lists.forEach((cmd) => expect(cmd.input.Delimiter).to.equal('/'));
   });
 
   it('ignores non-week folders', async () => {
@@ -693,6 +1498,214 @@ describe('handleBrandClaimsWeeks', () => {
     const result = await handleBrandClaimsWeeks(baseContext);
     expect(result.status).to.equal(200);
     expect(mockLog.warn).to.have.been.calledWithMatch(/listing truncated/);
+  });
+
+  it('lists only the site weeks without a brandId, even when brand folders exist', async () => {
+    listBehavior = listByPrefix({
+      [BRANDS_PREFIX]: [brandFolder(TEST_BRAND_ID), brandFolder(OTHER_BRAND_ID)],
+      [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W18')],
+      [SITE_PREFIX]: [weekPrefix('2026-W17'), weekPrefix('2026-W16'), { Prefix: BRANDS_PREFIX }],
+    });
+
+    const result = await handleBrandClaimsWeeks(baseContext);
+
+    expect(result.status).to.equal(200);
+    const body = await result.json();
+    expect(body.brandId).to.equal(null);
+    expect(body.weeks).to.deep.equal(['2026-W17', '2026-W16']);
+    expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+      .to.deep.equal([SITE_PREFIX]);
+    expect(authStubs.getBrandById).not.to.have.been.called;
+  });
+
+  it('returns 400 for a brandId that is not a UUID', async () => {
+    const result = await handleBrandClaimsWeeks({ ...baseContext, data: { brandId: 'nope' } });
+
+    expect(result.status).to.equal(400);
+    expect((await result.json()).message).to.equal('Invalid brandId parameter: expected a UUID');
+    expect(mockS3Send).not.to.have.been.called;
+  });
+
+  [
+    ['a repeated query parameter', [TEST_BRAND_ID, OTHER_BRAND_ID]],
+    ['a bracketed query parameter', [TEST_BRAND_ID]],
+    ['an empty array', []],
+    ['an object', { id: TEST_BRAND_ID }],
+    ['a number', 42],
+    ['a boolean', true],
+  ].forEach(([label, brandId]) => {
+    it(`returns 400 for brandId from ${label} without listing legacy weeks`, async () => {
+      const result = await handleBrandClaimsWeeks({ ...baseContext, data: { brandId } });
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Invalid brandId parameter: expected a UUID');
+      expect(authStubs.getBrandById).not.to.have.been.called;
+      expect(mockS3Send).not.to.have.been.called;
+    });
+  });
+
+  it('retains legacy site discovery for an empty brandId query parameter', async () => {
+    listBehavior = () => Promise.resolve({ CommonPrefixes: [weekPrefix('2026-W17')] });
+
+    const result = await handleBrandClaimsWeeks({ ...baseContext, data: { brandId: '' } });
+
+    expect(result.status).to.equal(200);
+    const body = await result.json();
+    expect(body.brandId).to.equal(null);
+    expect(body.weeks).to.deep.equal(['2026-W17']);
+    expect(authStubs.getBrandById).not.to.have.been.called;
+  });
+
+  [
+    `brandId=${TEST_BRAND_ID}&brandId=${OTHER_BRAND_ID}`,
+    `brandId[]=${TEST_BRAND_ID}`,
+    `brandId[0]=${TEST_BRAND_ID}`,
+  ].forEach((query) => {
+    it(`rejects array brandId parsed by request middleware: ${query}`, async () => {
+      const handler = bodyData((request, context) => handleBrandClaimsWeeks(context));
+
+      const result = await handler(new Request(`https://example.com/claims/weeks?${query}`), baseContext);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Invalid brandId parameter: expected a UUID');
+      expect(mockS3Send).not.to.have.been.called;
+    });
+  });
+
+  it('lowercases an explicit brandId and lists only that brand\'s weeks, never the site weeks', async () => {
+    listBehavior = listByPrefix({
+      [brandPrefix(TEST_BRAND_ID)]: [
+        brandWeekPrefix(TEST_BRAND_ID, '2026-W15'),
+        brandWeekPrefix(TEST_BRAND_ID, '2026-W18'),
+      ],
+      [SITE_PREFIX]: [weekPrefix('2026-W17'), weekPrefix('2026-W16')],
+    });
+    const context = { ...baseContext, data: { brandId: TEST_BRAND_ID.toUpperCase() } };
+
+    const result = await handleBrandClaimsWeeks(context);
+
+    expect(result.status).to.equal(200);
+    const body = await result.json();
+    expect(body.brandId).to.equal(TEST_BRAND_ID);
+    expect(body.weeks).to.deep.equal(['2026-W18', '2026-W15']);
+    expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+      .to.deep.equal([brandPrefix(TEST_BRAND_ID), legacyBrandPrefix(TEST_BRAND_ID)]);
+    expect(authStubs.getBrandById).to.have.been.calledWith('org-1', TEST_BRAND_ID);
+  });
+
+  it('returns an empty list for an explicit brand with no run, and tolerates a listing without prefixes', async () => {
+    listBehavior = () => Promise.resolve({});
+
+    const context = { ...baseContext, data: { brandId: TEST_BRAND_ID } };
+    const result = await handleBrandClaimsWeeks(context);
+
+    expect(result.status).to.equal(200);
+    const body = await result.json();
+    expect(body.brandId).to.equal(TEST_BRAND_ID);
+    expect(body.weeks).to.deep.equal([]);
+  });
+
+  it('does not discover weeks from sibling-brand or other-org prefixes', async () => {
+    listBehavior = listByPrefix({
+      [legacyBrandPrefix(OTHER_BRAND_ID)]: [weekPrefix('2026-W17')],
+      [brandPrefix(OTHER_BRAND_ID)]: [brandWeekPrefix(OTHER_BRAND_ID, '2026-W18')],
+      [brandPrefix(TEST_BRAND_ID, 'other-org')]: [weekPrefix('2026-W19')],
+      [SITE_PREFIX]: [weekPrefix('2026-W20')],
+    });
+
+    const result = await handleBrandClaimsWeeks({
+      ...baseContext, data: { brandId: TEST_BRAND_ID },
+    });
+
+    expect(result.status).to.equal(200);
+    expect((await result.json()).weeks).to.deep.equal([]);
+    expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+      .to.deep.equal([brandPrefix(TEST_BRAND_ID), legacyBrandPrefix(TEST_BRAND_ID)]);
+  });
+
+  it('merges, deduplicates and sorts new and old same-brand weeks before limiting', async () => {
+    listBehavior = listByPrefix({
+      [brandPrefix(TEST_BRAND_ID)]: [
+        brandWeekPrefix(TEST_BRAND_ID, '2026-W18'),
+        brandWeekPrefix(TEST_BRAND_ID, '2026-W17'),
+      ],
+      [legacyBrandPrefix(TEST_BRAND_ID)]: ['2026-W19', '2026-W17', '2026-W16'].map(
+        (week) => ({ Prefix: `${legacyBrandPrefix(TEST_BRAND_ID)}${week}/` }),
+      ),
+    });
+
+    const result = await handleBrandClaimsWeeks({
+      ...baseContext, data: { brandId: TEST_BRAND_ID, limit: '3' },
+    });
+
+    expect(result.status).to.equal(200);
+    const body = await result.json();
+    expect(body.brandId).to.equal(TEST_BRAND_ID);
+    expect(body.weeks).to.deep.equal(['2026-W19', '2026-W18', '2026-W17']);
+    expect(body.count).to.equal(3);
+  });
+
+  it('returns 500 rather than hiding a failed old-brand history listing', async () => {
+    listBehavior = (command) => (command.input.Prefix === legacyBrandPrefix(TEST_BRAND_ID)
+      ? Promise.reject(new Error('old history unavailable'))
+      : Promise.resolve({ CommonPrefixes: [brandWeekPrefix(TEST_BRAND_ID, '2026-W17')] }));
+
+    const result = await handleBrandClaimsWeeks({
+      ...baseContext, data: { brandId: TEST_BRAND_ID },
+    });
+
+    expect(result.status).to.equal(500);
+    expect((await result.json()).message).to.equal('Unable to list brand claims weeks');
+  });
+  it('returns the authorization error for an explicit brandId without listing', async () => {
+    authStubs.getBrandById.resolves(null);
+    const context = { ...baseContext, data: { brandId: TEST_BRAND_ID } };
+
+    const result = await handleBrandClaimsWeeks(context);
+
+    expect(result.status).to.equal(404);
+    expect(mockS3Send).not.to.have.been.called;
+  });
+
+  it('returns 503 without listing when explicit-brand authorization has no PostgREST client', async () => {
+    authStubs.requirePostgrest.returns({ status: 503, json: async () => ({}) });
+    const context = { ...baseContext, data: { brandId: TEST_BRAND_ID } };
+
+    const result = await handleBrandClaimsWeeks(context);
+
+    expect(result.status).to.equal(503);
+    expect(mockLog.error).to.have.been.calledWithMatch(/PostgREST client missing/);
+    expect(authStubs.getBrandById).not.to.have.been.called;
+    expect(mockS3Send).not.to.have.been.called;
+  });
+
+  it('enforces live FACS for weeks despite a stale disabled JWT snapshot', async () => {
+    authStubs.listResourceIdsWithCapability.resolves(new Set());
+    const context = {
+      ...baseContext,
+      attributes: {
+        authInfo: facsAuthInfo({
+          getProfile: () => ({ facs_enabled: false, sub: 'user-1' }),
+        }),
+      },
+      data: { brandId: TEST_BRAND_ID },
+    };
+
+    const result = await handleBrandClaimsWeeks(context);
+
+    expect(result.status).to.equal(403);
+    expect(mockS3Send).not.to.have.been.called;
+  });
+
+  it('returns 500 when a week listing fails', async () => {
+    listBehavior = (command) => (command.input.Prefix === SITE_PREFIX
+      ? Promise.reject(new Error('list down'))
+      : Promise.resolve({ CommonPrefixes: [] }));
+
+    const result = await handleBrandClaimsWeeks(baseContext);
+
+    expect(result.status).to.equal(500);
+    expect((await result.json()).message).to.equal('Unable to list brand claims weeks');
   });
 
   it('returns 400 when S3 is not configured', async () => {

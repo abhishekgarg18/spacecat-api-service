@@ -11,7 +11,7 @@
  */
 
 import { ctx } from './harness.js';
-import { resetPostgres } from './seed.js';
+import { resetPostgres, seedBrandClaimsSecondBrandFixture } from './seed.js';
 import brandClaimsWeeksTests from '../shared/tests/brand-claims-weeks.js';
 
-brandClaimsWeeksTests(() => ctx.httpClient, resetPostgres);
+brandClaimsWeeksTests(() => ctx.httpClient, resetPostgres, seedBrandClaimsSecondBrandFixture);

@@ -1966,6 +1966,7 @@ llmo-brand-claims:
         type: string
         pattern: '^[a-z]{2}_[a-z]{2}$'
         example: 'ja_jp'
+    - $ref: './parameters.yaml#/brandClaimsBrandId'
   get:
     tags:
       - llmo
@@ -1981,10 +1982,29 @@ llmo-brand-claims:
       if both are set). The optional `model` query parameter selects a legacy
       model-specific file and takes precedence over both.
 
+      With a `brandId`, only that brand's runs are read; a brand without a run
+      (or without a run for the selected week) in either brand layout returns 404.
+      The new org/brand object is preferred, falling back to the old site/brand
+      object for the same brand and week. Neither falls back to site-only or
+      sibling-brand reports. Without a `brandId`, only the site-level runs
+      are read and no brand is inferred from storage. The response `brandId`
+      echoes the requested brand (null when none was given).
+
       S3 key convention:
-      - Latest run: newest `brand_claims/llmo/{siteId}/{YYYY-Www}/data.json.gz` (falls back to the legacy `brand_claims/llmo/{siteId}/data.json.gz` before migration)
-      - Specific week: `brand_claims/llmo/{siteId}/{YYYY-Www}/data.json.gz`
-      - Specific model: `brand_claims/llmo/{siteId}/{model}.json.gz`
+      - Brand-scoped week: `brand_claims/llmo/org_{organizationId}/brand_{brandId}/{YYYY-Www}/data.json.gz`; the organization is derived from the authorized site and the brand UUID is lowercase
+      - Old brand-scoped fallback: `brand_claims/llmo/{siteId}/brands/{brandId}/{YYYY-Www}/data.json.gz`
+      - Localized brand sibling: try `data.<locale>.json.gz`, then `data.json.gz` in the new folder, then those siblings in the old same-brand/week folder; a new English object wins over an old localized object
+      - Legacy site-level week: `brand_claims/llmo/{siteId}/{YYYY-Www}/data.json.gz`
+      - Latest run: the newest week folder across both brand layouts, preferring the new object for that week; missing objects for the selected week return 404 rather than serving an older week. Without a `brandId`, the legacy `brand_claims/llmo/{siteId}/data.json.gz` is served when no site-level week exists
+      - Specific model: `brand_claims/llmo/{siteId}/{model}.json.gz` (not brand-scoped; `brandId` is null)
+
+      New Mystique deliveries are brand-only; the routing site is membership and
+      authorization context, not part of the brand object key. Explicit-brand
+      requests retain old same-brand history through fallback but never read
+      legacy site-only artifacts. Legacy no-brand and model reads remain supported
+      independently. New deliveries use only the new prefix; migrating historical
+      site/brand objects is optional. Both brand layouts report `layout: brand`.
+      Only missing objects trigger fallback; storage failures return an error.
     operationId: getBrandClaims
     responses:
       '200':
@@ -1999,6 +2019,21 @@ llmo-brand-claims:
                   format: uuid
                   description: The site ID
                   example: '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3'
+                brandId:
+                  type: [string, 'null']
+                  format: uuid
+                  description: >
+                    The requested brand whose runs were read, or null when no
+                    `brandId` was given or `model` was set.
+                  example: '1b4e28ba-2fa1-11d2-883f-0016d3cca427'
+                layout:
+                  type: string
+                  enum: [brand, site, flat]
+                  description: >
+                    Storage layout that served the file: `brand` (brand-scoped
+                    week), `site` (site-level week) or `flat` (legacy undated or
+                    model-specific file).
+                  example: 'brand'
                 model:
                   type: string
                   description: The AI model name, or 'default' if no model was specified
@@ -2027,35 +2062,65 @@ llmo-brand-claims:
                   example: '2025-06-15T12:00:00.000Z'
               required:
                 - siteId
+                - brandId
+                - layout
                 - model
                 - requestedLocale
                 - servedLocale
                 - presignedUrl
                 - expiresAt
       '400':
-        description: Bad request - S3 not configured or other error
+        description: >
+          Bad request - S3 not configured or an invalid parameter
         content:
           application/json:
             schema:
               type: object
               properties:
-                error:
+                message:
                   type: string
                   example: 'S3 bucket is not configured for this environment'
       '401':
         $ref: './responses.yaml#/401'
-      '404':
-        description: Brand claims data not found for the specified site
+      '403':
+        description: >
+          An explicit `brandId` was given and the caller lacks the view
+          capability for that brand.
         content:
           application/json:
             schema:
               type: object
               properties:
-                error:
+                message:
+                  type: string
+                  example: 'View capability is required for this brand'
+      '404':
+        description: >
+          Brand claims data not found for the specified site, or an explicit
+          `brandId` that is unknown, deleted, outside the site's organization,
+          or not linked to the site (`Brand not found`).
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
                   type: string
                   example: 'Brand claims data not found for site 9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3'
       '500':
         $ref: './responses.yaml#/500'
+      '503':
+        description: >
+          An explicit `brandId` was given and brand authorization could not be
+          checked.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  example: 'Brand authorization temporarily unavailable'
     security:
       - api_key: [ ]
 
@@ -2075,6 +2140,7 @@ llmo-brand-claims-weeks:
         maximum: 52
         default: 15
         example: 15
+    - $ref: './parameters.yaml#/brandClaimsBrandId'
   get:
     tags:
       - llmo
@@ -2087,8 +2153,17 @@ llmo-brand-claims-weeks:
       listing output straight back), or via the
       `?date=<any-date-in-that-week>` alternative.
 
-      Weeks are derived from the run folders under
-      `brand_claims/llmo/{siteId}/{YYYY-Www}/`. Returns an empty list (HTTP 200)
+      With a `brandId`, weeks are that brand's run folders under
+      `brand_claims/llmo/org_{organizationId}/brand_{brandId}/{YYYY-Www}/` and the old
+      `brand_claims/llmo/{siteId}/brands/{brandId}/{YYYY-Www}/`.
+      The organization is derived from the authorized site and the brand UUID
+      is canonical lowercase; the routing site is not part of the object key.
+      Both brand week lists are merged, deduplicated, sorted newest first and
+      then limited. Without
+      one, weeks are the legacy site-level run folders under
+      `brand_claims/llmo/{siteId}/{YYYY-Www}/` only. Site-only weeks are never merged
+      into explicit-brand history.
+      Returns an empty list (HTTP 200)
       when no week-partitioned runs exist yet.
     operationId: getBrandClaimsWeeks
     responses:
@@ -2104,6 +2179,13 @@ llmo-brand-claims-weeks:
                   format: uuid
                   description: The site ID
                   example: '9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3'
+                brandId:
+                  type: [string, 'null']
+                  format: uuid
+                  description: >
+                    The requested brand whose weeks were listed, or null when no
+                    `brandId` was given (site-level weeks are listed).
+                  example: '1b4e28ba-2fa1-11d2-883f-0016d3cca427'
                 weeks:
                   type: array
                   description: ISO week identifiers (`YYYY-Www`), newest first.
@@ -2120,22 +2202,60 @@ llmo-brand-claims-weeks:
                   example: 3
               required:
                 - siteId
+                - brandId
                 - weeks
                 - count
       '400':
-        description: Bad request - S3 not configured or other error
+        description: >
+          Bad request - S3 not configured or an invalid parameter
         content:
           application/json:
             schema:
               type: object
               properties:
-                error:
+                message:
                   type: string
                   example: 'S3 bucket is not configured for this environment'
       '401':
         $ref: './responses.yaml#/401'
+      '403':
+        description: >
+          An explicit `brandId` was given and the caller lacks the view
+          capability for that brand.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  example: 'View capability is required for this brand'
+      '404':
+        description: >
+          An explicit `brandId` that is unknown, deleted, outside the site's
+          organization, or not linked to the site.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  example: 'Brand not found'
       '500':
         $ref: './responses.yaml#/500'
+      '503':
+        description: >
+          An explicit `brandId` was given and brand authorization could not be
+          checked.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  example: 'Brand authorization temporarily unavailable'
     security:
       - api_key: [ ]
 
