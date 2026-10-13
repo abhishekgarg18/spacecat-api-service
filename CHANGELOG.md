@@ -1,3 +1,10 @@
+# [1.858.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.857.0...v1.858.0) (2026-10-13)
+
+
+### Features
+
+* **onboarding:** retire v1 broken backlink ([#164](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/164)) ([7347c96](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7347c96d220b43394085a8e54bdf175403fbbd4a))
+
 # [1.857.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.3...v1.857.0) (2026-10-13)
 
 
