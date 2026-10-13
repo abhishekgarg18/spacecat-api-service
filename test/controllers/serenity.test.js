@@ -3274,17 +3274,23 @@ describe('SerenityController', () => {
       handlers.handleBulkDeletePromptsSubworkspace.resolves({
         deleted: 1,
         failed: [],
-        removedTargets: [{ semrushPromptId: 'q9', geoTargetId: 2276, languageCode: 'de' }],
+        removedTargets: [{
+          semrushPromptId: 'q9', geoTargetId: 2276, languageCode: 'de', text: 'best espresso grinder',
+        }],
       });
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.bulkDeletePrompts(fakeContext({
         data: { prompts: [], reason: 'redundant' },
       }));
       expect(await response.json()).to.not.have.property('removedTargets');
+      // The text spread is the only link between the handler's removedTargets
+      // and the recorder — pin it.
       expect(recordRemovalFeedbackStub.firstCall.args[1]).to.deep.include({
         brandId: BRAND,
         store: 'serenity',
-        prompts: [{ promptId: 'q9', geoTargetId: 2276, languageCode: 'de' }],
+        prompts: [{
+          promptId: 'q9', geoTargetId: 2276, languageCode: 'de', text: 'best espresso grinder',
+        }],
         reason: 'REDUNDANT',
         note: null,
       });

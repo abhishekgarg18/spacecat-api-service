@@ -104,6 +104,46 @@ describe('prompt-removal-feedback', () => {
     })).to.equal('product_feedback/prompt_library/serenity/paid/2026-10-02/20261002093001123_evt-1.json');
   });
 
+  it('carries the prompt text and redacts record fields when it is present', async () => {
+    await record({
+      prompts: [
+        {
+          promptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: 'best espresso machine',
+        },
+        { promptId: 'sem-2', text: '  spaced  ' },
+        { promptId: 'sem-3', text: 42 },
+        { promptId: 'sem-4', text: '' },
+      ],
+    });
+    const { recordFields, redactRecordFields } = storeProductFeedback.firstCall.args[2];
+    expect(redactRecordFields).to.equal(true);
+    expect(recordFields.prompts).to.deep.equal([
+      {
+        promptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: 'best espresso machine',
+      },
+      { promptId: 'sem-2', text: 'spaced' },
+      { promptId: 'sem-3' },
+      { promptId: 'sem-4' },
+    ]);
+  });
+
+  it('redacts before it caps, so a credential split by the cut cannot slip through', async () => {
+    await record({
+      prompts: [
+        // The AWS key straddles the 1000-char cut (with word boundaries around
+        // it, so the pattern can match): pre-scrubbed, then capped.
+        { promptId: 'sem-1', text: `${'x'.repeat(990)} AKIAABCDEFGHIJKLMNOP ${'y'.repeat(300)}` },
+        { promptId: 'sem-2', text: 'x'.repeat(1200) },
+      ],
+    });
+    const { recordFields } = storeProductFeedback.firstCall.args[2];
+    // The raw key must be gone; the marker may be cut by the cap (redaction
+    // markers expand the text), so assert its prefix rather than the full token.
+    expect(recordFields.prompts[0].text).to.not.contain('AKIAABCDEFGHIJKLMNOP');
+    expect(recordFields.prompts[0].text).to.contain('[[REDACTE');
+    expect(recordFields.prompts[1].text).to.have.lengthOf(1000);
+  });
+
   it('stores a note-only removal without a reason field', async () => {
     await record({ reason: null, store: mod.PROMPT_REMOVAL_STORES.POSTGRES });
     const { recordFields, note } = storeProductFeedback.firstCall.args[2];

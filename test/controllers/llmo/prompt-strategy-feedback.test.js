@@ -168,6 +168,103 @@ describe('handlePromptStrategyFeedback', () => {
     expect(record.abv_id).to.equal(ABV_ID);
   });
 
+  it('stores the card prompt texts, redacted like the note', async () => {
+    const result = await handlePromptStrategyFeedback({
+      ...context,
+      data: {
+        ...context.data,
+        prompts: [
+          { text: 'best espresso machine for beginners' },
+          { text: 'Credential AKIAABCDEFGHIJKLMNOP worth tracking' },
+        ],
+      },
+    }, site);
+
+    expect(result.status).to.equal(202);
+    const record = JSON.parse(s3Send.secondCall.args[0].input.Body);
+    expect(record.prompts).to.have.lengthOf(2);
+    expect(record.prompts[0]).to.deep.equal({ text: 'best espresso machine for beginners' });
+    expect(record.prompts[1].text).to.contain('[[REDACTED:aws_access_key]]');
+  });
+
+  it('rejects malformed prompt lists, one assertion per case', async () => {
+    const invalid = [
+      ['non-array', { ...context.data, prompts: 'not-an-array' }],
+      ['empty text', { ...context.data, prompts: [{ text: '' }] }],
+      ['blank text', { ...context.data, prompts: [{ text: '   ' }] }],
+      ['extra field', { ...context.data, prompts: [{ text: 'ok', extra: true }] }],
+      ['missing text', { ...context.data, prompts: [{}] }],
+      ['over the cap', { ...context.data, prompts: Array.from({ length: 501 }, () => ({ text: 'p' })) }],
+    ];
+
+    for (const [name, data] of invalid) {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await handlePromptStrategyFeedback({ ...context, data }, site);
+      expect(result.status, name).to.equal(400);
+    }
+    expect(s3Send).not.to.have.been.called;
+  });
+
+  it('rejects an oversized prompts payload and logs pre-scrub hits to the metric', async () => {
+    const oversized = await handlePromptStrategyFeedback({
+      ...context,
+      data: {
+        ...context.data,
+        prompts: Array.from({ length: 500 }, (_, i) => ({ text: `prompt ${i} ${'x'.repeat(2500)}` })),
+      },
+    }, site);
+    expect(oversized.status).to.equal(400);
+    expect((await oversized.json()).message).to.match(/total size/);
+
+    s3Send.resetHistory();
+    const withSecret = await handlePromptStrategyFeedback({
+      ...context,
+      data: {
+        ...context.data,
+        eventId: '44444444-4444-4444-8444-444444444444',
+        prompts: [{ text: 'track AKIAABCDEFGHIJKLMNOP please' }],
+      },
+    }, site);
+    expect(withSecret.status).to.equal(202);
+    const record = JSON.parse(s3Send.secondCall.args[0].input.Body);
+    expect(record.prompts[0].text).to.contain('[[REDACTED:aws_access_key]]');
+    expect(context.log.info).to.have.been.calledWithMatch(
+      'prompt_strategy_feedback.scrub_hit_total',
+    );
+  });
+
+  it('truncates over-length prompt text instead of rejecting the dismissal', async () => {
+    const result = await handlePromptStrategyFeedback({
+      ...context,
+      data: { ...context.data, prompts: [{ text: 'x'.repeat(1200) }] },
+    }, site);
+
+    expect(result.status).to.equal(202);
+    const record = JSON.parse(s3Send.secondCall.args[0].input.Body);
+    expect(record.prompts[0].text).to.have.lengthOf(1000);
+  });
+
+  it('trims prompt text and omits the field for an empty prompts array', async () => {
+    const padded = await handlePromptStrategyFeedback({
+      ...context,
+      data: { ...context.data, prompts: [{ text: '  padded  ' }] },
+    }, site);
+    expect(padded.status).to.equal(202);
+    expect(JSON.parse(s3Send.secondCall.args[0].input.Body).prompts[0].text).to.equal('padded');
+
+    s3Send.resetHistory();
+    const empty = await handlePromptStrategyFeedback({
+      ...context,
+      data: {
+        ...context.data,
+        prompts: [],
+        eventId: '55555555-5555-4555-8555-555555555555',
+      },
+    }, site);
+    expect(empty.status).to.equal(202);
+    expect(JSON.parse(s3Send.secondCall.args[0].input.Body)).to.not.have.property('prompts');
+  });
+
   describe('internal writer flag', () => {
     let eventCounter = 0;
     const submitWith = async (profile) => {

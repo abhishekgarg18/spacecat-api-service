@@ -12,6 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { hasText } from '@adobe/spacecat-shared-utils';
+import { scrubDeep } from './feedback-redaction.js';
 import { storeProductFeedback } from './product-feedback.js';
 import { getBrandById } from './brands-storage.js';
 import { resolveCallerImsUserId } from './utils.js';
@@ -30,6 +31,10 @@ export const PROMPT_REMOVAL_STORES = Object.freeze({
   SERENITY: 'serenity',
   POSTGRES: 'postgres',
 });
+// Per-prompt text cap for feedback records. Applied here once so every caller's
+// text is bounded regardless of its source (client-sent, database row). Same
+// policy as the note: over-length content is truncated, never rejected.
+export const PROMPT_TEXT_MAX_LENGTH = 1000;
 
 /**
  * Records one removal-feedback event for the prompts a delete request actually
@@ -42,10 +47,13 @@ export const PROMPT_REMOVAL_STORES = Object.freeze({
  * @param {string|undefined} params.brandId - Brand UUID the removal is scoped to
  *   (unresolved brands are logged and skipped).
  * @param {string} params.store - One of {@link PROMPT_REMOVAL_STORES}.
- * @param {Array<{ promptId: string, geoTargetId?: number, languageCode?: string }>}
+ * @param {Array<{ promptId: string, geoTargetId?: number, languageCode?: string, text?: string }>}
  *   params.prompts - Prompts this request removed (already filtered and deduped
  *   by the caller). Serenity prompts carry their market (geo + language), so the
- *   same prompt id removed in two markets stays two distinct entries.
+ *   same prompt id removed in two markets stays two distinct entries. `text` is
+ *   the prompt's text at removal time (Serenity: sent by the UI, which has it;
+ *   Postgres: read from the live row pre-delete) so the dashboard can show what
+ *   a removal was about after the prompt is gone.
  * @param {string|null} params.reason - Normalized reason code, or null.
  * @param {string|null} params.note - Normalized free-text note, or null.
  * @returns {Promise<boolean>} true when a record was stored.
@@ -97,13 +105,31 @@ export async function recordPromptRemovalFeedback(context, {
         action: 'remove',
         store,
         ...(reason ? { reason } : {}),
-        prompts: prompts.map((p) => ({
-          promptId: String(p.promptId),
-          ...(Number.isInteger(p.geoTargetId) ? { geoTargetId: p.geoTargetId } : {}),
-          ...(p.languageCode ? { languageCode: String(p.languageCode) } : {}),
-        })),
+        prompts: prompts.map((p) => {
+          const entry = {
+            promptId: String(p.promptId),
+            ...(Number.isInteger(p.geoTargetId) ? { geoTargetId: p.geoTargetId } : {}),
+            ...(p.languageCode ? { languageCode: String(p.languageCode) } : {}),
+          };
+          if (typeof p.text !== 'string' || !p.text.trim()) {
+            return entry;
+          }
+          // Redact BEFORE capping: a credential split by the cut would no
+          // longer match the scrub patterns and would be stored in clear.
+          // (The shared helper scrubs the result again — idempotent.)
+          const textHits = {};
+          const scrubbed = scrubDeep(p.text.trim(), textHits);
+          if (Object.keys(textHits).length > 0) {
+            // The helper's second pass finds nothing (markers don't match the
+            // patterns), so log the pre-scrub hits here or the metric loses them.
+            log.info(`prompt_removal_feedback.scrub_hit_total ${JSON.stringify(textHits)} field=prompt_text`);
+          }
+          return { ...entry, text: scrubbed.slice(0, PROMPT_TEXT_MAX_LENGTH) };
+        }),
       },
       note: note ?? '',
+      // Prompt text is customer content — redact it like the note.
+      redactRecordFields: true,
       markerMatches: (stored) => stored.feedbackScope === 'prompt_removal',
       buildRecordKey: (record) => {
         const timestampKey = record.timestamp.replace(/[-:.TZ]/g, '');

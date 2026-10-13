@@ -2531,6 +2531,39 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
       expect(result.removedTargets.map((t) => t.semrushPromptId)).to.deep.equal(['sem-1', 'sem-2']);
     });
 
+    it('carries the prompt text (trimmed and capped) for the feedback record', async () => {
+      const result = await handleBulkDeletePrompts(
+        transportWith(sinon.stub().resolves()),
+        makeDataAccess([usProject()]),
+        BRAND,
+        WORKSPACE,
+        {
+          prompts: [
+            {
+              semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: '  padded  ',
+            },
+            {
+              semrushPromptId: 'sem-2', geoTargetId: 2840, languageCode: 'en', text: 'x'.repeat(1200),
+            },
+            { semrushPromptId: 'sem-3', geoTargetId: 2840, languageCode: 'en' },
+          ],
+        },
+        fakeLog(),
+        { orgId: 'org-1' },
+      );
+      // No early cut: the recorder redacts first, then applies the storage
+      // cap, so a multi-line secret can never be split by a slice here.
+      expect(result.removedTargets).to.deep.equal([
+        {
+          semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: 'padded',
+        },
+        {
+          semrushPromptId: 'sem-2', geoTargetId: 2840, languageCode: 'en', text: 'x'.repeat(1200),
+        },
+        { semrushPromptId: 'sem-3', geoTargetId: 2840, languageCode: 'en' },
+      ]);
+    });
+
     it('excludes prompts already gone upstream (404), so a repeated delete adds no feedback', async () => {
       const result = await handleBulkDeletePrompts(
         transportWith(sinon.stub().rejects(new SerenityTransportError(404, 'not found'))),

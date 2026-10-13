@@ -1249,7 +1249,7 @@ function BrandsController(ctx, log, env) {
       let liveBeforeDelete = null;
       if (reason || detail) {
         liveBeforeDelete = await findLivePromptIds({
-          organizationId: spaceCatId, brandUuid, promptIds, postgrestClient,
+          organizationId: spaceCatId, brandUuid, promptIds, postgrestClient, includeText: true,
         }).catch((lookupError) => {
           log.warn(`Removal feedback skipped for brand ${brandId}: live-prompt lookup failed: ${lookupError.message}`);
           return null;
@@ -1275,7 +1275,15 @@ function BrandsController(ctx, log, env) {
           store: PROMPT_REMOVAL_STORES.POSTGRES,
           prompts: [...new Set(promptIds)]
             .filter((id) => liveBeforeDelete.has(id) && !failedIds.has(id))
-            .map((id) => ({ promptId: id })),
+            .map((id) => {
+              // The live row's text at removal (deleted rows are unreadable);
+              // the feedback recorder applies the shared cap.
+              const text = /** @type {Map<string, string>} */ (liveBeforeDelete).get(id);
+              return {
+                promptId: id,
+                ...(typeof text === 'string' && text.trim() ? { text: text.trim() } : {}),
+              };
+            }),
           reason,
           note: detail,
         });

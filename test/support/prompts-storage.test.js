@@ -3969,6 +3969,34 @@ describe('prompts-storage', () => {
         organizationId: 'org', brandUuid: 'brand', promptIds: ['p1'], postgrestClient: { from },
       })).to.be.rejectedWith(/findLivePromptIds failed for brand brand \(1 ids\): boom/);
     });
+
+    it('with includeText returns a Map of live id to text and selects the text column', async () => {
+      const { from, chain } = client({ data: [{ prompt_id: 'p1', text: 'best espresso' }], error: null });
+      const live = await findLivePromptIds({
+        organizationId: 'org',
+        brandUuid: 'brand',
+        promptIds: ['p1', 'p2'],
+        postgrestClient: { from },
+        includeText: true,
+      });
+      expect(live).to.be.instanceOf(Map);
+      expect([...live.entries()]).to.deep.equal([['p1', 'best espresso']]);
+      expect(chain.select).to.have.been.calledWith('prompt_id, text');
+    });
+
+    it('with includeText returns an empty Map without querying when there are no ids', async () => {
+      const { from } = client({ data: [], error: null });
+      const live = await findLivePromptIds({
+        organizationId: 'org',
+        brandUuid: 'brand',
+        promptIds: [],
+        postgrestClient: { from },
+        includeText: true,
+      });
+      expect(live).to.be.instanceOf(Map);
+      expect(live.size).to.equal(0);
+      expect(from).to.not.have.been.called;
+    });
   });
 
   describe('bulkDeletePrompts', () => {

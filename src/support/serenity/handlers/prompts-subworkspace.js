@@ -757,7 +757,17 @@ export async function handleBulkDeletePromptsSubworkspace(
     }
     const bucket = byProject.get(pid);
     bucket.ids.push(sid);
-    bucket.targets.push({ semrushPromptId: sid, geoTargetId, languageCode });
+    bucket.targets.push({
+      semrushPromptId: sid,
+      geoTargetId,
+      languageCode,
+      // The prompt's text at removal, for the removal-feedback record. NO cut
+      // here: the recorder redacts first, then applies the storage cap — any
+      // earlier slice could split a multi-line secret (PEM block, JWT) and put
+      // the scrub patterns out of reach. Payload size is bounded at validation
+      // (maxItems=500 plus the request envelope).
+      ...(typeof t?.text === 'string' && t.text.trim() ? { text: t.text.trim() } : {}),
+    });
   });
 
   const {

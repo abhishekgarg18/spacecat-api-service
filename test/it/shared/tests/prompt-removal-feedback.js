@@ -123,7 +123,8 @@ export default function promptRemovalFeedbackTests(getHttpClient, resetData) {
         siteId: SITE_1_ID,
         brandId: BRAND_1_ID,
       });
-      expect(record.prompts).to.deep.equal([{ promptId: remove }]);
+      // The removed prompt's text is recovered from the live row pre-delete.
+      expect(record.prompts).to.deep.equal([{ promptId: remove, text: 'Prompt to remove' }]);
       expect(record.abv_id).to.match(/^abv_[a-f0-9]{12}$/);
     });
 
@@ -159,7 +160,7 @@ export default function promptRemovalFeedbackTests(getHttpClient, resetData) {
 
       // Recorded once: the duplicate id is deduped and the second delete removed nothing.
       const record = await expectOneRecord(remove);
-      expect(record.prompts).to.deep.equal([{ promptId: remove }]);
+      expect(record.prompts).to.deep.equal([{ promptId: remove, text: 'Prompt deleted twice' }]);
     });
 
     it('deletes without feedback fields exactly as before', async () => {

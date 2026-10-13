@@ -13696,6 +13696,13 @@ SerenityBulkDeletePromptsRequest:
           languageCode:
             type: string
             pattern: '^[a-z]{2,3}(-[a-z]{2,4})?$'
+          text:
+            type: string
+            description: >-
+              Optional prompt text at removal time, echoed into the
+              removal-feedback record so the learning dashboard can show what
+              was removed after the prompt is gone. Text longer than 1000
+              characters is truncated, not rejected. Ignored upstream.
     reason:
       $ref: '#/PromptRemovalReason'
     note:
@@ -14619,6 +14626,24 @@ PromptStrategyFeedbackRequest:
         Optional grouping key the card was built around: strategy name
         (semrush), persona (synthetic_personas), cited URL
         (citation_attempt) or intent (gsc).
+    prompts:
+      type: array
+      maxItems: 500
+      description: >-
+        Optional text of each prompt on the dismissed card, so readers can show
+        what a dismissal was about after the card is gone. Redacted like the
+        note.
+      items:
+        type: object
+        additionalProperties: false
+        required: [text]
+        properties:
+          text:
+            type: string
+            minLength: 1
+            description: >-
+              Prompt text; longer than 1000 characters is truncated, not
+              rejected.
 
 OverviewRecommendationFeedbackRequest:
   type: object

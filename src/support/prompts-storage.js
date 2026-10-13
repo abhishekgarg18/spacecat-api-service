@@ -1780,19 +1780,21 @@ export async function deletePromptById({
  * @param {string} params.brandUuid - brands.id (uuid)
  * @param {string[]} params.promptIds - prompt_id business keys
  * @param {object} params.postgrestClient - PostgREST client
- * @returns {Promise<Set<string>>}
+ * @param {boolean} [params.includeText] - also return each live prompt's text
+ * @returns {Promise<Set<string>|Map<string, string>>} a Set of live ids, or
+ *   with includeText a Map of live id to its text
  */
 export async function findLivePromptIds({
-  organizationId, brandUuid, promptIds, postgrestClient,
+  organizationId, brandUuid, promptIds, postgrestClient, includeText = false,
 }) {
   const unique = [...new Set(promptIds)];
   if (unique.length === 0) {
-    return new Set();
+    return includeText ? new Map() : new Set();
   }
   const results = await Promise.all(
     chunkArray(unique, PROMPT_DELETE_CHUNK_SIZE).map((chunk) => postgrestClient
       .from('prompts')
-      .select('prompt_id')
+      .select(includeText ? 'prompt_id, text' : 'prompt_id')
       .eq('organization_id', organizationId)
       .eq('brand_id', brandUuid)
       .neq('status', 'deleted')
@@ -1802,7 +1804,11 @@ export async function findLivePromptIds({
   if (firstError) {
     throw new Error(`findLivePromptIds failed for brand ${brandUuid} (${unique.length} ids): ${firstError.message}`);
   }
-  return new Set(results.flatMap((r) => r.data ?? []).map((row) => row.prompt_id));
+  const rows = results.flatMap((r) => r.data ?? []);
+  if (includeText) {
+    return new Map(rows.map((row) => [row.prompt_id, row.text]));
+  }
+  return new Set(rows.map((row) => row.prompt_id));
 }
 
 /**

@@ -1053,6 +1053,31 @@ describe('prompts-subworkspace handlers', () => {
         expect(result.removedTargets.map((t) => t.semrushPromptId)).to.deep.equal(['q1', 'q2']);
       });
 
+      it('carries the prompt text (trimmed, early-bounded) for the feedback record', async () => {
+        const result = await handleBulkDeletePromptsSubworkspace(makeTransport(), WS, {
+          prompts: [
+            {
+              semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: '  padded  ',
+            },
+            {
+              semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en', text: 'x'.repeat(2500),
+            },
+            { semrushPromptId: 'q3', geoTargetId: 2840, languageCode: 'en' },
+          ],
+        }, log);
+        expect(result.removedTargets).to.deep.equal([
+          {
+            semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'padded',
+          },
+          // No early cut: the recorder redacts first, then applies the storage
+          // cap, so a multi-line secret can never be split by a slice here.
+          {
+            semrushPromptId: 'q2', geoTargetId: 2840, languageCode: 'en', text: 'x'.repeat(2500),
+          },
+          { semrushPromptId: 'q3', geoTargetId: 2840, languageCode: 'en' },
+        ]);
+      });
+
       it('excludes prompts already gone upstream (404)', async () => {
         const transport = makeTransport({
           deletePromptsByIds: sinon.stub().rejects(new SerenityTransportError(404, 'gone')),

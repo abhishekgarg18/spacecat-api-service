@@ -1000,7 +1000,8 @@ export async function publishAffected(
  *   geoTargetId: number, languageCode: string }> }>} byProject
  * @param {Set<string>} projectsToPublish - Projects whose batch deleted or was gone.
  * @param {Set<string>} alreadyGoneProjects - Projects whose prompts were already gone.
- * @returns {Array<{ semrushPromptId: string, geoTargetId: number, languageCode: string }>}
+ * @returns {Array<{ semrushPromptId: string, geoTargetId: number, languageCode: string,
+ *   text?: string }>}
  */
 export function removedTargetsForFeedback(byProject, projectsToPublish, alreadyGoneProjects) {
   const seen = new Set();
@@ -3116,7 +3117,17 @@ export async function handleBulkDeletePrompts(
     }
     const bucket = byProject.get(pid);
     bucket.ids.push(sid);
-    bucket.targets.push({ semrushPromptId: sid, geoTargetId, languageCode });
+    bucket.targets.push({
+      semrushPromptId: sid,
+      geoTargetId,
+      languageCode,
+      // The prompt's text at removal, for the removal-feedback record. NO cut
+      // here: the recorder redacts first, then applies the storage cap — any
+      // earlier slice could split a multi-line secret (PEM block, JWT) and put
+      // the scrub patterns out of reach. Payload size is bounded at validation
+      // (maxItems=500 plus the request envelope).
+      ...(typeof t?.text === 'string' && t.text.trim() ? { text: t.text.trim() } : {}),
+    });
   });
 
   const {

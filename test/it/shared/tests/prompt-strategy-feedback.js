@@ -215,6 +215,36 @@ export default function promptStrategyFeedbackTests(getHttpClient, resetData) {
       expect(await keysFor(eventId)).to.have.lengthOf(0);
     });
 
+    it('stores the card prompt texts, redacted and capped like the note', async () => {
+      const { eventId, request } = submit({
+        prompts: [
+          { text: 'best espresso machine for beginners' },
+          { text: 'Credential AKIAABCDEFGHIJKLMNOP worth tracking' },
+          { text: `  ${'x'.repeat(1100)}  ` },
+        ],
+      });
+      expect((await request).status).to.equal(202);
+      const { record } = await readRecord(eventId);
+      expect(record.prompts).to.have.lengthOf(3);
+      expect(record.prompts[0]).to.deep.equal({ text: 'best espresso machine for beginners' });
+      expect(record.prompts[1].text).to.contain('[[REDACTED:aws_access_key]]');
+      expect(record.prompts[1].text).to.not.contain('AKIA');
+      expect(record.prompts[2].text).to.have.lengthOf(1000);
+    });
+
+    it('rejects malformed prompt entries and oversized payloads, storing nothing', async () => {
+      const badShape = submit({ prompts: [{ text: 'ok', extra: true }] });
+      expect((await badShape.request).status).to.equal(400);
+      const blankText = submit({ prompts: [{ text: '   ' }] });
+      expect((await blankText.request).status).to.equal(400);
+      const oversized = submit({
+        prompts: Array.from({ length: 500 }, (_, i) => ({ text: `prompt ${i} ${'x'.repeat(2500)}` })),
+      });
+      expect((await oversized.request).status).to.equal(400);
+      expect(await keysFor(badShape.eventId)).to.have.lengthOf(0);
+      expect(await keysFor(oversized.eventId)).to.have.lengthOf(0);
+    });
+
     it('rejects invalid input without storing anything', async () => {
       const badSource = submit({ source: 'other' });
       expect((await badSource.request).status).to.equal(400);

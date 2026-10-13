@@ -19,6 +19,8 @@ import {
   storeProductFeedback,
   validateProductFeedbackStorage,
 } from '../../support/product-feedback.js';
+import { scrubDeep } from '../../support/feedback-redaction.js';
+import { checkBodySize } from '../../utils/validations.js';
 
 // Prompt Strategy recommendation dismissals ("Not useful" card on the Prompt
 // Strategy page). One private, append-only JSON record per dismissed card in
@@ -59,7 +61,14 @@ const REQUEST_FIELDS = new Set([
   'cardTitle',
   'priority',
   'group',
+  'prompts',
 ]);
+
+// The dismissed card's prompt texts (customer-facing content), so the feedback
+// dashboard can show what a dismissal was about after the card is gone. Capped
+// well under the bucket's per-record norms.
+export const PROMPT_STRATEGY_PROMPTS_MAX_COUNT = 500;
+export const PROMPT_STRATEGY_PROMPT_TEXT_MAX_LENGTH = 1000;
 
 const isPlainObject = (value) => value !== null
   && typeof value === 'object'
@@ -126,6 +135,24 @@ export async function handlePromptStrategyFeedback(context, site, brand) {
     && (!Number.isInteger(data.priority) || data.priority < 0 || data.priority > PRIORITY_MAX)) {
     return badRequest(`priority must be an integer between 0 and ${PRIORITY_MAX}`);
   }
+  if (data.prompts !== undefined) {
+    // Explicit bound on the request payload's largest free field (the per-entry
+    // length check truncates rather than rejects, so only this bounds a
+    // 500-entry body).
+    if (!checkBodySize(data.prompts, 1024 * 1024)) {
+      return badRequest('prompts exceeds the supported total size');
+    }
+    // Same policy as removal records: over-length text is truncated, not
+    // rejected — a dismissal must never 400 because one prompt ran long.
+    if (!Array.isArray(data.prompts)
+      || data.prompts.length > PROMPT_STRATEGY_PROMPTS_MAX_COUNT
+      || data.prompts.some((p) => !isPlainObject(p)
+        || !hasOnlyFields(p, new Set(['text']))
+        || typeof p.text !== 'string' || !p.text.trim())) {
+      return badRequest(`prompts must be at most ${PROMPT_STRATEGY_PROMPTS_MAX_COUNT} entries of { text }, `
+        + 'each a non-empty string');
+    }
+  }
 
   const cardTitle = normalizeOptionalString(data.cardTitle, CARD_TITLE_MAX_LENGTH);
   if (cardTitle.error) {
@@ -178,13 +205,33 @@ export async function handlePromptStrategyFeedback(context, site, brand) {
       ...(cardTitle.value ? { cardTitle: cardTitle.value } : {}),
       ...(data.priority !== undefined ? { priority: data.priority } : {}),
       ...(group.value ? { group: group.value } : {}),
+      ...(data.prompts?.length
+        ? {
+          prompts: data.prompts.map((p) => {
+            // Redact BEFORE capping: a credential split by the cut would no
+            // longer match the scrub patterns and would be stored in clear.
+            // (The shared helper scrubs the result again — idempotent.)
+            const textHits = {};
+            const text = scrubDeep(p.text.trim(), textHits);
+            if (Object.keys(textHits).length > 0) {
+              // The helper's second pass finds nothing (markers don't match
+              // the patterns), so log here or the metric loses these hits.
+              context.log?.info(`prompt_strategy_feedback.scrub_hit_total ${JSON.stringify(textHits)} event=${eventId} field=prompt_text`);
+            }
+            return { text: text.slice(0, PROMPT_STRATEGY_PROMPT_TEXT_MAX_LENGTH) };
+          }),
+        }
+        : {}),
     },
     note: note.value,
-    // cardTitle and group are pipeline- or brand-derived free text (strategy
-    // names, persona names, cited URLs), so they go through record redaction.
+    // cardTitle, group and prompt texts are pipeline- or brand-derived free
+    // text (strategy names, persona names, cited URLs, the card's prompts), so
+    // they go through record redaction.
     redactRecordFields: true,
     // A reused eventId must carry the same dismissal as the stored record;
-    // anything else is a different submission, not a retry.
+    // anything else is a different submission, not a retry. Deliberately not
+    // compared: prompts/cardTitle/group (retries echo the same payload, and a
+    // difference there is a client bug, not a different dismissal).
     markerMatches: (stored, expected) => stored.feedbackScope === 'recommendation_dismissal'
       && stored.action === action
       && stored.source === source

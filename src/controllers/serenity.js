@@ -1347,6 +1347,7 @@ function SerenityController(context, log, env) {
           promptId: t.semrushPromptId,
           geoTargetId: t.geoTargetId,
           languageCode: t.languageCode,
+          ...(t.text ? { text: t.text } : {}),
         })),
         reason: normalizeRemovalReason(ctx.data?.reason),
         note: normalizeRemovalDetail(ctx.data?.note),
