@@ -100,16 +100,13 @@ const NUMERIC_TO_ALPHA2 = Object.freeze(
 
 /**
  * Inverse of {@link resolveLocation}: resolves a country-level Google Ads Geo
- * Target ID back to its ISO 3166-1 alpha-2 market code. Used to derive a prompt's
- * market from its `geoTargetId` (the slice key carried on every prompt write) so
- * brand aliases can be region-clamped per prompt — the manual create/edit paths
- * receive a numeric `geoTargetId`, not the ISO-2 code the create-market path has.
+ * Target ID back to its ISO 3166-1 alpha-2 market code for project geography.
+ * Configuration aliases and branded classification do not depend on this lookup.
  *
  * Only the country formula (`criterion_id = 2000 + ISO numeric`) is inverted;
  * sub-national geo targets (cities/regions/postal codes) do NOT follow it and
  * return null, matching {@link resolveLocation}'s forward coverage. Returns null
- * on a non-country / unknown / malformed id; the caller degrades to name-only
- * needles (region-less aliases still apply).
+ * on a non-country / unknown / malformed id.
  *
  * @param {number} geoTargetId - a country-level Google Ads Geo Target ID.
  * @returns {string|null} the ISO-2 market code, or null when not a known country id.

@@ -17,6 +17,7 @@ import sinonChai from 'sinon-chai';
 import chaiAsPromised from 'chai-as-promised';
 import * as brandsStorage from '../../src/support/brands-storage.js';
 import {
+  BRAND_BASE_SITE_CONFLICT,
   listBrands,
   brandBelongsToSite,
   getBrandById,
@@ -46,6 +47,7 @@ import {
   normalizeBrandName,
   assertNoDuplicateActiveBrandName,
   withoutReviewCandidates,
+  persistSemrushBrandBinding,
 } from '../../src/support/brands-storage.js';
 
 use(sinonChai);
@@ -497,7 +499,11 @@ describe('brands-storage', () => {
 
     it('updates the row status (approve) and returns the mapped entry', async () => {
       const row = {
-        url: 'https://linkedin.com/lovesac', regions: ['US'], source: 'discovered', status: 'active',
+        url: 'https://linkedin.com/lovesac',
+        regions: ['US'],
+        source: 'discovered',
+        status: 'active',
+        brand: { semrush_sub_workspace_id: null },
       };
       const query = {
         update: sinon.stub().returnsThis(),
@@ -614,7 +620,13 @@ describe('brands-storage', () => {
 
     it('updates the row status (approve) and returns the mapped entry', async () => {
       const row = {
-        name: 'La-Z-Boy', url: 'https://la-z-boy.com', aliases: [], regions: ['US'], source: 'discovered', status: 'active',
+        name: 'La-Z-Boy',
+        url: 'https://la-z-boy.com',
+        aliases: [],
+        regions: ['US'],
+        source: 'discovered',
+        status: 'active',
+        brand: { semrush_sub_workspace_id: null },
       };
       const query = {
         update: sinon.stub().returnsThis(),
@@ -672,7 +684,12 @@ describe('brands-storage', () => {
 
     it('updates the row status (approve) and returns the mapped entry', async () => {
       const row = {
-        name: 'StealthTech', url: 'https://lovesac.com/stealthtech', regions: ['US'], source: 'ai_generated', status: 'active',
+        name: 'StealthTech',
+        url: 'https://lovesac.com/stealthtech',
+        regions: ['US'],
+        source: 'ai_generated',
+        status: 'active',
+        brand: { semrush_sub_workspace_id: null },
       };
       const query = {
         update: sinon.stub().returnsThis(),
@@ -1338,7 +1355,8 @@ describe('brands-storage', () => {
       });
       const postgrestClient = { from: sinon.stub().returns(query) };
       const result = await getBrandAliases(BRAND_ID, postgrestClient);
-      expect(postgrestClient.from).to.have.been.calledOnceWith('brand_aliases');
+      expect(postgrestClient.from).to.have.been.calledWith('brand_aliases');
+      expect(postgrestClient.from).to.have.been.calledOnce;
       expect(result).to.deep.equal([
         { name: 'Acme Inc', regions: ['us'] },
         { name: 'ACME', regions: [] },
@@ -1351,11 +1369,20 @@ describe('brands-storage', () => {
       expect(await getBrandAliases(BRAND_ID, postgrestClient)).to.deep.equal([]);
     });
 
-    it('throws on database error', async () => {
+    it('throws when the alias and binding snapshot read fails', async () => {
       const query = createChainableQuery({ data: null, error: { message: 'DB error' } });
       const postgrestClient = { from: sinon.stub().returns(query) };
       await expect(getBrandAliases(BRAND_ID, postgrestClient))
         .to.be.rejectedWith('Failed to get brand aliases');
+    });
+
+    it('includes the alias read failure context', async () => {
+      const client = { from: sinon.stub() };
+      client.from.withArgs('brand_aliases').returns(createChainableQuery({
+        data: null, error: { message: 'alias unavailable' },
+      }));
+      await expect(getBrandAliases(BRAND_ID, client))
+        .to.be.rejectedWith('Failed to get brand aliases: alias unavailable');
     });
   });
 
@@ -1486,7 +1513,8 @@ describe('brands-storage', () => {
       });
       const postgrestClient = { from: sinon.stub().returns(query) };
       const result = await getBrandCompetitors(BRAND_ID, postgrestClient);
-      expect(postgrestClient.from).to.have.been.calledOnceWith('competitors');
+      expect(postgrestClient.from).to.have.been.calledWith('competitors');
+      expect(postgrestClient.from).to.have.been.calledOnce;
       expect(result).to.deep.equal([
         {
           name: 'A', url: 'https://a.com', aliases: ['Ay'], regions: ['us'],
@@ -1503,11 +1531,20 @@ describe('brands-storage', () => {
       expect(await getBrandCompetitors(BRAND_ID, postgrestClient)).to.deep.equal([]);
     });
 
-    it('throws on database error', async () => {
+    it('throws when the competitor and binding snapshot read fails', async () => {
       const query = createChainableQuery({ data: null, error: { message: 'DB error' } });
       const postgrestClient = { from: sinon.stub().returns(query) };
       await expect(getBrandCompetitors(BRAND_ID, postgrestClient))
         .to.be.rejectedWith('Failed to get brand competitors');
+    });
+
+    it('includes the competitor read failure context', async () => {
+      const client = { from: sinon.stub() };
+      client.from.withArgs('competitors').returns(createChainableQuery({
+        data: null, error: { message: 'competitor unavailable' },
+      }));
+      await expect(getBrandCompetitors(BRAND_ID, client))
+        .to.be.rejectedWith('Failed to get brand competitors: competitor unavailable');
     });
 
     it('excludes unreviewed and rejected competitors (LLMO-7617)', async () => {
@@ -1826,7 +1863,16 @@ describe('brands-storage', () => {
   // so tests can verify which filters were applied to queries.
   function createCapturingClient(tableMap) {
     const calls = {
-      upsert: [], update: [], delete: [], or: [], neq: [], eq: [],
+      upsert: [],
+      insert: [],
+      update: [],
+      delete: [],
+      select: [],
+      or: [],
+      neq: [],
+      eq: [],
+      is: [],
+      not: [],
     };
     const callCounts = {};
     const makeQuery = (table) => {
@@ -1841,9 +1887,29 @@ describe('brands-storage', () => {
           if (prop === 'then') {
             return (resolve) => resolve(resolveWith);
           }
+          if (prop === 'select') {
+            return (columns) => {
+              calls.select.push({ table, columns });
+              return new Proxy({}, handler);
+            };
+          }
           if (prop === 'upsert') {
             return (row, opts) => {
               calls.upsert.push({ table, row, opts });
+              return new Proxy({}, handler);
+            };
+          }
+          if (prop === 'insert') {
+            return (row) => {
+              calls.insert.push({ table, row });
+              return new Proxy({}, handler);
+            };
+          }
+          if (prop === 'not') {
+            return (column, operator, value) => {
+              calls.not.push({
+                table, column, operator, value,
+              });
               return new Proxy({}, handler);
             };
           }
@@ -1877,6 +1943,12 @@ describe('brands-storage', () => {
               return new Proxy({}, handler);
             };
           }
+          if (prop === 'is') {
+            return (col, val) => {
+              calls.is.push({ table, col, val });
+              return new Proxy({}, handler);
+            };
+          }
           return sinon.stub().returns(new Proxy({}, handler));
         },
       };
@@ -1884,6 +1956,793 @@ describe('brands-storage', () => {
     };
     return { from: sinon.stub().callsFake((t) => makeQuery(t)), capturedCalls: calls };
   }
+
+  describe('Semrush-bound configuration regions', () => {
+    const configuration = () => ({
+      name: 'TestBrand',
+      region: ['US'],
+      brandAliases: [{ name: 'Alias', regions: ['US'] }],
+      competitors: [{ name: 'Rival', url: 'https://rival.example', regions: ['US'] }],
+      relatedBrands: [{ name: 'Related', url: 'https://related.example', regions: ['US'] }],
+      socialAccounts: [{ url: 'https://social.example/brand', regions: ['US'] }],
+      earnedContent: [{ name: 'News', url: 'https://news.example/brand', regions: ['US'] }],
+    });
+    const historicalRow = (binding = 'workspace', status = 'pending') => makeBrandRow({
+      semrush_sub_workspace_id: binding,
+      status,
+      regions: ['US'],
+      brand_aliases: [{ alias: 'Alias', regions: ['US'] }],
+      competitors: [{
+        name: 'Rival', url: 'https://rival.example', regions: ['US'],
+      }],
+      brand_associated_brands: [{
+        name: 'Related', url: 'https://related.example', regions: ['US'],
+      }],
+      brand_social_accounts: [{ url: 'https://social.example/brand', regions: ['US'] }],
+      brand_earned_sources: [{
+        name: 'News', url: 'https://news.example/brand', regions: ['US'],
+      }],
+    });
+    const keys = ['brandAliases', 'competitors', 'relatedBrands', 'socialAccounts', 'earnedContent'];
+    const expectEmptyRegions = (result) => {
+      expect(result.region).to.deep.equal([]);
+      keys.forEach((key) => result[key].forEach((entry) => {
+        expect(entry.regions, key).to.deep.equal([]);
+      }));
+    };
+
+    for (const [table, getter, row] of [
+      ['brand_aliases', getBrandAliases, { alias: 'Alias', regions: ['US'] }],
+      ['competitors', getBrandCompetitors, {
+        name: 'Rival', url: 'https://rival.example', regions: ['US'], status: 'active',
+      }],
+    ]) {
+      it(`masks ${table} regions using the child-read binding after activation`, async () => {
+        const client = createCapturingClient({
+          brands: { data: { semrush_sub_workspace_id: null }, error: null },
+          [table]: {
+            data: [{ ...row, brand: { semrush_sub_workspace_id: 'activated-workspace' } }],
+            error: null,
+          },
+        });
+        const entries = await getter(BRAND_ID, client);
+        expect(entries[0].regions).to.deep.equal([]);
+        expect(client.from.getCalls().map((call) => call.args[0])).to.deep.equal([table]);
+      });
+    }
+
+    for (const [label, binding, regions] of [
+      ['SQL NULL', null, ['US']],
+      ['literal null text', 'null', []],
+      ['empty text', '', []],
+    ]) {
+      it(`preserves ${label} on the JSON wire and applies its exact binding class`, async () => {
+        const client = createCapturingClient({
+          brands: { data: historicalRow(binding), error: null },
+        });
+        const wire = JSON.parse(JSON.stringify(await getBrandById(ORG_ID, BRAND_ID, client)));
+        expect(wire.semrushSubWorkspaceId).to.equal(binding);
+        expect(wire.region).to.deep.equal(regions);
+        keys.forEach((key) => wire[key].forEach((entry) => {
+          expect(entry.regions, key).to.deep.equal(regions);
+        }));
+        expect(client.capturedCalls.update).to.deep.equal([]);
+      });
+    }
+
+    for (const status of ['active', 'pending', 'deleted']) {
+      it(`normalizes historical ${status} bound-brand reads without writing`, async () => {
+        const client = createCapturingClient({
+          brands: { data: historicalRow('workspace', status), error: null },
+        });
+        expectEmptyRegions(await getBrandById(ORG_ID, BRAND_ID, client));
+        expect(client.capturedCalls.update).to.deep.equal([]);
+      });
+    }
+
+    for (const existingBinding of [null, 'persisted-workspace', '']) {
+      it(`normalizes supplied upsert configuration using ${existingBinding === null ? 'fresh' : 'persisted'} binding`, async () => {
+        const existing = existingBinding === null ? null : historicalRow(existingBinding);
+        const binding = existingBinding ?? 'fresh-workspace';
+        const client = createCapturingClient({
+          brands: [
+            { data: existing, error: null },
+            { data: historicalRow(binding), error: null },
+            { data: historicalRow(binding), error: null },
+          ],
+        });
+        const result = await upsertBrand({
+          organizationId: ORG_ID,
+          brand: { ...configuration(), status: 'pending' },
+          forceBrandId: BRAND_ID,
+          semrushSubWorkspaceId: 'fresh-workspace',
+          postgrestClient: client,
+        });
+        expectEmptyRegions(result);
+        const parentWrites = existing
+          ? client.capturedCalls.update : client.capturedCalls.insert;
+        const parent = parentWrites.find((call) => call.table === 'brands').row;
+        if (existing) {
+          expect(parent).to.not.have.property('id');
+          expect(parent).to.not.have.property('semrush_sub_workspace_id');
+          expect(client.capturedCalls.not).to.deep.include({
+            table: 'brands', column: 'semrush_sub_workspace_id', operator: 'is', value: null,
+          });
+        } else {
+          expect(parent.id).to.equal(BRAND_ID);
+          expect(parent).to.include({ semrush_sub_workspace_id: binding });
+        }
+        expect(parent.regions).to.deep.equal([]);
+        expect(client.capturedCalls.upsert.filter((call) => call.table !== 'brands')).to.have.length(5);
+        client.capturedCalls.upsert.filter((call) => call.table !== 'brands').forEach((call) => {
+          call.row.forEach((row) => expect(row.regions, call.table).to.deep.equal([]));
+        });
+      });
+    }
+
+    it('rejects fresh provisioning onto an existing named brand before any write', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: historicalRow('persisted-workspace'), error: null },
+          { data: { id: BRAND_ID }, error: null },
+          { data: historicalRow('persisted-workspace'), error: null },
+        ],
+      });
+      await expect(upsertBrand({
+        organizationId: ORG_ID,
+        brand: { ...configuration(), status: 'pending' },
+        forceBrandId: '44444444-4444-4444-8444-444444444444',
+        semrushSubWorkspaceId: 'fresh-workspace',
+        postgrestClient: client,
+      })).to.be.rejectedWith('already exists').and.eventually.include({
+        status: 409, code: 'brand_name_conflict',
+      });
+      expect(client.capturedCalls.update).to.deep.equal([]);
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.insert).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
+
+    it('rejects a provisioning name collision hidden by replica lag without upserting', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: null, error: { code: '23505', message: 'duplicate key uq_brand_name_per_org' } },
+        ],
+      });
+      await expect(upsertBrand({
+        organizationId: ORG_ID,
+        brand: { ...configuration(), status: 'pending' },
+        forceBrandId: BRAND_ID,
+        semrushSubWorkspaceId: 'fresh-workspace',
+        postgrestClient: client,
+      })).to.be.rejectedWith('already exists').and.eventually.include({
+        status: 409, code: 'brand_name_conflict',
+      });
+      expect(client.capturedCalls.insert).to.have.length(1);
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.update).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
+
+    it('rejects a provisioned create whose name is reserved by a deleted identity', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: historicalRow('deleted-workspace', 'deleted'), error: null },
+          { data: null, error: { code: '23505', message: 'duplicate key uq_brand_name_per_org' } },
+        ],
+      });
+      await expect(upsertBrand({
+        organizationId: ORG_ID,
+        brand: { ...configuration(), status: 'pending' },
+        forceBrandId: '44444444-4444-4444-8444-444444444444',
+        semrushSubWorkspaceId: 'fresh-workspace',
+        postgrestClient: client,
+      })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_name_conflict' });
+      expect(client.capturedCalls.insert).to.have.length(1);
+      expect(client.capturedCalls.update).to.deep.equal([]);
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
+
+    for (const constraint of ['brands_pkey', 'brands_semrush_sub_workspace_id_key']) {
+      it(`does not misreport ${constraint} as a provisioning name collision`, async () => {
+        const client = createCapturingClient({
+          brands: [
+            { data: null, error: null },
+            { data: null, error: { code: '23505', message: `duplicate key ${constraint}` } },
+          ],
+        });
+        await expect(upsertBrand({
+          organizationId: ORG_ID,
+          brand: { name: 'TestBrand', status: 'pending' },
+          forceBrandId: constraint === 'brands_pkey' ? BRAND_ID : null,
+          semrushSubWorkspaceId: 'workspace',
+          postgrestClient: client,
+        })).to.be.rejectedWith(`Failed to upsert brand: duplicate key ${constraint}`);
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        expect(client.capturedCalls.delete).to.deep.equal([]);
+      });
+    }
+
+    it('fails closed on an ordinary name collision hidden by the replica', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: null, error: { code: '23505', message: 'duplicate key uq_brand_name_per_org' } },
+        ],
+      });
+      await expect(upsertBrand({
+        organizationId: ORG_ID,
+        brand: { ...configuration(), status: 'pending' },
+        postgrestClient: client,
+      })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_stale_write' });
+      expect(client.capturedCalls.insert).to.have.length(1);
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
+
+    for (const [replicaBinding, writerBinding] of [[null, 'workspace'], ['workspace', null]]) {
+      it(`upserts using writer binding ${writerBinding} after stale binding ${replicaBinding}`, async () => {
+        const writer = historicalRow(writerBinding);
+        const client = createCapturingClient({
+          brands: [
+            { data: historicalRow(replicaBinding), error: null },
+            { data: null, error: null },
+            { data: writer, error: null },
+          ],
+        });
+        const result = await upsertBrand({
+          organizationId: ORG_ID,
+          brand: { ...configuration(), status: 'pending' },
+          postgrestClient: client,
+        });
+        const regions = writerBinding == null ? ['US'] : [];
+        expect(result.semrushSubWorkspaceId).to.equal(writerBinding);
+        expect(result.region).to.deep.equal(regions);
+        client.capturedCalls.upsert.forEach((call) => {
+          call.row.forEach((row) => expect(row.regions).to.deep.equal(regions));
+        });
+        expect(client.capturedCalls.update.at(-1).row.regions).to.deep.equal(regions);
+      });
+    }
+
+    it('returns synced URLs and writer-snapshot discoveries without a replica reread', async () => {
+      const writer = historicalRow('workspace');
+      writer.updated_at = '2026-10-12T14:00:00.000Z';
+      writer.brand_urls = [{
+        url: 'https://discovery.example', source: 'discovered', status: 'active',
+      }, {
+        url: 'https://removed.example', source: 'customer', status: 'active',
+      }, {
+        url: 'https://customer.example', source: 'discovered', status: 'active',
+      }, {
+        url: 'https://owned-market.example/docs', source: 'discovered', status: 'active',
+      }, {
+        url: 'https://market.example/pending', source: 'discovered', status: 'pending',
+      }];
+      writer.brand_sites = [{
+        site_id: 'market-site',
+        type: 'serenity',
+        sites: { base_url: 'https://market.example' },
+      }, {
+        site_id: PRODUCT_SITE_ID,
+        type: 'serenity',
+        sites: { base_url: 'https://owned-market.example' },
+      }];
+      const replica = historicalRow(null);
+      replica.updated_at = '2026-10-12T13:00:00.000Z';
+      replica.brand_urls = [{
+        url: 'https://stale.example', source: 'customer', status: 'active',
+      }];
+      const client = createCapturingClient({
+        brands: [
+          { data: historicalRow('workspace'), error: null },
+          { data: writer, error: null },
+          { data: replica, error: null },
+        ],
+      });
+      const result = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: {
+          name: writer.name,
+          status: 'pending',
+          region: ['US'],
+          brandAliases: [{ name: 'Writer alias', regions: ['US'] }],
+          urls: [{ value: 'https://customer.example' }],
+        },
+        postgrestClient: client,
+      });
+      expect(result.semrushSubWorkspaceId).to.equal('workspace');
+      expect(result.updatedAt).to.equal(writer.updated_at);
+      expect(result.region).to.deep.equal([]);
+      expect(result.brandAliases).to.deep.equal([{ name: 'Writer alias', regions: [] }]);
+      expect(result.urls).to.deep.include({
+        value: 'https://discovery.example',
+        onboarded: false,
+        source: 'discovered',
+        status: 'active',
+      });
+      expect(result.urls).to.deep.include({
+        value: 'https://customer.example',
+        onboarded: false,
+        source: 'customer',
+        status: 'active',
+      });
+      expect(result.urls.map((entry) => entry.value)).not.to.include('https://stale.example');
+      expect(result.urls.map((entry) => entry.value)).not.to.include('https://removed.example');
+      expect(result.urls.map((entry) => entry.value)).not.to.include('https://market.example');
+      expect(result.urls.map((entry) => entry.value)).not.to.include('https://market.example/pending');
+      expect(result.urls).to.deep.include({
+        value: 'https://owned-market.example/docs',
+        onboarded: true,
+        siteId: PRODUCT_SITE_ID,
+        type: 'serenity',
+        source: 'discovered',
+        status: 'active',
+      });
+      expect(result.siteIds).to.deep.equal([PRODUCT_SITE_ID]);
+      expect(client.capturedCalls.select.filter((call) => call.table === 'brands')).to.have.length(2);
+    });
+
+    it('returns newly synced onboarded URLs when the replica cannot see the inserted brand', async () => {
+      const writer = historicalRow('workspace');
+      const siteId = '44444444-4444-4444-8444-444444444444';
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: writer, error: null },
+          { data: null, error: null },
+        ],
+        sites: { data: [{ id: siteId, base_url: 'https://customer.example' }], error: null },
+      });
+      const result = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: {
+          name: writer.name, status: 'pending', urls: [{ value: 'https://customer.example/docs' }],
+        },
+        forceBrandId: BRAND_ID,
+        semrushSubWorkspaceId: 'workspace',
+        postgrestClient: client,
+      });
+      expect(result.urls).to.deep.equal([{
+        value: 'https://customer.example/docs',
+        onboarded: true,
+        siteId,
+        source: 'customer',
+        status: 'active',
+      }]);
+      expect(result.siteIds).to.deep.equal([siteId]);
+      expect(client.capturedCalls.select.filter((call) => call.table === 'brands')).to.have.length(2);
+    });
+
+    it('retains unbound regions on the reverse PATCH binding fallback', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: historicalRow('workspace'), error: null },
+          { data: null, error: null },
+          { data: historicalRow(null), error: null },
+        ],
+      });
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { region: ['US'] },
+        postgrestClient: client,
+      });
+      expect(result.region).to.deep.equal(['US']);
+      expect(result.semrushSubWorkspaceId).to.equal(null);
+      expect(client.capturedCalls.update.at(-1).row.regions).to.deep.equal(['US']);
+    });
+
+    for (const updates of [{ status: 'pending' }, { name: 'Renamed' }]) {
+      it(`returns not found without writing when guard state is missing for ${JSON.stringify(updates)}`, async () => {
+        const client = createCapturingClient({ brands: { data: null, error: null } });
+        expect(await updateBrand({
+          organizationId: ORG_ID, brandId: BRAND_ID, updates, postgrestClient: client,
+        })).to.equal(null);
+        expect(client.capturedCalls.update).to.deep.equal([]);
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        expect(client.capturedCalls.delete).to.deep.equal([]);
+      });
+    }
+
+    for (const updates of [{ description: 'New metadata' }, { name: 'Renamed' }]) {
+      it(`rejects a missing row with a concurrency token for ${JSON.stringify(updates)}`, async () => {
+        const client = createCapturingClient({ brands: { data: null, error: null } });
+        await expect(updateBrand({
+          organizationId: ORG_ID,
+          brandId: BRAND_ID,
+          updates: { ...updates, expectedUpdatedAt: '2026-10-12T14:00:00.000Z' },
+          postgrestClient: client,
+        })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_stale_write' });
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        expect(client.capturedCalls.delete).to.deep.equal([]);
+      });
+    }
+
+    it('fences stale status/name guard snapshots on both writer attempts', async () => {
+      const replica = historicalRow(null);
+      const client = createCapturingClient({
+        brands: [
+          { data: replica, error: null },
+          { data: null, error: null },
+          { data: null, error: null },
+        ],
+      });
+      await expect(updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { status: 'pending', name: 'Renamed' },
+        postgrestClient: client,
+      })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_stale_write' });
+      expect(client.capturedCalls.eq.filter((call) => call.col === 'status')).to.have.length(2);
+      expect(client.capturedCalls.eq.filter((call) => call.col === 'name')).to.deep.equal([
+        { table: 'brands', col: 'name', val: replica.name },
+        { table: 'brands', col: 'name', val: replica.name },
+      ]);
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+    });
+
+    for (const [label, replica] of [
+      ['stale unbound replica', historicalRow(null)],
+      ['missing replica row', null],
+    ]) {
+      it(`saves bound metadata against the writer despite a ${label}`, async () => {
+        const writer = historicalRow('persisted-workspace');
+        writer.description = 'Metadata only';
+        writer.updated_at = '2026-10-12T12:00:00.000Z';
+        const client = createCapturingClient({
+          brands: [
+            { data: replica, error: null },
+            { data: null, error: null },
+            { data: writer, error: null },
+          ],
+        });
+        const result = await updateBrand({
+          organizationId: ORG_ID,
+          brandId: BRAND_ID,
+          updates: { description: 'Metadata only' },
+          postgrestClient: client,
+        });
+        expect(result).to.not.equal(null);
+        expectEmptyRegions(result);
+        expect(result.description).to.equal('Metadata only');
+        expect(result.updatedAt).to.equal(writer.updated_at);
+        expect(client.capturedCalls.update.at(-1).row.regions).to.deep.equal([]);
+        expect(client.capturedCalls.not).to.deep.include({
+          table: 'brands', column: 'semrush_sub_workspace_id', operator: 'is', value: null,
+        });
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        expect(client.capturedCalls.delete).to.deep.equal([]);
+      });
+    }
+
+    it('retains the exact timestamp CAS on both binding-class writer attempts', async () => {
+      const current = historicalRow(null);
+      const client = createCapturingClient({
+        brands: [
+          { data: current, error: null },
+          { data: null, error: null },
+          { data: null, error: null },
+        ],
+      });
+      await expect(updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { ...configuration(), expectedUpdatedAt: current.updated_at },
+        postgrestClient: client,
+      })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_stale_write' });
+      expect(client.capturedCalls.eq.filter((call) => call.col === 'updated_at'))
+        .to.deep.equal([
+          { table: 'brands', col: 'updated_at', val: current.updated_at },
+          { table: 'brands', col: 'updated_at', val: current.updated_at },
+        ]);
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
+
+    it('normalizes PATCH customer rows and retained discoveries using the writer binding', async () => {
+      const writer = historicalRow();
+      writer.competitors.push({
+        name: 'Approved',
+        url: 'https://approved.example',
+        source: 'discovered',
+        status: 'active',
+        regions: ['DE'],
+      });
+      const client = createCapturingClient({
+        brands: [
+          { data: historicalRow(null), error: null },
+          { data: { ...writer, updated_at: '2026-10-12T10:00:00Z' }, error: null },
+          { data: historicalRow(null), error: null },
+        ],
+      });
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: configuration(),
+        postgrestClient: client,
+      });
+      expectEmptyRegions(result);
+      expect(result.updatedAt).to.equal('2026-10-12T10:00:00Z');
+      expect(result.competitors.map((entry) => entry.name)).to.deep.equal(['Rival', 'Approved']);
+      client.capturedCalls.upsert.forEach((call) => {
+        call.row.forEach((row) => expect(row.regions).to.deep.equal([]));
+      });
+      expect(client.capturedCalls.eq).to.deep.include({
+        table: 'competitors', col: 'source', val: 'customer',
+      });
+    });
+
+    for (const value of [undefined, null]) {
+      it(`preserves all ${value === null ? 'null' : 'omitted'} child collections on bound upsert`, async () => {
+        const client = createCapturingClient({
+          brands: { data: historicalRow('workspace', 'pending'), error: null },
+        });
+        const brand = { name: 'TestBrand', status: 'pending' };
+        if (value === null) {
+          keys.forEach((key) => {
+            brand[key] = null;
+          });
+        }
+        const result = await upsertBrand({
+          organizationId: ORG_ID, brand, postgrestClient: client,
+        });
+        expectEmptyRegions(result);
+        keys.forEach((key) => expect(result[key], key).to.have.length(1));
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        expect(client.capturedCalls.delete).to.deep.equal([]);
+        expect(client.capturedCalls.update[0].row.regions).to.deep.equal([]);
+      });
+
+      it(`preserves all ${value === null ? 'null' : 'omitted'} child collections on metadata PATCH`, async () => {
+        const client = createCapturingClient({
+          brands: { data: historicalRow(), error: null },
+        });
+        const updates = { description: 'Metadata only' };
+        if (value === null) {
+          keys.forEach((key) => {
+            updates[key] = null;
+          });
+        }
+        const result = await updateBrand({
+          organizationId: ORG_ID, brandId: BRAND_ID, updates, postgrestClient: client,
+        });
+        expectEmptyRegions(result);
+        keys.forEach((key) => expect(result[key], key).to.have.length(1));
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        expect(client.capturedCalls.delete).to.deep.equal([]);
+        expect(client.capturedCalls.update[0].row.regions).to.deep.equal([]);
+      });
+    }
+
+    it('fails closed when the metadata PATCH binding read fails', async () => {
+      const log = { error: sinon.spy() };
+      const client = createCapturingClient({
+        brands: { data: null, error: { message: 'read unavailable' } },
+      });
+      await expect(updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { description: 'Metadata only' },
+        postgrestClient: client,
+        log,
+      })).to.be.rejectedWith(/^Failed to read current brand state$/);
+      expect(log.error).to.have.been.calledOnceWithExactly('Failed to read current brand state', {
+        organizationId: ORG_ID, brandId: BRAND_ID, error: { message: 'read unavailable' },
+      });
+      expect(client.capturedCalls.update).to.deep.equal([]);
+    });
+
+    for (const operation of ['upsert', 'patch']) {
+      it(`rejects ${operation} when both writer binding attempts miss`, async () => {
+        const client = createCapturingClient({
+          brands: [
+            { data: historicalRow(null, 'pending'), error: null },
+            { data: null, error: null },
+          ],
+        });
+        const request = operation === 'upsert'
+          ? upsertBrand({
+            organizationId: ORG_ID,
+            brand: { ...configuration(), status: 'pending' },
+            postgrestClient: client,
+          })
+          : updateBrand({
+            organizationId: ORG_ID,
+            brandId: BRAND_ID,
+            updates: configuration(),
+            postgrestClient: client,
+          });
+        await expect(request).to.be.rejectedWith(
+          operation === 'upsert' ? 'reload the current brand' : 'reload and reapply',
+        );
+        expect(client.capturedCalls.is).to.deep.include({
+          table: 'brands', col: 'semrush_sub_workspace_id', val: null,
+        });
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        expect(client.capturedCalls.delete).to.deep.equal([]);
+        expect(client.capturedCalls.update[0].row).to.not.have.property('semrush_sub_workspace_id');
+      });
+    }
+
+    it('normalizes specialized bound alias, competitor and URL-source reads', async () => {
+      const client = createCapturingClient({
+        brands: { data: historicalRow(''), error: null },
+        brand_aliases: {
+          data: historicalRow().brand_aliases.map((row) => ({
+            ...row, brand: { semrush_sub_workspace_id: '' },
+          })),
+          error: null,
+        },
+        competitors: {
+          data: historicalRow().competitors.map((row) => ({
+            ...row, brand: { semrush_sub_workspace_id: '' },
+          })),
+          error: null,
+        },
+      });
+      const aliases = await getBrandAliases(BRAND_ID, client);
+      const competitors = await getBrandCompetitors(BRAND_ID, client);
+      const sources = await getBrandUrlSources(BRAND_ID, client);
+      const collections = [aliases, competitors, sources.socialAccounts, sources.earnedContent];
+      collections.forEach((collection) => {
+        expect(collection).to.have.length(1);
+        expect(collection[0].regions).to.deep.equal([]);
+      });
+      expect(sources).to.have.all.keys('urls', 'socialAccounts', 'earnedContent');
+      expect(client.capturedCalls.update).to.deep.equal([]);
+    });
+
+    for (const [table, setter, key] of [
+      ['brand_social_accounts', setBrandSocialStatus, 'https://social.example/brand'],
+      ['competitors', setBrandCompetitorStatus, 'Rival'],
+      ['brand_associated_brands', setBrandAssociatedBrandStatus, 'Related'],
+    ]) {
+      it(`reconciles only the reviewed ${table} row when activation wins before its write`, async () => {
+        let binding = null;
+        let activated = false;
+        const writes = [];
+        const candidateQueries = [];
+        const candidate = {
+          name: key, url: key, regions: ['US'], source: 'discovered', status: 'pending',
+        };
+        const model = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
+        const client = {
+          from(selectedTable) {
+            let patch;
+            const query = {
+              update(row) {
+                patch = row;
+                writes.push({ table: selectedTable, row });
+                return query;
+              },
+              eq: sinon.stub().returnsThis(),
+              neq: sinon.stub().returnsThis(),
+              in: sinon.stub().returnsThis(),
+              select: sinon.stub().returnsThis(),
+              single: sinon.stub().returnsThis(),
+              maybeSingle: sinon.stub().returnsThis(),
+              then(resolve, reject) {
+                const execute = async () => {
+                  if (selectedTable === 'brands') {
+                    if (patch) {
+                      binding = patch.semrush_sub_workspace_id;
+                    }
+                    return { data: { semrush_sub_workspace_id: binding }, error: null };
+                  }
+                  if (!activated) {
+                    activated = true;
+                    await persistSemrushBrandBinding(model, 'workspace', client);
+                  }
+                  Object.assign(candidate, patch);
+                  return {
+                    data: { ...candidate, brand: { semrush_sub_workspace_id: binding } },
+                    error: null,
+                  };
+                };
+                return execute().then(resolve, reject);
+              },
+            };
+            if (selectedTable === table) {
+              candidateQueries.push(query);
+            }
+            return query;
+          },
+        };
+        const result = await setter(BRAND_ID, key, 'active', client, 'reviewer');
+        expect(model.setSemrushSubWorkspaceId).to.have.been.calledOnceWith('workspace');
+        expect(candidate.regions).to.deep.equal([]);
+        expect(result.regions).to.deep.equal([]);
+        expect(writes.filter((write) => write.table === table)).to.deep.equal([
+          { table, row: { status: 'active', updated_by: 'reviewer' } },
+          { table, row: { regions: [] } },
+        ]);
+        candidateQueries.forEach((query) => {
+          expect(query.eq).to.have.been.calledWithExactly('brand_id', BRAND_ID);
+          expect(query.eq).to.have.been.calledWithExactly(
+            table === 'brand_social_accounts' ? 'url' : 'name',
+            key,
+          );
+          expect(query.neq).to.have.been.calledOnceWithExactly('source', 'customer');
+          expect(query.in).to.have.been.calledOnceWithExactly('status', ['pending', 'active', 'ignored']);
+        });
+      });
+
+      it(`normalizes only the reviewed ${table} row and its response`, async () => {
+        const candidate = {
+          name: key, url: key, regions: ['US'], source: 'discovered', status: 'active',
+        };
+        const client = createCapturingClient({
+          [table]: [
+            {
+              data: { ...candidate, brand: { semrush_sub_workspace_id: 'workspace' } },
+              error: null,
+            },
+            { data: { ...candidate, regions: [] }, error: null },
+          ],
+        });
+        const result = await setter(BRAND_ID, key, 'active', client, 'reviewer');
+        expect(result.regions).to.deep.equal([]);
+        expect(client.capturedCalls.update).to.deep.equal([
+          { table, row: { status: 'active', updated_by: 'reviewer' } },
+          { table, row: { regions: [] } },
+        ]);
+        expect(client.capturedCalls.eq).to.deep.include({ table, col: 'brand_id', val: BRAND_ID });
+        expect(client.capturedCalls.neq).to.deep.equal([
+          { table, col: 'source', val: 'customer' },
+          { table, col: 'source', val: 'customer' },
+        ]);
+      });
+    }
+
+    it('fails closed if the review writer omits its parent binding', async () => {
+      const client = createCapturingClient({
+        competitors: { data: { name: 'Rival', regions: ['US'] }, error: null },
+      });
+      await expect(setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer'))
+        .to.be.rejectedWith('Failed to read writer binding for competitor review');
+    });
+
+    it('surfaces a reviewed-row region reconciliation failure', async () => {
+      const client = createCapturingClient({
+        competitors: [
+          {
+            data: {
+              name: 'Rival', regions: ['US'], brand: { semrush_sub_workspace_id: '' },
+            },
+            error: null,
+          },
+          { data: null, error: { message: 'writer unavailable' } },
+        ],
+      });
+      await expect(setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer'))
+        .to.be.rejectedWith('Failed to normalize competitor review regions: writer unavailable');
+    });
+
+    it('persists activation binding and parent regions in one writer operation', async () => {
+      const client = createCapturingClient({
+        brands: { data: { semrush_sub_workspace_id: 'workspace' }, error: null },
+      });
+      const brand = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
+      await persistSemrushBrandBinding(brand, 'workspace', client);
+      expect(client.capturedCalls.update).to.deep.equal([{
+        table: 'brands', row: { semrush_sub_workspace_id: 'workspace', regions: [] },
+      }]);
+      expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWith('workspace');
+    });
+
+    it('does not change the in-memory binding when the activation write fails', async () => {
+      const client = createCapturingClient({
+        brands: { data: null, error: { message: 'write unavailable' } },
+      });
+      const brand = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
+      await expect(persistSemrushBrandBinding(brand, 'workspace', client))
+        .to.be.rejectedWith('write unavailable');
+      expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
+    });
+  });
 
   describe('normalizeBrandName (LLMO-7284)', () => {
     it('collapses whitespace and case-folds', () => {
@@ -1990,31 +2849,51 @@ describe('brands-storage', () => {
   });
 
   describe('upsertBrand', () => {
-    it('keeps a Slack draft pending when Brandalf enrichment upserts an active payload', async () => {
-      const client = createCapturingClient({
-        brands: [
-          {
-            data: {
-              id: BRAND_ID,
-              site_id: PRODUCT_SITE_ID,
-              status: 'pending',
-              created_by: 'llmo-slack-onboarding',
+    for (const binding of [null, 'workspace']) {
+      it(`keeps a Slack draft pending during enrichment (binding=${binding})`, async () => {
+        const client = createCapturingClient({
+          brands: [
+            {
+              data: {
+                id: BRAND_ID,
+                site_id: PRODUCT_SITE_ID,
+                status: 'pending',
+                created_by: 'llmo-slack-onboarding',
+                semrush_sub_workspace_id: binding,
+              },
+              error: null,
             },
-            error: null,
+            {
+              data: makeBrandRow({
+                status: 'pending',
+                regions: binding == null ? ['US'] : [],
+                semrush_sub_workspace_id: binding,
+              }),
+              error: null,
+            },
+          ],
+        });
+        const result = await upsertBrand({
+          organizationId: ORG_ID,
+          brand: {
+            name: 'Test',
+            status: 'active',
+            region: ['US'],
+            brandAliases: [{ name: 'Slack alias', regions: ['US'] }],
           },
-          { data: { id: BRAND_ID }, error: null },
-          { data: makeBrandRow({ status: 'pending' }), error: null },
-        ],
+          postgrestClient: client,
+        });
+        const { row } = client.capturedCalls.update.find((call) => call.table === 'brands');
+        expect(row.status).to.equal('pending');
+        expect(row).not.to.have.property('created_by');
+        expect(row.regions).to.deep.equal(binding == null ? ['US'] : []);
+        expect(result.status).to.equal('pending');
+        expect(result.region).to.deep.equal(binding == null ? ['US'] : []);
+        expect(result.brandAliases).to.deep.equal([
+          { name: 'Slack alias', regions: binding == null ? ['US'] : [] },
+        ]);
       });
-      await upsertBrand({
-        organizationId: ORG_ID,
-        brand: { name: 'Test', status: 'active' },
-        postgrestClient: client,
-      });
-      const { row } = client.capturedCalls.upsert.find((call) => call.table === 'brands');
-      expect(row.status).to.equal('pending');
-      expect(row).not.to.have.property('created_by');
-    });
+    }
 
     for (const existing of [null, { id: BRAND_ID, status: 'pending' }]) {
       it(`stamps Slack creation provenance only for a new brand (existing=${!!existing})`, async () => {
@@ -2031,7 +2910,8 @@ describe('brands-storage', () => {
           createdBy: 'llmo-slack-onboarding',
           postgrestClient: client,
         });
-        const { row } = client.capturedCalls.upsert.find((call) => call.table === 'brands');
+        const writes = existing ? client.capturedCalls.update : client.capturedCalls.insert;
+        const { row } = writes.find((call) => call.table === 'brands');
         if (existing) {
           expect(row).not.to.have.property('created_by');
         } else {
@@ -2039,6 +2919,42 @@ describe('brands-storage', () => {
         }
       });
     }
+
+    it('rejects enrichment of an activated Slack draft when the replica still shows pending', async () => {
+      const client = createCapturingClient({
+        brands: [
+          {
+            data: {
+              id: BRAND_ID,
+              site_id: PRODUCT_SITE_ID,
+              status: 'pending',
+              created_by: 'llmo-slack-onboarding',
+              semrush_sub_workspace_id: 'workspace',
+            },
+            error: null,
+          },
+          { data: null, error: null },
+          { data: null, error: null },
+        ],
+      });
+      const error = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', status: 'active', brandAliases: [{ name: 'New alias' }] },
+        postgrestClient: client,
+      }).catch((e) => e);
+
+      expect(error).to.be.instanceOf(Error);
+      expect(error.status).to.equal(409);
+      expect(error.code).to.equal('brand_stale_write');
+      expect(client.capturedCalls.update).to.have.length(2);
+      expect(client.capturedCalls.eq.filter((call) => call.col === 'status'))
+        .to.deep.equal([
+          { table: 'brands', col: 'status', val: 'pending' },
+          { table: 'brands', col: 'status', val: 'pending' },
+        ]);
+      expect(client.capturedCalls.insert).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
 
     it('throws when postgrestClient is missing', async () => {
       await expect(upsertBrand({
@@ -2095,6 +3011,7 @@ describe('brands-storage', () => {
 
       expect(err.message).to.equal('This site is already the primary URL for another brand');
       expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_base_site_conflict');
     });
 
     it('rejects an active create colliding with an existing active brand normalized name (LLMO-7284 AC13)', async () => {
@@ -2201,11 +3118,11 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.site_id).to.equal('new-site');
     });
 
-    it('forces the brand id and binds the sub-workspace on the upsert row (serenity-first create)', async () => {
+    it('forces the brand id and binds the sub-workspace on the insert row (serenity-first create)', async () => {
       const client = createCapturingClient({
         brands: [
           { data: null, error: null }, // no existing brand
@@ -2222,9 +3139,9 @@ describe('brands-storage', () => {
         semrushSubWorkspaceId: 'ws-9999',
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      expect(brandsUpsert.row.id).to.equal('forced-id');
-      expect(brandsUpsert.row.semrush_sub_workspace_id).to.equal('ws-9999');
+      const brandsInsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
+      expect(brandsInsert.row.id).to.equal('forced-id');
+      expect(brandsInsert.row.semrush_sub_workspace_id).to.equal('ws-9999');
     });
 
     it('omits id and semrush_sub_workspace_id from the row when not provided (default create)', async () => {
@@ -2242,7 +3159,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row).to.not.have.property('id');
       expect(brandsUpsert.row).to.not.have.property('semrush_sub_workspace_id');
     });
@@ -2263,12 +3180,12 @@ describe('brands-storage', () => {
         semrushSubWorkspaceId: 'ws-1',
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsInsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       // SITES-49449: semrush_sub_workspace_id is no longer a substitute anchor —
       // site_id is required for 'active', so this downgrades to 'pending' instead.
-      expect(brandsUpsert.row.status).to.equal('pending');
-      expect(brandsUpsert.row.semrush_sub_workspace_id).to.equal('ws-1');
-      expect(brandsUpsert.row.site_id).to.equal(null);
+      expect(brandsInsert.row.status).to.equal('pending');
+      expect(brandsInsert.row.semrush_sub_workspace_id).to.equal('ws-1');
+      expect(brandsInsert.row.site_id).to.equal(null);
     });
 
     it('writes site_id from baseSiteId on a semrush-anchored create (anchored by BOTH — LLMO-6405)', async () => {
@@ -2291,12 +3208,12 @@ describe('brands-storage', () => {
         semrushSubWorkspaceId: 'ws-1',
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsInsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       // The old anchoredBySemrush skip is removed — site_id IS written from
       // baseSiteId even when a sub-workspace anchors the brand.
-      expect(brandsUpsert.row.site_id).to.equal('primary-site-id');
-      expect(brandsUpsert.row.semrush_sub_workspace_id).to.equal('ws-1');
-      expect(brandsUpsert.row.status).to.equal('active');
+      expect(brandsInsert.row.site_id).to.equal('primary-site-id');
+      expect(brandsInsert.row.semrush_sub_workspace_id).to.equal('ws-1');
+      expect(brandsInsert.row.status).to.equal('active');
     });
 
     it('downgrades to pending when neither site_id nor semrush_sub_workspace_id anchors the brand', async () => {
@@ -2314,7 +3231,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.status).to.equal('pending');
     });
 
@@ -2322,7 +3239,6 @@ describe('brands-storage', () => {
       const client = createCapturingClient({
         brands: [
           { data: null, error: null },
-          { data: { id: BRAND_ID, name: 'Test' }, error: null },
           {
             data: makeBrandRow({
               name: 'Test',
@@ -2346,7 +3262,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.brand_context).to.equal('Context text');
       expect(brandsUpsert.row.mention_sentiment_guidance).to.equal(null);
       expect(brandsUpsert.row.business_goals).to.equal('Win the modular sofa business');
@@ -2371,7 +3287,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpsert.row).to.not.have.property('brand_context');
       expect(brandsUpsert.row).to.not.have.property('mention_sentiment_guidance');
     });
@@ -2418,7 +3334,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       // Bidi/zero-width/control/line-separator removed; letters, space and emoji preserved.
       expect(brandsUpsert.row.brand_context).to.equal('Goodtext 🚀');
     });
@@ -2462,12 +3378,8 @@ describe('brands-storage', () => {
         log,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
-      // The attempted change to 'different-site' is rejected (warns, doesn't
-      // apply), but site_id must still be carried forward as the EXISTING
-      // value rather than omitted from the row entirely — an omitted column
-      // is not preserved by the upsert and would trip
-      // chk_active_brand_has_site_id on write (see the fix above this branch).
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
+      // The attempted re-point warns and preserves the existing anchor.
       expect(brandsUpsert.row.site_id).to.equal('original-site');
       expect(log.warn).to.have.been.calledWithMatch('immutable');
     });
@@ -2496,7 +3408,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.site_id).to.equal('same-site');
     });
 
@@ -2520,7 +3432,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.site_id).to.equal('existing-site');
     });
 
@@ -2600,12 +3512,10 @@ describe('brands-storage', () => {
     });
 
     it('creates a fresh brand when the name matches only a soft-deleted brand (LLMO-5919)', async () => {
-      // The existing-brand lookup must exclude soft-deleted brands via
-      // .neq('status','deleted'). The caller's baseSiteId must be applied and
-      // the brand must be created as active, not resurrected with the old anchor state.
+      // Deleted identities keep fresh-create anchoring, not the old anchor state.
       const client = createCapturingClient({
         brands: [
-          { data: null, error: null }, // existing lookup: null (soft-deleted brand excluded)
+          { data: makeBrandRow({ status: 'deleted', site_id: 'old-site' }), error: null },
           { data: [], error: null }, // LLMO-7284: active-duplicate scan (no matches)
           { data: { id: BRAND_ID, name: 'Test' }, error: null }, // upsert result
           { data: makeBrandRow({ name: 'Test', site_id: 'new-site' }), error: null },
@@ -2619,23 +3529,21 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      // Verify the .neq filter was sent on the existing-brand lookup.
-      const neqFilter = client.capturedCalls.neq.find((c) => c.table === 'brands' && c.col === 'status');
-      expect(neqFilter?.val).to.equal('deleted');
+      expect(client.capturedCalls.eq).to.deep.include({
+        table: 'brands', col: 'status', val: 'deleted',
+      });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.site_id).to.equal('new-site');
       expect(brandsUpsert.row.status).to.equal('active');
     });
 
     it('sets site_id=null and status=pending when resurrecting a soft-deleted brand without a new baseSiteId (LLMO-5919)', async () => {
-      // Bug scenario: deleted brand had site_id='old-site'. Another brand now owns
-      // that site. A fresh create with no baseSiteId must NOT inherit the stale
-      // site_id — the ON CONFLICT UPDATE would then conflict with the other brand.
-      // The fix writes an explicit null so the stale anchor is cleared.
+      // A deleted brand's anchor may already belong to another brand.
+      // Resurrection without a baseSiteId clears that stale anchor.
       const client = createCapturingClient({
         brands: [
-          { data: null, error: null }, // existing lookup: null (soft-deleted brand excluded)
+          { data: makeBrandRow({ status: 'deleted', site_id: 'old-site' }), error: null },
           { data: { id: BRAND_ID, name: 'Test' }, error: null }, // upsert result
           { data: makeBrandRow({ name: 'Test', status: 'pending' }), error: null },
         ],
@@ -2647,7 +3555,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.status).to.equal('pending');
       expect(brandsUpsert.row.site_id).to.equal(null);
     });
@@ -3017,7 +3925,7 @@ describe('brands-storage', () => {
         organizationId: ORG_ID,
         // The submitted brand URL resolves to the SAME site as the preserved
         // market row, so the re-upsert would otherwise downgrade type to 'base'.
-        brand: { name: 'Test', urls: [{ value: 'https://adobe.com', type: 'base' }] },
+        brand: { name: 'Test', urls: [{ value: 'https://adobe.com' }] },
         postgrestClient: client,
       });
 
@@ -3067,7 +3975,7 @@ describe('brands-storage', () => {
         postgrestClient,
       });
 
-      // First type ('base') wins — 'localized' does not overwrite
+      // Onboarded customer URLs inherit the first site-level type through mapBrandUrlsToV2.
       expect(result.urls).to.deep.equal([
         {
           value: 'https://adobe.com',
@@ -3081,6 +3989,7 @@ describe('brands-storage', () => {
           value: 'https://adobe.com/fr',
           onboarded: true,
           siteId: 'site-uuid-1',
+          type: 'base',
           source: 'customer',
           status: 'active',
         },
@@ -3396,7 +4305,7 @@ describe('brands-storage', () => {
 
       const result = await upsertBrand({
         organizationId: ORG_ID,
-        brand: { name: 'Test', urls: [{ value: 'https://adobe.com' }] },
+        brand: { name: 'Test', urls: [{ value: 'https://adobe.com', type: 'base' }] },
         postgrestClient,
       });
 
@@ -3542,7 +4451,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.regions).to.deep.equal(['US', 'DE']);
     });
 
@@ -3561,7 +4470,7 @@ describe('brands-storage', () => {
         postgrestClient: client,
       });
 
-      const brandsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brands');
+      const brandsUpsert = client.capturedCalls.insert.find((c) => c.table === 'brands');
       expect(brandsUpsert.row.regions).to.deep.equal(['FR']);
     });
 
@@ -3993,6 +4902,7 @@ describe('brands-storage', () => {
 
       expect(err.message).to.equal('This site is already the primary URL for another brand');
       expect(err.status).to.equal(409);
+      expect(err.code).to.equal(BRAND_BASE_SITE_CONFLICT);
     });
 
     it('rejects setting baseSiteId to a site owned by a different org (serenity-docs#346)', async () => {
@@ -4274,9 +5184,10 @@ describe('brands-storage', () => {
 
       expect(err.message).to.equal('This site is already the primary URL for another brand');
       expect(err.status).to.equal(409);
+      expect(err.code).to.equal(BRAND_BASE_SITE_CONFLICT);
     });
 
-    it('fails closed by throwing when the current baseSiteId read errors (LLMO-5556)', async () => {
+    it('fails closed by throwing when the current brand state read errors (LLMO-5556)', async () => {
       // PostgREST returns { data: null, error } instead of throwing. Without the
       // guard, `current` is null so the block would treat the brand as having no
       // site_id and re-point the immutable site_id on a transient read failure.
@@ -4292,7 +5203,7 @@ describe('brands-storage', () => {
         brandId: BRAND_ID,
         updates: { baseSiteId: 'some-site-id' },
         postgrestClient: client,
-      })).to.be.rejectedWith('Failed to read current baseSiteId for brand: connection reset');
+      })).to.be.rejectedWith(/^Failed to read current brand state$/);
 
       // The update must not run — site_id must never be patched on a read failure.
       expect(client.capturedCalls.update).to.have.lengthOf(0);
@@ -4959,6 +5870,7 @@ describe('brands-storage', () => {
       const client = createCapturingClient({
         brands: [
           { data: writerRow, error: null },
+          { data: writerRow, error: null },
           { data: makeBrandRow(), error: null },
         ],
         competitors: [{ data: null, error: null }, { data: null, error: null }],
@@ -5070,6 +5982,7 @@ describe('brands-storage', () => {
     it('falls back to the writer row when the post-write reader has no brand yet', async () => {
       const client = createCapturingClient({
         brands: [
+          { data: makeBrandRow(), error: null },
           {
             data: makeBrandRow({
               name: 'Updated Brand',

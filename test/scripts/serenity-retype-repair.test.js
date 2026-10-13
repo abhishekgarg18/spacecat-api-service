@@ -174,14 +174,17 @@ describe('Scoped type-only repair', () => {
     expect(runtime.transport.updatePromptTagsByIds.called).to.equal(false);
   });
 
-  it('region-clamps aliases, repairs multiple type selections and ignores category/Branded', () => {
+  it('uses aliases across markets, repairs multiple type selections and ignores category/Branded', () => {
     const row = makeRow();
     row.tagIds.push('type-b');
     const planned = planProject([row], makeBrand(), makeProject(), typeIds);
     expect(planned.updates[0].references).to.include('category-branded');
     expect(planned.updates[0].references).to.include('type-b').and.not.include('type-n');
     const otherMarket = { ...makeBrand(), brandAliases: [{ name: 'Piramal Finance', regions: ['US'] }] };
-    expect(planProject([makeRow()], otherMarket, makeProject(), typeIds).updates).to.deep.equal([]);
+    const crossMarket = planProject([makeRow()], otherMarket, makeProject(), typeIds);
+    expect(crossMarket.updates).to.have.length(1);
+    expect(crossMarket.updates[0].references).to.include('category-branded');
+    expect(crossMarket.updates[0].references).to.include('type-b').and.not.include('type-n');
   });
 
   it('rejects missing/duplicate prompt IDs, changing totals and unresolved tag references', async () => {

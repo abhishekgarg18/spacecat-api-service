@@ -15,7 +15,6 @@
 import { createSerenityTransport, redactUpstreamMessage } from '../rest-transport.js';
 import { createAndEnqueueJob } from '../async-job-runner.js';
 import { brandNeedles, classifyBrandedTag } from '../branded-classifier.js';
-import { marketForGeoTargetId } from '../locations.js';
 import { getBrandAliases } from '../../brands-storage.js';
 import { classifyPromptIntentsUnbounded } from '../async-intent-classification.js';
 import { classifyPromptIntents } from '../intent-classification.js';
@@ -1001,17 +1000,8 @@ export async function buildPromptTypeClassifier(dataAccess, brandId) {
   const brand = await dataAccess.Brand.findById(brandId);
   const brandName = brand?.getName?.() || '';
   const brandAliases = await getBrandAliases(brandId, dataAccess.services.postgrestClient);
-  /** @type {Map<string, ReturnType<typeof brandNeedles>>} */
-  const needlesByMarket = new Map();
-  return (text, geoTargetId) => {
-    const market = marketForGeoTargetId(geoTargetId) || '';
-    let needles = needlesByMarket.get(market);
-    if (!needles) {
-      needles = brandNeedles(brandName, brandAliases, market);
-      needlesByMarket.set(market, needles);
-    }
-    return classifyBrandedTag(text, needles);
-  };
+  const needles = brandNeedles(brandName, brandAliases);
+  return (text) => classifyBrandedTag(text, needles);
 }
 
 /**

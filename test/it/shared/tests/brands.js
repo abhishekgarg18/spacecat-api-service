@@ -31,6 +31,84 @@ import {
  *   `brandContext(brandId, { status })`.
  */
 export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
+  describe('Brands v2 Semrush-bound configuration regions', () => {
+    before(() => resetData());
+
+    it('normalizes bound GET/PATCH and touched review rows without clearing omitted discoveries', async function boundConfiguration() {
+      if (!fixtures.boundConfiguration) {
+        this.skip();
+      }
+      const http = getHttpClient();
+      const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Bound configuration regions IT',
+        status: 'pending',
+        region: ['US'],
+        brandAliases: [{ name: 'Legacy alias', regions: ['US'] }],
+      });
+      expect(created.status).to.equal(201);
+      const brandId = created.body.id;
+      const readStored = await fixtures.boundConfiguration(brandId);
+      const base = `/v2/orgs/${ORG_1_ID}/brands/${brandId}`;
+      const read = await http.admin.get(base);
+      expect(read.status).to.equal(200);
+      expect(read.body.region).to.deep.equal([]);
+      expect(read.body.brandAliases[0].regions).to.deep.equal([]);
+      expect((await readStored()).brand_aliases[0].regions).to.deep.equal(['US']);
+
+      const patched = await http.admin.patch(base, {
+        region: ['US'],
+        expectedUpdatedAt: read.body.updatedAt,
+        brandAliases: [{ name: 'US alias', regions: ['US'] }],
+        competitors: [{ name: 'Rival', url: 'https://rival.example', regions: ['US'] }],
+        relatedBrands: [{ name: 'Associated', url: 'https://associated.example', regions: ['US'] }],
+        socialAccounts: [{ url: 'https://social.example/brand', regions: ['US'] }],
+        earnedContent: [{ name: 'News', url: 'https://news.example/brand', regions: ['US'] }],
+      });
+      expect(patched.status).to.equal(200);
+      const stored = await readStored();
+      expect(stored.regions).to.deep.equal([]);
+      for (const table of [
+        'brand_aliases', 'brand_associated_brands', 'brand_social_accounts', 'brand_earned_sources',
+      ]) {
+        expect(stored[table]).to.have.length(1);
+        expect(stored[table][0].regions, table).to.deep.equal([]);
+      }
+      expect(stored.competitors.find((row) => row.name === 'Rival').regions).to.deep.equal([]);
+      const discoveries = stored.competitors.filter((row) => row.source === 'discovered');
+      expect(discoveries).to.have.length(2);
+      discoveries.forEach((row) => expect(row.regions).to.deep.equal(['US']));
+
+      const metadata = await http.admin.patch(base, { description: 'Metadata only', relatedBrands: null });
+      expect(metadata.status).to.equal(200);
+      expect(metadata.body.relatedBrands).to.have.length(1);
+      expect((await readStored()).brand_associated_brands).to.have.length(1);
+      const upserted = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: created.body.name,
+        status: 'pending',
+        region: ['GB'],
+      });
+      expect(upserted.status).to.equal(201);
+      expect(upserted.body.semrushSubWorkspaceId).to.equal(metadata.body.semrushSubWorkspaceId);
+      expect(upserted.body.region).to.deep.equal([]);
+      expect(upserted.body.brandAliases).to.have.length(1);
+      expect((await readStored()).regions).to.deep.equal([]);
+      const review = await http.admin.patch(`${base}/competitors/status`, {
+        name: 'Accepted discovery', status: 'active',
+      });
+      expect(review.status).to.equal(200);
+      const reviewed = await readStored();
+      expect(reviewed.competitors.find((row) => row.name === 'Accepted discovery').regions)
+        .to.deep.equal([]);
+      expect(reviewed.competitors.find((row) => row.name === 'Rejected discovery').regions)
+        .to.deep.equal(['US']);
+      const stale = await http.admin.patch(base, {
+        expectedUpdatedAt: read.body.updatedAt, brandAliases: [],
+      });
+      expect(stale.status).to.equal(409);
+      expect((await readStored()).brand_aliases).to.have.length(1);
+    });
+  });
+
   describe('Brands v2 claims guidance', () => {
     before(() => resetData());
 

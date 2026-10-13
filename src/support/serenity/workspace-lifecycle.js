@@ -426,6 +426,9 @@ export async function deleteAllProjects(transport, workspaceId, parentWorkspaceI
  *   an ADOPTED workspace is tearing down a workspace it does not own. Titles are bare brand
  *   names, so an adopted workspace can belong to a same-named sibling brand whose own
  *   provisioning is still in flight and has not yet persisted its claim.
+ * @param {function} [options.persistBinding] - persists the pointer and empty parent
+ *   configuration regions together for an existing API brand. Initial provisioning
+ *   omits it because its in-memory brand stub only captures the future binding.
  * @returns {Promise<string>} the subworkspace id.
  */
 export async function ensureSubworkspace(
@@ -438,7 +441,7 @@ export async function ensureSubworkspace(
   options = {},
 ) {
   const {
-    createReadiness = 'poll', brandCollection, onWorkspaceCreated,
+    createReadiness = 'poll', brandCollection, onWorkspaceCreated, persistBinding,
   } = options;
   const poll = {
     attempts: timing.attempts ?? DEFAULT_POLL_ATTEMPTS,
@@ -567,8 +570,16 @@ export async function ensureSubworkspace(
   // already read back `created` above; on 'skip' (LLMO-6569) we persist WITHOUT waiting for settle,
   // because the caller creates nothing against the workspace in this request, so readiness is not
   // required here — the workspace settles asynchronously.
-  brand.setSemrushSubWorkspaceId(workspaceId);
-  await brand.save();
+  if (typeof persistBinding === 'function') {
+    await persistBinding(brand, workspaceId);
+  } else {
+    log.error('serenity binding: SERENITY_BINDING_WRITER_MISSING — pointer-only model save cannot normalize parent regions', {
+      brandId: brand.getId(),
+      semrushWorkspaceId: workspaceId,
+    });
+    brand.setSemrushSubWorkspaceId(workspaceId);
+    await brand.save();
+  }
   // Invalidate the resolver's brand cache so the next request sees subworkspace mode
   // without waiting out the negative TTL.
   clearBrandWorkspaceCache();

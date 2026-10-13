@@ -15,7 +15,6 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import {
-  regionApplies,
   normalizeBenchmarkDomain,
   siteIdentityFor,
   marketOf,
@@ -142,7 +141,7 @@ function competitorKey(name) {
 
 /**
  * Builds the `{ name, key, domain, aliases }[]` competitor benchmarks to track
- * for a market, region-filtered (reuses {@link regionApplies}). The domain is
+ * for every market, irrespective of configuration regions. The domain is
  * extracted from the competitor `url` and stays on the record — it is the
  * benchmark's `domain` payload field — but it is no longer the identity. Entries
  * without a usable url/domain are skipped, as are any whose site identity is one
@@ -157,20 +156,15 @@ function competitorKey(name) {
  *
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
  *   competitors - the brand's competitors to track.
- * @param {string} market - ISO-2 country code of the target project.
  * @param {Set<string>} [reservedIdentities] - the brand's own site identities.
  * @returns {{name: string, key: string, domain: string, identity: string|null,
  *   aliases: string[]}[]}
  */
-export function collectCompetitorBenchmarks(competitors, market, reservedIdentities = new Set()) {
+export function collectCompetitorBenchmarks(competitors, reservedIdentities = new Set()) {
   const list = Array.isArray(competitors) ? competitors : [];
   const seen = new Set();
   const out = [];
   for (const c of list) {
-    if (!regionApplies(c?.regions, market)) {
-      // eslint-disable-next-line no-continue
-      continue;
-    }
     const domain = normalizeBenchmarkDomain(c?.url);
     if (domain === null || isReserved(c?.url, reservedIdentities)) {
       // eslint-disable-next-line no-continue
@@ -411,7 +405,7 @@ function benchmarkBody(c, aliases) {
 
 /**
  * Syncs a brand's competitors onto ONE project as benchmarks:
- *   - creates a benchmark for each region-applicable competitor that does not
+ *   - creates a benchmark for each applicable competitor that does not
  *     already have one (with its `brand_aliases`);
  *   - updates an existing competitor benchmark in place (PUT) when its name,
  *     domain or alias set drifted from the brand;
@@ -424,7 +418,7 @@ function benchmarkBody(c, aliases) {
  * @param {string} workspaceId - the brand's sub-workspace id.
  * @param {string} projectId - the market/project to sync competitor benchmarks on.
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
- *   competitors - the brand's competitors to track (region-filtered by
+ *   competitors - the brand's competitors to track (validated by
  *   {@link collectCompetitorBenchmarks}).
  * @param {{name: string, key: string, domain: string|null}[]} removed - the
  *   competitors removed from the brand, from {@link removedCompetitors}.
@@ -434,7 +428,7 @@ function benchmarkBody(c, aliases) {
  *   identities, excluded so a competitor can't be one of the brand's properties.
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
  *   [previousCompetitors=[]] - the competitors as they were BEFORE this edit. Run
- *   through the same region filter, so per competitor the aliases this edit dropped
+ *   through the same validation, so per competitor the aliases this edit dropped
  *   from THIS market are the only values removed from that benchmark; the rest of its
  *   live list (Semrush's enrichment) is carried forward.
  * @returns {Promise<{created: number, updated: number, deleted: number,
@@ -452,7 +446,7 @@ export async function syncCompetitorBenchmarksForProject(
   reservedIdentities = new Set(),
   previousCompetitors = [],
 ) {
-  const desired = collectCompetitorBenchmarks(competitors, market, reservedIdentities);
+  const desired = collectCompetitorBenchmarks(competitors, reservedIdentities);
   const removedList = (Array.isArray(removed) ? removed : []).filter((r) => hasText(r?.key));
   // Nothing to add or remove — skip the benchmark read entirely.
   if (desired.length === 0 && removedList.length === 0) {
@@ -479,7 +473,6 @@ export async function syncCompetitorBenchmarksForProject(
 
   const previousDesired = collectCompetitorBenchmarks(
     previousCompetitors,
-    market,
     reservedIdentities,
   );
   const previousByKey = new Map(previousDesired.map((c) => [c.key, c.aliases]));
@@ -683,7 +676,7 @@ export async function syncCompetitorBenchmarksForProject(
 
 /**
  * Re-syncs a brand's competitors as benchmarks across every market/project in
- * its sub-workspace (the brand-edit path): per project, region-filter + create
+ * its sub-workspace (the brand-edit path): per project, validate + create
  * additions + update alias drift + delete removals, then republish when anything
  * changed. Create/update/delete errors propagate; per-market pending publishes are collected
  * until all markets have been staged. `rejected` aggregates the per-market competitor aliases
@@ -691,7 +684,7 @@ export async function syncCompetitorBenchmarksForProject(
  *
  * @param {SerenityTransport} transport
  * @param {Array<{name?: string, url?: string, regions?: string[], aliases?: string[]}>}
- *   competitors - the brand's competitors to track as benchmarks (region-filtered per
+ *   competitors - the brand's competitors to track as benchmarks (validated per
  *   market by {@link collectCompetitorBenchmarks}).
  * @param {{name: string, key: string, domain: string|null}[]} removed - the competitors
  *   removed from the brand (their benchmarks are deleted per market), from
@@ -748,8 +741,8 @@ export async function syncCompetitorBenchmarksAcrossMarkets(
 
   for (const project of projects) {
     const projectId = hasText(project?.id) ? String(project.id) : null;
-    const market = marketOf(project);
-    if (!projectId || market === null) {
+    const market = marketOf(project) ?? '';
+    if (!projectId) {
       // eslint-disable-next-line no-continue
       continue;
     }

@@ -74,7 +74,7 @@ All brand endpoints return and accept the same shape:
 - `baseUrl` — read-only, resolved from `baseSiteId` (the site's `base_url`). Not accepted on write.
 - `status` — `active` (default), `pending`, or `deleted`; use `pending` for brands awaiting review. Forced to `pending` if `baseSiteId` is not provided on create.
 - `origin` — `human` (default) or `ai`
-- `region` — ISO 3166-1 alpha-2 country codes (e.g. `US`, `GB`)
+- `region` — ISO 3166-1 alpha-2 country codes for unbound Brandalf brands. Empty for every brand with a non-null `semrushSubWorkspaceId`, independently of status and rollout flags.
 - `urls` — brand URLs, optionally with paths (e.g. `https://adobe.com/products`). Every submitted URL is persisted to `brand_urls` regardless of whether its base resolves to a registered site. Each response entry carries:
   - `value` — the submitted URL, normalized via `composeBaseURL`.
   - `onboarded` — **response-only, ignored on input.** `true` when the URL's base matches a `sites` row in the organization (those URLs also populate `brand_sites` and feed CDN / Search Console config). `false` for external-only URLs. Legacy brands created before LLMO-4435 have no `brand_urls` rows; in that case the response falls back to expanding `brand_sites` and all entries are implicitly `onboarded: true`.
@@ -86,6 +86,84 @@ All brand endpoints return and accept the same shape:
 - `competitors` — each entry includes `name`, `url` (nullable), and `regions`; accepts plain strings or `{ name }` objects on write
 - `siteIds` — read-only, resolved from `urls` via the `brand_sites` join table
 - `promptPreferences` — **job/admin-only** object of mined prompt-generation preferences (structure / phrasing / topic / branding / products / prompt_examples), written wholesale by the prompt-preference mining job over S2S and consumed by prompt generation. Defaults to `{}`. Read-only on POST/PATCH (silently stripped, for every caller); set it with `PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences`.
+
+**Semrush-bound configuration:** supplied brand `region` and alias, competitor,
+social, earned and associated-brand `regions` are accepted but stored and returned
+as empty arrays. Every applicable configuration entry participates in every project,
+subject to URL, identity and vendor constraints. Reads normalize historical region
+values without writing a backfill; review mutations normalize only the touched row.
+Omitted or null child collections are preserved, including discovered/rejected rows.
+Candidate review writes use the parent binding embedded in the writer response
+and reconcile only the reviewed row when bound, rather than relying on a replica
+pre-read.
+Specialized alias and competitor reads embed the parent binding in the same
+PostgREST query as their child rows, so activation cannot leave region masking
+based on an earlier parent snapshot.
+For `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/socials/status`,
+`PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/competitors/status`, and
+`PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/associated-brands/status`, failed
+candidate-region reconciliation rejects the request even if its status change has
+already persisted. The status and reconciliation writes are not an aggregate
+transaction.
+Project geography, activation gates and prompt regions remain unchanged. The
+prompt-region removal guard continues to apply to unbound Brandalf brands only.
+Normal edits propagate bound configuration across eligible markets without
+historical configuration-region filters; historical backfill and fleet resync
+remain separate work under LLMO-8329.
+Slack-onboarded drafts remain pending during Brandalf enrichment; their stored
+binding still determines configuration-region normalization. Ordinary pending
+approval, Slack onboarding completion and market provisioning persist the
+Semrush binding and empty parent regions through the same writer adapter.
+Activation succeeds only after the status and primary-site write returns a persisted
+brand. A missing write result follows the incomplete-activation path with per-market
+results preserved: Slack drafts remain pending with HTTP 502, and already-active
+brands retain their status with HTTP 207.
+Activation routes `409 brand_stale_write` through the same incomplete path; a retry
+re-reads state server-side before the guarded write. Permanent name and site-ownership conflicts return HTTP 409
+with `error: brand_duplicate_active_name` or `error: brand_site_org_mismatch` and
+corrective messages. `brand_base_site_conflict` produces
+`409 serenityActivationSiteConflict`, requiring a different primary URL. These
+terminal conflicts preserve the brand's status and per-market results; an
+already-active brand is not reported as pending.
+The pointer-only model-save fallback without the binding writer emits
+`SERENITY_BINDING_WRITER_MISSING`; it does not guarantee empty parent regions.
+PATCH writes select the bound or unbound configuration through writer-side binding
+predicates. A mismatched replica binding triggers one attempt with the opposite
+predicate, retaining the same `expectedUpdatedAt` constraint. The writer response
+controls child normalization and the returned timestamp; replica lag in the
+binding class alone does not cause a stale-write conflict. Echoed status/name
+fields remain subject to the guard-snapshot fence. A timestamp conflict or a
+binding transition between both attempts is rejected with `409 brand_stale_write` before replacing
+child rows. By-name upserts use the same bounded binding-class writer attempts
+and normalize children from the writer response. Fresh identities use INSERT,
+so a same-name row hidden by replica lag is not overwritten; ordinary creates
+return `409 brand_stale_write` and provisioned creates return
+`409 brand_name_conflict`. Only unprovisioned creates resurrect visible deleted
+rows, with fresh anchoring and a deleted-status writer fence. A provisioned create
+conflicting with a deleted row's reserved name returns `409 brand_name_conflict`;
+ownership-scoped compensation empties only its request-created workspace.
+Primary-key and workspace-pointer unique violations are not classified as name
+conflicts.
+Create/by-name upsert URL responses combine committed customer rows with untouched
+discoveries and market links from the writer snapshot, without a post-sync replica
+read. Discoveries committed after that snapshot are not guaranteed to appear in the
+save response; subsequent reads reflect them once the reader has caught up.
+PATCH can reload untouched collections from the reader, but writer-returned parent
+fields and explicitly synchronized collections take precedence over that read.
+Status and name edits additionally fence the writer's status and name against the
+snapshot used by their guards. Changed guard state returns
+`409 brand_stale_write`; missing state without a concurrency token retains the
+not-found response and never authorizes the edit. A generic PATCH whose guard
+snapshot reports an active brand cannot set it to pending and returns
+`409 brand_status_demotion_not_allowed`. A status/name change after the pre-read
+instead misses the writer fence and returns `409 brand_stale_write`. Intentional
+demotion uses the dedicated status endpoint; reads expose the demoted state once
+the reader reflects that status write.
+
+Fresh Semrush provisioning inserts its pre-generated identity without replacing a
+same-name winner. A conflicting identity returns `409 brand_name_conflict` before
+child writes, allowing the existing ownership-scoped provisioning compensation to
+empty only the workspace created by that request.
 
 ---
 

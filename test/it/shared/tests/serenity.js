@@ -1111,6 +1111,25 @@ export default function serenityTests(
       expect(res.status).to.equal(400);
     });
 
+    it('POST /serenity/activate returns a corrective 409 for a duplicate active name', async () => {
+      await mockControls.seedActivationDuplicateName();
+      const response = await getHttpClient().admin.post(`${base}/activate`, {
+        completeOnboarding: true,
+        brandDomain: 'example.com',
+        brandNames: ['Test Brand'],
+        markets: [{ market: 'US', languageCode: 'en' }],
+      });
+      expect(response.status).to.equal(409);
+      expect(response.body.error).to.equal('brand_duplicate_active_name');
+      expect(response.body.status).to.equal('pending');
+      expect(response.body.message).to.match(/Rename/);
+      expect(response.body.markets).to.have.length(1);
+      expect(response.body.markets[0].status).to.equal(201);
+      const brand = await getHttpClient().admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);
+      expect(brand.status).to.equal(200);
+      expect(brand.body.status).to.equal('pending');
+    });
+
     it('POST /serenity/activate provisions + publishes, then deactivate decommissions', async () => {
       const activated = await getHttpClient().admin.post(`${base}/activate`, {
         brandDomain: 'example.com',

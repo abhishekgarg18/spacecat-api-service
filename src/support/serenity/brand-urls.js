@@ -38,28 +38,6 @@ export const BRAND_URL_TYPE = Object.freeze({
   EARNED: 'earned',
 });
 
-// A market with no region constraint: brand URLs that should apply everywhere.
-// Brand `urls` carry no region at all (always all-markets); social/earned carry
-// an explicit `regions` list, where empty OR 'ww' (worldwide) also means all.
-const WORLDWIDE = 'ww';
-
-/**
- * Whether a URL tagged with `regions` applies to `market` (ISO-2 country code).
- * A URL applies when it has no regions (region-less ⇒ all markets), is marked
- * worldwide ('ww'), or explicitly lists the market. Matching is
- * case-insensitive (regions are stored lower-cased, e.g. ['us']).
- */
-export function regionApplies(regions, market) {
-  if (!Array.isArray(regions) || regions.length === 0) {
-    return true;
-  }
-  const target = String(market || '').trim().toLowerCase();
-  return regions.some((r) => {
-    const code = String(r || '').trim().toLowerCase();
-    return code === WORLDWIDE || (target.length > 0 && code === target);
-  });
-}
-
 // Normalizes one source entry to a single `{ url, type }`, keeping only HTTPS
 // URLs (the brand-URLs API rejects non-https with 400, so a stored http URL
 // would otherwise hard-fail the whole push). Returns null when unusable.
@@ -315,8 +293,8 @@ export function primaryIdentitySet(urls) {
  * brand's URL sources (the V2 shape: `urls`, `socialAccounts`, `earnedContent`
  * — the same shape the create payload and a persisted brand both carry):
  *   - brand `urls` → type `website`, region-less (applied to every market);
- *   - `socialAccounts` → type `social`, filtered to the market's region;
- *   - `earnedContent` → type `earned`, filtered to the market's region.
+ *   - `socialAccounts` → type `social`, applied to every market;
+ *   - `earnedContent` → type `earned`, applied to every market.
  *
  * Every market's primary domain is dropped from the `website` set
  * (skip-primary-domain): a project's own-brand benchmark already carries its own
@@ -345,7 +323,6 @@ export function primaryIdentitySet(urls) {
  * `www.` are two separate rows (as the user entered them).
  *
  * @param {object} sources - { urls?, socialAccounts?, earnedContent? }.
- * @param {string} market - ISO-2 country code of the target project.
  * @param {Set<string>} [primaryDomains] - normalized hosts that are some market's
  *   primary domain ({@link primaryDomainSet}); a path-free `website` URL whose
  *   host is in the set is skipped. Omit to keep all.
@@ -354,7 +331,7 @@ export function primaryIdentitySet(urls) {
  *   or not it carries a path. Omit to keep all.
  * @returns {{url: string, type: string}[]}
  */
-export function collectBrandUrlEntries(sources, market, primaryDomains, primaryIdentities) {
+export function collectBrandUrlEntries(sources, primaryDomains, primaryIdentities) {
   const urls = Array.isArray(sources?.urls) ? sources.urls : [];
   const social = Array.isArray(sources?.socialAccounts) ? sources.socialAccounts : [];
   const earned = Array.isArray(sources?.earnedContent) ? sources.earnedContent : [];
@@ -370,11 +347,9 @@ export function collectBrandUrlEntries(sources, market, primaryDomains, primaryI
       .filter(Boolean)
       .filter((e) => !isBarePrimaryDomainUrl(e.url, primaries, identities)),
     ...social
-      .filter((s) => regionApplies(s?.regions, market))
       .map((s) => toEntry(s?.url, BRAND_URL_TYPE.SOCIAL))
       .filter(Boolean),
     ...earned
-      .filter((e) => regionApplies(e?.regions, market))
       .map((e) => toEntry(e?.url, BRAND_URL_TYPE.EARNED))
       .filter(Boolean),
   ];
@@ -700,8 +675,8 @@ export async function republish(transport, workspaceId, projectId, log, options)
 }
 
 // ISO-2 country code of a project's market (v1 default view echoes it at
-// settings.ai.country.code). Used to region-filter per existing market on the
-// edit re-sync. Null when absent (project skipped — not region-addressable).
+// settings.ai.country.code). Used for diagnostic context on the
+// edit re-sync. Null when absent; configuration propagation still includes the project.
 // Shared by the brand-URL and CI-competitor edit re-syncs.
 export function marketOf(project) {
   const code = project?.settings?.ai?.country?.code;
@@ -710,7 +685,7 @@ export function marketOf(project) {
 
 /**
  * Re-syncs a brand's URL set onto every market/project in its sub-workspace
- * (the brand-edit path). For each project: builds the region-filtered desired
+ * (the brand-edit path). For each project: builds the market-agnostic desired
  * set, diffs it against the benchmark's live brand URLs, creates the additions,
  * deletes the removals, and republishes when anything changed.
  * Create/delete failures propagate. Pending publishes are collected per market, and one
@@ -718,7 +693,7 @@ export function marketOf(project) {
  *
  * @param {SerenityTransport} transport
  * @param {object} sources - the brand's URL sources ({ urls?, socialAccounts?,
- *   earnedContent? }), region-filtered per market by {@link collectBrandUrlEntries}.
+ *   earnedContent? }), collected for every market by {@link collectBrandUrlEntries}.
  * @param {string} workspaceId - the brand's sub-workspace id.
  * @param {object} [log]
  * @param {object} [options]
@@ -760,8 +735,8 @@ export async function syncBrandUrlsAcrossMarkets(
 
   for (const project of projects) {
     const projectId = hasText(project?.id) ? String(project.id) : null;
-    const market = marketOf(project);
-    if (!projectId || market === null) {
+    const market = marketOf(project) ?? '';
+    if (!projectId) {
       // eslint-disable-next-line no-continue
       continue;
     }
@@ -771,7 +746,7 @@ export async function syncBrandUrlsAcrossMarkets(
       // Entries are written/diffed verbatim (https-ful, with every market's
       // primary domain dropped). `listBrandUrls` returns the same stored form, so
       // the diff is stable across re-syncs — no www-vs-apex churn.
-      const desired = collectBrandUrlEntries(sources, market, primaryDomains, primaryIdentities);
+      const desired = collectBrandUrlEntries(sources, primaryDomains, primaryIdentities);
       // Own-brand identity for the benchmark comes from the project itself: its
       // domain plus the brand_names (display name first, the rest are aliases).
       const ai = project?.settings?.ai || {};

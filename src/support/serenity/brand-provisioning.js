@@ -102,7 +102,7 @@ async function emptyWorkspaceBestEffort(transport, workspaceId, parentWorkspaceI
  *   attach topics/prompts (top N by volume) at create; when false, create the
  *   project empty (models still attached when supplied).
  * @param {Array<string|{name: string, regions?: string[]}>} [params.brandAliases]
- *   - brand aliases; region-clamped to the initial market by the create handler.
+ *   - brand aliases; all valid names participate in the initial market.
  *   With the brand name they classify each generated prompt under the `type`
  *   dimension as `branded` / `non-branded`, and populate the project's
  *   `brand_names`.
@@ -111,7 +111,7 @@ async function emptyWorkspaceBestEffort(transport, workspaceId, parentWorkspaceI
  *   own-brand benchmark (own sites + social + earned). Best-effort: a failed
  *   push is logged and skipped, never aborts provisioning.
  * @param {object[]} [params.competitors] - the brand's competitors ("other
- *   brands to track") tracked as region-filtered project benchmarks (domain-only).
+ *   brands to track") tracked as market-agnostic project benchmarks.
  *   Best-effort: a failed sync is logged and skipped, never aborts provisioning.
  * @param {number} [params.writeDeadline] - shared request-write deadline (epoch
  *   ms), computed once at controller entry and threaded down so intent

@@ -65,28 +65,26 @@ describe('serenity branded-classifier', () => {
   });
 
   describe('brandNeedles', () => {
-    it('combines the brand name with region-clamped aliases', () => {
+    it('combines the brand name with all valid aliases irrespective of regions', () => {
       const aliases = [
         { name: 'Acme US', regions: ['us'] },
         { name: 'Acme EU', regions: ['de'] },
         { name: 'Acme WW' }, // region-less → applies everywhere
       ];
-      expect(brandNeedles('Acme Corp', aliases, 'US'))
-        .to.deep.equal(['acme corp', 'acme us', 'acme ww']);
-      expect(brandNeedles('Acme Corp', aliases, 'DE'))
-        .to.deep.equal(['acme corp', 'acme eu', 'acme ww']);
+      expect(brandNeedles('Acme Corp', aliases))
+        .to.deep.equal(['acme corp', 'acme us', 'acme eu', 'acme ww']);
     });
 
-    it('keeps only region-less aliases when the market is unknown/empty', () => {
+    it('needs no geography to retain regional aliases', () => {
       const aliases = [
         { name: 'Regional', regions: ['us'] },
         { name: 'Global' },
       ];
-      expect(brandNeedles('Brand', aliases, '')).to.deep.equal(['brand', 'global']);
+      expect(brandNeedles('Brand', aliases)).to.deep.equal(['brand', 'regional', 'global']);
     });
 
     it('drops a blank brand name', () => {
-      expect(brandNeedles('', [], 'US')).to.deep.equal([]);
+      expect(brandNeedles('', [])).to.deep.equal([]);
     });
   });
 

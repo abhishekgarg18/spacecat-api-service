@@ -15,7 +15,6 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 import {
-  regionApplies,
   normalizeBenchmarkDomain,
   benchmarkTrackedUrl,
   marketOf,
@@ -44,36 +43,31 @@ import { ERROR_CODES, toPublishPendingError } from './errors.js';
  *     branded prompts), updated via PATCH project;
  *   - the project's own-brand benchmark `brand_aliases`, updated via PUT benchmark.
  *
- * Unlike brand URLs/competitors (region-less or region-listed third parties), an
- * alias carries `regions` and is clamped to the markets it lists: an alias only
- * lands on a project whose market it applies to (region-less / 'ww' = all). A
- * region that matches no existing project is therefore a no-op.
+ * Configuration is market-agnostic: every valid alias participates in every
+ * project, independently of historical configuration regions.
  */
 
 /**
- * Region-filters aliases to the name strings applicable to `market` (reuses
- * {@link regionApplies}; region-less / 'ww' apply everywhere), trimmed +
- * de-duplicated. Used for both the edit re-sync (per project) and the create path
+ * Collects all alias names, trimmed and de-duplicated. Used for both the edit
+ * re-sync (per project) and the create path
  * (per new market). Tolerates both the `{ name, regions }` object shape (the
  * persisted/V2 form) and a bare alias string (treated as region-less), so the
  * create path can pass either.
  *
  * @param {Array<string|{name: string, regions?: string[]}>} aliases
- * @param {string} market - ISO-2 country code of the target project.
  * @returns {string[]}
  */
-export function collectAliasNames(aliases, market) {
+export function collectAliasNames(aliases) {
   const list = Array.isArray(aliases) ? aliases : [];
   return dedupeAliases(
     list
-      .filter((a) => regionApplies(typeof a === 'string' ? [] : a?.regions, market))
       .map((a) => (typeof a === 'string' ? a : a?.name)),
   );
 }
 
 /**
  * Re-syncs a brand's aliases onto every market/project in its sub-workspace (the
- * brand-edit path). For each project: region-filter the aliases for that market,
+ * brand-edit path). For each project: collect the brand's aliases,
  * then — when drifted — PATCH the project's `brand_names` (display name + aliases)
  * and PUT its own-brand benchmark's `brand_aliases`, republishing when anything
  * changed. PATCH/PUT/republish errors propagate so the edit hard-fails (an
@@ -91,8 +85,7 @@ export function collectAliasNames(aliases, market) {
  *   to reuse; null/undefined lists here. An explicit `[]` reuses the empty prefetch.
  * @param {Array<{name: string, regions?: string[]}>} [options.previousAliases] - the brand's
  *   aliases as they were BEFORE this edit, read by the caller ahead of the row write.
- *   Region-filtered per market like the desired set, so the ones this edit dropped
- *   from a given market are the only values removed from that market's benchmark;
+ *   The aliases this edit dropped are the only values removed from each benchmark;
  *   everything else Semrush had added there is carried forward. An empty list makes
  *   the benchmark write purely additive.
  * @param {Set<string>} [options.pendingProjects] - optional shared collector across brand-edit
@@ -123,15 +116,15 @@ export async function syncBrandAliasesAcrossMarkets(
 
   for (const project of projects) {
     const projectId = hasText(project?.id) ? String(project.id) : null;
-    const market = marketOf(project);
-    if (!projectId || market === null) {
+    const market = marketOf(project) ?? '';
+    if (!projectId) {
       // eslint-disable-next-line no-continue
       continue;
     }
     markets += 1;
 
     try {
-      const desiredAliases = collectAliasNames(aliases, market);
+      const desiredAliases = collectAliasNames(aliases);
       const ai = project?.settings?.ai || {};
       let display = null;
       if (hasText(displayName)) {
@@ -139,7 +132,7 @@ export async function syncBrandAliasesAcrossMarkets(
       } else if (hasText(ai.brand_name_display)) {
         display = ai.brand_name_display;
       }
-      // Project brand_names = display name first, then the region-applicable
+      // Project brand_names = display name first, then all valid
       // aliases (de-duped case-insensitively; display name wins its slot).
       const desiredBrandNames = dedupeAliases([
         ...(hasText(display) ? [display] : []),
@@ -182,7 +175,7 @@ export async function syncBrandAliasesAcrossMarkets(
           ? own.brand_name
           : (display || project?.domain || '');
         // The own-brand benchmark carries the lowercase form of every name this
-        // project tracks — the display name and its region-applicable aliases, i.e.
+        // project tracks — the display name and its aliases, i.e.
         // exactly the `brand_names` set PATCHed above — plus the benchmark's own
         // name, which upstream folds against and which can differ from the display
         // name. Keeping the two surfaces in step is the point: `brand_names`
@@ -193,14 +186,14 @@ export async function syncBrandAliasesAcrossMarkets(
         const ownedElsewhere = aliasKeysOwnedByOthers(benchmarks, own.id);
         const withDerived = benchmarkAliases(benchmarkName, desiredBrandNames)
           .filter((a) => !ownedElsewhere.has(a.toLowerCase()));
-        // Only the aliases this edit dropped from THIS market are removed; the rest
+        // Only the aliases this edit dropped from brand configuration are removed; the rest
         // of the live list (Semrush's enrichment) is carried forward. Compared on the
         // folded value, which is how upstream identifies an alias — a caller that
         // re-spells an alias is editing it, not removing one and adding another.
         const desiredKeys = new Set(desiredAliases.map((a) => a.toLowerCase()));
-        const removedForMarket = collectAliasNames(previousAliases, market)
+        const removedAliases = collectAliasNames(previousAliases)
           .filter((a) => !desiredKeys.has(a.toLowerCase()));
-        const nextAliases = mergeBenchmarkAliases(currentAliases, withDerived, removedForMarket);
+        const nextAliases = mergeBenchmarkAliases(currentAliases, withDerived, removedAliases);
         // Compared with casing significant, so a re-cased alias counts as a change.
         // The merge keeps every live spelling, so this is quiet in the steady state.
         if (!sameAliasSetExact(currentAliases, nextAliases)) {
@@ -234,7 +227,7 @@ export async function syncBrandAliasesAcrossMarkets(
           // there). Reporting those back would flag the operator's own deletion as
           // a problem, so they are filtered out and only the rest is surfaced.
           if (nextAliases.length > 0) {
-            const removedKeys = new Set(removedForMarket.map((a) => a.toLowerCase()));
+            const removedKeys = new Set(removedAliases.map((a) => a.toLowerCase()));
             // eslint-disable-next-line no-await-in-loop
             const after = await transport.listBenchmarks(workspaceId, projectId, { draft: true });
             const list = Array.isArray(after?.aio_benchmarks) ? after.aio_benchmarks : [];

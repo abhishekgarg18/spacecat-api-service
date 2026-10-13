@@ -1734,10 +1734,14 @@ v2-serenity-activate:
       ALL-OR-NOTHING: the brand flips to `active` (HTTP 200) only when the FULL
       chain succeeds — sub-workspace ensured, EVERY market's project live, the
       brand linked to its sub-workspace, AND every project mirrored as a Site
-      (`brand_sites` type=`serenity`). If ANY step fails, a pending brand STAYS
-      pending and the response is HTTP 502 (its workspace pointer is kept
-      intact; retry converges idempotently). An already-active brand re-supplying
-      markets is never downgraded (a partial failure is reported as 207).
+      (`brand_sites` type=`serenity`). An incomplete provisioning chain or failed
+      status write leaves a pending brand pending with HTTP 502 and its workspace
+      pointer intact, except for the permanent conflicts described below.
+      Retrying activation re-reads state server-side before the guarded write;
+      persistent failures may require investigation. Permanent name, primary-site and site-ownership
+      conflicts return specific HTTP 409 responses instead of suggesting a blind
+      retry. An already-active brand re-supplying markets is never downgraded
+      (a partial failure is reported as 207).
     operationId: activateSerenityBrand
     security:
       - session_token: []
@@ -1774,22 +1778,29 @@ v2-serenity-activate:
       '409':
         description: >-
           Either (a) the primary domain is already another active brand's primary
-          site (`brands_base_site_unique`): the brand STAYS `pending` and the body
+          site (`brands_base_site_unique`): the brand retains its status and the body
           carries `error: serenityActivationSiteConflict` plus the per-market
           outcomes — the operator must choose a different primary URL; or (b)
+          an active brand already has the same normalized name
+          (`error: brand_duplicate_active_name`), requiring a different name or
+          reuse of the existing brand; or (c) the primary site does not exist or
+          belongs to a different organization (`error: brand_site_org_mismatch`),
+          requiring a site in this organization. These storage conflicts retain
+          the brand's status and per-market outcomes. Also returned for
           misconfiguration: the brand's sub-workspace equals the organization parent
           workspace (refused to avoid acting on the shared parent pool).
         content:
           application/json:
             schema:
-              oneOf:
+              anyOf:
                 - { $ref: './schemas.yaml#/SerenityActivateResponse' }
                 - { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: >-
           Incomplete activation — a pending (draft) brand's provisioning chain did
           not fully complete (a market failed, or markets are live but could not be
-          linked as Sites). The brand STAYS `pending`; the body carries
+          linked as Sites, or the final status write was not persisted).
+          The brand STAYS `pending`; the body carries
           `error`/`message` and the per-market outcomes so the caller can retry.
           Also returned when a readiness check observes a terminal sub-workspace
           creation status, or another upstream call returns a non-2xx response.

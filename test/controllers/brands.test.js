@@ -4477,7 +4477,15 @@ describe('Brands Controller', () => {
             return chain;
           }),
           maybeSingle: sandbox.stub().resolves(
-            from === table ? candidate : { data: brand, error: null },
+            from === table
+              ? {
+                ...candidate,
+                data: candidate.data && Object.hasOwn(candidate.data, 'regions')
+                  ? {
+                    ...candidate.data,
+                    brand: { semrush_sub_workspace_id: brand.semrush_sub_workspace_id ?? null },
+                  } : candidate.data,
+              } : { data: brand, error: null },
           ),
         };
         return chain;
@@ -6780,6 +6788,8 @@ describe('Brands Controller', () => {
           in: sandbox.stub().returnsThis(),
           order: sandbox.stub().returnsThis(),
           limit: sandbox.stub().returnsThis(),
+          update: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
           upsert: sandbox.stub().returnsThis(),
           delete: sandbox.stub().returnsThis(),
           single: sandbox.stub().resolves({
@@ -8185,6 +8195,8 @@ describe('Brands Controller', () => {
         from: sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          not: sandbox.stub().returnsThis(),
           neq: sandbox.stub().returnsThis(),
           in: sandbox.stub().returnsThis(),
           order: sandbox.stub().returnsThis(),
@@ -10136,6 +10148,7 @@ describe('Brands Controller', () => {
         from: sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
           neq: sandbox.stub().returnsThis(),
           in: sandbox.stub().returnsThis(),
           order: sandbox.stub().returnsThis(),
@@ -10195,7 +10208,7 @@ describe('Brands Controller', () => {
       mockDataAccess.services.postgrestClient = {
         from: sandbox.stub().callsFake((table) => ({
           select: sandbox.stub().callsFake((cols) => {
-            if (table !== 'brands' || cols === 'id') {
+            if (table !== 'brands' || !cols.includes('brand_aliases(')) {
               return {
                 eq: sandbox.stub().returnsThis(),
                 maybeSingle: sandbox.stub().resolves({ data: { id: BRAND_UUID }, error: null }),
@@ -10217,6 +10230,7 @@ describe('Brands Controller', () => {
             };
           }),
           eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
           neq: sandbox.stub().returnsThis(),
           in: sandbox.stub().returnsThis(),
           order: sandbox.stub().returnsThis(),
@@ -10246,6 +10260,7 @@ describe('Brands Controller', () => {
         from: sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
           neq: sandbox.stub().returnsThis(),
           in: sandbox.stub().returnsThis(),
           order: sandbox.stub().returnsThis(),
@@ -10391,11 +10406,15 @@ describe('Brands Controller', () => {
       maybeSingleStub.onSecondCall().resolves({ data: null, error: null });
       // Third call: updateBrand's UPDATE returns null (brand update returns no data)
       maybeSingleStub.onThirdCall().resolves({ data: null, error: null });
+      // The opposite binding-class attempt also observes an absent writer row.
+      maybeSingleStub.onCall(3).resolves({ data: null, error: null });
 
       mockDataAccess.services.postgrestClient = {
         from: sandbox.stub().callsFake(() => ({
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          not: sandbox.stub().returnsThis(),
           neq: sandbox.stub().returnsThis(),
           order: sandbox.stub().returnsThis(),
           limit: sandbox.stub().returnsThis(),
@@ -12573,7 +12592,9 @@ describe('Brands Controller — region removal consistency guard (LLMO-5645)', (
     };
   }
 
-  async function mountController({ blocking = {}, oldRegion = ['US', 'DE'], updateBrand } = {}) {
+  async function mountController({
+    blocking = {}, oldRegion = ['US', 'DE'], updateBrand, binding = null,
+  } = {}) {
     const findStub = stub().resolves(blocking);
     const updateStub = updateBrand || stub().resolves({ id: BRAND_UUID, region: ['US'] });
     const scopesStub = stub().resolves({ orgRow: null, brandRows: new Map() });
@@ -12583,7 +12604,9 @@ describe('Brands Controller — region removal consistency guard (LLMO-5645)', (
         findPromptsBlockingRegionRemoval: findStub,
       },
       '../../src/support/brands-storage.js': {
-        getBrandById: stub().resolves({ id: BRAND_UUID, region: oldRegion }),
+        getBrandById: stub().resolves({
+          id: BRAND_UUID, region: oldRegion, semrushSubWorkspaceId: binding,
+        }),
         updateBrand: updateStub,
         // The handler resolves the serenity rollout rows for the response payload.
         // Irrelevant to the region guard, but the real one would query the stub
@@ -12675,6 +12698,24 @@ describe('Brands Controller — region removal consistency guard (LLMO-5645)', (
     expect(findStub).to.not.have.been.called;
     expect(updateStub).to.have.been.calledOnce;
   });
+
+  for (const binding of ['workspace', '']) {
+    it(`bypasses the prompt guard for a non-null binding ${JSON.stringify(binding)}`, async () => {
+      const { Mocked, findStub, updateStub } = await mountController({
+        binding, blocking: { us: 5 }, oldRegion: ['US'],
+      });
+      const ctx = buildContext();
+      const controller = Mocked(ctx, loggerStub, mockEnv);
+      const response = await controller.updateBrandForOrg({
+        ...ctx,
+        params: { spaceCatId: ORG_ID, brandId: BRAND_UUID },
+        data: { region: [] },
+      });
+      expect(response.status).to.equal(200);
+      expect(findStub).to.not.have.been.called;
+      expect(updateStub).to.have.been.calledOnce;
+    });
+  }
 
   it('rejects clearing ALL regions (region: []) when any prompt still uses one', async () => {
     // Removing every region makes all old regions "removed"; the guard fires if

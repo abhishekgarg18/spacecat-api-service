@@ -8243,6 +8243,9 @@ V2BrandUrl:
 
 V2BrandSocialAccount:
   type: object
+  description: >-
+    Social account configuration. For a Semrush-bound brand, supplied regions
+    are ignored and stored and returned as an empty array.
   properties:
     url:
       type: string
@@ -8286,6 +8289,9 @@ V2BrandSocialAccount:
 
 V2BrandEarnedContent:
   type: object
+  description: >-
+    Earned source configuration. For a Semrush-bound brand, supplied regions
+    are ignored and stored and returned as an empty array.
   properties:
     name:
       type: string
@@ -8304,6 +8310,9 @@ V2BrandEarnedContent:
 
 V2BrandAlias:
   type: object
+  description: >-
+    Alias configuration. Every valid alias participates in every Semrush project.
+    For a Semrush-bound brand, regions are ignored and stored and returned as an empty array.
   properties:
     name:
       type: string
@@ -8318,6 +8327,10 @@ V2BrandAlias:
 
 V2BrandCompetitor:
   type: object
+  description: >-
+    Competitor configuration. Every applicable competitor participates in every
+    Semrush project, subject to identity and vendor constraints. For a Semrush-bound
+    brand, regions are ignored and stored and returned as an empty array.
   properties:
     name:
       type: string
@@ -8380,7 +8393,8 @@ V2BrandAssociatedBrand:
     Sub-brand / brand associated with the company (LLMO-7617 "Associated
     Brands" — e.g. Lovesac's own "Sactionals" product line), distinct from
     V2BrandCompetitor (rival brands to benchmark against) though the shape and
-    provenance/review lifecycle are identical.
+    provenance/review lifecycle are identical. For a Semrush-bound brand, supplied
+    regions are ignored and stored and returned as an empty array.
   properties:
     name:
       type: string
@@ -8506,8 +8520,21 @@ V2PendingSemrushProvisioning:
 
 V2Brand:
   type: object
-  description: A brand managed via the v2 PostgREST-backed API
+  description: >-
+    A brand managed via the v2 PostgREST-backed API. A non-null Semrush
+    sub-workspace binding makes configuration market-agnostic, independently
+    of status or rollout flags: brand region and child regions are returned as
+    empty arrays and supplied configuration regions are ignored on writes.
+    Unbound Brandalf configuration and prompt regions retain their existing behavior.
   properties:
+    semrushSubWorkspaceId:
+      type:
+        - string
+        - 'null'
+      readOnly: true
+      description: >-
+        Persisted Semrush sub-workspace binding. Every non-null value makes
+        brand configuration market-agnostic; null denotes unbound Brandalf.
     id:
       type: string
       format: uuid
@@ -8575,7 +8602,9 @@ V2Brand:
       type: array
       items:
         type: string
-      description: ISO-3166 country codes the brand targets
+      description: >-
+        ISO-3166 country codes for unbound Brandalf brands. Always empty for
+        Semrush-bound brands; Semrush projects define their markets.
     urls:
       type: array
       items:
@@ -8709,7 +8738,10 @@ V2BrandUpdateResponse:
 
 V2BrandInput:
   type: object
-  description: Request body for creating a brand. Upserts on conflict (organization_id, name).
+  description: >-
+    Request body for creating a brand. Upserts on conflict (organization_id, name).
+    When the existing or newly provisioned brand has a non-null Semrush binding,
+    supplied configuration region values are accepted but persisted as empty arrays.
   required:
     - name
   properties:
@@ -8832,7 +8864,11 @@ V2BrandPromptPreferences:
 
 V2BrandUpdateInput:
   type: object
-  description: Request body for updating a brand. All fields are optional.
+  description: >-
+    Request body for updating a brand. All fields are optional. For a brand with
+    a non-null Semrush binding, region and supplied child regions are persisted
+    as empty arrays. Omitted or null child collections remain untouched; prompt
+    and project geography are unaffected.
   properties:
     name:
       type: string
@@ -14081,8 +14117,10 @@ SerenityActivateResponse:
         linked to its sub-workspace, AND every project mirrored as a Site
         (`brand_sites` type=`serenity`). Otherwise a pending (draft) brand stays
         `pending` and the response is HTTP 502 (incomplete activation; body carries
-        `error`/`message` and the per-market outcomes — retry to converge). Mirrors
-        the persisted brand status.
+        `error`/`message` and the per-market outcomes). Permanent guard conflicts
+        return HTTP 409 while retaining the pre-attempt status and market results.
+        An already-active brand remains active on incomplete reactivation
+        (HTTP 207) or a permanent guard conflict (HTTP 409).
     baseSiteId:
       type: string
       format: uuid
@@ -14094,14 +14132,15 @@ SerenityActivateResponse:
     error:
       type: string
       description: |
-        Present only on an incomplete activation (HTTP 502, `status: pending`): a
-        stable token identifying the failure class (e.g. `serenityActivationIncomplete`).
+        Present on incomplete activation (HTTP 502, `status: pending`) or a
+        permanent guard conflict (HTTP 409, `status: pending` or `active`):
+        a stable token identifying the failure class (e.g. `serenityActivationIncomplete`).
     message:
       type: string
       description: |
-        Present only on an incomplete activation (HTTP 502): a human-readable
-        reason naming the failed step (markets vs. site link). Never leaks the
-        upstream gateway URL.
+        Present on incomplete activation (HTTP 502) or a permanent guard conflict
+        (HTTP 409): a human-readable summary and corrective action.
+        Never leaks the upstream gateway URL.
     markets:
       type: array
       description: Per-market outcome, in request order.

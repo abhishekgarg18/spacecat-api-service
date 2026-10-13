@@ -17,7 +17,6 @@ import sinonChai from 'sinon-chai';
 
 import {
   BRAND_URL_TYPE,
-  regionApplies,
   collectBrandUrlEntries,
   primaryDomainSet,
   primaryIdentitySet,
@@ -43,29 +42,6 @@ describe('brand-urls helpers', () => {
   const benchOk = () => ({ aio_benchmarks: [{ id: BID, main_brand: true }] });
   afterEach(() => sandbox.restore());
 
-  describe('regionApplies', () => {
-    it('applies when there are no regions (region-less)', () => {
-      expect(regionApplies([], 'us')).to.equal(true);
-      expect(regionApplies(null, 'us')).to.equal(true);
-      expect(regionApplies(undefined, 'de')).to.equal(true);
-    });
-
-    it('applies when the market is listed (case-insensitive)', () => {
-      expect(regionApplies(['US'], 'us')).to.equal(true);
-      expect(regionApplies(['de', 'fr'], 'FR')).to.equal(true);
-    });
-
-    it('applies when marked worldwide', () => {
-      expect(regionApplies(['ww'], 'us')).to.equal(true);
-      expect(regionApplies(['WW'], 'jp')).to.equal(true);
-    });
-
-    it('does not apply when the market is not listed', () => {
-      expect(regionApplies(['de'], 'us')).to.equal(false);
-      expect(regionApplies(['fr', 'it'], 'us')).to.equal(false);
-    });
-  });
-
   describe('collectBrandUrlEntries', () => {
     it('maps brand urls → website (region-less), social → social, earned → earned', () => {
       const sources = {
@@ -73,7 +49,7 @@ describe('brand-urls helpers', () => {
         socialAccounts: [{ url: 'https://x.com/acme', regions: ['us'] }],
         earnedContent: [{ url: 'https://news.example/acme', regions: [] }],
       };
-      expect(collectBrandUrlEntries(sources, 'us')).to.deep.equal([
+      expect(collectBrandUrlEntries(sources)).to.deep.equal([
         { url: 'https://acme.com', type: BRAND_URL_TYPE.WEBSITE },
         { url: 'https://blog.acme.com', type: BRAND_URL_TYPE.WEBSITE },
         { url: 'https://x.com/acme', type: BRAND_URL_TYPE.SOCIAL },
@@ -81,7 +57,7 @@ describe('brand-urls helpers', () => {
       ]);
     });
 
-    it('region-filters social and earned to the market (brand urls always included)', () => {
+    it('includes social and earned sources irrespective of configuration regions', () => {
       const sources = {
         urls: ['https://acme.com'],
         socialAccounts: [
@@ -90,9 +66,11 @@ describe('brand-urls helpers', () => {
         ],
         earnedContent: [{ url: 'https://news.de/acme', regions: ['de'] }],
       };
-      expect(collectBrandUrlEntries(sources, 'us')).to.deep.equal([
+      expect(collectBrandUrlEntries(sources)).to.deep.equal([
         { url: 'https://acme.com', type: BRAND_URL_TYPE.WEBSITE },
         { url: 'https://x.com/us', type: BRAND_URL_TYPE.SOCIAL },
+        { url: 'https://x.com/de', type: BRAND_URL_TYPE.SOCIAL },
+        { url: 'https://news.de/acme', type: BRAND_URL_TYPE.EARNED },
       ]);
     });
 
@@ -101,7 +79,7 @@ describe('brand-urls helpers', () => {
         urls: ['http://insecure.com', 'https://secure.com', 'ftp://nope.com', ''],
         socialAccounts: [{ url: 'http://x.com/acme', regions: [] }],
       };
-      expect(collectBrandUrlEntries(sources, 'us')).to.deep.equal([
+      expect(collectBrandUrlEntries(sources)).to.deep.equal([
         { url: 'https://secure.com', type: BRAND_URL_TYPE.WEBSITE },
       ]);
     });
@@ -111,14 +89,14 @@ describe('brand-urls helpers', () => {
         urls: ['https://acme.com'],
         socialAccounts: [{ url: 'https://acme.com', regions: [] }],
       };
-      expect(collectBrandUrlEntries(sources, 'us')).to.deep.equal([
+      expect(collectBrandUrlEntries(sources)).to.deep.equal([
         { url: 'https://acme.com', type: BRAND_URL_TYPE.WEBSITE },
       ]);
     });
 
     it('trims surrounding whitespace and tolerates null/undefined sources', () => {
-      expect(collectBrandUrlEntries(null, 'us')).to.deep.equal([]);
-      expect(collectBrandUrlEntries({ urls: ['  https://acme.com  '] }, 'us')).to.deep.equal([
+      expect(collectBrandUrlEntries(null)).to.deep.equal([]);
+      expect(collectBrandUrlEntries({ urls: ['  https://acme.com  '] })).to.deep.equal([
         { url: 'https://acme.com', type: BRAND_URL_TYPE.WEBSITE },
       ]);
     });
@@ -132,7 +110,7 @@ describe('brand-urls helpers', () => {
         socialAccounts: [{ url: 'https://x.com/acme', regions: [] }],
       };
       const primaries = primaryDomainSet(['acme.com']);
-      expect(collectBrandUrlEntries(sources, 'us', primaries)).to.deep.equal([
+      expect(collectBrandUrlEntries(sources, primaries)).to.deep.equal([
         { url: 'https://blog.acme.com', type: BRAND_URL_TYPE.WEBSITE },
         { url: 'https://x.com/acme', type: BRAND_URL_TYPE.SOCIAL },
       ]);
@@ -144,7 +122,7 @@ describe('brand-urls helpers', () => {
       // market's. Matches the migration CLI (mysticat-data-service).
       const sources = { urls: ['https://acme.com', 'https://acme.ca', 'https://shop.acme.com'] };
       const primaries = primaryDomainSet(['acme.com', 'acme.ca']);
-      expect(collectBrandUrlEntries(sources, 'us', primaries)).to.deep.equal([
+      expect(collectBrandUrlEntries(sources, primaries)).to.deep.equal([
         { url: 'https://shop.acme.com', type: BRAND_URL_TYPE.WEBSITE },
       ]);
     });
@@ -157,7 +135,7 @@ describe('brand-urls helpers', () => {
       // entirely (serenity-docs#348).
       const sources = { urls: ['https://nba.com', 'https://nba.com/kings', 'https://www.nba.com/knicks'] };
       const primaries = primaryDomainSet(['nba.com']);
-      expect(collectBrandUrlEntries(sources, 'us', primaries)).to.deep.equal([
+      expect(collectBrandUrlEntries(sources, primaries)).to.deep.equal([
         { url: 'https://nba.com/kings', type: BRAND_URL_TYPE.WEBSITE },
         { url: 'https://www.nba.com/knicks', type: BRAND_URL_TYPE.WEBSITE },
       ]);
@@ -167,7 +145,7 @@ describe('brand-urls helpers', () => {
       // `https://acme.com/` IS the string the benchmark shows; the identity
       // normalizes the trailing slash away, so it stays skipped.
       const sources = { urls: ['https://acme.com/'] };
-      expect(collectBrandUrlEntries(sources, 'us', primaryDomainSet(['acme.com']))).to.deep.equal([]);
+      expect(collectBrandUrlEntries(sources, primaryDomainSet(['acme.com']))).to.deep.equal([]);
     });
 
     it('skips a subpath url that IS a market tracked url', () => {
@@ -177,7 +155,7 @@ describe('brand-urls helpers', () => {
       const sources = {
         urls: ['https://nba.com/lakers', 'https://nba.com/lakers/tickets'],
       };
-      const entries = collectBrandUrlEntries(sources, 'us', primaryDomainSet(['nba.com']), primaryIdentitySet(['nba.com/lakers']));
+      const entries = collectBrandUrlEntries(sources, primaryDomainSet(['nba.com']), primaryIdentitySet(['nba.com/lakers']));
       expect(entries).to.deep.equal([
         { url: 'https://nba.com/lakers/tickets', type: BRAND_URL_TYPE.WEBSITE },
       ]);
@@ -187,7 +165,6 @@ describe('brand-urls helpers', () => {
       const sources = { urls: ['https://chevrolet.ca/trucks'] };
       const entries = collectBrandUrlEntries(
         sources,
-        'us',
         primaryDomainSet(['chevrolet.com']),
         primaryIdentitySet(['chevrolet.ca/trucks']),
       );
@@ -197,7 +174,7 @@ describe('brand-urls helpers', () => {
     it('keeps all website urls when no primary domains are given', () => {
       const sources = { urls: ['https://acme.com', 'https://www.acme.com'] };
       // Empty skip set → nothing skipped (both kept; www vs apex are two rows).
-      expect(collectBrandUrlEntries(sources, 'us')).to.deep.equal([
+      expect(collectBrandUrlEntries(sources)).to.deep.equal([
         { url: 'https://acme.com', type: BRAND_URL_TYPE.WEBSITE },
         { url: 'https://www.acme.com', type: BRAND_URL_TYPE.WEBSITE },
       ]);
@@ -1122,20 +1099,20 @@ describe('brand-urls helpers', () => {
       expect(result).to.deep.equal({ markets: 0, created: 0, deleted: 0 });
     });
 
-    it('skips projects with no resolvable market country', async () => {
+    it('processes projects with unknown geography and skips id-less projects', async () => {
       const transport = {
         listProjects: sandbox.stub().resolves({
           items: [{ id: 'p-x', settings: { ai: {} } }, { settings: { ai: { country: { code: 'us' } } } }],
         }),
-        listBenchmarks: sandbox.stub(),
-        listBrandUrls: sandbox.stub(),
+        listBenchmarks: sandbox.stub().resolves(benchOk()),
+        listBrandUrls: sandbox.stub().resolves({ brand_urls: [] }),
         createBrandUrls: sandbox.stub(),
         deleteBrandUrls: sandbox.stub(),
         publishProject: sandbox.stub(),
       };
       const result = await syncBrandUrlsAcrossMarkets(transport, { urls: [] }, WS, undefined);
-      expect(transport.listBenchmarks).to.not.have.been.called;
-      expect(result).to.deep.equal({ markets: 0, created: 0, deleted: 0 });
+      expect(transport.listBenchmarks).to.have.been.calledWith(WS, 'p-x', { draft: true });
+      expect(result).to.deep.equal({ markets: 1, created: 0, deleted: 0 });
     });
 
     it('maps the async publish 429 limit response to quotaExceeded 409', async () => {
@@ -1225,35 +1202,6 @@ describe('brand-urls helpers', () => {
   // ---------------------------------------------------------------------------
   // Defensive branch coverage — falsy-path and missing-property variants
   // ---------------------------------------------------------------------------
-
-  describe('regionApplies — falsy market and falsy region entry', () => {
-    it('returns false when market is null and a region list has no ww entry', () => {
-      // Exercises `String(market || '')` -> '' at line 45: target is '', length 0,
-      // so no non-ww code can match.
-      expect(regionApplies(['us'], null)).to.equal(false);
-    });
-
-    it('returns false when market is empty string and no matching region', () => {
-      // Second falsy-market variant: String('' || '') -> ''.
-      expect(regionApplies(['us'], '')).to.equal(false);
-    });
-
-    it('still matches ww even when market is null', () => {
-      // ww applies regardless of target length, so even null market matches ww.
-      expect(regionApplies(['ww'], null)).to.equal(true);
-    });
-
-    it('handles a null entry in the regions array without throwing', () => {
-      // Exercises `String(r || '')` -> '' at line 47: the null entry produces
-      // code='', which is neither ww nor matches target — skipped. 'us' still matches.
-      expect(regionApplies([null, 'us'], 'us')).to.equal(true);
-    });
-
-    it('returns false when all region entries are null', () => {
-      // Every entry produces code='', none match ww or the target.
-      expect(regionApplies([null, null], 'us')).to.equal(false);
-    });
-  });
 
   describe('collectBrandUrlEntries — non-string url in source list', () => {
     it('drops a numeric url entry (toEntry else branch -> empty string -> filtered out)', () => {

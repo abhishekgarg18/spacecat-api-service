@@ -518,29 +518,29 @@ describe('markets-subworkspace handlers', () => {
       expect(projectBody.brand_names).to.deep.equal(['B', 'Bee', 'Acme']);
     });
 
-    it('region-clamps { name, regions } aliases to the market on create (a DE alias is dropped for a US market)', async () => {
+    it('includes US-tagged aliases in an initial GB market', async () => {
       const transport = makeTransport();
       await handleCreateMarketSubworkspace(
         transport,
         makeBrand(),
         PARENT,
-        createBody, // US market (geoTargetId 2840)
+        { ...createBody, market: 'GB' },
         log,
         null,
         null,
         {
           brandAliases: [
             { name: 'Global', regions: [] }, // region-less → applies
-            { name: 'US Co', regions: ['us'] }, // applies
-            { name: 'DE Marke', regions: ['de'] }, // dropped for US
+            { name: 'US Co', regions: ['us'] },
+            { name: 'DE Marke', regions: ['de'] },
           ],
         },
       );
       const projectBody = transport.createProject.firstCall.args[1];
-      expect(projectBody.brand_names).to.deep.equal(['B', 'Global', 'US Co']);
+      expect(projectBody.brand_names).to.deep.equal(['B', 'Global', 'US Co', 'DE Marke']);
     });
 
-    it('pushes region-filtered brand URLs onto the main benchmark before publishing', async () => {
+    it('pushes US-tagged social and earned sources to the initial GB market before publishing', async () => {
       const transport = makeTransport();
       const brandUrlSources = {
         urls: ['https://b.com', 'http://insecure.com'],
@@ -548,13 +548,13 @@ describe('markets-subworkspace handlers', () => {
           { url: 'https://x.com/us', regions: ['us'] },
           { url: 'https://x.com/de', regions: ['de'] },
         ],
-        earnedContent: [{ url: 'https://news/b', regions: [] }],
+        earnedContent: [{ url: 'https://news/b', regions: ['us'] }],
       };
       await handleCreateMarketSubworkspace(
         transport,
         makeBrand(),
         PARENT,
-        createBody,
+        { ...createBody, market: 'GB' },
         log,
         null,
         null,
@@ -566,10 +566,11 @@ describe('markets-subworkspace handlers', () => {
       // read here would mean that reuse silently broke.
       expect(transport.listBenchmarks).to.have.callCount(2);
       expect(transport.listBenchmarks).to.have.been.calledWith(WS, 'new-proj', { draft: true });
-      // http:// dropped; de-region social dropped; us social + region-less earned kept.
+      // Invalid HTTP sources remain excluded; configuration regions do not filter.
       expect(transport.createBrandUrls).to.have.been.calledOnceWith(WS, 'new-proj', 'bench-1', [
         { url: 'https://b.com', type: 'website' },
         { url: 'https://x.com/us', type: 'social' },
+        { url: 'https://x.com/de', type: 'social' },
         { url: 'https://news/b', type: 'earned' },
       ]);
       expect(transport.createBrandUrls).to.have.been.calledBefore(transport.publishProject);
@@ -636,27 +637,26 @@ describe('markets-subworkspace handlers', () => {
       ]);
     });
 
-    it('tracks region-filtered competitors as benchmarks before publishing', async () => {
+    it('tracks US-tagged competitors in an initial GB market before publishing', async () => {
       const transport = makeTransport();
       const competitors = [
         { name: 'Rival', url: 'https://rival.com', regions: ['us'] },
-        { name: 'Other', url: 'https://other-region.com', regions: ['de'] }, // filtered out for us
+        { name: 'Other', url: 'https://other-region.com', regions: ['de'] },
       ];
       await handleCreateMarketSubworkspace(
         transport,
         makeBrand(),
         PARENT,
-        createBody,
+        { ...createBody, market: 'GB' },
         log,
         null,
         null,
         { competitors },
       );
-      // Our us competitor becomes a benchmark; the de one is excluded. The created
-      // benchmark carries the lowercase form of its name, which is the spelling
-      // upstream keeps for an alias created with it.
+      // Both competitors retain the vendor's lowercase alias spelling.
       expect(transport.createBenchmarks).to.have.been.calledWith(WS, 'new-proj', [
         { brand_name: 'Rival', domain: 'rival.com', brand_aliases: ['rival'] },
+        { brand_name: 'Other', domain: 'other-region.com', brand_aliases: ['other'] },
       ]);
       expect(transport.createBenchmarks).to.have.been.calledBefore(transport.publishProject);
     });

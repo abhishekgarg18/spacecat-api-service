@@ -37,6 +37,9 @@ v2-brands-for-org:
       By default, deleted brands are excluded. Use the `status` query parameter
       to filter by specific status or include deleted brands. Pending review
       candidates are listed only with `include=candidates`.
+      For every brand with a non-null Semrush sub-workspace binding, `region`
+      and child configuration `regions` are empty arrays, including historical
+      rows that still contain region values. Prompt regions are unaffected.
     operationId: listBrandsForOrgV2
     security:
       - session_token: []
@@ -68,9 +71,10 @@ v2-brands-for-org:
       already exists for this organization, the existing brand is updated
       (upsert on `organization_id, name` conflict).
 
-      Nested arrays (`urls`, `socialAccounts`, `earnedContent`, `brandAliases`,
-      `competitors`) use full-replace semantics — existing child rows are deleted
-      and re-inserted on each write.
+      Supplied nested arrays replace customer configuration. Omitted or null
+      child collections are preserved; discovered and rejected rows retain
+      their review lifecycle. For Semrush-bound brands, supplied brand and child
+      configuration regions are accepted but stored as empty arrays.
 
       **Note:** The current implementation always returns 201 regardless of
       create vs update. Per HTTP semantics, upsert-update should return 200.
@@ -115,11 +119,18 @@ v2-brands-for-org:
             persisted primary site yet) but that site belongs to a different
             organization (`code: brand_site_org_mismatch`).
           - The brand's primary URL is already the primary URL (base site) of
-            another brand in this organization.
+            another brand in this organization (`code: brand_base_site_conflict`).
           - A create/upsert that resolves to `active` would produce a second
             active brand with the same normalized name (case- and
             whitespace-insensitive) in this organization
             (`code: brand_duplicate_active_name`).
+          - Semrush provisioning collides with an existing same-name identity
+            (`code: brand_name_conflict`), including a deleted identity that
+            reserves the name. Provisioned creates do not resurrect deleted rows.
+            Ownership-scoped compensation empties only a sub-workspace created
+            by the rejected request.
+          - The existing brand changed during a by-name write
+            (`code: brand_stale_write`). Reload the current brand before retrying.
         headers:
           X-Error:
             $ref: './headers.yaml#/xError'
@@ -249,16 +260,18 @@ v2-brand-for-org:
             generic update path (`code: brand_status_demotion_not_allowed`). Use
             `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/status` for intentional
             status transitions.
-          - `expectedUpdatedAt` was supplied and no longer matches the brand's
-            persisted `updatedAt` — another write landed after this client last
-            loaded the brand (`code: brand_stale_write`). Reload the brand and
-            reapply the edit rather than retrying with the same body.
+          - The writer could not apply the edit (`code: brand_stale_write`).
+            This includes a supplied `expectedUpdatedAt` that no longer matches,
+            changed status/name guard state, a binding transition between both
+            writer attempts, or deletion after the brand was read. A concurrency
+            token is not required for these writer conflicts. Reload the brand
+            and reapply the edit rather than retrying with the same body.
           - The supplied `baseSiteId` is a fresh anchor (the brand has no
             persisted primary site, or is `pending` and re-pointing) but that
             site belongs to a different organization
             (`code: brand_site_org_mismatch`).
           - The brand's primary URL is already the primary URL (base site) of
-            another brand in this organization.
+            another brand in this organization (`code: brand_base_site_conflict`).
           - A `pending -> active` promotion, or a rename of an active brand,
             would produce a second active brand with the same normalized name
             (case- and whitespace-insensitive) in this organization
@@ -484,7 +497,7 @@ v2-brand-for-org-activate:
           Conflict. One of (disambiguated by the `code` field in the response
           body, where present):
           - The brand's primary URL is already the primary URL (base site) of
-            another brand in this organization.
+            another brand in this organization (`code: brand_base_site_conflict`).
           - Activation (a `pending -> active` promotion) would produce a second
             active brand with the same normalized name (case- and
             whitespace-insensitive) in this organization

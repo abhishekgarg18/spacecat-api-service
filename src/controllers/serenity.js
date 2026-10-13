@@ -136,7 +136,6 @@ import {
 } from '../support/serenity/serenity-active.js';
 import { MAX_TOPICS_ON_CREATE } from '../support/serenity/brand-provisioning.js';
 import { resolveDefaultModelIds } from '../support/serenity/default-models.js';
-import { marketForGeoTargetId } from '../support/serenity/locations.js';
 import { brandNeedles, classifyBrandedTag } from '../support/serenity/branded-classifier.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import AccessControlUtil from '../support/access-control-util.js';
@@ -146,12 +145,16 @@ import {
   normalizeRemovalDetail,
 } from '../support/prompts-storage.js';
 import {
+  BRAND_BASE_SITE_CONFLICT,
+  BRAND_DUPLICATE_ACTIVE_NAME,
+  BRAND_SITE_ORG_MISMATCH,
   getBrandAliases,
   getBrandUrlSources,
   getBrandCompetitors,
   updateBrand,
   getBrandBaseSiteId,
   getBrandIdentity,
+  persistSemrushBrandBinding,
   SLACK_ONBOARDING_CREATED_BY,
 } from '../support/brands-storage.js';
 import {
@@ -900,9 +903,8 @@ function SerenityController(context, log, env) {
    * Builds the server-side `branded`/`non-branded` `type`-value classifier for the
    * manual prompt create/edit paths (serenity-docs#31). Loads the brand's display
    * name + aliases ONCE per request, then returns a pure
-   * `(text, geoTargetId) => TYPE_VALUE` closure: each prompt's market is derived
-   * from its geoTargetId and the alias needles are region-clamped to that market
-   * (memoized per market). This is the SAME classifier the AI-generation and
+   * `(text) => TYPE_VALUE` closure using every valid alias regardless of prompt
+   * geography. This is the SAME classifier the AI-generation and
    * onboarding paths use, so a prompt is classified identically no matter how it
    * is written; the client never controls the value.
    */
@@ -913,16 +915,8 @@ function SerenityController(context, log, env) {
       brandUuid,
       ctx.dataAccess.services.postgrestClient,
     );
-    const needlesByMarket = new Map();
-    return (text, geoTargetId) => {
-      const market = marketForGeoTargetId(geoTargetId) || '';
-      let needles = needlesByMarket.get(market);
-      if (!needles) {
-        needles = brandNeedles(brandName, brandAliases, market);
-        needlesByMarket.set(market, needles);
-      }
-      return classifyBrandedTag(text, needles);
-    };
+    const needles = brandNeedles(brandName, brandAliases);
+    return (text) => classifyBrandedTag(text, needles);
   }
 
   const listPrompts = async (ctx) => {
@@ -1614,7 +1608,7 @@ function SerenityController(context, log, env) {
           ctx.dataAccess.services.postgrestClient,
         );
         // Brand URLs (own sites + social + earned) are brand-level too: read the
-        // persisted set and push it (region-filtered) onto the new market.
+        // persisted set and push it onto the new market.
         const brandUrlSources = await getBrandUrlSources(
           auth.brandUuid,
           ctx.dataAccess.services.postgrestClient,
@@ -1789,7 +1783,7 @@ function SerenityController(context, log, env) {
                   brandDomain: effectiveBody.brandDomain,
                   baseUrl: effectiveBody.primaryUrl ?? effectiveBody.brandDomain,
                   brand: resolveBrandName(effectiveBody),
-                  aliases: collectAliasNames(brandAliases, effectiveBody.market),
+                  aliases: collectAliasNames(brandAliases),
                   callerId: resolveCallerId(ctx),
                 },
               });
@@ -2430,7 +2424,15 @@ function SerenityController(context, log, env) {
             log,
             {},
             brandPointerReloader(ctx, auth.brandUuid),
-            { createReadiness, brandCollection: ctx?.dataAccess?.Brand },
+            {
+              createReadiness,
+              brandCollection: ctx?.dataAccess?.Brand,
+              persistBinding: (model, id) => persistSemrushBrandBinding(
+                model,
+                id,
+                ctx.dataAccess.services.postgrestClient,
+              ),
+            },
           );
         } catch (e) {
           const unwrapped = unwrapTransportCause(e);
@@ -2526,6 +2528,11 @@ function SerenityController(context, log, env) {
             // orphan-window rationale as the pending→active branch above.
             createReadiness: 'skip',
             brandCollection: ctx?.dataAccess?.Brand,
+            persistBinding: (model, id) => persistSemrushBrandBinding(
+              model,
+              id,
+              ctx.dataAccess.services.postgrestClient,
+            ),
           },
         );
         let bareSucceeded = true;
@@ -2566,18 +2573,17 @@ function SerenityController(context, log, env) {
       if (markets.length > MAX_MARKETS) {
         throw new ErrorWithStatusCode(`markets must not exceed ${MAX_MARKETS} entries`, 400);
       }
-      // Brand aliases are brand-level but region-scoped: read once; each market's
-      // create clamps them to that market's region before writing brand_names.
+      // Read brand-level configuration once and apply it to every market.
       const brandAliases = await getBrandAliases(
         brandUuid,
         ctx.dataAccess.services.postgrestClient,
       );
-      // Brand URLs are brand-level: read once, push (region-filtered) per market.
+      // Brand URLs are brand-level: read once, push per market.
       const brandUrlSources = await getBrandUrlSources(
         brandUuid,
         ctx.dataAccess.services.postgrestClient,
       );
-      // Competitors are brand-level too: read once, merge (region-filtered) per market.
+      // Competitors are brand-level too: read once, merge per market.
       const competitors = await getBrandCompetitors(
         brandUuid,
         ctx.dataAccess.services.postgrestClient,
@@ -2595,7 +2601,14 @@ function SerenityController(context, log, env) {
           log,
           {},
           brandPointerReloader(ctx, auth.brandUuid),
-          { brandCollection: ctx?.dataAccess?.Brand },
+          {
+            brandCollection: ctx?.dataAccess?.Brand,
+            persistBinding: (model, id) => persistSemrushBrandBinding(
+              model,
+              id,
+              ctx.dataAccess.services.postgrestClient,
+            ),
+          },
         );
       // LLMO-6554: resolved ONCE for the whole batch (same brand, so every market
       // in this request gets the same default) — mirrors whichever models the
@@ -2777,7 +2790,7 @@ function SerenityController(context, log, env) {
       if (asyncGenActivate) {
         const org = await ctx.dataAccess.Organization.findById(ctx?.params?.spaceCatId);
         const imsOrgId = org?.getImsOrgId?.() ?? ctx?.params?.spaceCatId;
-        const aliasByMarket = (mkt) => collectAliasNames(brandAliases, mkt);
+        const aliases = collectAliasNames(brandAliases);
         for (const r of results) {
           if (r.status !== 201 || !r.body || !('geoTargetId' in r.body)) {
             // eslint-disable-next-line no-continue
@@ -2801,7 +2814,7 @@ function SerenityController(context, log, env) {
                 brandDomain,
                 baseUrl: brandPrimaryUrl ?? brandDomain,
                 brand: resolveBrandName(body),
-                aliases: aliasByMarket(r.market),
+                aliases,
                 callerId,
               },
             });
@@ -2828,7 +2841,7 @@ function SerenityController(context, log, env) {
           // brand. updateBrand's own guard rejects activating without a base site,
           // so this is where an active Serenity brand becomes site-anchored — same
           // authoritative brands.site_id contract as the brandalf activate path.
-          await updateBrand({
+          const activatedBrand = await updateBrand({
             organizationId: ctx?.params?.spaceCatId,
             brandId: brandUuid,
             updates: {
@@ -2837,17 +2850,17 @@ function SerenityController(context, log, env) {
             },
             postgrestClient: ctx.dataAccess.services.postgrestClient,
             updatedBy: 'serenity-activate',
+            log,
           });
+          if (!activatedBrand) {
+            throw new Error('Activation status was not persisted');
+          }
         } catch (saveError) {
           fullySucceeded = false;
-          // TERMINAL: the primary domain is already another active brand's primary
-          // site (brands_base_site_unique -> 409). The markets are live upstream,
-          // but the brand CANNOT activate on this domain, so it stays pending. This
-          // is NOT the retryable divergence below — a retry re-collides forever — so
-          // surface a clean 409 naming the conflict; the operator must pick a
-          // different primary URL (mirrors the brandalf activate behavior).
-          if (saveError?.status === 409) {
-            log.info('serenity activate: SERENITY_ACTIVATE_SITE_CONFLICT — primary site already owned by another active brand; brand stays pending', {
+          // A primary-site collision requires a different URL, not a blind retry.
+          // Retain the brand's status and the upstream market results.
+          if (saveError?.status === 409 && saveError?.code === BRAND_BASE_SITE_CONFLICT) {
+            log.info('serenity activate: SERENITY_ACTIVATE_SITE_CONFLICT — primary site already owned by another active brand; status retained', {
               brandId: auth.brandUuid,
               semrushWorkspaceId: workspaceId,
               siteId: linkedSiteId,
@@ -2855,7 +2868,7 @@ function SerenityController(context, log, env) {
             return createResponse(
               {
                 brandId: auth.brandUuid,
-                status: 'pending',
+                status: wasPending ? 'pending' : 'active',
                 error: 'serenityActivationSiteConflict',
                 message: 'This site is already the primary URL for another brand',
                 markets: results,
@@ -2863,17 +2876,36 @@ function SerenityController(context, log, env) {
               409,
             );
           }
-          // Divergence seam: markets live + site linked upstream, but persisting
-          // the 'active' flip failed transiently -> the brand stays 'pending'. A
-          // re-activate converges (idempotent). Emit a DISTINCT, greppable token so
-          // the orphaned status is alertable, then fall through to the error
-          // response (do NOT collapse to a bare mapError 5xx — that discards the
-          // per-market results telling the caller what went live).
+          if (saveError?.status === 409
+            && [BRAND_DUPLICATE_ACTIVE_NAME, BRAND_SITE_ORG_MISMATCH].includes(saveError?.code)) {
+            const message = saveError.code === BRAND_DUPLICATE_ACTIVE_NAME
+              ? 'A brand with this name is already active in this organization. Rename the brand or reuse the existing one.'
+              : 'The primary site must exist and belong to this organization. Choose a primary URL or domain in this organization.';
+            log.info('serenity activate: SERENITY_ACTIVATE_GUARD_CONFLICT — activation requires corrective action', {
+              brandId: auth.brandUuid,
+              semrushWorkspaceId: workspaceId,
+              siteId: linkedSiteId,
+              code: saveError.code,
+              status: saveError.status,
+            });
+            return createResponse({
+              brandId: auth.brandUuid,
+              status: wasPending ? 'pending' : 'active',
+              error: saveError.code,
+              message,
+              markets: results,
+            }, 409);
+          }
+          // Markets are live upstream, but the status write did not complete.
+          // Each activation request re-reads state before its guarded write.
+          // Preserve per-market results and alert on the divergence.
           log.error('serenity activate: SERENITY_ACTIVATE_SAVE_DIVERGENCE — markets live + site linked upstream but failed to persist active status', {
             brandId: auth.brandUuid,
             semrushWorkspaceId: workspaceId,
             marketsLive: results.filter(isMarketLive).length,
             error: saveError?.message,
+            code: saveError?.code,
+            status: saveError?.status,
           });
         }
       }
@@ -2909,7 +2941,7 @@ function SerenityController(context, log, env) {
           status: wasPending ? 'pending' : 'active',
           ...(wasPending ? {
             error: 'serenityActivationIncomplete',
-            message: 'Not all selected markets and site links were provisioned. Retry onboarding.',
+            message: 'Activation could not be completed. Check the per-market results and retry onboarding.',
           } : {}),
           markets: results,
         },

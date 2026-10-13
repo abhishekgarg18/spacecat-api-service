@@ -48,17 +48,20 @@ describe('competitor-benchmarks helpers', () => {
   }
 
   describe('collectCompetitorBenchmarks', () => {
-    it('region-filters, extracts domains, defaults name to domain, de-dupes by name, skips url-less', () => {
+    it('ignores regions, extracts domains, defaults name, de-dupes by name and skips url-less', () => {
       const competitors = [
         { name: 'Bing', url: 'https://www.bing.com', regions: ['us'] },
-        { name: 'DE only', url: 'https://de.com', regions: ['de'] }, // filtered out for us
+        { name: 'DE only', url: 'https://de.com', regions: ['de'] },
         { name: 'BING', url: 'https://www.bing.com/x', regions: [] }, // dup NAME of Bing
         { name: 'No URL', regions: [] }, // skipped (no url)
         { url: 'https://named-by-domain.com' }, // region-less, no name → name = domain
       ];
-      expect(collectCompetitorBenchmarks(competitors, 'us')).to.deep.equal([
+      expect(collectCompetitorBenchmarks(competitors)).to.deep.equal([
         {
           name: 'Bing', key: 'bing', domain: 'bing.com', identity: 'bing.com', aliases: [],
+        },
+        {
+          name: 'DE only', key: 'de only', domain: 'de.com', identity: 'de.com', aliases: [],
         },
         {
           name: 'named-by-domain.com',
@@ -77,14 +80,14 @@ describe('competitor-benchmarks helpers', () => {
         { name: 'Phoenix Suns', url: 'https://www.nba.com/suns', regions: ['us'] },
         { name: 'Golden State Warriors', url: 'https://www.nba.com/warriors', regions: ['us'] },
       ];
-      expect(collectCompetitorBenchmarks(competitors, 'us').map((c) => c.name)).to.deep.equal([
+      expect(collectCompetitorBenchmarks(competitors).map((c) => c.name)).to.deep.equal([
         'Phoenix Suns', 'Golden State Warriors',
       ]);
     });
 
     it('returns [] for empty / non-array input', () => {
-      expect(collectCompetitorBenchmarks(null, 'us')).to.deep.equal([]);
-      expect(collectCompetitorBenchmarks([], 'us')).to.deep.equal([]);
+      expect(collectCompetitorBenchmarks(null)).to.deep.equal([]);
+      expect(collectCompetitorBenchmarks([])).to.deep.equal([]);
     });
 
     it('drops competitors whose site identity is one of the brand\'s own', () => {
@@ -101,7 +104,7 @@ describe('competitor-benchmarks helpers', () => {
         ['brand.com', 'brand.de'],
         ['https://shop.brand.io'],
       );
-      expect(collectCompetitorBenchmarks(competitors, 'us', reserved).map((c) => c.name))
+      expect(collectCompetitorBenchmarks(competitors, reserved).map((c) => c.name))
         .to.deep.equal(['Sibling site', 'Real competitor']);
     });
   });
@@ -1097,7 +1100,7 @@ describe('competitor-benchmarks helpers', () => {
       return { id, settings: { ai: { country: { code: country } } } };
     }
 
-    it('region-filters per market, creates benchmarks, and republishes changed projects', async () => {
+    it('propagates all valid region-tagged competitors and republishes changed projects', async () => {
       const competitors = [
         { name: 'US rival', url: 'https://us-rival.com', regions: ['us'] },
         { name: 'DE rival', url: 'https://de-rival.com', regions: ['de'] },
@@ -1120,13 +1123,15 @@ describe('competitor-benchmarks helpers', () => {
       );
       expect(transport.createBenchmarks).to.have.been.calledWith(WS, 'p-us', [
         { brand_name: 'US rival', domain: 'us-rival.com', brand_aliases: ['us rival'] },
+        { brand_name: 'DE rival', domain: 'de-rival.com', brand_aliases: ['de rival'] },
       ]);
       expect(transport.createBenchmarks).to.have.been.calledWith(WS, 'p-de', [
+        { brand_name: 'US rival', domain: 'us-rival.com', brand_aliases: ['us rival'] },
         { brand_name: 'DE rival', domain: 'de-rival.com', brand_aliases: ['de rival'] },
       ]);
       expect(transport.publishProject).to.have.been.calledTwice;
       expect(result).to.deep.equal({
-        markets: 2, created: 2, updated: 0, deleted: 0, rejected: [],
+        markets: 2, created: 4, updated: 0, deleted: 0, rejected: [],
       });
     });
 
@@ -1215,11 +1220,14 @@ describe('competitor-benchmarks helpers', () => {
       );
       // Only the real rival survives for p-us; the three self-references (own
       // primary brand.com, other-market brand.de, own website shop.brand.io) drop.
-      expect(transport.createBenchmarks).to.have.been.calledOnceWith(WS, 'p-us', [
+      expect(transport.createBenchmarks).to.have.been.calledWith(WS, 'p-us', [
+        { brand_name: 'US rival', domain: 'rival.com', brand_aliases: ['us rival'] },
+      ]);
+      expect(transport.createBenchmarks).to.have.been.calledWith(WS, 'p-de', [
         { brand_name: 'US rival', domain: 'rival.com', brand_aliases: ['us rival'] },
       ]);
       expect(result).to.deep.equal({
-        markets: 2, created: 1, updated: 0, deleted: 0, rejected: [],
+        markets: 2, created: 2, updated: 0, deleted: 0, rejected: [],
       });
     });
 
@@ -1272,7 +1280,7 @@ describe('competitor-benchmarks helpers', () => {
       );
     });
 
-    it('skips republish for an unchanged project and skips region-less projects', async () => {
+    it('skips republish for unchanged projects including unknown geography', async () => {
       const transport = {
         listProjects: sandbox.stub().resolves({
           items: [projectWith('p-us', 'us'), { id: 'p-x', settings: { ai: {} } }],
@@ -1291,7 +1299,7 @@ describe('competitor-benchmarks helpers', () => {
       expect(transport.createBenchmarks).to.not.have.been.called;
       expect(transport.publishProject).to.not.have.been.called;
       expect(result).to.deep.equal({
-        markets: 1, created: 0, updated: 0, deleted: 0, rejected: [],
+        markets: 2, created: 0, updated: 0, deleted: 0, rejected: [],
       });
     });
   });

@@ -38,6 +38,7 @@ import {
   listMarkets, resolveProject, mapPublishStatus, projectToSlice, primaryUrlOf,
 } from '../subworkspace-projects.js';
 import { ensureSubworkspace } from '../workspace-lifecycle.js';
+import { persistSemrushBrandBinding } from '../../brands-storage.js';
 import {
   DIMENSION, STANDARD_PROMPT_TAG_VALUES, INTENT_VALUE, GENERATED_PROMPT_SOURCE_VALUE,
 } from '../prompt-tags.js';
@@ -516,23 +517,21 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * @param {number} [options.topicCap=0] - keep only the top N generated topics by
  *   search volume (0 = keep all).
  * @param {Array<string|{name: string, regions?: string[]}>} [options.brandAliases=[]]
- *   - brand aliases; brand-level names the brand is also known by. Region-clamped
- *   to THIS market (a region-scoped alias only applies to the markets it lists;
- *   region-less / 'ww' apply everywhere; a bare string is treated as region-less).
- *   The market-applicable names are added to the project's `brand_names`
+ *   - brand aliases; brand-level names the brand is also known by, irrespective
+ *   of configuration regions. All valid names are added to the project's `brand_names`
  *   (alongside the primary name) so the project carries them, and — together with
  *   the brand name(s) — used to classify each generated prompt's `type` value as
  *   `branded` (text mentions a name/alias as a whole word, diacritic-folded) or
  *   `non-branded`.
  * @param {object} [options.brandUrlSources=null] - the brand's URL sources
  *   ({ urls, socialAccounts, earnedContent }, V2 shape) to push onto this
- *   market's project benchmark. Brand `urls` go to every market; social/earned
- *   are filtered to this market's region. Same brand-level set is passed for
+ *   market's project benchmark. Brand, social and earned URLs go to every market.
+ *   The same brand-level set is passed for
  *   every market. Best-effort: a failed push is logged (non-fatal) and never
  *   aborts the create — URL enrichment must not strand a half-provisioned brand.
  * @param {object[]} [options.competitors=[]] - the brand's competitors ("other
  *   brands to track", { url, regions }) to merge into this market's project CI
- *   competitor list (region-filtered, domain-only). Read-merged with Semrush's
+ *   competitor list (market-agnostic). Read-merged with Semrush's
  *   existing/auto-generated list before publish. Best-effort: a failed sync is
  *   logged (non-fatal) and never aborts the create.
  * @param {'require'|'skip'} [options.publishMode='require'] - how to publish:
@@ -606,13 +605,11 @@ export async function handleCreateMarketSubworkspace(
   }
   const languageCode = normalizeLanguageCode(body.languageCode);
 
-  // Region-clamp the brand aliases to THIS market: a region-scoped alias only
-  // lands on the markets it lists (region-less / 'ww' apply everywhere). The same
-  // filtered name set feeds the project's brand_names, the prompt-classification
+  // The same market-agnostic name set feeds brand_names, prompt-classification
   // needles, and the own-brand benchmark's brand_aliases. `brandAliases` may be
   // the persisted `{ name, regions }` shape or bare strings (collectAliasNames
   // treats a string as region-less).
-  const aliasNames = collectAliasNames(brandAliases, body.market);
+  const aliasNames = collectAliasNames(brandAliases);
 
   // activate() ensures the sub-workspace once for the whole batch and passes it in here. The
   // single-market POST /markets path passes nothing, so we ensure on the spot.
@@ -625,7 +622,17 @@ export async function handleCreateMarketSubworkspace(
       log,
       {},
       reloadPointer,
-      { brandCollection, onWorkspaceCreated },
+      {
+        brandCollection,
+        onWorkspaceCreated,
+        persistBinding: dataAccess?.services?.postgrestClient
+          ? (model, id) => persistSemrushBrandBinding(
+            model,
+            id,
+            dataAccess.services.postgrestClient,
+          )
+          : undefined,
+      },
     );
 
   const existing = await resolveProject(
@@ -828,7 +835,6 @@ export async function handleCreateMarketSubworkspace(
     ]);
     const brandUrlEntries = collectBrandUrlEntries(
       brandUrlSources,
-      body.market,
       primaryDomains,
       primaryIdentities,
     );
@@ -852,7 +858,7 @@ export async function handleCreateMarketSubworkspace(
   }
 
   // Track the brand's competitors ("other brands to track") as project benchmarks
-  // (region-filtered), before publish. Competitors live as benchmarks in an AIO
+  // (market-agnostic), before publish. Competitors live as benchmarks in an AIO
   // project — the same surface as the own-brand benchmark and brand URLs (settings.ci
   // is a CI-project feature AIO projects don't have). Create-only here (nothing of
   // ours to remove yet). Best-effort: a competitor-sync hiccup must not abort the

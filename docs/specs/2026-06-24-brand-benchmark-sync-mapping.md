@@ -44,13 +44,14 @@ Notes:
    is unchanged but whose aliases changed needs a PUT — competitor sync is
    currently create+targeted-delete only).
 
-2. **Alias `regions[]` — FIX (honor, clamped to markets).** `getBrandAliasNames`
-   ignores `brand_aliases.regions` and applies every alias to every market.
-   Honor regions via the existing `regionApplies(regions, market)` helper, so an
-   alias only lands on projects whose market it lists (region-less / `ww` = all).
-   Regions that match no existing project/market are no-ops (clamped to our
-   markets by construction). Apply on BOTH project `brand_names` and benchmark
-   `brand_aliases`, and on BOTH the create-market path and the edit re-sync.
+2. **Configuration regions — market-agnostic for bound brands.** A non-null
+   `brands.semrush_sub_workspace_id` binding makes brand, alias, competitor,
+   social, earned and associated-brand configuration regions meaningless,
+   independently of status and rollout flags. Supplied regions are stored as
+   empty arrays; reads expose empty arrays before historical backfill. Every
+   applicable configuration entry reaches every project, subject to existing
+   URL, identity and vendor constraints. Project geography and prompt regions
+   remain authoritative and unchanged. Unbound Brandalf retains its region behavior.
 
 3. **Competitor identity → `brand_name` — FIX (re-key).** A Semrush project holds
    several benchmarks on one domain, told apart by `brand_name`; upstream rejects a
@@ -93,13 +94,13 @@ Notes:
   - `mapDbBrandToV2`: add `aliases: c.aliases || []` to the competitor shape (1).
   - `getBrandCompetitors`: select + return `aliases` (1) — feeds the create-market
     path in `serenity.js`.
-  - `getBrandAliasNames`: return `{alias, regions}` (or a region-aware variant) (2).
+  - `getBrandAliases`: return `{name, regions}`, empty regions for bound brands (2).
 - `src/support/serenity/competitor-benchmarks.js`
   - `collectCompetitorBenchmarks`: include `brand_aliases` in output + create body (1).
   - `syncCompetitorBenchmarksForProject`: detect alias drift on an existing
     competitor benchmark and PUT-update it; capture `rejected_brand_aliases` (1, 7).
 - New `src/support/serenity/brand-aliases.js` (mirrors `brand-urls.js`)
-  - `syncBrandAliasesAcrossMarkets`: per project, region-filter aliases (2), set
+  - `syncBrandAliasesAcrossMarkets`: per project, collect all valid aliases (2), set
     project `brand_names` (PATCH) + benchmark `brand_aliases` (PUT), capture
     `rejected_brand_aliases` (7), republish best-effort.
 - `src/support/serenity/rest-transport.js`
@@ -110,7 +111,7 @@ Notes:
     same hard-fail-on-edit semantics; thread `rejected_brand_aliases` into the
     response (2, 7).
 - Create-market path (`handlers/markets-subworkspace.js` / `serenity.js`)
-  - region-filter aliases when seeding a new project's `brand_names` (2).
+  - seed every valid alias into a new project's `brand_names` (2).
 - Tests: unit for the new sync + competitor-alias mapping; brands edit-path case;
   IT; OpenAPI note if the PATCH /brands response gains a rejected-aliases field.
 
@@ -124,17 +125,17 @@ DONE (unit-tested, lint-clean):
   competitor benchmark sync now create/update(drift)/delete with `brand_aliases`
   and captures `rejected_brand_aliases` — `competitor-benchmarks.js` (1, 7).
 - Brand alias rollout on edit — new `serenity/brand-aliases.js`
-  (`syncBrandAliasesAcrossMarkets`, `collectAliasNames`): region-clamped per market
+  (`syncBrandAliasesAcrossMarkets`, `collectAliasNames`): market-agnostic
   (2), PATCH `brand_names` + PUT benchmark `brand_aliases`, captures rejects (7),
   hard-fail-on-edit. Wired into `brands.js` `updateBrandForOrg` via `aliasesTouched`;
   rejected aliases surfaced on the response as `semrushRejectedAliases`.
 
-DONE — Phase 3 (create-time region honoring):
+DONE — Create-time configuration propagation:
 - `getBrandAliasNames` → `getBrandAliases` returns `{name, regions}[]`; `serenity.js`
-  (createMarket + activation) and `brands.js` create pass the region-aware shape;
-  `markets-subworkspace.js` region-clamps to the new market via `collectAliasNames`
+  (createMarket + activation) and `brands.js` create pass the configuration shape;
+  `markets-subworkspace.js` collects all valid aliases via `collectAliasNames`
   (feeds project `brand_names`, prompt `brandNames`, own-brand benchmark).
-  `collectAliasNames` tolerates bare strings (region-less) for the create payload.
+  `collectAliasNames` tolerates bare strings for the create payload and requires no geography.
 
 DONE — write-path + select fixes (caught by the IT, missed by mocked unit tests):
 - `syncCompetitors` now persists competitor `aliases` (was dropping them — the whole

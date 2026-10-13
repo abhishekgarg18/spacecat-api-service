@@ -81,6 +81,24 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
     };
   });
 
+  it('classifies every regional alias for GB and unknown geography in the job path', async () => {
+    const { buildPromptTypeClassifier } = await esmock(
+      '../../../../src/support/serenity/handlers/classify-prompts-job.js',
+      {
+        '../../../../src/support/brands-storage.js': {
+          getBrandAliases: sinon.stub().resolves([{ name: 'US Alias', regions: ['US'] }]),
+        },
+      },
+    );
+    const classify = await buildPromptTypeClassifier({
+      Brand: { findById: sinon.stub().resolves({ getName: () => 'Brand' }) },
+      services: { postgrestClient: {} },
+    }, 'brand-1');
+    expect(classify('Is US Alias any good?', 2826)).to.equal('branded');
+    expect(classify('Is US Alias any good?', 999999)).to.equal('branded');
+    expect(classify('Best alternatives?', 999999)).to.equal('non-branded');
+  });
+
   function dataAccessFor(projects) {
     return {
       Brand: { findById: sinon.stub().resolves({ getName: () => 'Acme' }) },

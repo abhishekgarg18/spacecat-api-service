@@ -169,22 +169,18 @@ export function needlesFromNames(names) {
 }
 
 /**
- * Builds the branded-classification needles for a prompt's market: the brand
- * display name plus the aliases applicable to `market` (region-clamped exactly
- * as the AI/create paths clamp them, via {@link collectAliasNames}), all
- * normalized for matching. An empty market ('' — e.g. an unknown geoTargetId)
- * keeps region-less / 'ww' aliases and drops region-specific ones, so the brand
- * name alone still classifies.
+ * Builds branded-classification needles from the display name and every valid
+ * alias, normalized for matching. Configuration regions and unknown prompt
+ * geography do not affect alias matching.
  *
  * @param {string} brandName - the brand display name.
  * @param {Array<string|{name: string, regions?: string[]}>} aliases - brand aliases.
- * @param {string} market - ISO-2 country code of the prompt's market ('' when unknown).
  * @returns {string[]} normalized needles (possibly empty ⇒ everything non-branded).
  */
-export function brandNeedles(brandName, aliases, market) {
+export function brandNeedles(brandName, aliases) {
   return needlesFromNames([
     ...(brandName ? [brandName] : []),
-    ...collectAliasNames(aliases, market),
+    ...collectAliasNames(aliases),
   ]);
 }
 

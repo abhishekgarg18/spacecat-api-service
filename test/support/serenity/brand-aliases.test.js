@@ -31,24 +31,23 @@ describe('brand-aliases helpers', () => {
   afterEach(() => sandbox.restore());
 
   describe('collectAliasNames', () => {
-    it('region-filters to the market and trims/de-dupes (region-less + ww apply everywhere)', () => {
+    it('ignores configuration regions and trims/de-dupes all valid names', () => {
       const aliases = [
         { name: 'Global', regions: [] }, // region-less → all markets
         { name: 'WW', regions: ['ww'] }, // worldwide → all markets
         { name: 'US only', regions: ['us'] },
-        { name: 'DE only', regions: ['de'] }, // filtered out for us
+        { name: 'DE only', regions: ['de'] },
         { name: ' Global ', regions: ['us'] }, // dup of Global (trim + case)
       ];
-      expect(collectAliasNames(aliases, 'us')).to.deep.equal(['Global', 'WW', 'US only']);
-      expect(collectAliasNames(aliases, 'de')).to.deep.equal(['Global', 'WW', 'DE only']);
+      expect(collectAliasNames(aliases)).to.deep.equal(['Global', 'WW', 'US only', 'DE only']);
     });
 
     it('treats bare string aliases as region-less (apply to every market)', () => {
-      expect(collectAliasNames(['Acme', ' Acme ', 'DDG'], 'us')).to.deep.equal(['Acme', 'DDG']);
+      expect(collectAliasNames(['Acme', ' Acme ', 'DDG'])).to.deep.equal(['Acme', 'DDG']);
     });
 
     it('returns [] for non-array input', () => {
-      expect(collectAliasNames(null, 'us')).to.deep.equal([]);
+      expect(collectAliasNames(null)).to.deep.equal([]);
     });
   });
 
@@ -173,7 +172,7 @@ describe('brand-aliases helpers', () => {
       expect(result.projectsUpdated).to.equal(1);
     });
 
-    it('region-clamps aliases per market (a DE-only alias never lands on the US project)', async () => {
+    it('propagates region-tagged aliases onto a different market', async () => {
       const transport = makeTransport(
         [projectWith('p-us', 'us', { brandNames: ['Brand'] })],
         {
@@ -186,14 +185,13 @@ describe('brand-aliases helpers', () => {
 
       const result = await syncBrandAliasesAcrossMarkets(transport, aliases, 'Brand', WS, undefined);
 
-      // Desired US aliases is empty → brand_names already [Brand] → no PATCH. The
-      // benchmark still gets the lowercase form of its own name, and nothing else:
-      // the DE-only alias is clamped out of the US market.
-      expect(transport.updateProject).to.not.have.been.called;
-      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
-        brand_name: 'Brand', domain: 'brand.com', primary_url: 'brand.com', brand_aliases: ['brand'],
+      expect(transport.updateProject).to.have.been.calledOnceWith(WS, 'p-us', {
+        type: 'ai', brand_name_display: 'Brand', brand_names: ['Brand', 'DE Marke'],
       });
-      expect(result.projectsUpdated).to.equal(0);
+      expect(transport.updateBenchmark).to.have.been.calledOnceWith(WS, 'p-us', 'own', {
+        brand_name: 'Brand', domain: 'brand.com', primary_url: 'brand.com', brand_aliases: ['brand', 'de marke'],
+      });
+      expect(result.projectsUpdated).to.equal(1);
       expect(result.benchmarksUpdated).to.equal(1);
     });
 
@@ -475,17 +473,20 @@ describe('brand-aliases helpers', () => {
       });
     });
 
-    it('skips region-less and id-less projects', async () => {
+    it('syncs unknown-geography projects and skips only id-less projects', async () => {
       const transport = makeTransport(
         [
-          { id: 'p-x', settings: { ai: {} } }, // no country → skipped
+          { id: 'p-x', settings: { ai: {} } },
           { settings: { ai: { country: { code: 'us' } } } }, // no id → skipped
         ],
         {},
       );
       const result = await syncBrandAliasesAcrossMarkets(transport, [{ name: 'A' }], 'Brand', WS, undefined);
-      expect(result.markets).to.equal(0);
-      expect(transport.listBenchmarks).to.not.have.been.called;
+      expect(result.markets).to.equal(1);
+      expect(transport.listBenchmarks).to.have.been.calledOnceWith(WS, 'p-x', { draft: true });
+      expect(transport.updateProject).to.have.been.calledOnceWith(WS, 'p-x', {
+        type: 'ai', brand_name_display: 'Brand', brand_names: ['Brand', 'A'],
+      });
     });
 
     it('logs the failing market and rethrows (hard-fail) when a project update throws', async () => {

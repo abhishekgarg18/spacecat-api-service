@@ -22,6 +22,7 @@ import {
   BRAND_CLAIMS_EMPTY_BRAND_ID,
   BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
   BRAND_CLAIMS_SECOND_BRAND_ID,
+  BRAND_1_ID,
   FLAT_MODE_BRAND_ID,
   ORG_1_ID,
   SITE_1_ID,
@@ -403,6 +404,30 @@ export async function seedFlatModeBrandFixture() {
   }]);
 }
 
+export async function seedActivationDuplicateNameFixture() {
+  const response = await fetch(`${POSTGREST_URL}/brands?id=eq.${BRAND_1_ID}&organization_id=eq.${ORG_1_ID}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+      Prefer: 'return=representation',
+    },
+    body: JSON.stringify({ status: 'pending', created_by: 'llmo-slack-onboarding' }),
+  });
+  if (!response.ok || (await response.json()).length !== 1) {
+    throw new Error(`Failed to seed activation draft: ${response.status}`);
+  }
+  await insertRows('brands', [{
+    id: FLAT_MODE_BRAND_ID,
+    organization_id: ORG_1_ID,
+    name: ' test brand ',
+    site_id: SITE_2_ID,
+    status: 'active',
+    origin: 'human',
+    updated_by: 'seed',
+  }]);
+}
+
 /**
  * Optional per-test fixture: a second active ORG_1 brand linked to SITE_1 through a
  * brand_sites row, so the Brand Claims ITs exercise explicit scope on a multi-brand
@@ -438,6 +463,50 @@ export async function seedBrandClaimsSecondBrandFixture() {
  * accepted discovery, part of the operational brand) and ignored (rejected, never listed).
  * Cleared by the next resetPostgres (organizations CASCADE).
  */
+export async function seedBrandBoundConfigurationFixture(brandId) {
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+  };
+  const response = await fetch(`${POSTGREST_URL}/brands?id=eq.${brandId}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ semrush_sub_workspace_id: `it-regions-${brandId}`, regions: ['US'] }),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to bind configuration fixture: ${response.status}`);
+  }
+  const base = { organization_id: ORG_1_ID, brand_id: brandId, updated_by: 'seed' };
+  await insertRows('competitors', [
+    {
+      ...base,
+      name: 'Accepted discovery',
+      url: null,
+      regions: ['US'],
+      source: 'discovered',
+      status: 'active',
+    },
+    {
+      ...base,
+      name: 'Rejected discovery',
+      url: null,
+      regions: ['US'],
+      source: 'discovered',
+      status: 'ignored',
+    },
+  ], { asWriter: true });
+  return async () => {
+    const read = await fetch(
+      `${POSTGREST_URL}/brands?id=eq.${brandId}&select=*,brand_aliases(*),competitors(*),brand_social_accounts(*),brand_earned_sources(*),brand_associated_brands(*)`,
+      { headers },
+    );
+    if (!read.ok) {
+      throw new Error(`Failed to read configuration fixture: ${read.status}`);
+    }
+    return (await read.json())[0];
+  };
+}
+
 export async function seedBrandReviewCandidatesFixture(brandId) {
   const base = { organization_id: ORG_1_ID, brand_id: brandId, updated_by: 'seed' };
   const competitor = (name, source, status) => ({

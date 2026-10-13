@@ -27,6 +27,9 @@ import {
 import { sanitizeRegions } from './customer-config-mapper.js';
 
 export const SLACK_ONBOARDING_CREATED_BY = 'llmo-slack-onboarding';
+export const BRAND_BASE_SITE_CONFLICT = 'brand_base_site_conflict';
+export const BRAND_DUPLICATE_ACTIVE_NAME = 'brand_duplicate_active_name';
+export const BRAND_SITE_ORG_MISMATCH = 'brand_site_org_mismatch';
 
 // Upper bound for the active-brand duplicate scan (LLMO-7284). Comfortably above
 // any realistic active-brands-per-org count. It makes a silent PostgREST
@@ -36,6 +39,42 @@ export const SLACK_ONBOARDING_CREATED_BY = 'llmo-slack-onboarding';
 // cannot fire, and the guarantee weakens — the durable fix is the SITES-49449 DB
 // partial unique index, which retires this app-layer scan entirely.
 const ACTIVE_BRAND_SCAN_LIMIT = 1000;
+
+const CONFIGURATION_COLLECTIONS = [
+  'brandAliases', 'competitors', 'relatedBrands', 'socialAccounts', 'earnedContent',
+];
+
+function normalizeConfigurationRegions(configuration, binding) {
+  if (binding == null) {
+    return configuration;
+  }
+  const normalized = { ...configuration, region: [] };
+  CONFIGURATION_COLLECTIONS.forEach((key) => {
+    if (Array.isArray(configuration[key])) {
+      normalized[key] = configuration[key].map((entry) => (
+        typeof entry === 'string' ? { name: entry, regions: [] } : { ...entry, regions: [] }
+      ));
+    }
+  });
+  return normalized;
+}
+
+/**
+ * The shared Brand model has no regions setter. Persist both fields on the
+ * same writer request, then refresh its pointer for subsequent status saves.
+ */
+export async function persistSemrushBrandBinding(brand, workspaceId, postgrestClient) {
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({ semrush_sub_workspace_id: workspaceId, regions: [] })
+    .eq('id', brand.getId())
+    .select('semrush_sub_workspace_id')
+    .single();
+  if (error || !data) {
+    throw new Error(`Failed to persist brand binding: ${error?.message ?? 'brand not found'}`);
+  }
+  brand.setSemrushSubWorkspaceId(data.semrush_sub_workspace_id);
+}
 
 /**
  * PostgREST select string — joins all normalized child tables.
@@ -430,7 +469,7 @@ const mapAssociatedBrandsToV2 = (rows, includeCandidates = false) => (rows || []
  */
 function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
   const { urls, siteIds } = mapBrandUrlsToV2(row.brand_urls, row.brand_sites, includeCandidates);
-  return {
+  return normalizeConfigurationRegions({
     id: row.id,
     name: row.name,
     baseSiteId: row.base_site?.id || row.site_id || null,
@@ -439,7 +478,7 @@ function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
     // write-of-record column. Null for brands still in flat mode (no
     // sub-workspace minted yet). Consumers use it to scope per-brand Semrush
     // views to the sub-workspace.
-    semrushSubWorkspaceId: row.semrush_sub_workspace_id || null,
+    semrushSubWorkspaceId: row.semrush_sub_workspace_id ?? null,
     // Read-only: deferred Semrush provisioning data for a pending (draft) brand
     // (serenity dual-mode). Object { primaryUrl, markets: [{ market,
     // languageCode }] } the wizard collected before provisioning; null once
@@ -474,7 +513,7 @@ function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
     createdBy: row.created_by,
     updatedAt: row.updated_at,
     updatedBy: row.updated_by,
-  };
+  }, row.semrush_sub_workspace_id);
 }
 
 /**
@@ -592,7 +631,7 @@ async function assertSiteBelongsToOrg(postgrestClient, siteId, organizationId, b
       + `does not exist, or does not belong to organization ${organizationId}.`,
     );
     err.status = 409;
-    err.code = 'brand_site_org_mismatch';
+    err.code = BRAND_SITE_ORG_MISMATCH;
     throw err;
   }
 }
@@ -798,19 +837,38 @@ async function setReviewCandidateStatus({
   if (!postgrestClient?.from || !hasText(brandId) || !hasText(key)) {
     return null;
   }
-  const { data, error } = await postgrestClient
+  const hasRegions = columns.split(',').some((column) => column.trim() === 'regions');
+  const write = (patch, projection) => postgrestClient
     .from(table)
-    .update({ status, updated_by: updatedBy })
+    .update(patch)
     .eq('brand_id', brandId)
     .eq(keyColumn, key)
     .neq('source', 'customer')
     .in('status', REVIEWABLE_STATUSES)
-    .select(columns)
+    .select(projection)
     .maybeSingle();
+  // The embedded parent is read on this PATCH's writer snapshot, not a replica
+  // pre-read that can precede activation. Only the reviewed candidate is reconciled.
+  const projection = hasRegions
+    ? `${columns}, brand:brands(semrush_sub_workspace_id)` : columns;
+  const { data, error } = await write({ status, updated_by: updatedBy }, projection);
   if (error) {
     throw new Error(`Failed to set ${label} status: ${error.message}`);
   }
-  return data;
+  if (!data || !hasRegions) {
+    return data;
+  }
+  if (!data.brand || !Object.hasOwn(data.brand, 'semrush_sub_workspace_id')) {
+    throw new Error(`Failed to read writer binding for ${label} review`);
+  }
+  if (data.brand.semrush_sub_workspace_id == null || data.regions?.length === 0) {
+    return data;
+  }
+  const { data: normalized, error: normalizeError } = await write({ regions: [] }, columns);
+  if (normalizeError) {
+    throw new Error(`Failed to normalize ${label} review regions: ${normalizeError.message}`);
+  }
+  return normalized;
 }
 
 /**
@@ -1315,8 +1373,8 @@ export async function getBrandBaseSiteId(organizationId, brandId, postgrestClien
  * Reads a brand's aliases (the `brand_aliases` rows) — the extra names the brand
  * is known by, beyond its display name — each with its `regions`. Returned as
  * `{ name, regions }[]` (empty when the brand has none), the shape the Semrush
- * create/sync path region-clamps per market (an alias only lands on the markets
- * its `regions` list; region-less applies everywhere). Rows with a blank alias
+ * create/sync path applies to every market. Bound brands return empty configuration
+ * regions; unbound Brandalf retains its region values. Rows with a blank alias
  * are skipped; de-duplicated by name (case-insensitive, first-seen wins).
  *
  * @param {string} brandId - Brand UUID.
@@ -1329,7 +1387,7 @@ export async function getBrandAliases(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('brand_aliases')
-    .select('alias, regions')
+    .select('alias, regions, brand:brands(semrush_sub_workspace_id)')
     .eq('brand_id', brandId);
   if (error) {
     throw new Error(`Failed to get brand aliases: ${error.message}`);
@@ -1348,7 +1406,10 @@ export async function getBrandAliases(brandId, postgrestClient) {
       continue;
     }
     seen.add(key);
-    out.push({ name, regions: row.regions || [] });
+    out.push({
+      name,
+      regions: row.brand?.semrush_sub_workspace_id != null ? [] : row.regions || [],
+    });
   }
   return out;
 }
@@ -1359,7 +1420,7 @@ export async function getBrandAliases(brandId, postgrestClient) {
  * Returned in the same V2 shape the create payload carries, so the same
  * `collectBrandUrlEntries` helper handles both the create body and a persisted
  * brand. `urls` carry no region (they apply to every market); social/earned
- * carry `regions` for per-market filtering. Empty arrays when the brand has none.
+ * carry empty `regions` for bound brands. Empty arrays when the brand has none.
  *
  * @param {string} brandId - Brand UUID.
  * @param {object} postgrestClient - PostgREST client.
@@ -1372,7 +1433,7 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('brand_urls(url, status), brand_social_accounts(url, regions, status), brand_earned_sources(url, regions)')
+    .select('semrush_sub_workspace_id, brand_urls(url, status), brand_social_accounts(url, regions, status), brand_earned_sources(url, regions)')
     .eq('id', brandId)
     .maybeSingle();
   if (error) {
@@ -1381,13 +1442,18 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
   if (!data) {
     return empty;
   }
-  return {
+  const sources = normalizeConfigurationRegions({
     urls: (data.brand_urls || []).filter(isActiveEntry).map((u) => ({ value: u.url })),
     socialAccounts: (data.brand_social_accounts || [])
       .filter(isActiveEntry)
       .map((s) => ({ url: s.url, regions: s.regions || [] })),
     earnedContent: (data.brand_earned_sources || [])
       .map((e) => ({ url: e.url, regions: e.regions || [] })),
+  }, data.semrush_sub_workspace_id);
+  return {
+    urls: sources.urls,
+    socialAccounts: sources.socialAccounts,
+    earnedContent: sources.earnedContent,
   };
 }
 
@@ -1396,7 +1462,7 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
  * brand's Semrush projects as benchmarks. Returns `{ name, url, aliases, regions }`
  * per competitor: the benchmark is domain-keyed (from `url`) but also carries the
  * competitor's `brand_name` (from `name`) and `brand_aliases` (from `aliases`), and
- * `regions` region-filters which markets track it. Empty array when the brand has
+ * bound-brand `regions` are empty and do not filter markets. Empty array when the brand has
  * none.
  *
  * Only `status='active'` competitors are returned (LLMO-7617): a 'pending' row is an
@@ -1413,7 +1479,7 @@ export async function getBrandCompetitors(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('competitors')
-    .select('name, url, aliases, regions, status')
+    .select('name, url, aliases, regions, status, brand:brands(semrush_sub_workspace_id)')
     .eq('brand_id', brandId);
   if (error) {
     throw new Error(`Failed to get brand competitors: ${error.message}`);
@@ -1424,7 +1490,7 @@ export async function getBrandCompetitors(brandId, postgrestClient) {
       name: c.name,
       url: c.url,
       aliases: c.aliases || [],
-      regions: c.regions || [],
+      regions: c.brand?.semrush_sub_workspace_id != null ? [] : c.regions || [],
     }));
 }
 
@@ -1801,7 +1867,7 @@ export async function assertNoDuplicateActiveBrandName({
       + 'Rename the brand or reuse the existing one.',
     );
     err.status = 409;
-    err.code = 'brand_duplicate_active_name';
+    err.code = BRAND_DUPLICATE_ACTIVE_NAME;
     throw err;
   }
 }
@@ -1843,25 +1909,23 @@ export async function upsertBrand({
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
   }
-  const brand = withoutReviewCandidates(rawBrand);
+  const configuration = withoutReviewCandidates(rawBrand);
+  let brand = configuration;
   if (!hasText(brand?.name)) {
     throw new Error('Brand name is required');
   }
 
-  const regions = sanitizeRegions(brand.region);
-
-  // Check if a non-deleted brand already exists with this name. Soft-deleted
-  // brands are excluded (.neq('status', 'deleted')) so that creating a brand
-  // whose name matches a deleted record is treated as a fresh create — the
-  // caller gets the expected new brand instead of a resurrected row that
-  // inherits the deleted brand's site_id and anchoring state (LLMO-5919).
-  const { data: existing, error: existingError } = await postgrestClient
+  // Read the named identity, including deleted rows so resurrection can be
+  // fenced on the writer. Deleted rows retain fresh-create anchoring semantics.
+  const { data: persisted, error: existingError } = await postgrestClient
     .from('brands')
-    .select('id, site_id, status, created_by')
+    .select('id, site_id, status, semrush_sub_workspace_id, created_by')
     .eq('organization_id', organizationId)
     .eq('name', brand.name)
-    .neq('status', 'deleted')
     .maybeSingle();
+  const existing = persisted?.status === 'deleted' ? null : persisted;
+  const resurrecting = persisted?.status === 'deleted'
+    && !hasText(forceBrandId) && semrushSubWorkspaceId == null;
 
   // Fail closed (LLMO-5556): PostgREST returns { data: null, error } on a query
   // failure instead of throwing. If we ignored the error, `existing` would be
@@ -1871,6 +1935,18 @@ export async function upsertBrand({
   if (existingError) {
     throw new Error(`Failed to look up existing brand "${brand.name}": ${existingError.message}`);
   }
+  if (existing && hasText(forceBrandId) && forceBrandId !== existing.id) {
+    const err = new Error(`A brand named "${brand.name}" already exists in this organization.`);
+    err.status = 409;
+    err.code = 'brand_name_conflict';
+    throw err;
+  }
+  let binding = semrushSubWorkspaceId;
+  if (existing || resurrecting) {
+    binding = persisted.semrush_sub_workspace_id;
+  }
+  brand = normalizeConfigurationRegions(brand, binding);
+  const regions = sanitizeRegions(brand.region);
 
   // An active brand must be anchored by a SpaceCat base site (chk_active_brand_has_site_id,
   // SITES-49449). A Semrush sub-workspace brand is NOT exempt from this — the
@@ -1878,6 +1954,7 @@ export async function upsertBrand({
   // create path, subworkspace mode or not, so semrush_sub_workspace_id is no
   // longer a substitute anchor. Respect persisted site_id on the update path.
   const hasAnchor = hasText(brand.baseSiteId) || hasText(existing?.site_id);
+  // The writer status fence rejects an already-activated draft instead of demoting it.
   const preserveSlackDraft = existing?.status === 'pending'
     && existing.created_by === SLACK_ONBOARDING_CREATED_BY
     && (brand.status || 'active') === 'active';
@@ -1951,11 +2028,11 @@ export async function upsertBrand({
   // Serenity-first create: force the pre-generated id (so the row matches the
   // sub-workspace title key) and bind the brand to its sub-workspace in the same
   // write. Both only ever set on a fresh Semrush-mode create.
-  if (hasText(forceBrandId)) {
+  if (!existing && hasText(forceBrandId)) {
     row.id = forceBrandId;
   }
-  if (hasText(semrushSubWorkspaceId)) {
-    row.semrush_sub_workspace_id = semrushSubWorkspaceId;
+  if (!existing && !resurrecting && binding != null) {
+    row.semrush_sub_workspace_id = binding;
   }
 
   const brandContext = normalizeNullableText(brand.brandContext, 'brandContext');
@@ -1980,10 +2057,10 @@ export async function upsertBrand({
   // when the brand has no site_id yet — re-onboarding/re-upserting an existing
   // brand by name must NOT re-point its primary site (LLMO-5556: this silently
   // overwrote mongodb.com -> learn.mongodb.com and merck.com -> keytruda.com).
-  // LLMO-5919: soft-deleted brands are now excluded from `existing` (see filter
-  // above), so `existing === null` covers both fresh creates and resurrections.
+  // LLMO-5919: deleted identities are not live `existing` brands, so
+  // `existing === null` covers both fresh creates and resurrections.
   // In both cases we always write an explicit site_id — or null to clear the
-  // deleted brand's stale anchor so it cannot survive the ON CONFLICT UPDATE
+  // deleted brand's stale anchor so it cannot survive resurrection
   // and collide with whichever brand now owns that site.
   // LLMO-6405: a Semrush-anchored (serenity-first) create now ALSO carries a
   // primary site — the UI's primary-URL step selects an onboarded Site and sends
@@ -2010,19 +2087,7 @@ export async function upsertBrand({
     row.site_id = hasText(brand.baseSiteId) ? brand.baseSiteId : null;
   } else {
     // Already anchored (existing.site_id is set) — site_id is immutable once
-    // persisted, so this call never changes it. But it MUST still be carried
-    // forward into `row` explicitly: this upsert always goes through
-    // `.upsert(row, { onConflict: 'organization_id,name' })`, and a column
-    // absent from that payload is not preserved on the resulting UPDATE — it
-    // ends up unset on the written row. Before this fix, re-submitting the
-    // brand's OWN already-correct baseSiteId (the common case: any caller
-    // that reads a brand back and re-upserts it verbatim) omitted site_id
-    // from every one of the three prior branches, silently clearing an
-    // already-anchored brand's site_id and tripping
-    // chk_active_brand_has_site_id — a 400 on a request that never intended
-    // to touch the anchor at all. Found via a brandalf migration script
-    // re-upserting already-onboarded brands (Grainger, Druva, Interface, ABB,
-    // Arkose Labs all hit this identically).
+    // persisted, so this call explicitly retains the existing anchor.
     if (hasText(brand.baseSiteId) && brand.baseSiteId !== existing.site_id) {
       log.warn(`upsertBrand: ignoring baseSiteId change for brand "${brand.name}" `
         + `(org ${organizationId}) — primary site is immutable `
@@ -2031,24 +2096,57 @@ export async function upsertBrand({
     row.site_id = existing.site_id;
   }
 
-  const { data: upserted, error } = await postgrestClient
-    .from('brands')
-    .upsert(row, { onConflict: 'organization_id,name' })
-    .select('id, name')
-    .single();
+  const target = existing || (resurrecting ? persisted : null);
+  const writeExisting = (bound) => {
+    let query = postgrestClient.from('brands')
+      .update({ ...row, regions: bound ? [] : sanitizeRegions(configuration.region) })
+      .eq('organization_id', organizationId).eq('id', target.id)
+      .eq('name', brand.name)
+      .eq('status', target.status);
+    query = bound
+      ? query.not('semrush_sub_workspace_id', 'is', null)
+      : query.is('semrush_sub_workspace_id', null);
+    return query.select(BRAND_SELECT).maybeSingle();
+  };
+  // INSERT never replaces an identity hidden by replica lag. A visible deleted
+  // row can still be resurrected, fenced by its deleted status on the writer.
+  let { data: upserted, error } = target
+    ? await writeExisting(binding != null)
+    : await postgrestClient.from('brands').insert(row).select(BRAND_SELECT).maybeSingle();
+  if (target && !error && !upserted) {
+    log.debug?.('upsertBrand: retrying opposite binding class', { organizationId, brandId: target.id });
+    ({ data: upserted, error } = await writeExisting(binding == null));
+  }
 
   if (error) {
     if (error.code === '23505' && error.message?.includes('brands_base_site_unique')) {
       const err = new Error('This site is already the primary URL for another brand');
       err.status = 409;
+      err.code = BRAND_BASE_SITE_CONFLICT;
+      throw err;
+    }
+    if (error.code === '23505' && error.message?.includes('uq_brand_name_per_org')) {
+      const provisioned = hasText(forceBrandId) || semrushSubWorkspaceId != null;
+      const err = new Error(provisioned
+        ? `A brand named "${brand.name}" already exists in this organization.`
+        : 'The brand changed during creation - reload the current brand before retrying.');
+      err.status = 409;
+      err.code = provisioned ? 'brand_name_conflict' : 'brand_stale_write';
       throw err;
     }
     rethrowCheckViolation(error, `Failed to upsert brand: ${error.message}`);
   }
+  if (!upserted) {
+    const err = new Error('The brand changed during creation - reload the current brand before retrying.');
+    err.status = 409;
+    err.code = 'brand_stale_write';
+    throw err;
+  }
 
   const brandId = upserted.id;
-
-  await Promise.all([
+  brand = normalizeConfigurationRegions(configuration, upserted.semrush_sub_workspace_id);
+  const keys = CONFIGURATION_COLLECTIONS;
+  const synced = await Promise.all([
     syncAliases(brandId, organizationId, brand.brandAliases, postgrestClient, updatedBy),
     syncCompetitors(brandId, organizationId, brand.competitors, postgrestClient, updatedBy),
     syncAssociatedBrands(brandId, organizationId, brand.relatedBrands, postgrestClient, updatedBy),
@@ -2056,14 +2154,44 @@ export async function upsertBrand({
     syncEarnedSources(brandId, organizationId, brand.earnedContent, postgrestClient, updatedBy),
   ]);
 
+  const writerRow = mapDbBrandToV2(upserted);
+  const result = { ...writerRow };
+  keys.forEach((key, index) => {
+    if (synced[index] !== undefined) {
+      result[key] = synced[index];
+    }
+  });
+  Object.entries(REVIEWABLE_ENTRY_KEY).forEach(([key, keyOf]) => {
+    if (synced[keys.indexOf(key)] !== undefined) {
+      const customerKeys = new Set(result[key].map(keyOf));
+      result[key] = [
+        ...result[key],
+        ...writerRow[key]
+          .filter((entry) => entry.source !== 'customer' && !customerKeys.has(keyOf(entry))),
+      ];
+    }
+  });
   if (brand.urls !== undefined) {
-    await Promise.all([
+    const [brandSites, brandUrls] = await Promise.all([
       syncBrandSites(organizationId, brandId, brand.urls, postgrestClient, updatedBy),
       syncBrandUrls(organizationId, brandId, brand.urls, postgrestClient, updatedBy),
     ]);
+    const customerUrls = new Set(brandUrls.map((entry) => entry.url));
+    const syncedSites = new Set(brandSites.map((entry) => entry.site_id));
+    // Combine committed customer URLs with untouched writer-snapshot discoveries
+    // and market links, without reading the lagging replica after the sync.
+    Object.assign(result, mapBrandUrlsToV2([
+      ...brandUrls,
+      ...(upserted.brand_urls || [])
+        .filter((entry) => entry.source !== 'customer' && !customerUrls.has(entry.url)),
+    ], [
+      ...brandSites,
+      ...(upserted.brand_sites || [])
+        .filter((entry) => entry.type === SERENITY_BRAND_SITE_TYPE
+          && !syncedSites.has(entry.site_id)),
+    ]));
   }
-
-  return getBrandById(organizationId, brandId, postgrestClient);
+  return normalizeConfigurationRegions(result, upserted.semrush_sub_workspace_id);
 }
 
 /**
@@ -2089,7 +2217,7 @@ export async function updateBrand({
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
   }
-  const updates = withoutReviewCandidates(rawUpdates);
+  let updates = withoutReviewCandidates(rawUpdates);
 
   const patch = { updated_by: updatedBy };
 
@@ -2120,33 +2248,35 @@ export async function updateBrand({
   if (updates.vertical !== undefined) {
     patch.vertical = updates.vertical;
   }
-  // Fetch the persisted row once when baseSiteId or status is changing — it feeds
-  // the baseSiteId mutation rules, the active->pending demotion guard, and the
-  // active-without-site guard below. (Existing-fetch pattern adapted from Igor
-  // Grubic's #2504, broadened from site_id-only to also read `status`.)
+  // Every PATCH needs the persisted binding, including metadata-only requests.
+  // The same read feeds anchor, lifecycle and optimistic-concurrency guards.
   // LLMO-5870: an explicit `baseSiteId: null` is an unset request — fetch the row
   // so `existing.status` is available to gate the clear on pending brands.
   const wantsClearBaseSite = updates.baseSiteId === null;
-  const needsExistingFetch = hasText(updates.baseSiteId)
-    || wantsClearBaseSite
-    || updates.status !== undefined
-    || updates.name !== undefined // LLMO-7284: a rename needs the current name+status
-    || updates.expectedUpdatedAt !== undefined;
-  let existing = null;
-  if (needsExistingFetch) {
-    const { data: current, error: currentError } = await postgrestClient
-      .from('brands')
-      .select('name, site_id, status, updated_at')
-      .eq('id', brandId)
-      .maybeSingle();
-    // Fail closed: a swallowed read error leaves `current` null, so the guard
-    // below would treat the brand as having no site_id and re-point the
-    // immutable site_id on a transient failure (the LLMO-5556 regression this
-    // block guards against). Throw instead of silently corrupting the link.
-    if (currentError) {
-      throw new Error(`Failed to read current baseSiteId for brand: ${currentError.message}`);
+  const { data: existing, error: currentError } = await postgrestClient
+    .from('brands')
+    .select('name, site_id, status, updated_at, semrush_sub_workspace_id')
+    .eq('organization_id', organizationId)
+    .eq('id', brandId)
+    .maybeSingle();
+  // Fail closed: a swallowed read error would treat the brand as unbound and
+  // unanchored, allowing configuration or primary-site corruption.
+  if (currentError) {
+    log?.error?.('Failed to read current brand state', {
+      organizationId, brandId, error: currentError,
+    });
+    throw new Error('Failed to read current brand state');
+  }
+  if (!existing && (patch.status !== undefined || patch.name !== undefined)) {
+    if (updates.expectedUpdatedAt !== undefined) {
+      const err = new Error(
+        'This brand was changed since it was loaded - reload and reapply your edit.',
+      );
+      err.status = 409;
+      err.code = 'brand_stale_write';
+      throw err;
     }
-    existing = current;
+    return null;
   }
 
   // LLMO-6591: optimistic concurrency. A caller that read the brand and echoes
@@ -2247,8 +2377,8 @@ export async function updateBrand({
   // (a routine save that echoes status:'active' with no rename is a no-op and skipped):
   //   1. a genuine promotion (pending->active), and
   //   2. a RENAME of an already-active brand to a different normalized name.
-  // `existing` is guaranteed loaded here (needsExistingFetch covers both status and
-  // name changes). Excludes this brand's own row. Best-effort against a concurrent
+  // The current-row read covers both status and name changes. Excludes this
+  // brand's own row. Best-effort against a concurrent
   // twin (read-then-write, no DB backstop for the normalized case).
   const isPromotion = patch.status === 'active' && existing?.status !== 'active';
   const willBeActive = patch.status === 'active'
@@ -2284,14 +2414,25 @@ export async function updateBrand({
   // succeeding. Equality is Postgres's own timestamptz comparison, not a JS
   // string compare, so it isn't sensitive to textual formatting differences
   // between what the client echoes back and what's stored.
-  let updateQuery = postgrestClient
-    .from('brands')
-    .update(patch)
-    .eq('organization_id', organizationId)
-    .eq('id', brandId);
-  if (updates.expectedUpdatedAt !== undefined) {
-    updateQuery = updateQuery.eq('updated_at', updates.expectedUpdatedAt);
-  }
+  const writeParent = (bound) => {
+    let query = postgrestClient
+      .from('brands')
+      .update(bound ? { ...patch, regions: [] } : patch)
+      .eq('organization_id', organizationId)
+      .eq('id', brandId);
+    if (updates.expectedUpdatedAt !== undefined) {
+      query = query.eq('updated_at', updates.expectedUpdatedAt);
+    }
+    // Status/name decisions above must still describe the row on the writer.
+    // Metadata-only edits can tolerate a missing replica row; guarded edits cannot.
+    if (patch.status !== undefined || patch.name !== undefined) {
+      query = query.eq('status', existing.status).eq('name', existing.name);
+    }
+    query = bound
+      ? query.not('semrush_sub_workspace_id', 'is', null)
+      : query.is('semrush_sub_workspace_id', null);
+    return query.select(BRAND_SELECT).maybeSingle();
+  };
   // serenity-docs#349 / #3131 follow-up (LLMO — live e2e on prod): select the SAME
   // wide embed getBrandById reads, directly off THIS UPDATE's own
   // `Prefer: return=representation` — PostgREST embeds resources on an UPDATE's
@@ -2309,23 +2450,31 @@ export async function updateBrand({
   // but the very next GET can still be served stale data by the reader. Selecting
   // the full embed here means the common case (see below) never needs that
   // second, possibly-stale GET at all.
-  const { data, error } = await updateQuery.select(BRAND_SELECT).maybeSingle();
+  const bound = existing?.semrush_sub_workspace_id != null;
+  let { data, error } = await writeParent(bound);
+  // A lagging GET can report the wrong binding class or omit a newly-created row.
+  // The opposite writer predicate is safe to try once; both retain the same CAS.
+  // A genuine CAS miss therefore costs two writer requests.
+  if (!error && !data) {
+    log.debug?.('updateBrand: retrying opposite binding class', { organizationId, brandId });
+    ({ data, error } = await writeParent(!bound));
+  }
 
   if (error) {
     if (error.code === '23505' && error.message?.includes('brands_base_site_unique')) {
       const err = new Error('This site is already the primary URL for another brand');
       err.status = 409;
+      err.code = BRAND_BASE_SITE_CONFLICT;
       throw err;
     }
     rethrowCheckViolation(error, `Failed to update brand: ${error.message}`);
   }
   if (!data) {
     // The UPDATE matched zero rows. If we already confirmed via the pre-read
-    // that the row existed with a matching `updated_at`, the row must have
-    // changed between that read and this write — a genuine race the fast-fail
-    // check above could not catch on its own. Anything else (no expectedUpdatedAt,
-    // or the row never existed) is the pre-existing not-found case.
-    if (expectedUpdatedAtChecked) {
+    // that the row existed, its timestamp or Semrush binding changed between
+    // that read and this write, or was deleted on the writer. All are conflicts.
+    // Missing guard state fails closed without changing the no-token 404 path.
+    if (expectedUpdatedAtChecked || existing || updates.expectedUpdatedAt !== undefined) {
       const err = new Error(
         'This brand was changed since it was loaded - reload and reapply your edit.',
       );
@@ -2335,6 +2484,7 @@ export async function updateBrand({
     }
     return null;
   }
+  updates = normalizeConfigurationRegions(updates, data.semrush_sub_workspace_id);
 
   // Nullable collections skip themselves when omitted or explicitly null
   // (LLMO-6591), so call them unconditionally and let each helper decide
@@ -2420,11 +2570,11 @@ export async function updateBrand({
     urls: freshRow.urls,
     siteIds: freshRow.siteIds,
   } : {};
-  return {
+  return normalizeConfigurationRegions({
     ...writerRow,
     ...replicaCollections,
     ...authoritativeCollections,
-  };
+  }, data.semrush_sub_workspace_id);
 }
 
 /**

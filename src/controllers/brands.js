@@ -2439,8 +2439,7 @@ function BrandsController(ctx, log, env) {
           // Brand aliases drive branded/non-branded prompt classification and the
           // project brand_names. Normalize to `{ name, regions }` (accepting both
           // payload shapes: plain strings — region-less — or `{ name, regions }`),
-          // keeping `regions` so the create handler region-clamps each alias to the
-          // initial market.
+          // All valid names participate regardless of their configuration regions.
           const brandAliases = Array.isArray(brandData.brandAliases)
             ? brandData.brandAliases
               .map((a) => (typeof a === 'string'
@@ -2507,7 +2506,7 @@ function BrandsController(ctx, log, env) {
                   brandDomain,
                   baseUrl: provisionedBrandPrimaryUrl ?? brandDomain,
                   brand: brandData.name,
-                  aliases: collectAliasNames(brandAliases, market),
+                  aliases: collectAliasNames(brandAliases),
                   callerId: resolveCallerId(context),
                 },
               });
@@ -2807,15 +2806,17 @@ function BrandsController(ctx, log, env) {
       // be scheduled for a region the brand lacks.
       if (updates.region !== undefined) {
         const before = await getBrandById(spaceCatId, brandUuid, postgrestClient);
-        const blocking = await findPromptsBlockingRegionRemoval({
-          organizationId: spaceCatId,
-          brandUuid,
-          oldRegions: before?.region || [],
-          newRegions: updates.region || [],
-          postgrestClient,
-          log,
-          excludeExpired: true,
-        });
+        const blocking = before?.semrushSubWorkspaceId != null
+          ? {}
+          : await findPromptsBlockingRegionRemoval({
+            organizationId: spaceCatId,
+            brandUuid,
+            oldRegions: before?.region || [],
+            newRegions: updates.region || [],
+            postgrestClient,
+            log,
+            excludeExpired: true,
+          });
         const blockedRegions = Object.keys(blocking).sort();
         if (blockedRegions.length > 0) {
           const detail = blockedRegions
@@ -3093,7 +3094,7 @@ function BrandsController(ctx, log, env) {
 
       // Brand-level Semrush re-sync: when an edit changes URL sources, competitors
       // or aliases and the brand is in sub-workspace mode, propagate the change onto
-      // every market/project (region-filtered per market). Skipped for flat-mode
+      // every market/project. Skipped for flat-mode
       // brands and unrelated edits. One transport shared across all three syncs.
       //
       // For a migrating org this is best-effort, matching the create path: the brand

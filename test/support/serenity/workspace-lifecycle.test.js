@@ -98,6 +98,66 @@ describe('workspace-lifecycle', () => {
   });
 
   describe('ensureSubworkspace', () => {
+    it('logs when pointer-only persistence cannot normalize parent regions', async () => {
+      const brand = makeBrand();
+      const localLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
+      await ensureSubworkspace(makeTransport(), brand, PARENT_WS, localLog, NOOP_TIMING);
+      expect(brand.save).to.have.been.calledOnce;
+      expect(localLog.error).to.have.been.calledWithMatch(
+        'SERENITY_BINDING_WRITER_MISSING',
+        { brandId: BRAND_ID, semrushWorkspaceId: SUB_WS },
+      );
+    });
+
+    it('uses the API binding adapter only after readiness and before cache invalidation', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand();
+      const persistBinding = sinon.stub().callsFake(async (model, id) => {
+        expect(transport.getWorkspaceStatus).to.have.been.called;
+        model.setSemrushSubWorkspaceId(id);
+      });
+      const result = await ensureSubworkspace(
+        transport,
+        brand,
+        PARENT_WS,
+        log,
+        NOOP_TIMING,
+        null,
+        { persistBinding },
+      );
+      expect(result).to.equal(SUB_WS);
+      expect(persistBinding).to.have.been.calledOnceWith(brand, SUB_WS);
+      expect(brand.save).to.not.have.been.called;
+    });
+
+    it('does not fall back to a pointer-only save after an adapter failure', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand();
+      const persistBinding = sinon.stub().rejects(new Error('binding write failed'));
+      await expect(ensureSubworkspace(transport, brand, PARENT_WS, log, NOOP_TIMING, null, { persistBinding })).to.be.rejectedWith('binding write failed');
+      expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
+      expect(brand.save).to.not.have.been.called;
+    });
+
+    it('keeps a concurrent winner and never invokes the losing binding adapter', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand();
+      const persistBinding = sinon.stub().resolves();
+      const result = await ensureSubworkspace(
+        transport,
+        brand,
+        PARENT_WS,
+        log,
+        NOOP_TIMING,
+        async () => 'winner',
+        { persistBinding },
+      );
+      expect(result).to.equal('winner');
+      expect(persistBinding).to.not.have.been.called;
+      expect(brand.save).to.not.have.been.called;
+      expect(transport.listProjects).to.have.been.calledWith(SUB_WS);
+    });
+
     it('settles and returns the workspace when the brand already has a (kept) one', async () => {
       const transport = makeTransport();
       const brand = makeBrand({ workspaceId: SUB_WS });

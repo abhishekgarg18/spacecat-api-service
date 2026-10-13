@@ -22,6 +22,11 @@ import {
   MainBrandBenchmarkInvariantError,
 } from '../../src/support/serenity/errors.js';
 import { brandPointerReloader } from '../../src/controllers/serenity.js';
+import {
+  BRAND_BASE_SITE_CONFLICT,
+  BRAND_DUPLICATE_ACTIVE_NAME,
+  BRAND_SITE_ORG_MISMATCH,
+} from '../../src/support/brands-storage.js';
 // The REAL transport error type: since LLMO-6386 the controller's mapError classifies via
 // errors.js (isSemrushTransportError), which recognises the real SerenityTransportError /
 // ProjectEngineApiError by `instanceof`. The mapError tests below must feed those real types
@@ -2731,17 +2736,22 @@ describe('SerenityController', () => {
       };
 
       it('flag ON: skips synchronous generateTopics and annotates the 201 with the promptGeneration handle', async () => {
-        handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { ...subwsBody } });
+        getBrandAliasesStub.resolves([{ name: 'US Alias', regions: ['US'] }]);
+        handlers.handleCreateMarketSubworkspace.resolves({
+          status: 201, body: { ...subwsBody, geoTargetId: 2826 },
+        });
         maybeEnqueueMarketGenerationStub.resolves({ jobId: 'gen-1', status: 'provisioning', reused: false });
         const controller = SerenityController({ env: {} }, fakeLog(), {});
         const response = await controller.createMarket(fakeContext({
-          env: { SERENITY_ASYNC_PROMPT_GEN: 'true' }, data: asyncData,
+          env: { SERENITY_ASYNC_PROMPT_GEN: 'true' }, data: { ...asyncData, market: 'gb' },
         }));
         expect(response.status).to.equal(201);
         // Synchronous generation is skipped — the producer runs async instead.
         const subwsOpts = handlers.handleCreateMarketSubworkspace.firstCall.args[7];
         expect(subwsOpts.generateTopics).to.equal(false);
         expect(maybeEnqueueMarketGenerationStub).to.have.been.calledOnce;
+        expect(maybeEnqueueMarketGenerationStub.firstCall.args[1].producerParams.aliases)
+          .to.deep.equal(['US Alias']);
         const body = await readBody(response);
         expect(body.promptGeneration).to.deep.equal({ jobId: 'gen-1', status: 'provisioning', reused: false });
       });
@@ -3687,6 +3697,50 @@ describe('SerenityController', () => {
       });
     });
 
+    ['pending', 'active'].forEach((status) => {
+      it(`persists the binding atomically on the ${status === 'pending' ? 'ordinary approval' : 'market batch'} path`, async () => {
+        getBrandBaseSiteIdStub.resolves('site-uuid-1');
+        handlers.handleCreateMarketSubworkspace.resolves({
+          status: 201, body: { publishStatus: 'done' },
+        });
+        const brand = makeBrandModel({
+          getStatus: () => status,
+          getSemrushSubWorkspaceId: () => null,
+        });
+        const query = {
+          update: sinon.stub().returnsThis(),
+          eq: sinon.stub().returnsThis(),
+          select: sinon.stub().returnsThis(),
+          single: sinon.stub().resolves({
+            data: { semrush_sub_workspace_id: SUBWS }, error: null,
+          }),
+        };
+        const ctx = fakeContext({
+          brand,
+          data: status === 'pending' ? {} : {
+            brandDomain: 'x.com',
+            brandNames: ['X'],
+            markets: [{ market: 'us', languageCode: 'en' }],
+          },
+        });
+        ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query) };
+        ensureSubworkspaceStub.callsFake(async (...args) => {
+          await args[6].persistBinding(brand, SUBWS);
+          return SUBWS;
+        });
+
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+        expect(response.status).to.equal(200);
+        expect(ensureSubworkspaceStub).to.have.been.calledOnce;
+        expect(query.update).to.have.been.calledOnceWithExactly({
+          semrush_sub_workspace_id: SUBWS, regions: [],
+        });
+        expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
+        expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);
+      });
+    });
+
     describe('Slack full onboarding', () => {
       const data = {
         completeOnboarding: true,
@@ -3710,16 +3764,38 @@ describe('SerenityController', () => {
       });
 
       it('provisions a pending Slack brand through workspace, projects, site links, and activation', async () => {
-        const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => null });
-        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(fakeContext({
+        const brand = makeBrandModel({
+          getSemrushSubWorkspaceId: () => null,
+          setSemrushSubWorkspaceId: sinon.spy(),
+        });
+        const query = {
+          update: sinon.stub().returnsThis(),
+          eq: sinon.stub().returnsThis(),
+          select: sinon.stub().returnsThis(),
+          single: sinon.stub().resolves({
+            data: { semrush_sub_workspace_id: SUBWS }, error: null,
+          }),
+        };
+        const ctx = fakeContext({
           brand, data,
-        }));
+        });
+        ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query) };
+        ensureSubworkspaceStub.callsFake(async (...args) => {
+          await args[6].persistBinding(brand, SUBWS);
+          return SUBWS;
+        });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
         const result = await readBody(response);
         expect(response.status).to.equal(200);
         expect(result.status).to.equal('active');
         expect(result.markets).to.have.length(2);
         expect(ensureSubworkspaceStub).to.have.been.calledOnce;
         expect(ensureSubworkspaceStub.firstCall.args[6].createReadiness).to.equal(undefined);
+        expect(query.update).to.have.been.calledOnceWithExactly({
+          semrush_sub_workspace_id: SUBWS, regions: [],
+        });
+        expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
+        expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);
         expect(handlers.handleCreateMarketSubworkspace).to.have.been.calledTwice;
         for (const call of handlers.handleCreateMarketSubworkspace.getCalls()) {
           expect(call.args[5]).to.equal(SUBWS);
@@ -3731,6 +3807,72 @@ describe('SerenityController', () => {
         expect(linkSiteToLiveRowsStub).to.have.been.calledOnce;
         expect(updateBrandStub.firstCall.args[0].updates).to.include({
           status: 'active', baseSiteId: 'site-uuid-1',
+        });
+      });
+
+      it('keeps Slack onboarding incomplete when the activation status write returns no brand', async () => {
+        updateBrandStub.resolves(null);
+        const log = fakeLog();
+        const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+          brand: makeBrandModel({ getStatus: () => 'pending' }),
+          data,
+        }));
+        const result = await readBody(response);
+        expect(response.status).to.equal(502);
+        expect(result.status).to.equal('pending');
+        expect(result.error).to.equal('serenityActivationIncomplete');
+        expect(result.message).to.equal('Activation could not be completed. Check the per-market results and retry onboarding.');
+        expect(result.markets).to.have.length(2);
+        expect(result.markets.every((market) => market.status === 201)).to.equal(true);
+        expect(log.error).to.have.been.calledWithMatch(
+          'SERENITY_ACTIVATE_SAVE_DIVERGENCE',
+          { error: 'Activation status was not persisted' },
+        );
+      });
+
+      it('keeps Slack onboarding incomplete on a guarded status conflict (brand_stale_write)', async () => {
+        const code = 'brand_stale_write';
+        const conflict = Object.assign(new Error('Guarded activation failed'), { status: 409, code });
+        updateBrandStub.rejects(conflict);
+        const log = fakeLog();
+        const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+          brand: makeBrandModel({ getStatus: () => 'pending' }),
+          data,
+        }));
+        const result = await readBody(response);
+        expect(response.status).to.equal(502);
+        expect(result.status).to.equal('pending');
+        expect(result.error).to.equal('serenityActivationIncomplete');
+        expect(result.markets).to.have.length(2);
+        expect(result.markets.every((market) => market.status === 201)).to.equal(true);
+        expect(log.error).to.have.been.calledWithMatch(
+          'SERENITY_ACTIVATE_SAVE_DIVERGENCE',
+          { error: conflict.message, code, status: 409 },
+        );
+      });
+
+      [BRAND_DUPLICATE_ACTIVE_NAME, BRAND_SITE_ORG_MISMATCH].forEach((code) => {
+        it(`returns a corrective 409 for a permanent Slack activation conflict (${code})`, async () => {
+          const conflict = Object.assign(new Error('Private storage details'), { status: 409, code });
+          updateBrandStub.rejects(conflict);
+          const log = fakeLog();
+          const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+            brand: makeBrandModel({ getStatus: () => 'pending' }),
+            data,
+          }));
+          const result = await readBody(response);
+          expect(response.status).to.equal(409);
+          expect(result.status).to.equal('pending');
+          expect(result.error).to.equal(code);
+          expect(result.message).to.match(code === BRAND_DUPLICATE_ACTIVE_NAME ? /Rename/ : /Choose a primary URL/);
+          expect(result.message).not.to.include(conflict.message);
+          expect(result.markets).to.have.length(2);
+          expect(result.markets.every((market) => market.status === 201)).to.equal(true);
+          expect(log.error).not.to.have.been.called;
+          expect(log.info).to.have.been.calledWithMatch(
+            'SERENITY_ACTIVATE_GUARD_CONFLICT',
+            { code, status: 409, siteId: 'site-uuid-1' },
+          );
         });
       });
 
@@ -3851,12 +3993,13 @@ describe('SerenityController', () => {
     });
 
     it('activate async generation: enqueues + annotates only the 201 market, skipping the 409 (already-live) one', async () => {
+      getBrandAliasesStub.resolves([{ name: 'US Alias', regions: ['US'] }]);
       // First market is freshly created (201, carries geoTargetId → annotate + enqueue);
       // second is already live (409 sliceExists → skipped, no enqueue).
       handlers.handleCreateMarketSubworkspace.onFirstCall().resolves({
         status: 201,
         body: {
-          geoTargetId: 2840, languageCode: 'en', workspaceId: SUBWS, publishStatus: 'done',
+          geoTargetId: 2826, languageCode: 'en', workspaceId: SUBWS, publishStatus: 'done',
         },
       });
       handlers.handleCreateMarketSubworkspace.onSecondCall().resolves({
@@ -3872,19 +4015,21 @@ describe('SerenityController', () => {
           brandDomain: 'x.com',
           brandNames: ['X'],
           generatePrompts: true,
-          markets: [{ market: 'us', languageCode: 'en' }, { market: 'de', languageCode: 'de' }],
+          markets: [{ market: 'gb', languageCode: 'en' }, { market: 'de', languageCode: 'de' }],
         },
       }));
       expect(response.status).to.equal(200);
       // Only the freshly-created (201) market is enqueued — not the 409.
       expect(maybeEnqueueMarketGenerationStub).to.have.been.calledOnce;
+      expect(maybeEnqueueMarketGenerationStub.firstCall.args[1].producerParams.aliases)
+        .to.deep.equal(['US Alias']);
       // Async skips synchronous generateTopics on every market create in the batch.
       const subwsOpts = handlers.handleCreateMarketSubworkspace.firstCall.args[7];
       expect(subwsOpts.generateTopics).to.equal(false);
       const body = await readBody(response);
-      const usMarket = body.markets.find((m) => m.market === 'us');
+      const gbMarket = body.markets.find((m) => m.market === 'gb');
       const deMarket = body.markets.find((m) => m.market === 'de');
-      expect(usMarket.body.promptGeneration).to.deep.equal({ jobId: 'gen-a', status: 'provisioning', reused: false });
+      expect(gbMarket.body.promptGeneration).to.deep.equal({ jobId: 'gen-a', status: 'provisioning', reused: false });
       expect(deMarket.body.promptGeneration).to.equal(undefined);
     });
 
@@ -4360,26 +4505,36 @@ describe('SerenityController', () => {
       });
     });
 
-    it('activate returns a terminal 409 (stays pending) when the primary site is already another brand\'s primary', async () => {
-      // brands_base_site_unique: the primary domain is already another active
-      // brand's primary site. Markets are live upstream, but the brand cannot
-      // activate on this domain — it stays pending and 409s (NOT the retryable
-      // divergence seam; a retry re-collides forever). The operator picks another URL.
-      handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
-      ensureMarketSiteStub.resolves('taken-site-uuid');
-      const conflict = new Error('This site is already the primary URL for another brand');
-      conflict.status = 409;
-      updateBrandStub.rejects(conflict);
-      const controller = SerenityController({ env: {} }, fakeLog(), {});
-      const response = await controller.activate(fakeContext({
-        brand: makeBrandModel({ getStatus: () => 'active' }),
-        data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }] },
-      }));
-      expect(response.status).to.equal(409);
-      const { status, error, message } = await readBody(response);
-      expect(status).to.equal('pending');
-      expect(error).to.equal('serenityActivationSiteConflict');
-      expect(message).to.equal('This site is already the primary URL for another brand');
+    ['pending', 'active'].forEach((status) => {
+      it(`activate returns a terminal 409 without changing ${status} status on a primary-site collision`, async () => {
+        getBrandIdentityStub.resolves({
+          id: BRAND, baseSiteId: 'site-uuid-1', createdBy: 'llmo-slack-onboarding',
+        });
+        handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
+        const conflict = Object.assign(new Error('This site is already the primary URL for another brand'), {
+          status: 409, code: BRAND_BASE_SITE_CONFLICT,
+        });
+        updateBrandStub.rejects(conflict);
+        const log = fakeLog();
+        const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+          brand: makeBrandModel({ getStatus: () => status }),
+          data: {
+            completeOnboarding: status === 'pending',
+            brandDomain: 'x.com',
+            brandNames: ['X'],
+            markets: [{ market: 'us', languageCode: 'en' }],
+          },
+        }));
+        expect(response.status).to.equal(409);
+        const result = await readBody(response);
+        expect(result.status).to.equal(status);
+        expect(result.error).to.equal('serenityActivationSiteConflict');
+        expect(result.message).to.equal('This site is already the primary URL for another brand');
+        expect(result.markets).to.have.length(1);
+        expect(result.markets[0].status).to.equal(201);
+        expect(log.error).not.to.have.been.called;
+        expect(log.info).to.have.been.calledWithMatch('SERENITY_ACTIVATE_SITE_CONFLICT');
+      });
     });
 
     it('activate emits SERENITY_ACTIVATE_SAVE_DIVERGENCE and returns 207 (stays active) when the status save fails', async () => {
@@ -4405,6 +4560,79 @@ describe('SerenityController', () => {
       expect(markets[0].status).to.equal(201);
       // distinct, greppable token so the divergence is alertable.
       expect(log.error).to.have.been.calledWithMatch('SERENITY_ACTIVATE_SAVE_DIVERGENCE');
+    });
+
+    it('reports partial reactivation when the activation status write returns no brand', async () => {
+      handlers.handleCreateMarketSubworkspace.resolves({
+        status: 201, body: { publishStatus: 'done' },
+      });
+      updateBrandStub.resolves(null);
+      const log = fakeLog();
+      const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+        brand: makeBrandModel({ getStatus: () => 'active' }),
+        data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }] },
+      }));
+      const result = await readBody(response);
+      expect(response.status).to.equal(207);
+      expect(result.status).to.equal('active');
+      expect(result.markets).to.have.length(1);
+      expect(result.markets[0].status).to.equal(201);
+      expect(log.error).to.have.been.calledWithMatch(
+        'SERENITY_ACTIVATE_SAVE_DIVERGENCE',
+        { error: 'Activation status was not persisted' },
+      );
+    });
+
+    it('reports partial reactivation on a guarded status conflict (brand_stale_write)', async () => {
+      handlers.handleCreateMarketSubworkspace.resolves({
+        status: 201, body: { publishStatus: 'done' },
+      });
+      const code = 'brand_stale_write';
+      const conflict = Object.assign(new Error('Guarded activation failed'), { status: 409, code });
+      updateBrandStub.rejects(conflict);
+      const log = fakeLog();
+      const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+        brand: makeBrandModel({ getStatus: () => 'active' }),
+        data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }] },
+      }));
+      const result = await readBody(response);
+      expect(response.status).to.equal(207);
+      expect(result.status).to.equal('active');
+      expect(result).not.to.have.property('error');
+      expect(result.markets).to.have.length(1);
+      expect(result.markets[0].status).to.equal(201);
+      expect(log.error).to.have.been.calledWithMatch(
+        'SERENITY_ACTIVATE_SAVE_DIVERGENCE',
+        { error: conflict.message, code, status: 409 },
+      );
+    });
+
+    [BRAND_DUPLICATE_ACTIVE_NAME, BRAND_SITE_ORG_MISMATCH].forEach((code) => {
+      it(`returns a corrective 409 without demoting an active brand (${code})`, async () => {
+        handlers.handleCreateMarketSubworkspace.resolves({
+          status: 201, body: { publishStatus: 'done' },
+        });
+        const conflict = Object.assign(new Error('Private storage details'), { status: 409, code });
+        updateBrandStub.rejects(conflict);
+        const log = fakeLog();
+        const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+          brand: makeBrandModel({ getStatus: () => 'active' }),
+          data: { brandDomain: 'x.com', brandNames: ['X'], markets: [{ market: 'us', languageCode: 'en' }] },
+        }));
+        const result = await readBody(response);
+        expect(response.status).to.equal(409);
+        expect(result.status).to.equal('active');
+        expect(result.error).to.equal(code);
+        expect(result.message).to.match(code === BRAND_DUPLICATE_ACTIVE_NAME ? /Rename/ : /Choose a primary URL/);
+        expect(result.message).not.to.include(conflict.message);
+        expect(result.markets).to.have.length(1);
+        expect(result.markets[0].status).to.equal(201);
+        expect(log.error).not.to.have.been.called;
+        expect(log.info).to.have.been.calledWithMatch(
+          'SERENITY_ACTIVATE_GUARD_CONFLICT',
+          { code, status: 409 },
+        );
+      });
     });
 
     it('counts a legacy live 409 market without async status in the save-divergence log', async () => {
@@ -5742,7 +5970,7 @@ describe('SerenityController', () => {
 
     it('builds a working type classifier from the brand name + aliases and passes it to the handler (serenity-docs#31)', async () => {
       handlers.handleCreatePrompts.resolves({ created: 1, failed: [] });
-      // Brand name 'Test Brand' + a US-clamped alias 'Acme'.
+      // Every valid alias classifies regardless of prompt geography.
       getBrandAliasesStub.resolves([{ name: 'Acme', regions: ['us'] }]);
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.createPrompts(fakeContext({
@@ -5757,6 +5985,8 @@ describe('SerenityController', () => {
       // The classifier yields a BARE `type` value; the dimension is the tag's root.
       expect(classify('do you sell Test Brand shoes?', 2840)).to.equal('branded');
       expect(classify('is Acme any good?', 2840)).to.equal('branded');
+      expect(classify('is Acme any good?', 2826)).to.equal('branded');
+      expect(classify('is Acme any good?', 999999)).to.equal('branded');
       expect(classify('best running shoes?', 2840)).to.equal('non-branded');
     });
 
