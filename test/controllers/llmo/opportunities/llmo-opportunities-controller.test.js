@@ -14,6 +14,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import { Response } from '@adobe/fetch';
 
 use(sinonChai);
 
@@ -92,8 +93,12 @@ describe('LlmoOpportunitiesController', () => {
   let LlmoOpportunitiesController;
   let mockContext;
   let mockOrganization;
+  let resolveViewableSiteIds;
 
   const defaultMocks = (accessStub) => ({
+    '../../../../src/support/facs-site-visibility.js': {
+      resolveViewableSiteIds: (...args) => resolveViewableSiteIds(...args),
+    },
     '../../../../src/support/access-control-util.js': {
       default: {
         fromContext: () => ({
@@ -109,6 +114,8 @@ describe('LlmoOpportunitiesController', () => {
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
     mockOrganization = { getId: sandbox.stub().returns('org-1') };
+    // null: FACS does not narrow the caller (administrator, org-wide viewer, unenrolled org).
+    resolveViewableSiteIds = sandbox.stub().resolves(null);
 
     mockContext = {
       params: { spaceCatId: 'org-1' },
@@ -1105,6 +1112,304 @@ describe('LlmoOpportunitiesController', () => {
       expect(body.total).to.equal(1);
       expect(body.opportunities[0]).to.not.have.property('scopeType');
       expect(body.opportunities[0]).to.not.have.property('scopeId');
+    });
+  });
+
+  describe('FACS site narrowing', () => {
+    let sites;
+    let controller;
+
+    const withSites = (count) => {
+      sites = Array.from({ length: count }, (_, i) => createMockSite({
+        id: `site-${i + 1}`, baseURL: `https://s${i + 1}.example.com`,
+      }));
+      mockContext.dataAccess.Site.allByOrganizationId.resolves(sites);
+      mockContext.dataAccess.Site.findById.callsFake(
+        async (id) => sites.find((site) => site.getId() === id) ?? null,
+      );
+      mockContext.dataAccess.Opportunity.allBySiteId.callsFake(async (siteId) => [
+        createMockOpportunity({ id: `opp-${siteId}`, siteId }),
+      ]);
+    };
+
+    const readSites = () => mockContext.dataAccess.Opportunity.allBySiteId.args.map(([id]) => id);
+
+    beforeEach(() => {
+      withSites(3);
+      mockContext.params.brandId = 'all';
+      controller = LlmoOpportunitiesController(mockContext);
+    });
+
+    describe('when FACS does not narrow the caller (null)', () => {
+      it('reads FACS once per request and serves every site on the list', async () => {
+        const result = await controller.getBrandOpportunities(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect((await result.json()).total).to.equal(3);
+        expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(
+          mockContext,
+          mockOrganization,
+        );
+      });
+
+      it('reads FACS once per request and counts every site', async () => {
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(200);
+        const body = await result.json();
+        expect(body.total).to.equal(3);
+        expect(body.bySite.map((entry) => entry.siteId)).to.deep.equal(['site-1', 'site-2', 'site-3']);
+        expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(
+          mockContext,
+          mockOrganization,
+        );
+      });
+
+      it('accepts any organization siteId on the list and on the count', async () => {
+        mockContext.data = { siteId: 'site-3' };
+
+        const list = await controller.getBrandOpportunities(mockContext);
+        const count = await controller.getOpportunityCount(mockContext);
+
+        expect(list.status).to.equal(200);
+        expect((await list.json()).total).to.equal(1);
+        expect(count.status).to.equal(200);
+        expect((await count.json()).bySite.map((entry) => entry.siteId)).to.deep.equal(['site-3']);
+      });
+    });
+
+    describe('when FACS narrows the caller to a Set of sites', () => {
+      beforeEach(() => {
+        resolveViewableSiteIds.resolves(new Set(['site-2', 'site-3', 'site-from-another-org']));
+      });
+
+      it('lists only the viewable sites and never reads a withheld one', async () => {
+        const result = await controller.getBrandOpportunities(mockContext);
+
+        expect(result.status).to.equal(200);
+        const body = await result.json();
+        expect(body.total).to.equal(2);
+        expect(body.opportunities.map((opp) => opp.siteBaseURL))
+          .to.deep.equal(['https://s2.example.com', 'https://s3.example.com']);
+        expect(readSites()).to.have.members(['site-2', 'site-3']);
+        expect(mockContext.dataAccess.Site.findById).to.not.have.been.calledWith('site-1');
+      });
+
+      it('counts only the viewable sites and never reads a withheld one', async () => {
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(200);
+        const body = await result.json();
+        expect(body.total).to.equal(2);
+        expect(body.bySite.map((entry) => entry.siteId)).to.deep.equal(['site-2', 'site-3']);
+        expect(readSites()).to.have.members(['site-2', 'site-3']);
+      });
+
+      it('serves a viewable siteId on the list and on the count', async () => {
+        mockContext.data = { siteId: 'site-2' };
+
+        const list = await controller.getBrandOpportunities(mockContext);
+        const count = await controller.getOpportunityCount(mockContext);
+
+        expect(list.status).to.equal(200);
+        expect((await list.json()).opportunities.map((opp) => opp.siteBaseURL))
+          .to.deep.equal(['https://s2.example.com']);
+        expect(count.status).to.equal(200);
+        expect((await count.json()).bySite.map((entry) => entry.siteId)).to.deep.equal(['site-2']);
+      });
+
+      it('answers 403 for a withheld siteId on the list, with the existing message, and reads nothing', async () => {
+        mockContext.data = { siteId: 'site-1' };
+
+        const result = await controller.getBrandOpportunities(mockContext);
+
+        expect(result.status).to.equal(403);
+        expect((await result.json()).message).to.equal('Site does not belong to the organization or brand');
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      it('answers 403 for a withheld site_id on the count, with the existing message, and reads nothing', async () => {
+        mockContext.data = { site_id: 'site-1' };
+
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(403);
+        expect((await result.json()).message).to.equal('Site does not belong to the organization');
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      it('answers 403 for an id in the viewable Set that is not an organization site', async () => {
+        mockContext.data = { siteId: 'site-from-another-org' };
+
+        const list = await controller.getBrandOpportunities(mockContext);
+        const count = await controller.getOpportunityCount(mockContext);
+
+        expect(list.status).to.equal(403);
+        expect(count.status).to.equal(403);
+      });
+    });
+
+    describe('when the caller may view no site (empty Set)', () => {
+      beforeEach(() => {
+        resolveViewableSiteIds.resolves(new Set());
+      });
+
+      it('answers an empty 200 on the list and reads nothing', async () => {
+        const result = await controller.getBrandOpportunities(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(await result.json()).to.deep.equal({
+          brandId: 'all', brandName: 'All', opportunities: [], total: 0,
+        });
+        expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+        expect(mockContext.dataAccess.Site.findById).to.not.have.been.called;
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      it('answers a zero count on the count and reads nothing', async () => {
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(await result.json()).to.deep.equal({ total: 0, bySite: [] });
+        expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      it('answers 403 for any siteId', async () => {
+        mockContext.data = { siteId: 'site-1' };
+
+        expect((await controller.getBrandOpportunities(mockContext)).status).to.equal(403);
+        expect((await controller.getOpportunityCount(mockContext)).status).to.equal(403);
+        expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+    });
+
+    describe('when the FACS lookup is unavailable', () => {
+      it('returns the helper Response as is on the list and reads nothing', async () => {
+        const unavailable = new Response('{}', { status: 503 });
+        resolveViewableSiteIds.resolves(unavailable);
+
+        const result = await controller.getBrandOpportunities(mockContext);
+
+        expect(result).to.equal(unavailable);
+        expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      it('returns the helper Response as is on the count and reads nothing', async () => {
+        const unavailable = new Response('{}', { status: 503 });
+        resolveViewableSiteIds.resolves(unavailable);
+
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result).to.equal(unavailable);
+        expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      it('fails closed with a 500 on the list when the lookup throws', async () => {
+        resolveViewableSiteIds.rejects(new Error('PostgREST down'));
+
+        const result = await controller.getBrandOpportunities(mockContext);
+
+        expect(result.status).to.equal(500);
+        expect(mockContext.log.error).to.have.been.calledWith(sinon.match('PostgREST down'));
+        expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      it('fails closed with a 500 on the count when the lookup throws', async () => {
+        resolveViewableSiteIds.rejects(new Error('PostgREST down'));
+
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(500);
+        expect(mockContext.log.error).to.have.been.calledWith(sinon.match('PostgREST down'));
+        expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+        expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+      });
+
+      [
+        ['an array', ['site-1']],
+        ['undefined', undefined],
+      ].forEach(([name, answer]) => {
+        it(`fails closed with a 500 on the list and the count when the lookup answers ${name}`, async () => {
+          resolveViewableSiteIds.resolves(answer);
+
+          expect((await controller.getBrandOpportunities(mockContext)).status).to.equal(500);
+          expect((await controller.getOpportunityCount(mockContext)).status).to.equal(500);
+          expect(mockContext.dataAccess.Site.allByOrganizationId, 'the sites are not read').to.not.have.been.called;
+          expect(mockContext.dataAccess.Opportunity.allBySiteId).to.not.have.been.called;
+        });
+      });
+    });
+
+    describe('the 40-site guard on the count', () => {
+      beforeEach(() => {
+        withSites(41);
+      });
+
+      it('still refuses an organization over the guard when FACS does not narrow the caller', async () => {
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.include('(41)');
+      });
+
+      it('is applied to the narrowed list: a caller who may view 40 sites or fewer succeeds', async () => {
+        resolveViewableSiteIds.resolves(new Set(sites.slice(0, 40).map((site) => site.getId())));
+
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect((await result.json()).bySite).to.have.length(40);
+      });
+
+      it('still refuses a narrowed list over the guard', async () => {
+        resolveViewableSiteIds.resolves(new Set(sites.map((site) => site.getId())));
+
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(400);
+      });
+
+      it('does not apply the guard to a single viewable siteId', async () => {
+        mockContext.data = { siteId: 'site-41' };
+
+        const result = await controller.getOpportunityCount(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect((await result.json()).bySite).to.have.length(1);
+      });
+    });
+
+    describe('the brand route', () => {
+      it('never consults FACS (the wrapper already enforced llmo/can_view on the brand)', async () => {
+        resolveViewableSiteIds.resolves(new Set());
+        mockContext.params.brandId = 'brand-uuid';
+        mockContext.dataAccess.Opportunity.allByScope.resolves([
+          createMockOpportunity({
+            id: 'opp-1', siteId: 'site-1', scopeType: 'brand', scopeId: 'brand-uuid',
+          }),
+        ]);
+        LlmoOpportunitiesController = await esmock(
+          '../../../../src/controllers/llmo/opportunities/llmo-opportunities-controller.js',
+          {
+            ...defaultMocks(sandbox.stub().resolves(true)),
+            '../../../../src/support/brands-storage.js': {
+              getBrandById: sandbox.stub().resolves({ name: 'Brand', siteIds: ['site-1'] }),
+            },
+          },
+        );
+
+        const result = await LlmoOpportunitiesController(mockContext)
+          .getBrandOpportunities(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect((await result.json()).total).to.equal(1);
+        expect(resolveViewableSiteIds).to.not.have.been.called;
+      });
     });
   });
 });

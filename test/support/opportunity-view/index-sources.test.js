@@ -376,7 +376,8 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
         { id: SITE_1, baseURL: 'https://a.example.com' },
         { id: SITE_2, baseURL: 'https://b.example.com' },
       ]);
-      expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(base.context, organization);
+      expect(resolveViewableSiteIds)
+        .to.have.been.calledOnceWithExactly(base.context, organization, {});
       expect(getBrandById).to.not.have.been.called;
       expect(filterSitesForProductCode).to.not.have.been.called;
     });
@@ -417,7 +418,7 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
           { id: SITE_2, baseURL: 'https://b.example.com' },
         ]);
         expect(resolveViewableSiteIds)
-          .to.have.been.calledOnceWithExactly(base.context, organization);
+          .to.have.been.calledOnceWithExactly(base.context, organization, {});
         expect(getBrandById).to.not.have.been.called;
         expect(filterSitesForProductCode).to.not.have.been.called;
       });
@@ -499,7 +500,11 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
         'LLMO',
         base.accessControlUtil,
       );
-      expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(base.context, organization);
+      expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(
+        base.context,
+        organization,
+        { routeNamesResource: true },
+      );
     });
 
     it('falls back to the whole organization when no visible site matches', async () => {
@@ -512,7 +517,32 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
     it('reads FACS once on the fallback too', async () => {
       getBrandById.resolves({ baseUrl: 'https://unknown.net', urls: [] });
       await resolve({ brandId: BRAND, siteId: SITE_1 });
-      expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(base.context, organization);
+      expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(
+        base.context,
+        organization,
+        { routeNamesResource: true },
+      );
+    });
+
+    it('asks the FACS lookup to rebuild the marker the wrapper does not set on a brand route', async () => {
+      // facsWrapper admits a caller holding one brand grant on the brand resource and sets no
+      // attributes.facs; without the option the lookup would answer null and the fallback
+      // would widen to every organization site.
+      getBrandById.resolves({ baseUrl: 'https://unknown.net', urls: [] });
+      resolveViewableSiteIds.callsFake(async (ctx, org, options) => (
+        options?.routeNamesResource === true ? new Set([SITE_2]) : null));
+      const result = await resolve({ brandId: BRAND });
+      expect(result.brandSiteMatch).to.equal('none-fell-back-to-all');
+      expect(result.sites.map((site) => site.id)).to.deep.equal([SITE_2]);
+    });
+
+    it('does not ask for it on the all entry, which the wrapper defers with the marker set', async () => {
+      await resolve();
+      expect(resolveViewableSiteIds).to.have.been.calledOnceWithExactly(
+        base.context,
+        organization,
+        {},
+      );
     });
 
     it('falls back to the FACS-viewable organization sites for a resource-scoped caller', async () => {

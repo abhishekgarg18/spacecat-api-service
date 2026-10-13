@@ -113,13 +113,20 @@ const toSite = (site) => ({ id: site.getId(), baseURL: site.getBaseURL() });
  * 'answers null for an administrator, whom facsWrapper passes through without setting
  * attributes.facs' in `test/support/facs-site-visibility.test.js` pins both halves.
  *
+ * `all` names no brand, so `facsWrapper` defers it to the controller with `attributes.facs` set.
+ * A brand route names one, so the wrapper admits a resource-scoped caller on their grant for that
+ * brand and sets no marker; the brand scope passes `{ routeNamesResource: true }` so the lookup
+ * rebuilds it for that caller, or the scope would treat a caller holding one brand's grant as
+ * unrestricted.
+ *
+ * @param {object} [options] Passed to the lookup as is (empty for `all`).
  * @returns {Promise<Set<string>|null>}
  * @throws {Error} With `viewFailure` `scope-unavailable` when the lookup throws or is down.
  */
-async function readViewableSiteIds(context, organization) {
+async function readViewableSiteIds(context, organization, options = {}) {
   let viewable;
   try {
-    viewable = await resolveViewableSiteIds(context, organization);
+    viewable = await resolveViewableSiteIds(context, organization, options);
   } catch (error) {
     throw unavailable(VIEW_FAILURE_SCOPE, 'Site visibility unavailable', error);
   }
@@ -225,7 +232,7 @@ export async function resolveEffectiveScope({
     if (!brand) {
       throw new IndexRejection(404, `Brand not found: ${brandId}`);
     }
-    const viewable = await readViewableSiteIds(context, organization);
+    const viewable = await readViewableSiteIds(context, organization, { routeNamesResource: true });
     const visible = await loadVisibleSites({
       context, organization, orgSites, accessControlUtil, viewable,
     });

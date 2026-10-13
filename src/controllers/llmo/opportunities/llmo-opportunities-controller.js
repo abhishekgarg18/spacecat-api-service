@@ -10,10 +10,12 @@
  * governing permissions and limitations under the License.
  */
 
+import { Response } from '@adobe/fetch';
 import {
   ok, badRequest, forbidden, notFound, internalServerError,
 } from '@adobe/spacecat-shared-http-utils';
 import AccessControlUtil from '../../../support/access-control-util.js';
+import { resolveViewableSiteIds } from '../../../support/facs-site-visibility.js';
 import { OpportunityDto } from '../../../dto/opportunity.js';
 import { getBrandById } from '../../../support/brands-storage.js';
 import { isValidLocale } from '../../../utils/validations.js';
@@ -84,13 +86,44 @@ function LlmoOpportunitiesController(ctx) {
   };
 
   /**
+   * The organization's sites the caller may view, read once per request.
+   *
+   * `facsWrapper` cannot resolve a brand on the org-wide routes (`brands/all/opportunities`,
+   * `opportunities/count`), so for a FACS-enrolled caller without an org-wide `llmo/can_view` it
+   * defers to the controller. The FACS lookup runs first: its answer is `null` for a caller FACS
+   * does not narrow (every site), the Set of site ids a resource-scoped caller may view (possibly
+   * empty, in which case the organization's sites are not read at all), or a `Response` when the
+   * lookup is unavailable, which the handler returns as is. A lookup that throws is not caught
+   * here: the handler fails closed.
+   *
+   * @returns {Promise<{ sites: object[] }|{ response: Response }>}
+   */
+  const loadViewableSites = async (context, organization) => {
+    const viewable = await resolveViewableSiteIds(context, organization);
+    if (viewable instanceof Response) {
+      return { response: viewable };
+    }
+    if (viewable !== null && !(viewable instanceof Set)) {
+      throw new Error('Unexpected site visibility answer');
+    }
+    if (viewable?.size === 0) {
+      return { sites: [] };
+    }
+    const sites = await context.dataAccess.Site.allByOrganizationId(organization.getId());
+    return {
+      sites: viewable === null ? sites : sites.filter((site) => viewable.has(site.getId())),
+    };
+  };
+
+  /**
    * GET /org/:spaceCatId/opportunities/count
-   * Returns total LLMO opportunity count across all sites in the organization.
+   * Returns total LLMO opportunity count across the organization's sites the caller may view
+   * (all of them unless FACS narrows the caller to specific brands).
    * Accepts optional ?siteId query parameter to scope results to a single site.
    */
   const getOpportunityCount = async (context) => {
     const { dataAccess, log } = context;
-    const { Site, Opportunity } = dataAccess;
+    const { Opportunity } = dataAccess;
     const filterSiteId = context.data?.siteId || context.data?.site_id;
 
     let organization;
@@ -107,8 +140,11 @@ function LlmoOpportunitiesController(ctx) {
     }
 
     try {
-      const orgId = organization.getId();
-      let sites = await Site.allByOrganizationId(orgId);
+      const viewable = await loadViewableSites(context, organization);
+      if (viewable.response) {
+        return viewable.response;
+      }
+      let { sites } = viewable;
 
       if (filterSiteId) {
         const match = sites.find((s) => s.getId() === filterSiteId);
@@ -194,8 +230,12 @@ function LlmoOpportunitiesController(ctx) {
       const orgId = organization.getId();
 
       if (brandId === 'all') {
-        // Fetch all LLMO opportunities across every org site
-        const sites = await Site.allByOrganizationId(orgId);
+        // Fetch all LLMO opportunities across every org site the caller may view. A site FACS
+        // withholds is treated like a site of another organization (403 on ?siteId=).
+        const { sites, response } = await loadViewableSites(context, organization);
+        if (response) {
+          return response;
+        }
         let siteIds = sites.map((s) => s.getId());
 
         if (filterSiteId) {

@@ -10,14 +10,20 @@
  * governing permissions and limitations under the License.
  */
 
-import { expect } from 'chai';
+import { expect, use } from 'chai';
+import sinon from 'sinon';
+import sinonChai from 'sinon-chai';
+import esmock from 'esmock';
 import { facsWrapper } from '@adobe/spacecat-shared-http-utils';
 import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
 
 import routeFacsCapabilities from '../../src/routes/facs-capabilities.js';
 import { compositeResolvers } from '../../src/support/facs-composite-resolvers.js';
 import { secondaryResolvers } from '../../src/support/facs-secondary-resolvers.js';
 import { resolveViewableSiteIds } from '../../src/support/facs-site-visibility.js';
+
+use(sinonChai);
 
 describe('resolveViewableSiteIds', () => {
   function fakeFacsPostgrest(rows) {
@@ -119,6 +125,217 @@ describe('resolveViewableSiteIds', () => {
       expect(downstream, 'the wrapper must reach the handler').to.equal(context);
       expect(downstream.attributes).to.not.have.property('facs');
       expect(result).to.equal(null);
+    });
+  });
+
+  // facsWrapper sets no `attributes.facs` for a route that names the ReBAC resource (an LLMO
+  // `:brandId`): it admits the caller on the state-layer grant for that brand and calls the
+  // handler. `routeNamesResource` has the lookup rebuild the marker for exactly that caller.
+  describe('on a route that names the resource (routeNamesResource)', () => {
+    const IMS_ORG = 'TEST@AdobeOrg';
+    const options = { routeNamesResource: true };
+    let sandbox;
+    let flag;
+    let init;
+    let rows;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      flag = sandbox.stub().resolves(true);
+      init = sandbox.stub().resolves();
+      sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ init, isFlagEnabledForIMSOrg: flag });
+      rows = {
+        facs_access_mappings: [{ resource_id: 'brand-A', granted_capabilities: ['llmo/can_view'] }],
+        brands: [{ site_id: 'site1' }],
+        brand_sites: [{ site_id: 'site2' }],
+      };
+    });
+
+    afterEach(() => sandbox.restore());
+
+    function contextFor(profile = {}, { type = 'jwt', env = {}, postgrest = true } = {}) {
+      const authInfo = new AuthInfo().withType(type).withAuthenticated(true).withProfile({
+        sub: 'user@AdobeID',
+        facs_enabled: true,
+        facs_permissions: [],
+        tenants: [{ id: 'TEST' }],
+        ...profile,
+      });
+      return {
+        env,
+        attributes: { authInfo },
+        dataAccess: {
+          services: postgrest ? { postgrestClient: fakeMultiTablePostgrest(rows) } : {},
+        },
+      };
+    }
+
+    it('narrows a caller admitted through a brand grant to the sites of the brands they may view', async () => {
+      const result = await resolveViewableSiteIds(contextFor(), orgWith('org1'), options);
+      expect([...result].sort()).to.deep.equal(['site1', 'site2']);
+      expect(flag).to.have.been.calledOnceWithExactly('FF_LLMO-3026', IMS_ORG);
+    });
+
+    it('leaves the answer alone without the option, as a request the wrapper did not defer', async () => {
+      expect(await resolveViewableSiteIds(contextFor(), orgWith('org1'))).to.equal(null);
+      expect(flag).to.not.have.been.called;
+    });
+
+    it('returns an empty Set (fail closed) when the enforced caller holds no viewable brand', async () => {
+      rows.facs_access_mappings = [];
+      const result = await resolveViewableSiteIds(contextFor(), orgWith('org1'), options);
+      expect(result.size).to.equal(0);
+    });
+
+    it('returns a 503 Response when PostgREST is unavailable for an enforced caller', async () => {
+      const result = await resolveViewableSiteIds(contextFor({}, { postgrest: false }), orgWith('org1'), options);
+      expect(result).to.have.property('status', 503);
+    });
+
+    it('uses the defer marker when the wrapper did set one, without evaluating the flag', async () => {
+      const context = contextFor();
+      context.attributes.facs = { enabled: true, product: 'LLMO', subjectId: 'user@AdobeID' };
+      const result = await resolveViewableSiteIds(context, orgWith('org1'), options);
+      expect([...result].sort()).to.deep.equal(['site1', 'site2']);
+      expect(flag).to.not.have.been.called;
+    });
+
+    it('does not narrow, or read the state layer, for a caller whose JWT carries llmo/can_view', async () => {
+      const context = contextFor({ facs_permissions: ['llmo/can_view'] });
+      const from = sandbox.spy(context.dataAccess.services.postgrestClient, 'from');
+      expect(await resolveViewableSiteIds(context, orgWith('org1'), options)).to.equal(null);
+      expect(flag).to.not.have.been.called;
+      expect(from).to.not.have.been.called;
+    });
+
+    it('does not narrow a request that carries no authentication', async () => {
+      expect(await resolveViewableSiteIds({ attributes: {} }, orgWith('org1'), options)).to.equal(null);
+      expect(flag).to.not.have.been.called;
+    });
+
+    // The identities facsWrapper passes through before it evaluates anything.
+    [
+      ['an administrator', { is_admin: true }, {}],
+      ['a service-to-service administrator', { is_s2s_admin: true }, {}],
+      ['a service-to-service consumer', { is_s2s_consumer: true }, {}],
+      ['a read-only administrator', { is_read_only_admin: true }, {}],
+      ['a legacy API key', {}, { type: 'legacyApiKey' }],
+      ['a scoped API key', {}, { type: 'scopedApiKey' }],
+      ['a direct IMS session without FACS claims', {}, { type: 'ims' }],
+      ['a caller of an internal Adobe org', {}, { env: { FACS_EXCEPTION_INTERNAL_ORGS: `OTHER@AdobeOrg, ${IMS_ORG}` } }],
+    ].forEach(([name, profile, extra]) => {
+      it(`does not narrow ${name}, whom the wrapper does not evaluate`, async () => {
+        const context = contextFor(profile, extra);
+        const from = sandbox.spy(context.dataAccess.services.postgrestClient, 'from');
+        expect(await resolveViewableSiteIds(context, orgWith('org1'), options)).to.equal(null);
+        expect(flag, 'the flag is not evaluated').to.not.have.been.called;
+        expect(from, 'the state layer is not read').to.not.have.been.called;
+      });
+    });
+
+    it('narrows a direct IMS session that does carry FACS claims', async () => {
+      const context = contextFor({ facs_permissions: ['llmo/can_manage_users'] }, { type: 'ims' });
+      const result = await resolveViewableSiteIds(context, orgWith('org1'), options);
+      expect([...result].sort()).to.deep.equal(['site1', 'site2']);
+    });
+
+    it('does not narrow a caller whose org has the LLMO FACS flag off', async () => {
+      flag.resolves(false);
+      const context = contextFor();
+      const from = sandbox.spy(context.dataAccess.services.postgrestClient, 'from');
+      expect(await resolveViewableSiteIds(context, orgWith('org1'), options)).to.equal(null);
+      expect(from).to.not.have.been.called;
+    });
+
+    it('does not narrow a caller of a product the wrapper does not enforce yet (not onboarded)', async () => {
+      sandbox.replace(routeFacsCapabilities, 'FACS_ONBOARDED_PRODUCTS', ['ASO']);
+      const context = contextFor();
+      const from = sandbox.spy(context.dataAccess.services.postgrestClient, 'from');
+      expect(await resolveViewableSiteIds(context, orgWith('org1'), options)).to.equal(null);
+      expect(flag).to.not.have.been.called;
+      expect(from).to.not.have.been.called;
+    });
+
+    it('treats an empty onboarding list as inert, as the wrapper does', async () => {
+      sandbox.replace(routeFacsCapabilities, 'FACS_ONBOARDED_PRODUCTS', []);
+      const result = await resolveViewableSiteIds(contextFor(), orgWith('org1'), options);
+      expect([...result].sort()).to.deep.equal(['site1', 'site2']);
+    });
+
+    it('evaluates the flag for the normalized tenant, whatever its form', async () => {
+      await resolveViewableSiteIds(contextFor({ tenants: [{ id: IMS_ORG }] }), orgWith('org1'), options);
+      expect(flag).to.have.been.calledOnceWithExactly('FF_LLMO-3026', IMS_ORG);
+    });
+
+    it('fails closed (rejects) for a caller without a tenant, which the wrapper has already refused', async () => {
+      let error;
+      try {
+        await resolveViewableSiteIds(contextFor({ tenants: [] }), orgWith('org1'), options);
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.be.instanceOf(Error);
+      expect(error.message).to.equal('Tenant required for FACS evaluation');
+    });
+
+    it('fails closed (rejects) when LaunchDarkly cannot be configured', async () => {
+      LaunchDarklyClient.createFrom.throws(new Error('LaunchDarkly SDK key or API token is required'));
+      let error;
+      try {
+        await resolveViewableSiteIds(contextFor(), orgWith('org1'), options);
+      } catch (e) {
+        error = e;
+      }
+      expect(error.message).to.equal('LaunchDarkly SDK key or API token is required');
+    });
+
+    it('initializes the LaunchDarkly SDK before it reads the flag', async () => {
+      await resolveViewableSiteIds(contextFor(), orgWith('org1'), options);
+      expect(init).to.have.been.calledOnceWithExactly();
+      expect(init).to.have.been.calledBefore(flag);
+    });
+
+    // facsWrapper runs on the LaunchDarkly client nested in http-utils (1.3.0), whose evaluation
+    // throws when the SDK cannot initialize, so it answers 503. This module resolves the
+    // repository's copy (1.3.1), whose isFlagEnabledForIMSOrg swallows that failure and answers
+    // false ("flag off"). Without the explicit init the caller would read as not enforced.
+    it('fails closed (rejects, never answers null) when the LaunchDarkly SDK cannot initialize', async () => {
+      init.rejects(new Error('LaunchDarkly initialization timed out'));
+      const context = contextFor();
+      const from = sandbox.spy(context.dataAccess.services.postgrestClient, 'from');
+      let error;
+      let result;
+      try {
+        result = await resolveViewableSiteIds(context, orgWith('org1'), options);
+      } catch (e) {
+        error = e;
+      }
+      expect(result, 'no answer, so no widening').to.equal(undefined);
+      expect(error.message).to.equal('LaunchDarkly initialization timed out');
+      expect(flag, 'the flag is not read as "off" after a failed init').to.not.have.been.called;
+      expect(from).to.not.have.been.called;
+    });
+
+    it('fails closed (rejects) on the repository LaunchDarkly client when it has no SDK key', async () => {
+      // The real client, not a stub: with only an API token it constructs, and init() throws.
+      LaunchDarklyClient.createFrom.callThrough();
+      const context = contextFor({}, { env: { LD_API_TOKEN: 'token-only' } });
+      let error;
+      try {
+        await resolveViewableSiteIds(context, orgWith('org1'), options);
+      } catch (e) {
+        error = e;
+      }
+      expect(error.message).to.equal('LaunchDarkly SDK key is required for flag evaluation');
+    });
+
+    it('enforces without a flag evaluation once the product flag is retired, as the wrapper does', async () => {
+      const { resolveViewableSiteIds: retired } = await esmock('../../src/support/facs-site-visibility.js', {
+        '@adobe/spacecat-shared-http-utils': { FT_MAC_FACS_PERMISSIONS: {} },
+      });
+      const result = await retired(contextFor(), orgWith('org1'), options);
+      expect([...result].sort()).to.deep.equal(['site1', 'site2']);
+      expect(flag).to.not.have.been.called;
     });
   });
 

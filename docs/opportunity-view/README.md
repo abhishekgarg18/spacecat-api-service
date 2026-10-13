@@ -73,7 +73,10 @@ Scope: `brands/all` and a brand that matches no visible site both cover every or
 the caller may view, which is all of them for a caller FACS does not narrow and only the
 FACS-viewable ones for a resource-scoped caller (`brandSiteMatch: all-brands` and
 `none-fell-back-to-all`). FACS is read once per request, and `?siteId=` is checked against that
-scope (403 outside it).
+scope (403 outside it). This holds on a brand route too: a caller admitted only by a grant on that
+brand is resource-scoped (the wrapper sets no marker for them, so the brand scope asks the lookup to
+rebuild it), and the raw `brands/all/opportunities` and `opportunities/count` routes use the same
+FACS scope.
 
 Three behaviours that look like bugs: a brand that matches no visible site shows the whole
 organization as the caller may see it (as in the app); the row order follows `sites.updated_at`, so
