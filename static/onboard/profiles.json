@@ -7,7 +7,6 @@
 	},
 	"test":  {
 		"audits": {
-			"broken-backlinks": {},
 			"meta-tags": {},
 			"cwv": {}
 		},
@@ -26,7 +25,6 @@
 			"scrape-top-pages": {},
 			"alt-text": {},
 			"cwv": {},
-			"broken-backlinks": {},
 			"alt-text-auto-suggest-mystique": {}
 		},
 		"imports": {
@@ -42,7 +40,6 @@
 	"plg":  {
 		"audits": {
 			"scrape-top-pages": {},
-			"broken-backlinks": {},
 			"broken-internal-links": {},
 			"meta-tags": {},
 			"sitemap": {},
@@ -64,7 +61,6 @@
 	"demo":  {
 		"audits": {
 			"scrape-top-pages": {},
-			"broken-backlinks": {},
 			"broken-internal-links": {},
 			"meta-tags": {},
 			"product-metatags": {},
@@ -97,7 +93,6 @@
 		"protected": true,
 		"audits": {
 			"scrape-top-pages": {},
-			"broken-backlinks": {},
 			"broken-internal-links": {},
 			"meta-tags": {},
 			"redirect-chains": {},
