@@ -12,10 +12,15 @@
 
 import {
   ORG_1_ID,
+  ORG_2_ID,
   TRIAL_USER_1_ID,
   TRIAL_USER_1_EMAIL,
   TRIAL_USER_2_ID,
   TRIAL_USER_2_EMAIL,
+  TRIAL_USER_DEL_ADMIN_ID,
+  TRIAL_USER_DEL_USER_ID,
+  TRIAL_USER_DEL_FACS_ID,
+  TRIAL_USER_DEL_ORG_2_ID,
 } from '../../shared/seed-ids.js';
 
 export const trialUsers = [
@@ -37,5 +42,30 @@ export const trialUsers = [
     email_id: TRIAL_USER_2_EMAIL,
     organization_id: ORG_1_ID,
     status: 'REGISTERED',
+  },
+  // Pending invites consumed (deleted) by the DELETE trial-user IT suite.
+  {
+    id: TRIAL_USER_DEL_ADMIN_ID,
+    email_id: 'test-trial-del-admin@example.com',
+    organization_id: ORG_1_ID,
+    status: 'INVITED',
+  },
+  {
+    id: TRIAL_USER_DEL_USER_ID,
+    email_id: 'test-trial-del-user@example.com',
+    organization_id: ORG_1_ID,
+    status: 'INVITED',
+  },
+  {
+    id: TRIAL_USER_DEL_FACS_ID,
+    email_id: 'test-trial-del-facs@example.com',
+    organization_id: ORG_1_ID,
+    status: 'INVITED',
+  },
+  {
+    id: TRIAL_USER_DEL_ORG_2_ID,
+    email_id: 'test-trial-del-org2@example.com',
+    organization_id: ORG_2_ID,
+    status: 'INVITED',
   },
 ];

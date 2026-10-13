@@ -862,6 +862,7 @@ export default function getRouteHandlers(
     'GET /organizations/:organizationId/userDetails/:externalUserId': userDetailsController.getUserDetailsByExternalUserId,
     'POST /organizations/:organizationId/userDetails': userDetailsController.getUserDetailsInBulk,
     'POST /organizations/:organizationId/trial-user-invite': trialUserController.createTrialUserForEmailInvite,
+    'DELETE /organizations/:organizationId/trial-users/:trialUserId': trialUserController.deleteTrialUser,
 
     // Trial User Email Preferences (current user)
     'GET /trial-users/email-preferences': trialUserController.getEmailPreferences,

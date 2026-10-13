@@ -12,6 +12,7 @@
 
 import {
   badRequest,
+  noContent,
   notFound,
   ok,
   forbidden,
@@ -210,6 +211,67 @@ function TrialUsersController(ctx) {
   };
 
   /**
+   * Deletes a pending trial user invite (status INVITED) from an organization.
+   *
+   * FACS/RBAC: when `facsWrapper` defers to the controller (`context.attributes.facs.enabled`),
+   * the caller must hold the org-wide `<product>/can_manage_users` FACS capability (e.g.
+   * `llmo/can_manage_users`). When FACS did not defer (not enrolled, LD flag off, internal
+   * identity, or the JWT capability was already confirmed upstream) this check is bypassed.
+   *
+   * @param {object} context - Context of the request.
+   * @returns {Promise<Response>} 204 on success.
+   */
+  const deleteTrialUser = async (context) => {
+    const { organizationId, trialUserId } = context.params;
+
+    if (!isValidUUID(organizationId)) {
+      return badRequest('Organization ID required');
+    }
+
+    if (!isValidUUID(trialUserId)) {
+      return badRequest('Trial user ID required');
+    }
+
+    const facs = context.attributes?.facs;
+    if (facs?.enabled) {
+      const capability = `${facs.product.toLowerCase()}/can_manage_users`;
+      if (!context.attributes?.authInfo?.hasFacsPermission?.(capability)) {
+        context.log.info(`[facs] Denied DELETE /organizations/:organizationId/trial-users/:trialUserId - missing ${capability}`);
+        return forbidden(`Missing required capability: ${capability}`);
+      }
+    }
+
+    try {
+      const organization = await Organization.findById(organizationId);
+      if (!organization) {
+        return notFound('Organization not found');
+      }
+
+      if (!await accessControlUtil.hasAccess(organization)) {
+        return forbidden('Access denied to this organization');
+      }
+
+      const trialUser = await TrialUser.findById(trialUserId);
+      if (!trialUser || trialUser.getOrganizationId() !== organizationId) {
+        return notFound('Trial user not found');
+      }
+
+      if (trialUser.getStatus() !== TrialUserModel.STATUSES.INVITED) {
+        return createResponse({ message: `Only trial users with status ${TrialUserModel.STATUSES.INVITED} can be deleted` }, 409);
+      }
+
+      // Status check and remove are not atomic; a concurrent accept could slip in between.
+      // The window is small and the outcome (a revoked invite) is recoverable by re-inviting.
+      await trialUser.remove();
+      context.log.info(`Deleted INVITED trial user ${trialUserId} for organization ${organizationId}`);
+      return noContent();
+    } catch (e) {
+      context.log.error(`Error deleting trial user ${trialUserId} for organization ${organizationId}: ${e.message}`);
+      return internalServerError('Failed to delete trial user');
+    }
+  };
+
+  /**
    * Gets the email address of the currently authenticated user.
    * Tries multiple sources: trial_email, preferred_username, email.
    *
@@ -312,6 +374,7 @@ function TrialUsersController(ctx) {
   return {
     getByOrganizationID,
     createTrialUserForEmailInvite,
+    deleteTrialUser,
     getEmailPreferences,
     updateEmailPreferences,
   };

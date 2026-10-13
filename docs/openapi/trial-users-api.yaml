@@ -73,3 +73,36 @@ trial-user-invite:
         $ref: './responses.yaml#/500'
     security:
       - session_token: [ ]
+
+trial-user-by-id:
+  parameters:
+    - $ref: './parameters.yaml#/organizationId'
+    - $ref: './parameters.yaml#/trialUserId'
+  delete:
+    tags:
+      - trial-users
+    summary: Delete a pending trial user invite
+    description: |
+      Deletes a trial user record of an organization. Only trial users whose status is
+      `INVITED` (invitation pending) can be deleted; any other status returns 409.
+
+      When FACS/RBAC is enabled for the caller's organization, the caller must hold the
+      org-wide `<product>/can_manage_users` capability (e.g. `llmo/can_manage_users`).
+    operationId: deleteTrialUser
+    responses:
+      '204':
+        description: Trial user invite deleted successfully
+      '400':
+        description: Invalid organization ID or trial user ID
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Organization or trial user not found
+      '409':
+        description: Trial user is not in INVITED status
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - session_token: [ ]

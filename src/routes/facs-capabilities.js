@@ -729,6 +729,7 @@ const routeFacsCapabilities = {
       'POST /state/access-mappings': 'llmo/can_manage_users',
       'PATCH /state/access-mappings/:id': 'llmo/can_manage_users',
       'DELETE /state/access-mappings/:id': 'llmo/can_manage_users',
+      'DELETE /organizations/:organizationId/trial-users/:trialUserId': 'llmo/can_manage_users',
       'GET /organizations/:organizationId/permission/audit-logs': 'llmo/can_manage_users',
       'GET /product/capabilities': 'llmo/can_view',
       'GET /user/capabilities/:resourceId': 'llmo/can_view',
@@ -1112,6 +1113,7 @@ const routeFacsCapabilities = {
       'POST /state/access-mappings': 'aso/can_manage_users',
       'PATCH /state/access-mappings/:id': 'aso/can_manage_users',
       'DELETE /state/access-mappings/:id': 'aso/can_manage_users',
+      'DELETE /organizations/:organizationId/trial-users/:trialUserId': 'aso/can_manage_users',
       'GET /organizations/:organizationId/permission/audit-logs': 'aso/can_manage_users',
 
       // ---- View (read-only) ----------------------------------------------
@@ -1426,7 +1428,7 @@ const routeFacsCapabilities = {
     'fixId', 'geoExperimentId', 'guidelineId', 'intentKey',
     'jobId', 'jobType', 'onboardingId', 'opportunityId', 'plgOnboardingId',
     'promptId', 'questionKey', 'reportId', 'suggestionId', 'tokenId',
-    'topicId',
+    'topicId', 'trialUserId',
     // Resources not yet in any product's FACS scope (graduate to a product
     // map when ReBAC is added). `siteId` is omitted — it is the ASO ReBAC
     // anchor and lives in PRODUCTS_FACS_RESOURCE_PARAM_ALIASES.ASO above.

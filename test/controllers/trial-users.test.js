@@ -1062,6 +1062,148 @@ describe('Trial User Controller', () => {
     });
   });
 
+  describe('deleteTrialUser', () => {
+    const trialUserId = '223e4567-e89b-12d3-a456-426614174001';
+    let invitedUser;
+
+    const buildContext = ({ facs, permissions = [] } = {}) => ({
+      params: { organizationId, trialUserId },
+      log: mockLogger,
+      attributes: {
+        ...(facs ? { facs } : {}),
+        authInfo: new AuthInfo()
+          .withType('jwt')
+          .withProfile({ facs_permissions: permissions })
+          .withAuthenticated(true),
+      },
+    });
+
+    beforeEach(() => {
+      invitedUser = {
+        getId: () => trialUserId,
+        getOrganizationId: () => organizationId,
+        getStatus: () => 'INVITED',
+        remove: sandbox.stub().resolves(),
+      };
+      mockDataAccess.TrialUser.findById = sandbox.stub().resolves(invitedUser);
+    });
+
+    it('deletes an INVITED trial user when FACS did not defer (check bypassed)', async () => {
+      const result = await trialUserController.deleteTrialUser(buildContext());
+
+      expect(result.status).to.equal(204);
+      expect(mockDataAccess.TrialUser.findById).to.have.been.calledWith(trialUserId);
+      expect(invitedUser.remove).to.have.been.calledOnce;
+    });
+
+    it('deletes when FACS deferred and caller holds llmo/can_manage_users', async () => {
+      const result = await trialUserController.deleteTrialUser(buildContext({
+        facs: { enabled: true, product: 'LLMO' },
+        permissions: ['llmo/can_manage_users'],
+      }));
+
+      expect(result.status).to.equal(204);
+      expect(invitedUser.remove).to.have.been.calledOnce;
+    });
+
+    it('returns forbidden when FACS deferred and caller lacks can_manage_users', async () => {
+      const result = await trialUserController.deleteTrialUser(buildContext({
+        facs: { enabled: true, product: 'LLMO' },
+        permissions: ['llmo/can_view', 'llmo/can_configure'],
+      }));
+
+      expect(result.status).to.equal(403);
+      expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+      expect(invitedUser.remove).to.not.have.been.called;
+    });
+
+    it('returns forbidden when FACS deferred and authInfo is missing', async () => {
+      const context = buildContext({ facs: { enabled: true, product: 'LLMO' } });
+      delete context.attributes.authInfo;
+
+      const result = await trialUserController.deleteTrialUser(context);
+
+      expect(result.status).to.equal(403);
+    });
+
+    it('returns bad request for invalid organization ID', async () => {
+      const context = buildContext();
+      context.params.organizationId = 'invalid';
+
+      const result = await trialUserController.deleteTrialUser(context);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Organization ID required');
+    });
+
+    it('returns bad request for invalid trial user ID', async () => {
+      const context = buildContext();
+      context.params.trialUserId = 'invalid';
+
+      const result = await trialUserController.deleteTrialUser(context);
+
+      expect(result.status).to.equal(400);
+      expect((await result.json()).message).to.equal('Trial user ID required');
+    });
+
+    it('returns not found when organization does not exist', async () => {
+      mockDataAccess.Organization.findById = sandbox.stub().resolves(null);
+
+      const result = await trialUserController.deleteTrialUser(buildContext());
+
+      expect(result.status).to.equal(404);
+      expect((await result.json()).message).to.equal('Organization not found');
+    });
+
+    it('returns forbidden when caller lacks organization access', async () => {
+      mockAccessControlUtil.hasAccess.resolves(false);
+
+      const result = await trialUserController.deleteTrialUser(buildContext());
+
+      expect(result.status).to.equal(403);
+      expect(invitedUser.remove).to.not.have.been.called;
+    });
+
+    it('returns not found when trial user does not exist', async () => {
+      mockDataAccess.TrialUser.findById = sandbox.stub().resolves(null);
+
+      const result = await trialUserController.deleteTrialUser(buildContext());
+
+      expect(result.status).to.equal(404);
+      expect((await result.json()).message).to.equal('Trial user not found');
+    });
+
+    it('returns not found when trial user belongs to another organization', async () => {
+      invitedUser.getOrganizationId = () => '999e4567-e89b-12d3-a456-426614174999';
+
+      const result = await trialUserController.deleteTrialUser(buildContext());
+
+      expect(result.status).to.equal(404);
+      expect(invitedUser.remove).to.not.have.been.called;
+    });
+
+    ['REGISTERED', 'BLOCKED', 'DELETED'].forEach((status) => {
+      it(`returns conflict when trial user status is ${status}`, async () => {
+        invitedUser.getStatus = () => status;
+
+        const result = await trialUserController.deleteTrialUser(buildContext());
+
+        expect(result.status).to.equal(409);
+        expect((await result.json()).message).to.equal('Only trial users with status INVITED can be deleted');
+        expect(invitedUser.remove).to.not.have.been.called;
+      });
+    });
+
+    it('returns internal server error when removal fails', async () => {
+      invitedUser.remove = sandbox.stub().rejects(new Error('DB error'));
+
+      const result = await trialUserController.deleteTrialUser(buildContext());
+
+      expect(result.status).to.equal(500);
+      expect((await result.json()).message).to.equal('Failed to delete trial user');
+    });
+  });
+
   describe('getEmailPreferences', () => {
     it('should return email preferences for authenticated user', async () => {
       const mockTrialUserWithPrefs = {

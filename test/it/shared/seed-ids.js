@@ -320,6 +320,13 @@ export const NON_EXISTENT_ACCESS_ID = 'fa999999-9999-4999-b999-999999999999';
 export const TRIAL_USER_2_ID = 'c3333333-3333-4333-b333-333333333333';
 export const TRIAL_USER_2_EMAIL = 'test-delegate@example.com'; // matches delegatedUser JWT trial_email
 
+// ── TrialUsers for DELETE /organizations/:organizationId/trial-users/:trialUserId ──
+
+export const TRIAL_USER_DEL_ADMIN_ID = 'c4444444-4444-4444-b444-444444444444'; // ORG_1, INVITED
+export const TRIAL_USER_DEL_USER_ID = 'c5555555-5555-4555-b555-555555555555'; // ORG_1, INVITED
+export const TRIAL_USER_DEL_FACS_ID = 'c6666666-6666-4666-b666-666666666666'; // ORG_1, INVITED
+export const TRIAL_USER_DEL_ORG_2_ID = 'c7777777-7777-4777-b777-777777777777'; // ORG_2, INVITED
+
 // ── Non-existent IDs for 404 tests ──
 
 export const NON_EXISTENT_ORG_ID = '99999999-9999-4999-b999-999999999999';
