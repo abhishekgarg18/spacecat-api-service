@@ -1,3 +1,10 @@
+# [1.855.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.854.1...v1.855.0) (2026-10-13)
+
+
+### Features
+
+* **trial-users:** DELETE endpoint for pending trial user invites under FACS RBAC (LLMO-8339) ([#149](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/149)) ([e61e0ac](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/e61e0acb6f66aa8403f50536569db39c3fe93028))
+
 ## [1.854.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.854.0...v1.854.1) (2026-10-12)
 
 
