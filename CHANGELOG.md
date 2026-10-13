@@ -1,3 +1,10 @@
+# [1.859.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.858.0...v1.859.0) (2026-10-13)
+
+
+### Features
+
+* **audit:** disable v1 bbl triggers ([#168](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/168)) ([4849d53](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4849d535df89534999a054ae6eb7dc54ac6bb478))
+
 # [1.858.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.857.0...v1.858.0) (2026-10-13)
 
 
