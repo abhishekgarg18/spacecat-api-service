@@ -39,9 +39,12 @@ const FAILED_REASONS = {
  * `Cause` dimension + the log line — never to gate `ONBOARDED`.
  *
  * @param {object} [brandActivation]
- * @returns {'Brandalf'|'PromptSuggestion'|'Both'|'Unknown'}
+ * @returns {'BrandWrite'|'Brandalf'|'PromptSuggestion'|'Both'|'Unknown'}
  */
 function requiredWorkFailedCause(brandActivation = {}) {
+  if (brandActivation.brandWriteSkipped) {
+    return 'BrandWrite';
+  }
   const brandalf = brandActivation.brandalfTriggered === false;
   const prompt = Boolean(brandActivation.promptSuggestionSchedulesTimedOut)
     || Boolean(brandActivation.promptSuggestionSchedules?.some((r) => r.status === 'failed'));

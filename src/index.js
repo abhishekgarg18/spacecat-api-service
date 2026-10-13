@@ -517,16 +517,10 @@ const wrappedMain = wrap(run)
   })
   .with(authWrapper, {
     authHandlers: AUTH_HANDLERS,
-    // Declare the route-based anonymous bypass explicitly rather than inheriting the shared
-    // library's default, so this service owns the list of routes it leaves unauthenticated.
     // POST /slack/events is authenticated instead by slackSignatureWrapper above, which runs
     // before this wrapper.
-    //
-    // Inert on the currently pinned @adobe/spacecat-shared-http-utils (which does not read the
-    // option and applies its own default); it takes effect once the version carrying
-    // `anonymousEndpoints` is picked up. Declaring it now is forward-safe, not a behaviour
-    // change: the option replaces only the exact-match route list -- the unconditional OPTIONS
-    // and `POST /hooks/site-detection/*` bypasses are separate clauses it does not touch.
+    // The pinned http-utils 1.36.0 ignores anonymousEndpoints; retain the declaration
+    // for compatibility with later versions. Slack's signature wrapper remains required.
     anonymousEndpoints: ['POST /slack/events'],
   })
   .with(s2sAuthWrapper, { routeCapabilities: routeRequiredCapabilities });

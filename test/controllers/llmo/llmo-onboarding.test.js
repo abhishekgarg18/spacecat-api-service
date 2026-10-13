@@ -317,6 +317,14 @@ describe('LLMO Onboarding Functions', () => {
     deps['../../../src/support/brands-storage.js'] = {
       upsertBrand: options.mockUpsertBrand || sinon.stub().resolves({ id: 'brand-123', name: 'Test Brand' }),
     };
+    // LLMO-7369: default to non-Serenity (brand created `active`, historical
+    // behavior). Override via options.mockIsSerenityActiveForOrgOrThrow to
+    // exercise the Serenity `pending` (awaiting-provisioning) path, or make it
+    // reject to exercise the "flag unreadable, skip the write" path.
+    deps['../../../src/support/serenity/serenity-active.js'] = {
+      isSerenityActiveForOrgOrThrow: options.mockIsSerenityActiveForOrgOrThrow
+        || sinon.stub().resolves(false),
+    };
 
     if (options.mockIsSerenityActiveForBrand) {
       deps['../../../src/support/serenity/serenity-active.js'] = {
@@ -2079,7 +2087,7 @@ describe('LLMO Onboarding Functions', () => {
       expect(mockUpsertBrand.firstCall.args[0].brand.urls).to.deep.equal([
         { value: 'https://example.com', type: 'base' },
       ]);
-      expect(mockLog.info).to.have.been.calledWith('Created initial brand "Test Brand" in normalized table for site site123');
+      expect(mockLog.info).to.have.been.calledWith('Created initial brand "Test Brand" for site site123 status=active (semrushProvisioningPending=false)');
 
       // Verify enableAudits was called
       expect(mockDataAccess.Configuration.findLatest).to.have.been.called;
@@ -2109,7 +2117,8 @@ describe('LLMO Onboarding Functions', () => {
       expect(mockLog.info).to.have.been.calledWith('Created site site123 for https://example.com using LLMO onboarding mode v2');
     });
 
-    it('should continue onboarding when upsertBrand fails', async () => {
+    it('LLMO-7369: continues onboarding but reports warnings when upsertBrand fails '
+      + '(brandWriteSkipped, not a silent success)', async () => {
       const mockOrganization = {
         getId: sinon.stub().returns('org123'),
         getImsOrgId: sinon.stub().returns('ABC123@AdobeOrg'),
@@ -2216,15 +2225,19 @@ describe('LLMO Onboarding Functions', () => {
         clock.restore();
       }
 
-      // Onboarding completes successfully despite the upsertBrand failure: the initial
-      // brand write is best-effort, while the required Brandalf submission + schedule
-      // registration both succeed here, so requiredWorkFailed is false.
-      expect(result.message).to.equal('LLMO onboarding completed successfully');
-      expect(result.brandActivation?.requiredWorkFailed).to.be.false;
+      // LLMO-7369: the initial brand write is no longer purely best-effort for a
+      // Serenity-active org — a rejected upsertBrand must not be swallowed as if
+      // onboarding fully succeeded (no brand row, no resume hand-off offered).
+      // brandWriteSkipped flips requiredWorkFailed, and the final message reports
+      // warnings instead of an unconditional "completed successfully".
+      expect(result.message).to.equal(
+        'LLMO onboarding completed with warnings: required brand/prompt-generation work failed',
+      );
+      expect(result.brandActivation?.requiredWorkFailed).to.be.true;
+      expect(result.brandActivation?.brandWriteSkipped).to.be.true;
       expect(failingUpsertBrand).to.have.been.calledOnce;
-      expect(mockLog.warn).to.have.been.calledWith('Initial brand write failed: PostgREST unavailable');
-      expect(say).to.have.been.calledWith(
-        ':warning: Initial brand write failed; the brand may be unchanged or partially written. Check the onboarding logs.',
+      expect(mockLog.error).to.have.been.calledWith(
+        sinon.match(/Failed to upsert initial brand.*PostgREST unavailable/),
       );
       // Brandalf job should still be submitted
       expect(mockDrsClient.createFrom().submitJob)
@@ -2600,13 +2613,13 @@ describe('LLMO Onboarding Functions', () => {
       expect(result.message).to.equal('LLMO onboarding completed successfully');
       expect(result.brandActivation?.requiredWorkFailed).to.be.false;
       expect(mockUpsertBrand).to.have.been.calledOnce;
-      expect(mockLog.info).to.have.been.calledWith('Created initial brand "Test Brand" in normalized table for site site123');
+      expect(mockLog.info).to.have.been.calledWith('Created initial brand "Test Brand" for site site123 status=active (semrushProvisioningPending=false)');
     });
 
     // Onboards 'Test Brand' for site123 in org123 while the same-name brand
     // already exists as `existingBrand`; the caller supplies the Serenity stub.
     const onboardOverExistingBrand = async ({
-      existingBrand, mockIsSerenityActiveForBrand, say = sinon.stub(),
+      existingBrand, mockIsSerenityActiveForBrand, onboardingSource, say = sinon.stub(),
     }) => {
       const mockOrganization = {
         getId: sinon.stub().returns('org123'),
@@ -2710,7 +2723,12 @@ describe('LLMO Onboarding Functions', () => {
       let result;
       try {
         const pending = onboardWithMocks(
-          { domain: 'example.com', imsOrgId: 'ABC123@AdobeOrg', brandName: 'Test Brand' },
+          {
+            domain: 'example.com',
+            imsOrgId: 'ABC123@AdobeOrg',
+            brandName: 'Test Brand',
+            onboardingSource,
+          },
           context,
           say,
         );
@@ -2795,6 +2813,41 @@ describe('LLMO Onboarding Functions', () => {
         .to.equal('no-active-primary-brand');
       expect(mockIsSerenityActiveForBrand).to.not.have.been.called;
       expect(mockUpsertBrand).to.not.have.been.called;
+    });
+
+    it('preserves the Slack completion hand-off when an existing Serenity brand stays pending', async () => {
+      const { result, mockUpsertBrand } = await onboardOverExistingBrand({
+        existingBrand: {
+          id: 'existing-brand-1',
+          site_id: 'site123',
+          status: 'pending',
+          created_by: 'llmo-slack-onboarding',
+        },
+        mockIsSerenityActiveForBrand: sinon.stub().resolves(true),
+        onboardingSource: 'slack',
+      });
+
+      expect(mockUpsertBrand).to.not.have.been.called;
+      expect(result.brandActivation).to.include({
+        brandId: 'existing-brand-1',
+        semrushProvisioningPending: true,
+        completeOnboardingAvailable: true,
+        requiredWorkFailed: false,
+      });
+    });
+
+    it('reports a Slack brand-write failure when the existing pending Serenity flag cannot be read', async () => {
+      const { result, mockUpsertBrand } = await onboardOverExistingBrand({
+        existingBrand: { id: 'existing-brand-1', site_id: 'site123', status: 'pending' },
+        mockIsSerenityActiveForBrand: sinon.stub().rejects(new Error('flag lookup failed')),
+        onboardingSource: 'slack',
+      });
+
+      expect(mockUpsertBrand).to.not.have.been.called;
+      expect(result.brandActivation).to.include({
+        brandWriteSkipped: true,
+        requiredWorkFailed: true,
+      });
     });
 
     it('writes the initial brand over a pending same-name brand when Serenity is not active for it', async () => {
@@ -7162,6 +7215,239 @@ describe('LLMO Onboarding Functions', () => {
       expect(errorLog).to.include('status=503');
       // Onboarding still completed (Brandalf fired, resolve did not throw).
       expect(instance.submitJob).to.have.been.calledOnce;
+    });
+
+    it('LLMO-7369: creates the brand as pending for a Serenity-active org and signals provisioning pending', async () => {
+      const mockUpsertBrand = sandbox.stub().resolves({
+        id: 'brand-123', name: 'Test Brand', status: 'pending', createdBy: 'llmo-slack-onboarding',
+      });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().resolves(true),
+        }),
+        {
+          mockGetBrandBySite: sandbox.stub().resolves(null),
+        },
+      );
+
+      const context = buildV2Context();
+      const result = await activateBrandAndGeneratePrompts({
+        ...buildV2Params(context), onboardingSource: 'slack',
+      });
+
+      // Brand persisted as `pending` (awaiting IMS provisioning), never a
+      // misleading complete `active` brand with no Semrush sub-workspace.
+      expect(mockUpsertBrand).to.have.been.calledOnce;
+      expect(mockUpsertBrand.firstCall.args[0].brand).to.include({ status: 'pending' });
+      expect(mockUpsertBrand.firstCall.args[0].createdBy).to.equal('llmo-slack-onboarding');
+      // Signals for the Slack authenticated hand-off.
+      expect(result.semrushProvisioningPending).to.equal(true);
+      expect(result.completeOnboardingAvailable).to.equal(true);
+      expect(result.brandId).to.equal('brand-123');
+      expect(result.promptSuggestionSchedulesSkipped).to.equal('no-active-primary-brand');
+      expect(result.requiredWorkFailed).to.equal(false);
+      expect(context.log.error).to.not.have.been.called;
+    });
+
+    it('LLMO-7369: creates the brand as active (no provisioning-pending) for a non-Serenity org', async () => {
+      const mockUpsertBrand = sandbox.stub().resolves({ id: 'brand-123', name: 'Test Brand' });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().resolves(false),
+        }),
+      );
+
+      const context = buildV2Context();
+      const result = await activateBrandAndGeneratePrompts(buildV2Params(context));
+
+      expect(mockUpsertBrand.firstCall.args[0].brand).to.include({ status: 'active' });
+      expect(mockUpsertBrand.firstCall.args[0]).not.to.have.property('createdBy');
+      expect(result.semrushProvisioningPending).to.equal(false);
+    });
+
+    it('LLMO-7369: leaves non-Slack onboarding active even in a Serenity-enabled org', async () => {
+      const flagRead = sandbox.stub().resolves(true);
+      const mockUpsertBrand = sandbox.stub().resolves({ id: 'brand-123', status: 'active' });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: flagRead,
+        }),
+      );
+      const result = await activateBrandAndGeneratePrompts(buildV2Params(buildV2Context()));
+      expect(flagRead).not.to.have.been.called;
+      expect(mockUpsertBrand.firstCall.args[0].brand.status).to.equal('active');
+      expect(mockUpsertBrand.firstCall.args[0]).not.to.have.property('createdBy');
+      expect(result.semrushProvisioningPending).to.equal(false);
+    });
+
+    it('LLMO-7369: keeps new Slack brands active when Serenity is disabled', async () => {
+      const mockUpsertBrand = sandbox.stub().resolves({
+        id: 'brand-123', status: 'active', createdBy: 'llmo-slack-onboarding',
+      });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().resolves(false),
+        }),
+      );
+      const result = await activateBrandAndGeneratePrompts({
+        ...buildV2Params(buildV2Context()), onboardingSource: 'slack',
+      });
+      expect(mockUpsertBrand.firstCall.args[0].brand.status).to.equal('active');
+      expect(result.semrushProvisioningPending).to.equal(false);
+      expect(result.completeOnboardingAvailable).to.equal(false);
+    });
+
+    it('LLMO-7369: leaves an existing active brand active during Slack re-onboarding', async () => {
+      const context = buildV2Context();
+      context.dataAccess.services.postgrestClient.from().select().eq().eq().maybeSingle.resolves({
+        data: { id: 'brand-123', status: 'active', site_id: 'site-123' }, error: null,
+      });
+      const mockUpsertBrand = sandbox.stub().resolves({ id: 'brand-123', status: 'active' });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().resolves(true),
+        }),
+      );
+      const result = await activateBrandAndGeneratePrompts({
+        ...buildV2Params(context), onboardingSource: 'slack',
+      });
+      expect(mockUpsertBrand.firstCall.args[0].brand.status).to.equal('active');
+      expect(result.semrushProvisioningPending).to.equal(false);
+    });
+
+    it('LLMO-7369: does not advertise full completion for an existing unmarked draft', async () => {
+      const mockUpsertBrand = sandbox.stub().resolves({
+        id: 'brand-123', status: 'pending', createdBy: 'system',
+      });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().resolves(true),
+        }),
+      );
+      const result = await activateBrandAndGeneratePrompts({
+        ...buildV2Params(buildV2Context()), onboardingSource: 'slack',
+      });
+      expect(result.semrushProvisioningPending).to.equal(true);
+      expect(result.completeOnboardingAvailable).to.equal(false);
+    });
+
+    it('LLMO-7369: surfaces a failed Slack brand lookup instead of reporting success', async () => {
+      const context = buildV2Context();
+      context.dataAccess.services.postgrestClient.from().select().eq().eq().maybeSingle.resolves({
+        data: null, error: { message: 'PostgREST unavailable' },
+      });
+      const mockUpsertBrand = sandbox.stub();
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+        }),
+      );
+      const params = { ...buildV2Params(context), onboardingSource: 'slack' };
+      const result = await activateBrandAndGeneratePrompts(params);
+      expect(result.brandWriteSkipped).to.equal(true);
+      expect(result.requiredWorkFailed).to.equal(true);
+      expect(mockUpsertBrand).not.to.have.been.called;
+      expect(params.say).to.have.been.calledWith(sinon.match('could not look up existing brand'));
+      expect(context.log.error).to.have.been.calledWith(sinon.match('failed to look up existing brand'));
+    });
+
+    it('LLMO-7369: reports a preserved Slack draft as pending even when Serenity is disabled', async () => {
+      const mockUpsertBrand = sandbox.stub().resolves({
+        id: 'brand-123', status: 'pending', createdBy: 'llmo-slack-onboarding',
+      });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().resolves(false),
+        }),
+      );
+      const result = await activateBrandAndGeneratePrompts({
+        ...buildV2Params(buildV2Context()), onboardingSource: 'slack',
+      });
+      expect(result.semrushProvisioningPending).to.equal(true);
+      expect(result.completeOnboardingAvailable).to.equal(true);
+    });
+
+    it('LLMO-7369: skips the initial brand write when the serenity flag read fails '
+      + '(never falls back to `active`)', async () => {
+      const mockUpsertBrand = sandbox.stub().resolves({ id: 'brand-123', name: 'Test Brand' });
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().rejects(new Error('PostgREST timeout')),
+        }),
+      );
+
+      const context = buildV2Context();
+      const params = { ...buildV2Params(context), onboardingSource: 'slack' };
+      const result = await activateBrandAndGeneratePrompts(params);
+
+      // A transient flag-read failure must never resolve to "not Serenity" and
+      // write `active` — that would silently reproduce the stuck-brand bug this
+      // ticket fixes. The whole write is skipped instead.
+      expect(mockUpsertBrand).to.not.have.been.called;
+      expect(context.log.error).to.have.been.calledWith(
+        sinon.match(/Skipping initial brand write: failed to read serenity flag/),
+      );
+      expect(result.brandId).to.equal(null);
+      expect(result.semrushProvisioningPending).to.equal(false);
+
+      // LLMO-7369: this must be user-visible (not just a log line) and must flip
+      // requiredWorkFailed, so the Slack caller cannot report an unconditional
+      // "completed successfully" for a brand that was never written, and the
+      // reconcile script's row-scan gap is at least offset by an immediate signal.
+      expect(params.say).to.have.been.calledWith(
+        sinon.match(/Brand not created: could not read Serenity flag/),
+      );
+      expect(result.brandWriteSkipped).to.equal(true);
+      expect(result.requiredWorkFailed).to.equal(true);
+    });
+
+    it('LLMO-7369: surfaces a rejected upsertBrand as brandWriteSkipped instead of the '
+      + 'generic best-effort catch (never a silent success)', async () => {
+      const mockUpsertBrand = sandbox.stub().rejects(new Error('PostgREST unavailable'));
+      const { activateBrandAndGeneratePrompts } = await esmockOnboarding(
+        createCommonEsmockDependencies({
+          mockDrsClient: createMockDrsClient(sandbox),
+          mockUpsertBrand,
+          mockIsSerenityActiveForOrgOrThrow: sandbox.stub().resolves(true),
+        }),
+      );
+
+      const context = buildV2Context();
+      const params = buildV2Params(context);
+      const result = await activateBrandAndGeneratePrompts(params);
+
+      // The write was attempted (unlike the flag-read failure above, which never
+      // calls upsertBrand at all) but rejected — the outer best-effort catch must
+      // not swallow this silently, or no brand row exists, no resume hand-off is
+      // offered, and onboarding could still report success once DRS finishes.
+      expect(mockUpsertBrand).to.have.been.calledOnce;
+      expect(context.log.error).to.have.been.calledWith(
+        sinon.match(/Failed to upsert initial brand.*PostgREST unavailable/),
+      );
+      expect(params.say).to.have.been.calledWith(
+        sinon.match(/Brand not created: could not save brand/),
+      );
+      expect(result.brandId).to.equal(null);
+      expect(result.semrushProvisioningPending).to.equal(false);
+      expect(result.brandWriteSkipped).to.equal(true);
+      expect(result.requiredWorkFailed).to.equal(true);
     });
 
     it('does not abort onboarding when DrsClient.createFrom throws (best-effort contract)', async () => {

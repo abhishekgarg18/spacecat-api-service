@@ -202,6 +202,45 @@ export async function isSerenityActiveForOrg(ctx, spaceCatId, log) {
 }
 
 /**
+ * Same predicate as {@link isSerenityActiveForOrg}, but a PostgREST read failure
+ * PROPAGATES instead of resolving to `false`. `isSerenityActiveForOrg` is correct
+ * for hot-path reads that only ever gate a *rejection* (an org this call cannot
+ * confirm active is simply treated as not active, and the caller 403s or falls
+ * back — never a state that needs undoing). It is WRONG wherever the result also
+ * gates a *write*: brand creation (LLMO-7369) persists `active` when this
+ * resolves `false`, so a transient read error there would silently reproduce the
+ * exact stuck-brand bug this ticket exists to fix (a Serenity org's brand
+ * written `active` with no Semrush workspace). Callers on that path must catch
+ * and skip the write instead of proceeding on an assumed `false`.
+ *
+ * Bypasses the flag cache (unlike {@link isSerenityActiveForOrg}) — this predicate
+ * exists specifically for the once-per-brand-creation call, so the extra read
+ * is not a hot-path cost, and caching a transient failure's absence would be
+ * meaningless (nothing is cached on failure either way).
+ *
+ * @param {object} ctx - Request context (uses
+ *   `ctx.dataAccess.services.postgrestClient`).
+ * @param {string} spaceCatId - SpaceCat organization UUID.
+ * @returns {Promise<boolean>} `true` only when the organization's own serenity
+ *   row is on.
+ * @throws {Error} When the flag could not be read (missing PostgREST client, or
+ *   a PostgREST read error).
+ */
+export async function isSerenityActiveForOrgOrThrow(ctx, spaceCatId) {
+  const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
+  if (!postgrestClient?.from) {
+    throw new Error('[serenity] isSerenityActiveForOrgOrThrow: PostgREST client unavailable');
+  }
+  const scopes = await readFeatureFlagScopes({
+    organizationId: spaceCatId,
+    product: SERENITY_FEATURE_FLAG_PRODUCT,
+    flagName: SERENITY_FEATURE_FLAG_NAME,
+    postgrestClient,
+  });
+  return scopes?.orgRow?.flag_value === true;
+}
+
+/**
  * Central predicate: is the Semrush-backed "serenity" experience active for one
  * brand? Resolves the brand's override of `LLMO/serenity` and falls back to the
  * organization's own row (cached, both scopes in one read).

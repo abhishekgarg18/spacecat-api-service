@@ -16,6 +16,41 @@ import {
 } from '../seed-ids.js';
 import { INTENT_ROOT_NAME } from '../../../../src/support/serenity/prompt-tags.js';
 import { SERENITY_CLASSIFY_JOB_ID } from '../../postgres/seed-data/async-jobs.js';
+import { createSerenityTransport } from '../../../../src/support/serenity/rest-transport.js';
+import { pollProjectPublished, PUBLISH_OUTCOME } from '../../../../src/support/serenity/handlers/publish-status.js';
+
+async function waitForPublishedMarket(client, base, created) {
+  // POST markets accepts async publication; dependent reads need its confirmed attempt.
+  // The same bounded poll used by activation talks to the real vendor mock, not a stub.
+  const transport = createSerenityTransport({
+    env: {
+      SEMRUSH_PROJECTS_BASE_URL: `https://localhost:${process.env.IT_PE_MOCK_PORT || '8443'}/enterprise/projects/api`,
+    },
+    imsToken: 'integration-test-mock',
+  });
+  const {
+    workspaceId, projectId, geoTargetId, languageCode,
+  } = created.body;
+  const confirmed = await pollProjectPublished(transport, workspaceId, projectId, {
+    attempts: 100, intervalMs: 100,
+  });
+  expect(confirmed.outcome, JSON.stringify(confirmed)).to.equal(PUBLISH_OUTCOME.PUBLISHED);
+  const path = `${base}/markets/${geoTargetId}/${languageCode}`;
+  let response = await client.get(path);
+  // Publish completion can precede the project listing's read-view update.
+  for (let attempt = 0; attempt < 100
+    && response.status === 404 && response.body.error === 'marketNotFound'; attempt += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    // eslint-disable-next-line no-await-in-loop
+    response = await client.get(path);
+  }
+  expect(response.status, JSON.stringify(response.body)).to.equal(200);
+  expect(response.body.semrushProjectId).to.equal(projectId);
+  return response;
+}
 
 /**
  * End-to-end tests for the /serenity/* surface (LLMO-5190), driven against the
@@ -437,7 +472,7 @@ export default function serenityTests(
       });
       expect(created.status).to.equal(201);
 
-      const detail = await getHttpClient().admin.get(`${base}/markets/${US_GEO}/en`);
+      const detail = await waitForPublishedMarket(getHttpClient().admin, base, created);
       expect(detail.status).to.equal(200);
       expect(detail.body.domain).to.equal('site2.example.com');
     });
@@ -461,7 +496,9 @@ export default function serenityTests(
     });
 
     it('POST /serenity/tags registers a category tag on the market (201)', async () => {
-      await createUsMarket();
+      const created = await createUsMarket();
+      expect(created.status).to.equal(201);
+      await waitForPublishedMarket(getHttpClient().admin, base, created);
       const res = await getHttpClient().admin.post(`${base}/tags`, {
         type: 'category', name: 'Footwear', geoTargetId: US_GEO, languageCode: 'en',
       });

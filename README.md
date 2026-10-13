@@ -361,6 +361,19 @@ LLMO onboarding requires the following env variable:
 SLACK_LLMO_ALERTS_CHANNEL_ID=slack channel id for LLMO onboarding alerts (data folder exists, site already assigned)
 ```
 
+LLMO onboarding completion link (Slack -> elmo-ui hand-off, LLMO-7369):
+
+```plaintext
+LLMO_UI_BASE_URL=base URL of the standalone elmo-ui (serenity-ui) app.
+  Required for a clickable direct brand link in Slack; no production fallback.
+  If unset, Slack omits the link and logs a warning.
+```
+
+Approving a Slack-created pending Serenity brand opens the completion wizard in
+elmo-ui. The operator selects markets/languages and prompt generation; authenticated
+activation with `completeOnboarding: true` provisions the sub-workspace and projects.
+Other pending-brand approvals retain their existing sub-workspace-only behavior.
+
 Sandbox audit rate-limit (optional):
 
 Minimum hours that must elapse before the same audit can run again for the same site. 

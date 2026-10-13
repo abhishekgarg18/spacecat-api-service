@@ -1684,8 +1684,11 @@ v2-serenity-activate:
       the brand into sub-workspace mode), then per supplied market creates-or-resumes a
       draft and publishes it once. Markets are caller-supplied (reactivation
       re-supplies them — there is no stored market memory). A pending (draft)
-      brand activates sub-workspace-only regardless of supplied markets — no
-      project is created. Idempotent on the workspace; per-market it is
+      brand normally activates sub-workspace-only — no project is created.
+      A Slack-created brand may explicitly request `completeOnboarding: true`
+      with its primary URL and selected markets/languages to provision projects
+      as part of approval. Creation provenance is checked server-side; other
+      pending approvals are unchanged. Idempotent on the workspace; per-market it is
       409-safe (an already-live slice is reported, not duplicated).
 
       A primary URL/domain is REQUIRED to activate. Activation resolves the primary
@@ -1702,7 +1705,7 @@ v2-serenity-activate:
       chain succeeds — sub-workspace ensured, EVERY market's project live, the
       brand linked to its sub-workspace, AND every project mirrored as a Site
       (`brand_sites` type=`serenity`). If ANY step fails, a pending brand STAYS
-      pending and the response is HTTP 502 (its stash + workspace pointer are kept
+      pending and the response is HTTP 502 (its workspace pointer is kept
       intact; retry converges idempotently). An already-active brand re-supplying
       markets is never downgraded (a partial failure is reported as 207).
     operationId: activateSerenityBrand
@@ -1727,6 +1730,15 @@ v2-serenity-activate:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityActivateResponse' }
       '400': { $ref: './responses.yaml#/400' }
+      '403':
+        description: >-
+          SpaceCat organization access or Semrush access was denied.
+          A Semrush 403 while provisioning the sub-workspace is classified as
+          semrushWorkspaceAdminRequired; missing workspace-admin access is a
+          possible cause, not a guaranteed diagnosis.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '404':
         description: Organization, brand, or parent workspace not found, or serenity is not active for the organization.
       '409':

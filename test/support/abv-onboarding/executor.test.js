@@ -345,6 +345,7 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
     { name: 'PromptSuggestion (a schedule failed)', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, promptSuggestionSchedules: [{ status: 'failed' }] }, cause: 'PromptSuggestion' },
     { name: 'Both', brandActivation: { requiredWorkFailed: true, brandalfTriggered: false, promptSuggestionSchedulesTimedOut: true }, cause: 'Both' },
     { name: 'Unknown', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, promptSuggestionSchedules: [{ status: 'ok' }] }, cause: 'Unknown' },
+    { name: 'BrandWrite', brandActivation: { requiredWorkFailed: true, brandalfTriggered: true, brandWriteSkipped: true }, cause: 'BrandWrite' },
   ].forEach(({ name, brandActivation, cause }) => {
     it(`requiredWorkFailed cause=${name} -> ONBOARDED with the matching metric dimension`, async () => {
       AbvOnboardingClaim.acquire.resolves(acquired());

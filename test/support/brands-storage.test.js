@@ -1938,6 +1938,56 @@ describe('brands-storage', () => {
   });
 
   describe('upsertBrand', () => {
+    it('keeps a Slack draft pending when Brandalf enrichment upserts an active payload', async () => {
+      const client = createCapturingClient({
+        brands: [
+          {
+            data: {
+              id: BRAND_ID,
+              site_id: PRODUCT_SITE_ID,
+              status: 'pending',
+              created_by: 'llmo-slack-onboarding',
+            },
+            error: null,
+          },
+          { data: { id: BRAND_ID }, error: null },
+          { data: makeBrandRow({ status: 'pending' }), error: null },
+        ],
+      });
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', status: 'active' },
+        postgrestClient: client,
+      });
+      const { row } = client.capturedCalls.upsert.find((call) => call.table === 'brands');
+      expect(row.status).to.equal('pending');
+      expect(row).not.to.have.property('created_by');
+    });
+
+    for (const existing of [null, { id: BRAND_ID, status: 'pending' }]) {
+      it(`stamps Slack creation provenance only for a new brand (existing=${!!existing})`, async () => {
+        const client = createCapturingClient({
+          brands: [
+            { data: existing, error: null },
+            { data: { id: BRAND_ID }, error: null },
+            { data: makeBrandRow({ created_by: 'llmo-slack-onboarding' }), error: null },
+          ],
+        });
+        await upsertBrand({
+          organizationId: ORG_ID,
+          brand: { name: 'Test', status: 'pending' },
+          createdBy: 'llmo-slack-onboarding',
+          postgrestClient: client,
+        });
+        const { row } = client.capturedCalls.upsert.find((call) => call.table === 'brands');
+        if (existing) {
+          expect(row).not.to.have.property('created_by');
+        } else {
+          expect(row.created_by).to.equal('llmo-slack-onboarding');
+        }
+      });
+    }
+
     it('throws when postgrestClient is missing', async () => {
       await expect(upsertBrand({
         organizationId: ORG_ID, brand: { name: 'Test' }, postgrestClient: null,

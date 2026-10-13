@@ -202,6 +202,14 @@ export const ERROR_CODES = Object.freeze({
   // main_brand:true) could not be established. Surfaced via
   // MainBrandBenchmarkInvariantError, below.
   MAIN_BRAND_BENCHMARK_INVARIANT: 'mainBrandBenchmarkInvariant',
+  // LLMO-7369: the signed-in operator's own Semrush identity was rejected
+  // specifically while minting/adopting the org's parent sub-workspace during
+  // pending -> active resume (authorize() already confirmed SpaceCat-side
+  // access). Distinct from the generic 'forbidden'/'Upstream authorization
+  // failed' token so a Sites Internal operator isn't left guessing between
+  // "no SpaceCat access" and "no Semrush workspace-admin role" — both surface
+  // as a bare 403 otherwise.
+  SEMRUSH_WORKSPACE_ADMIN_REQUIRED: 'semrushWorkspaceAdminRequired',
 });
 
 /**

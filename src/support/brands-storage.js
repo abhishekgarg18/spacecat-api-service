@@ -26,6 +26,8 @@ import {
 } from './serenity/serenity-active.js';
 import { sanitizeRegions } from './customer-config-mapper.js';
 
+export const SLACK_ONBOARDING_CREATED_BY = 'llmo-slack-onboarding';
+
 // Upper bound for the active-brand duplicate scan (LLMO-7284). Comfortably above
 // any realistic active-brands-per-org count. It makes a silent PostgREST
 // truncation DETECTABLE only when the server's `db-max-rows` is >= this value: a
@@ -1211,7 +1213,7 @@ export async function getBrandContext(organizationId, brandId, postgrestClient) 
 
 /**
  * Lightweight brand/org-membership + primary-site lookup. Selects only
- * `id, name, site_id`
+ * `id, name, site_id, created_by`
  * — unlike {@link getBrandById}, which pays for a wide 8-table join
  * (`BRAND_SELECT`: aliases, social accounts, earned sources, competitors, sites,
  * urls) to build the full brand DTO. Callers that only need to confirm a brand
@@ -1221,7 +1223,8 @@ export async function getBrandContext(organizationId, brandId, postgrestClient) 
  * @param {string} organizationId - SpaceCat organization UUID.
  * @param {string} brandId - Brand UUID.
  * @param {object} postgrestClient - PostgREST client.
- * @returns {Promise<{id: string, name: string, baseSiteId: string | null} | null>}
+ * @returns {Promise<{id: string, name: string, baseSiteId: string | null,
+ *   createdBy?: string, status: string | null} | null>}
  *   the brand's id, name, and primary Site id, or null if it doesn't exist /
  *   doesn't belong to the org.
  */
@@ -1232,7 +1235,7 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
 
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('id, name, site_id, status')
+    .select('id, name, site_id, created_by, status')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -1244,6 +1247,7 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
     id: data.id,
     name: data.name,
     baseSiteId: hasText(data.site_id) ? data.site_id : null,
+    ...(hasText(data.created_by) ? { createdBy: data.created_by } : {}),
     // Soft-delete marker. Deletion keeps the row (renamed, status 'deleted'),
     // so callers that must not act on a deleted brand can check this. Live
     // brands may legitimately carry a null status.
@@ -1791,6 +1795,7 @@ export async function assertNoDuplicateActiveBrandName({
  * @param {object} params.brand - Brand data in V2 config shape
  * @param {object} params.postgrestClient - PostgREST client
  * @param {string} [params.updatedBy] - User performing the operation
+ * @param {string} [params.createdBy] - Creation provenance, only stamped on a new brand.
  * @param {object} [params.log] - Logger (defaults to console).
  * @param {string|null} [params.forceBrandId] - Pre-generated brand id to persist
  *   (serenity-first provisioning); null lets the DB generate it.
@@ -1803,6 +1808,7 @@ export async function upsertBrand({
   brand: rawBrand,
   postgrestClient,
   updatedBy = 'system',
+  createdBy,
   log = console,
   // Serenity-first provisioning: when a brand is created in Semrush-prompts mode
   // the sub-workspace + project are provisioned BEFORE the row is written, so the
@@ -1831,7 +1837,7 @@ export async function upsertBrand({
   // inherits the deleted brand's site_id and anchoring state (LLMO-5919).
   const { data: existing, error: existingError } = await postgrestClient
     .from('brands')
-    .select('id, site_id, status')
+    .select('id, site_id, status, created_by')
     .eq('organization_id', organizationId)
     .eq('name', brand.name)
     .neq('status', 'deleted')
@@ -1852,9 +1858,20 @@ export async function upsertBrand({
   // create path, subworkspace mode or not, so semrush_sub_workspace_id is no
   // longer a substitute anchor. Respect persisted site_id on the update path.
   const hasAnchor = hasText(brand.baseSiteId) || hasText(existing?.site_id);
-  const status = (!hasAnchor && (brand.status || 'active') === 'active')
+  const preserveSlackDraft = existing?.status === 'pending'
+    && existing.created_by === SLACK_ONBOARDING_CREATED_BY
+    && (brand.status || 'active') === 'active';
+  const requestedStatus = preserveSlackDraft ? 'pending' : (brand.status || 'active');
+  // Brandalf enrichment must not approve a Slack draft before its authenticated
+  // project-provisioning flow. That flow persists activation via updateBrand.
+  if (preserveSlackDraft) {
+    log.info('Preserving pending Slack onboarding draft during enrichment', {
+      organizationId, brandId: existing.id, brandName: brand.name,
+    });
+  }
+  const status = (!hasAnchor && requestedStatus === 'active')
     ? 'pending'
-    : (brand.status || 'active');
+    : requestedStatus;
 
   // LLMO-5587: a by-name upsert that resolves onto an existing *active* brand must
   // not silently demote it to pending — that is the express.adobe.com vector (a
@@ -1906,6 +1923,10 @@ export async function upsertBrand({
     social: [],
     updated_by: updatedBy,
   };
+  // Creation provenance survives subsequent Brandalf upserts and operator edits.
+  if (!existing && hasText(createdBy)) {
+    row.created_by = createdBy;
+  }
 
   // Serenity-first create: force the pre-generated id (so the row matches the
   // sub-workspace title key) and bind the brand to its sub-workspace in the same

@@ -38,8 +38,8 @@ import {
 } from '../../support/llmo-onboarding-mode.js';
 import { upsertFeatureFlag } from '../../support/feature-flags-storage.js';
 import { detectCdnForDomain } from '../../support/cdn-detection.js';
-import { upsertBrand } from '../../support/brands-storage.js';
-import { isSerenityActiveForBrand } from '../../support/serenity/serenity-active.js';
+import { SLACK_ONBOARDING_CREATED_BY, upsertBrand } from '../../support/brands-storage.js';
+import { isSerenityActiveForBrand, isSerenityActiveForOrgOrThrow } from '../../support/serenity/serenity-active.js';
 import { assertSiteOrgReassignmentSafe } from '../../support/site-org-reassignment.js';
 import {
   PROMPT_SUGGESTION_PIPELINES,
@@ -1377,6 +1377,7 @@ export async function enqueueLlmoOnboardingPublish(context, site, dataFolder) {
  *   promptSuggestionSchedules: Array<object>|null,
  *   promptSuggestionSchedulesTimedOut: boolean,
  *   requiredWorkFailed: boolean,
+ *   brandWriteSkipped: boolean,
  * }>} A submission-level summary (LLMO-7218 AC3/AC4) of the best-effort DRS side-effects
  *   this function runs. "Submission" because Brandalf and prompt generation both complete
  *   asynchronously via a DRS-side callback this repo has no visibility into (LLMO-4258
@@ -1394,6 +1395,7 @@ export async function activateBrandAndGeneratePrompts({
   imsOrgId,
   baseURL,
   region,
+  onboardingSource,
   context,
   say = () => {},
 }) {
@@ -1410,6 +1412,17 @@ export async function activateBrandAndGeneratePrompts({
   let promptGenerationError = null;
   let promptSuggestionSchedules = null;
   let promptSuggestionSchedulesTimedOut = false;
+  // LLMO-7369: signals for the Slack/HTTP caller so it can distinguish a fully
+  // onboarded brand from a Serenity brand that still needs IMS-authenticated
+  // Semrush provisioning (and build the authenticated resume hand-off).
+  let semrushProvisioningPending = false;
+  let completeOnboardingAvailable = false;
+  let provisionedBrandId = null;
+  // LLMO-7369: a failed Serenity-flag read below skips the brand write entirely (fail-closed
+  // precaution). Without this, that outcome was invisible to both the Slack operator (who saw
+  // an unconditional success message) and the reconcile script (which only scans EXISTING brand
+  // rows, so a never-written brand can never be found). Feeds requiredWorkFailed below.
+  let brandWriteSkipped = false;
   let promptSuggestionSchedulesSkipped = null;
   let initialBrandWriteIntentionallySkipped = false;
 
@@ -1431,7 +1444,7 @@ export async function activateBrandAndGeneratePrompts({
       let flagError;
       const { data: existingBrand, error: lookupError } = await postgrestClient
         .from('brands')
-        .select('id, site_id, status')
+        .select('id, site_id, status, created_by')
         .eq('organization_id', organization.getId())
         .eq('name', brandName.trim())
         .maybeSingle();
@@ -1441,9 +1454,16 @@ export async function activateBrandAndGeneratePrompts({
         // query failure rather than throwing, so without this check a transient
         // failure would fall through to upsertBrand and could re-point an
         // existing brand's primary site. Skip the write as a precaution.
-        log.warn(`Skipping initial brand write: failed to look up existing brand "${brandName.trim()}" `
-          + `(org ${organization.getId()}): ${lookupError.message}`);
-        say(':warning: Initial brand write skipped: the existing-brand lookup failed. Check the onboarding logs.');
+        const lookupFailure = `Skipping initial brand write: failed to look up existing brand "${brandName.trim()}" `
+          + `(org ${organization.getId()}): ${lookupError.message}`;
+        if (onboardingSource === 'slack') {
+          brandWriteSkipped = true;
+          log.error(lookupFailure);
+          say(':warning: Brand not created: could not look up existing brand - re-run onboarding');
+        } else {
+          log.warn(lookupFailure);
+          say(':warning: Initial brand write skipped: the existing-brand lookup failed. Check the onboarding logs.');
+        }
       } else if (existingBrand?.site_id && existingBrand.site_id !== site.getId()) {
         initialBrandWriteIntentionallySkipped = true;
         log.warn(`Skipping initial brand write: brand "${brandName.trim()}" `
@@ -1464,11 +1484,17 @@ export async function activateBrandAndGeneratePrompts({
           return true;
         })) {
         if (flagError) {
+          brandWriteSkipped = onboardingSource === 'slack';
           log.warn('Skipping initial brand write: could not read the serenity flag for pending brand '
             + `"${brandName.trim()}" (org ${organization.getId()}): ${flagError.message}`);
           say(`:warning: Initial brand write skipped: the serenity flag could not be read for pending brand ${existingBrand.id}. Check the onboarding logs.`);
         } else {
           initialBrandWriteIntentionallySkipped = true;
+          if (onboardingSource === 'slack') {
+            provisionedBrandId = existingBrand.id;
+            semrushProvisioningPending = true;
+            completeOnboardingAvailable = existingBrand.created_by === SLACK_ONBOARDING_CREATED_BY;
+          }
           // The anchored upsert below would promote this pending Serenity brand
           // to active without provisioning its Semrush sub-workspace. Such a
           // brand is activated only by the serenity activation route.
@@ -1486,21 +1512,61 @@ export async function activateBrandAndGeneratePrompts({
         // DEFAULT_BRAND_REGION placeholder (consistent with the V2 config +
         // brandAliases, both overwritten by Brandalf's async result).
         const stubRegions = onboardingStubRegions(region);
-        await upsertBrand({
-          organizationId: organization.getId(),
-          brand: {
-            name: brandName.trim(),
-            status: 'active',
-            baseSiteId: site.getId(),
-            region: stubRegions,
-            urls: [{ value: baseURL, type: 'base' }],
-            brandAliases: [{ name: brandName.trim(), regions: stubRegions }],
-          },
-          postgrestClient,
-          updatedBy: 'llmo-onboarding',
-          log,
-        });
-        log.info(`Created initial brand "${brandName}" in normalized table for site ${site.getId()}`);
+        // Only Slack lacks the user's IMS identity and needs this pending hand-off.
+        // Other V2 callers retain their existing status behavior. A failed Slack
+        // flag read must not masquerade as disabled and write an active brand.
+        let serenityActive;
+        try {
+          serenityActive = onboardingSource === 'slack'
+            ? await isSerenityActiveForOrgOrThrow(context, organization.getId())
+            : false;
+        } catch (orgFlagError) {
+          // LLMO-7369: surface this as a user-visible, reconcile-detectable failure instead of
+          // a log line alone — see the brandWriteSkipped declaration above for why silence here
+          // was a bug (no brand row, a false "completed successfully" Slack message, and a gap
+          // the reconcile script's row-scan could never find).
+          brandWriteSkipped = true;
+          log.error('Skipping initial brand write: failed to read serenity flag for org '
+            + `${organization.getId()}: ${orgFlagError.message}`);
+          say(':warning: Brand not created: could not read Serenity flag - re-run onboarding');
+        }
+        if (serenityActive !== undefined) {
+          const brandStatus = (serenityActive && existingBrand?.status !== 'active') ? 'pending' : 'active';
+          try {
+            const upserted = await upsertBrand({
+              organizationId: organization.getId(),
+              brand: {
+                name: brandName.trim(),
+                status: brandStatus,
+                baseSiteId: site.getId(),
+                region: stubRegions,
+                urls: [{ value: baseURL, type: 'base' }],
+                brandAliases: [{ name: brandName.trim(), regions: stubRegions }],
+              },
+              postgrestClient,
+              updatedBy: 'llmo-onboarding',
+              ...(onboardingSource === 'slack' ? { createdBy: SLACK_ONBOARDING_CREATED_BY } : {}),
+              log,
+            });
+            provisionedBrandId = upserted?.id ?? existingBrand?.id ?? null;
+            const persistedStatus = upserted?.status ?? brandStatus;
+            semrushProvisioningPending = onboardingSource === 'slack' && persistedStatus === 'pending';
+            completeOnboardingAvailable = semrushProvisioningPending
+              && upserted?.createdBy === SLACK_ONBOARDING_CREATED_BY;
+            log.info(`Created initial brand "${brandName}" for site ${site.getId()} `
+              + `status=${persistedStatus} (semrushProvisioningPending=${semrushProvisioningPending})`);
+          } catch (upsertError) {
+            // LLMO-7369: same rationale as the flag-read catch above — a rejected write must
+            // not silently fall through to the generic outer catch below (which only logs a
+            // warning), because that would leave both brandWriteSkipped and
+            // semrushProvisioningPending false: no brand row exists, no pending/resume hand-off
+            // is offered, yet onboarding could still report success once DRS finishes.
+            brandWriteSkipped = true;
+            log.error(`Failed to upsert initial brand "${brandName.trim()}" for org `
+              + `${organization.getId()}: ${upsertError.message}`);
+            say(':warning: Brand not created: could not save brand - re-run onboarding');
+          }
+        }
       }
     } catch (brandError) {
       log.warn(`Initial brand write failed: ${brandError.message}`);
@@ -1601,7 +1667,7 @@ export async function activateBrandAndGeneratePrompts({
         promptSuggestionSchedules = scheduleResult.results;
         if (scheduleResult.skipped) {
           promptSuggestionSchedulesSkipped = scheduleResult.reason;
-          if (!initialBrandWriteIntentionallySkipped) {
+          if (!initialBrandWriteIntentionallySkipped && !semrushProvisioningPending) {
             log.error(`Required onboarding schedules skipped for site ${site.getId()}: ${scheduleResult.reason}`);
             say(`:warning: Required onboarding schedules skipped for site ${site.getId()}: ${scheduleResult.reason}`);
           }
@@ -1675,8 +1741,9 @@ export async function activateBrandAndGeneratePrompts({
   const requiredWorkFailed = onboardingMode === LLMO_ONBOARDING_MODE_V2
     ? !brandalfTriggered || promptSuggestionSchedulesTimedOut
       || (promptSuggestionSchedulesSkipped === 'no-active-primary-brand'
-        && !initialBrandWriteIntentionallySkipped)
+        && !initialBrandWriteIntentionallySkipped && !semrushProvisioningPending)
       || Boolean(promptSuggestionSchedules?.some((r) => r.status === 'failed'))
+      || brandWriteSkipped
     : promptGenerationJobId === null;
 
   return {
@@ -1688,6 +1755,11 @@ export async function activateBrandAndGeneratePrompts({
     promptSuggestionSchedulesTimedOut,
     ...(promptSuggestionSchedulesSkipped ? { promptSuggestionSchedulesSkipped } : {}),
     requiredWorkFailed,
+    // LLMO-7369
+    semrushProvisioningPending,
+    completeOnboardingAvailable,
+    brandId: provisionedBrandId,
+    brandWriteSkipped,
   };
 }
 
@@ -1712,7 +1784,7 @@ export async function activateBrandAndGeneratePrompts({
 export async function performLlmoOnboarding(params, context, say = () => {}) {
   const {
     domain, baseURL: providedBaseURL, brandName, imsOrgId, deliveryType,
-    region, siteOnly = false,
+    region, siteOnly = false, onboardingSource,
   } = params;
   const { env, log } = context;
 
@@ -1907,6 +1979,7 @@ export async function performLlmoOnboarding(params, context, say = () => {}) {
         imsOrgId,
         baseURL,
         region,
+        onboardingSource,
         context,
         say,
       });

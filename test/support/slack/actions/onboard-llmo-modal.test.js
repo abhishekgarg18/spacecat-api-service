@@ -510,6 +510,76 @@ describe('onboard-llmo-modal', () => {
       expect(triggerBrandProfileAgentStub).to.have.been.calledOnce;
     });
 
+    [
+      { uiBase: 'https://abv.adobe.com', eligible: true },
+      { uiBase: undefined, eligible: true },
+      { uiBase: 'https://abv.adobe.com', eligible: false },
+    ].forEach(({ uiBase, eligible }) => {
+      it(`LLMO-7369: pending hand-off with UI base ${uiBase} and completion eligibility ${eligible}`, async () => {
+        const mockSite = createDefaultMockSite(sandbox);
+        const lambdaCtx = createDefaultMockLambdaCtx(sandbox, { mockSite });
+        lambdaCtx.env.LLMO_UI_BASE_URL = uiBase;
+        const slackCtx = createDefaultMockSlackCtx(sandbox);
+        const sayStub = slackCtx.say;
+
+        const performLlmoOnboardingStub = sandbox.stub().resolves({
+          site: mockSite,
+          siteId: 'site123',
+          organizationId: 'org123',
+          baseURL: 'https://example.com',
+          dataFolder: 'example-com',
+          message: 'LLMO onboarding completed successfully',
+          brandActivation: {
+            requiredWorkFailed: false,
+            semrushProvisioningPending: true,
+            completeOnboardingAvailable: eligible,
+            brandId: 'brand-123',
+          },
+        });
+
+        const modalPending = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
+          '../../../../src/controllers/llmo/llmo-onboarding.js': {
+            performLlmoOnboarding: performLlmoOnboardingStub,
+            validateSiteNotOnboarded: sandbox.stub().resolves({ isValid: true }),
+            generateDataFolder: sandbox.stub().returns('example-com'),
+          },
+          '../../../../src/utils/slack/base.js': sharedSlackMock,
+          '../../../../src/support/brand-profile-trigger.js': {
+            triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
+          },
+        });
+
+        await modalPending.onboardSite(
+          {
+            baseURL: 'https://example.com',
+            brandName: 'Test Brand',
+            imsOrgId: 'ABC123@AdobeOrg',
+            deliveryType: 'aem_edge',
+          },
+          lambdaCtx,
+          slackCtx,
+        );
+
+        // AC3: must NOT claim complete; must show the pending hand-off variant.
+        expect(sayStub).to.not.have.been.calledWith(sinon.match(':white_check_mark: *LLMO onboarding completed successfully!*'));
+        expect(sayStub).to.have.been.calledWith(sinon.match('Semrush provisioning still required'));
+        expect(sayStub).to.have.been.calledWith(sinon.match('Semrush provisioning is pending'));
+        // AC4: direct elmo-ui deep link (no backend auth-bypass route involved).
+        if (uiBase) {
+          expect(sayStub).to.have.been.calledWith(sinon.match(
+            'https://abv.adobe.com/org/org123/brands-management?editBrandId=brand-123',
+          ));
+        } else {
+          expect(lambdaCtx.log.warn).to.have.been.calledWith(sinon.match('LLMO_UI_BASE_URL is not configured'));
+          expect(sayStub).not.to.have.been.calledWith(sinon.match('brands-management?editBrandId='));
+          expect(sayStub).to.have.been.calledWith(sinon.match('authenticated Brands UI'));
+        }
+        expect(sayStub).to.have.been.calledWith(sinon.match(
+          eligible ? 'complete the wizard to select markets' : 'add projects from the Markets tab',
+        ));
+      });
+    });
+
     it('should surface region in the success message when supplied (LLMO-4683)', async () => {
       const input = {
         baseURL: 'https://example.com',

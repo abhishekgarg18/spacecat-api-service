@@ -593,7 +593,7 @@ name, and parent.
 | GET | `/serenity/tags/search?geoTargetId=&languageCode=&q=&limit=&cursor=` | Search the plain `tag` dimension (never `category`/other dimensions) for names/paths containing `q` (NFKC-normalized, case-insensitive), ranked exact > prefix > substring > path. **Rollout:** default-off per brand behind `LLMO/serenity_tag_multi_dimension` — the SAME flag that unlocks arbitrary-depth custom `tag` authoring (create/rename/re-parent beyond depth 2/3), since cross-level search and deep authoring ship as one capability; the environment-wide `SERENITY_TAG_SEARCH_DISABLED=true` switch is an independent emergency backout for this endpoint alone and never disables deep authoring. **Cost profile:** every call — including each subsequent cursor page — re-walks the complete tag tree from Semrush with no caching (up to `SERENITY_TAG_TREE_MAX_PARENTS` parent reads and `SERENITY_TAG_TREE_MAX_PAGES_PER_PARENT` pages per parent at concurrency `SERENITY_TAG_TREE_CONCURRENCY`, bounded by `SERENITY_TAG_TREE_MAX_DURATION_MS`), so a type-ahead client MUST debounce. A `200` is never budget-truncated — budget exhaustion and traversal failures fail closed with `503` (`tagTreeLimitExceeded` for configured ceilings, `tagTreeReadIncomplete` when an upstream level cannot be proven complete, and `tagTreeDataIntegrity` for contradictory tree relationships) instead of returning partial matches — but it is a level-by-level read, not a point-in-time transaction: a tag created into an already-visited level mid-walk is simply absent until the next call, and `complete: true` asserts only "not truncated". Returns an opaque, versioned base64url JSON `cursor` for the next page (`null` once exhausted), bound to the normalized query and taxonomy revision. The cursor carries no organization, brand, workspace, project, or authorization authority: every page reauthenticates, resolves the project server-side, and re-reads the taxonomy; a revision change returns `409 tagSearchSnapshotChanged`. The emergency environment switch returns `503 tagSearchUnavailable` after normal org/brand authorization and before Semrush project resolution or traversal. | `searchSerenityTags` |
 | GET | `/serenity/models?geoTargetId=&languageCode=` | AI models for one slice (catalog mode when no params) | `listSerenityModels` |
 | PUT | `/serenity/models` | Replace the AI-model set for one slice (publishes after change) | `updateSerenityModels` |
-| POST | `/serenity/activate` | Activate into sub-workspace mode. A **pending** brand activates sub-workspace-only (ensure sub-workspace + flip active, no markets); an already-**active** brand's body-supplied markets are provisioned (reactivation) | `activateSerenityBrand` |
+| POST | `/serenity/activate` | Ordinary pending approval ensures only a sub-workspace. Slack-created pending brands may opt into `completeOnboarding` to provision explicit markets before activation; active brands support body-driven reactivation | `activateSerenityBrand` |
 | POST | `/serenity/deactivate` | Deactivate: decommission the sub-workspace + disconnect the brand back to flat mode | `deactivateSerenityBrand` |
 
 **Durable prompt-import rollout:** `LLMO/serenity_async_classification` is an
@@ -1025,9 +1025,10 @@ A brand runs in one of two modes, decided entirely by `brands.semrush_sub_worksp
 `POST /serenity/activate` moves a brand into sub-workspace mode. There are two
 paths, keyed on the brand's current status (LLMO-6405):
 
-**Pending brand → sub-workspace-only.** Activating a *pending* (draft) brand ONLY
-ensures its Semrush sub-workspace (the active-brand anchor), clears any legacy
-provisioning stash, and flips the brand `active` — **HTTP 200 with an empty
+**Ordinary pending approval → sub-workspace-only.** Without `completeOnboarding`,
+activating a *pending* (draft) brand only
+ensures its Semrush sub-workspace (the active-brand anchor) and flips the brand
+`active` — **HTTP 200 with an empty
 `markets[]`**, no project, no Site mirror. Markets are Semrush projects the user
 adds afterwards from the Markets tab (the wizard's approve sends an empty body).
 Any `markets` / `brandDomain` / stash on a pending brand is **ignored for
@@ -1035,6 +1036,21 @@ provisioning** — the brand is anchored by its primary site (`brands.site_id`, 
 create). If the sub-workspace is ensured upstream but the `active` flip fails to
 persist, the brand stays `pending` and returns **502 `serenityActivationIncomplete`**
 (idempotent to retry — the sub-workspace 409s on the next attempt).
+
+**Slack pending completion → workspace and projects.** A brand stamped on create
+with `created_by = 'llmo-slack-onboarding'` may send `completeOnboarding: true`.
+This requires an existing primary site, `brandDomain`, and 1–50 explicit
+market/language pairs. The existing customer controls supply these and the
+`generatePrompts` choice. The full path waits for workspace readiness, provisions
+and confirms every selected project, and links the **original primary site by id**,
+without resolving a replacement from the caller's URL. It persists active status
+only when project provisioning and site linking succeed. Partial failure returns
+502 `serenityActivationIncomplete` and leaves the draft pending; retries reuse
+confirmed-live projects. Prompt generation and data collection may remain asynchronous.
+Other brands cannot opt into this Slack-specific mode (400).
+Re-running Slack onboarding for the same pending brand preserves its authenticated
+completion hand-off. Recurring prompt-suggestion schedules wait for an active primary brand;
+that intentional pending state is not a schedule-registration failure.
 
 This route is the only route that promotes an existing pending brand to `active`
 while serenity is active for it. The legacy promotion routes —
@@ -1071,9 +1087,9 @@ collapse to one Site mirror. (Distinct-domain markets under one brand are not
 produced by this path today; if that changes, the site-link step must require a
 linked Site per distinct market domain.)
 
-- Body: `{ brandDomain?, brandNames?, brandDisplayName?, markets?: [{ market, languageCode, name? }] }`. **All body fields are optional.** A pending brand's approve sends an empty body (→ sub-workspace-only). For an active brand, `markets` is **capped at 50** (400 above that); an empty `markets` with a resolved `brandDomain` provisions one `US`/`en` fallback project; a body that resolves no markets and no `brandDomain` is a no-op re-ensure.
-- **No stash-driven provisioning (LLMO-6405, SITES-49448).** A pending brand activates sub-workspace-only regardless of `brands.pending_semrush_provisioning`; activation no longer reads OR clears the stash — the column is a deprecated, unwritten remnant, slated for removal once existing legacy drafts drain (serenity-docs post-GA cleanup).
-- Response: **200** — a pending brand's sub-workspace-only activation (flips to `active`), or a fully-succeeded active reactivation. **502 `serenityActivationIncomplete`** — a pending brand whose sub-workspace ensured upstream but whose `active` flip did not persist (stays `pending`, idempotent retry). **502 `subworkspaceCreationFailed`** — a readiness check observed a terminal sub-workspace status; deactivate the brand before retrying activation. **504 `subworkspaceCreationTimeout`** — the sub-workspace remained transient through the bounded readiness poll. **207 Multi-Status** — an *already-active* brand re-supplying markets where ≥1 fails; never downgraded, stays `active`.
+- Body: `{ completeOnboarding?, brandDomain?, primaryUrl?, brandNames?, brandDisplayName?, generatePrompts?, markets?: [{ market, languageCode, name? }] }`. Fields remain optional for ordinary approval; Slack completion requires the fields described above. For an active brand, `markets` is **capped at 50** (400 above that); an empty `markets` with a resolved `brandDomain` provisions one `US`/`en` fallback project; a body that resolves no markets and no `brandDomain` is a no-op re-ensure.
+- **No stash-driven provisioning (LLMO-6405, SITES-49448).** No activation path derives projects from `brands.pending_semrush_provisioning`; Slack completion supplies them explicitly. Activation no longer reads OR clears the stash — the column is a deprecated, unwritten remnant, slated for removal once existing legacy drafts drain (serenity-docs post-GA cleanup).
+- Response: **200** — ordinary pending approval, successful full Slack completion, or fully-succeeded active reactivation. **502 `serenityActivationIncomplete`** — pending full completion with incomplete project/site linking, or any pending approval whose `active` flip did not persist (stays `pending`, idempotent retry). **502 `subworkspaceCreationFailed`** — a readiness check observed a terminal sub-workspace status; deactivate the brand before retrying activation. **504 `subworkspaceCreationTimeout`** — the sub-workspace remained transient through the bounded readiness poll. **207 Multi-Status** — an *already-active* brand re-supplying markets where ≥1 fails; never downgraded, stays `active`.
 - Idempotent: an existing market returns 409 `sliceExists` and counts as live only when its latest async status reads `done`; a project with unpublished updates is re-published. A 202 alone never qualifies a market for the site mirror or fully-succeeded response. An already-active brand is not downgraded if confirmation is pending; it receives 207 with each market's `publishStatus`.
 
 `POST /serenity/deactivate` moves a brand back to flat mode:

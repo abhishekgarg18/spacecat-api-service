@@ -11,6 +11,7 @@
  */
 
 import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
+import { hasText } from '@adobe/spacecat-shared-utils';
 import {
   postErrorMessage,
 } from '../../../utils/slack/base.js';
@@ -445,6 +446,7 @@ export async function onboardSite(input, lambdaCtx, slackCtx) {
         brandName,
         imsOrgId,
         deliveryType,
+        onboardingSource: 'slack',
         ...(region ? { region } : {}),
       },
       lambdaCtx,
@@ -457,17 +459,56 @@ export async function onboardSite(input, lambdaCtx, slackCtx) {
     // already streamed to this thread in real time as they happened; this final banner must
     // not override that with an unconditional checkmark when required work actually failed.
     const requiredWorkFailed = result.brandActivation?.requiredWorkFailed ?? false;
+    // LLMO-7369: for a Serenity-active org the brand was created `pending` because
+    // Semrush provisioning needs an IMS identity this context does not have.
+    const semrushPending = result.brandActivation?.semrushProvisioningPending ?? false;
+    const completionGuidance = result.brandActivation?.completeOnboardingAvailable
+      ? '*Approve* the pending brand and complete the wizard to select markets, languages, and prompt generation. This provisions the Semrush sub-workspace and projects as yourself.'
+      : '*Approve* the pending brand to provision its workspace, then add projects from the Markets tab and configure prompts. This existing draft is not eligible for the Slack completion wizard.';
+    const pendingBrandId = result.brandActivation?.brandId ?? null;
+    const spaceCatOrgId = site.getOrganizationId?.();
+    // LLMO-7369: direct deep link to elmo-ui's brand-approval flow, where a signed-in
+    // Serenity user completes Semrush provisioning as themselves via POST /serenity/activate.
+    // No backend hand-off/redirect route is used — ?editBrandId=<brandId> is elmo-ui's own
+    // established deep-link contract for opening one brand's config directly on
+    // /brands-management (see project-elmo-ui's brandsManagementQueryParams.ts).
+    // LLMO_UI_BASE_URL is REQUIRED (no hardcoded-prod-URL fallback): a dev/stage deploy that
+    // never set this var should visibly omit the link rather than send operators to the
+    // wrong environment's brand-approval UI.
+    const uiBase = env.LLMO_UI_BASE_URL;
+    const resumeLink = (semrushPending && pendingBrandId && spaceCatOrgId && hasText(uiBase))
+      ? `${uiBase.replace(/\/$/, '')}/org/${spaceCatOrgId}/brands-management?editBrandId=${encodeURIComponent(pendingBrandId)}`
+      : null;
+    if (semrushPending && pendingBrandId && spaceCatOrgId && !hasText(uiBase)) {
+      log.warn('onboard-llmo-modal: LLMO_UI_BASE_URL is not configured; Slack message will '
+        + 'fall back to generic resume guidance with no direct link.');
+    }
     const regionLine = region ? `\n:globe_with_meridians: *Region:* ${region}` : '';
-    const statusLine = requiredWorkFailed
-      ? ':warning: *LLMO onboarding completed with warnings* — see the messages above for what needs manual follow-up.'
-      : ':white_check_mark: *LLMO onboarding completed successfully!*';
+    let statusLine;
+    if (requiredWorkFailed) {
+      statusLine = ':warning: *LLMO onboarding completed with warnings* — see the messages above for what needs manual follow-up.';
+    } else if (semrushPending) {
+      // LLMO-7369 AC3: must not claim Semrush-backed onboarding is complete when it is not.
+      statusLine = ':hourglass_flowing_sand: *Brandalf/DRS onboarding submitted — Semrush provisioning still required.*';
+    } else {
+      statusLine = ':white_check_mark: *LLMO onboarding completed successfully!*';
+    }
+    // LLMO-7369 AC3/AC4: tell the operator Semrush is not yet provisioned and hand
+    // off to the authenticated UI to complete it as themselves.
+    const semrushBlock = semrushPending
+      ? `\n\n:hourglass_flowing_sand: *Semrush provisioning is pending* — this brand is *not yet usable* in Brand Visibility (no Semrush sub-workspace/project yet), because the Slack context has no IMS identity to provision one.${
+        resumeLink
+          ? `\n:arrow_right: *Complete provisioning (sign-in required):* ${resumeLink}\nOpen the link while signed in, then ${completionGuidance}`
+          : `\n:arrow_right: Complete provisioning from the authenticated Brands UI: open Brand Visibility while signed in, then ${completionGuidance}`
+      }`
+      : '';
     const message = `${statusLine}
 
 :link: *Site:* ${baseURL}
 :identification_card: *Site ID:* ${siteId}
 :file_folder: *Data Folder:* ${dataFolder}
 :label: *Brand:* ${brandName}
-:identification_card: *IMS Org ID:* ${imsOrgId}${regionLine}
+:identification_card: *IMS Org ID:* ${imsOrgId}${regionLine}${semrushBlock}
 
 The LLMO Customer Analysis handler has been triggered. It will take a few minutes to complete.`;
 

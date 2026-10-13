@@ -199,6 +199,62 @@ describe('isSerenityActiveForOrg', () => {
   });
 });
 
+describe('isSerenityActiveForOrgOrThrow', () => {
+  let readScopesStub;
+  let isSerenityActiveForOrgOrThrow;
+
+  beforeEach(async () => {
+    readScopesStub = sinon.stub();
+    const mod = await esmock('../../../src/support/serenity/serenity-active.js', {
+      '../../../src/support/feature-flags-storage.js': {
+        readFeatureFlagScopes: readScopesStub,
+      },
+    });
+    ({ isSerenityActiveForOrgOrThrow } = mod);
+  });
+
+  afterEach(() => sinon.restore());
+
+  it('returns true when the org row is true', async () => {
+    readScopesStub.resolves(scopes({ org: true }));
+    expect(await isSerenityActiveForOrgOrThrow(fakeCtx(), ORG)).to.equal(true);
+    expect(readScopesStub.firstCall.args[0]).to.include({
+      organizationId: ORG,
+      product: 'LLMO',
+      flagName: 'serenity',
+    });
+  });
+
+  it('returns false when the org row is explicitly false', async () => {
+    readScopesStub.resolves(scopes({ org: false }));
+    expect(await isSerenityActiveForOrgOrThrow(fakeCtx(), ORG)).to.equal(false);
+  });
+
+  it('returns false when the org has no row, defaulting OFF', async () => {
+    readScopesStub.resolves(scopes());
+    expect(await isSerenityActiveForOrgOrThrow(fakeCtx(), ORG)).to.equal(false);
+  });
+
+  it('PROPAGATES a read error instead of resolving to false (the fail-closed '
+    + 'default is wrong wherever the result also gates a write — LLMO-7369)', async () => {
+    readScopesStub.rejects(new Error('PostgREST timeout'));
+    await expect(isSerenityActiveForOrgOrThrow(fakeCtx(), ORG)).to.be.rejectedWith('PostgREST timeout');
+  });
+
+  it('throws when the PostgREST client is unavailable, without calling readFeatureFlagScopes', async () => {
+    const ctx = { dataAccess: { services: {} } };
+    await expect(isSerenityActiveForOrgOrThrow(ctx, ORG)).to.be.rejectedWith('PostgREST client unavailable');
+    expect(readScopesStub).to.not.have.been.called;
+  });
+
+  it('does not use the flag cache: two calls each read', async () => {
+    readScopesStub.resolves(scopes({ org: true }));
+    await isSerenityActiveForOrgOrThrow(fakeCtx(), ORG);
+    await isSerenityActiveForOrgOrThrow(fakeCtx(), ORG);
+    expect(readScopesStub).to.have.been.calledTwice;
+  });
+});
+
 describe('isSerenityActiveForBrand', () => {
   let readScopesStub;
   let isSerenityActiveForBrand;

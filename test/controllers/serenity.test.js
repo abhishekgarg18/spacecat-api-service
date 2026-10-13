@@ -3510,6 +3510,68 @@ describe('SerenityController', () => {
       expect(JSON.stringify(body)).to.not.include(SUBWS);
     });
 
+    // LLMO-7369: authorize() already confirmed SpaceCat-side access, so a
+    // Semrush 403 while minting the pending brand's sub-workspace is a
+    // DIFFERENT denial (the operator's own Semrush identity lacks
+    // workspace-admin on the org's parent workspace) — it must not collapse
+    // into the same generic 'forbidden'/'Upstream authorization failed'
+    // envelope every other Semrush call also raises on a 403. A 401 is
+    // deliberately NOT re-tagged this way — see the next test.
+    it('activate re-tags a Semrush 403 while minting the sub-workspace as semrushWorkspaceAdminRequired, redacted', async () => {
+      const upstream = new RealSerenityTransportError(403, 'gateway-url-with-workspace-uuid', { secret: 'leak' });
+      ensureSubworkspaceStub.rejects(upstream);
+      getBrandBaseSiteIdStub.resolves('primary-site');
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+      const response = await controller.activate(fakeContext());
+      const body = await readBody(response);
+
+      expect(response.status).to.equal(403);
+      expect(body.error).to.equal(ERROR_CODES.SEMRUSH_WORKSPACE_ADMIN_REQUIRED);
+      expect(body.error).to.not.equal('forbidden');
+      expect(body.message).to.not.equal('Upstream authorization failed');
+      expect(body.message).to.match(/workspace-admin/);
+      expect(JSON.stringify(body)).to.not.match(/gateway-url-with-workspace-uuid/);
+      expect(JSON.stringify(body)).to.not.match(/leak/);
+    });
+
+    // Bot review (LLMO-7369): a Semrush 401 means the bearer token itself was
+    // rejected (invalid/expired) — an authentication failure, not a missing
+    // workspace-admin role. It must stay on the generic 401 path (same
+    // `authenticationRequired` token/contract every other Semrush call
+    // returns on a 401) instead of being relabeled `semrushWorkspaceAdminRequired`,
+    // which would send an operator with a stale session after a role they may
+    // already have.
+    it('activate leaves a Semrush 401 while minting the sub-workspace on the generic authentication path (not re-tagged), redacted', async () => {
+      const upstream = new RealSerenityTransportError(401, 'token expired', { secret: 'leak' });
+      ensureSubworkspaceStub.rejects(upstream);
+      getBrandBaseSiteIdStub.resolves('primary-site');
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+      const response = await controller.activate(fakeContext());
+      const body = await readBody(response);
+
+      expect(response.status).to.equal(401);
+      expect(body.error).to.equal('authenticationRequired');
+      expect(body.error).to.not.equal(ERROR_CODES.SEMRUSH_WORKSPACE_ADMIN_REQUIRED);
+      expect(body.message).to.equal('Upstream authorization failed');
+      expect(JSON.stringify(body)).to.not.match(/token expired/);
+    });
+
+    it('activate leaves an unrelated (non-auth) Semrush upstream failure on the generic path', async () => {
+      const upstream = new RealSerenityTransportError(503, 'upstream down', { secret: 'leak' });
+      ensureSubworkspaceStub.rejects(upstream);
+      getBrandBaseSiteIdStub.resolves('primary-site');
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+      const response = await controller.activate(fakeContext());
+      const body = await readBody(response);
+
+      expect(response.status).to.equal(502);
+      expect(body.error).to.equal('serenityUpstreamError');
+      expect(body.error).to.not.equal(ERROR_CODES.SEMRUSH_WORKSPACE_ADMIN_REQUIRED);
+    });
+
     it('activate ensures the subworkspace ONCE for the batch and creates each market against it', async () => {
       handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
       // Body-driven market provisioning runs ONLY for an already-active brand
@@ -3533,6 +3595,169 @@ describe('SerenityController', () => {
       expect(updateBrandStub).to.have.been.calledOnce;
       expect(updateBrandStub.firstCall.args[0].updates).to.include({
         status: 'active', baseSiteId: 'site-uuid-1',
+      });
+    });
+
+    describe('Slack full onboarding', () => {
+      const data = {
+        completeOnboarding: true,
+        brandDomain: 'example.com',
+        primaryUrl: 'https://example.com/brand',
+        brandNames: ['Test Brand'],
+        generatePrompts: true,
+        markets: [{ market: 'US', languageCode: 'en' }, { market: 'DE', languageCode: 'de' }],
+      };
+
+      beforeEach(() => {
+        getBrandIdentityStub.resolves({
+          id: BRAND,
+          name: 'Test Brand',
+          baseSiteId: 'site-uuid-1',
+          createdBy: 'llmo-slack-onboarding',
+        });
+        handlers.handleCreateMarketSubworkspace.resolves({
+          status: 201, body: { publishStatus: 'done' },
+        });
+      });
+
+      it('provisions a pending Slack brand through workspace, projects, site links, and activation', async () => {
+        const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => null });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(fakeContext({
+          brand, data,
+        }));
+        const result = await readBody(response);
+        expect(response.status).to.equal(200);
+        expect(result.status).to.equal('active');
+        expect(result.markets).to.have.length(2);
+        expect(ensureSubworkspaceStub).to.have.been.calledOnce;
+        expect(ensureSubworkspaceStub.firstCall.args[6].createReadiness).to.equal(undefined);
+        expect(handlers.handleCreateMarketSubworkspace).to.have.been.calledTwice;
+        for (const call of handlers.handleCreateMarketSubworkspace.getCalls()) {
+          expect(call.args[5]).to.equal(SUBWS);
+          expect(call.args[3].primaryUrl).to.equal(data.primaryUrl);
+          expect(call.args[7]).to.include({ generateTopics: true, confirmPublish: true });
+        }
+        expect(ensureMarketSiteStub).to.have.been.calledOnce;
+        expect(ensureMarketSiteStub.firstCall.args[1].siteId).to.equal('site-uuid-1');
+        expect(linkSiteToLiveRowsStub).to.have.been.calledOnce;
+        expect(updateBrandStub.firstCall.args[0].updates).to.include({
+          status: 'active', baseSiteId: 'site-uuid-1',
+        });
+      });
+
+      it('leaves the draft pending on a partial failure, and reuses live slices on retry', async () => {
+        handlers.handleCreateMarketSubworkspace.onCall(0).resolves({
+          status: 201, body: { publishStatus: 'done' },
+        });
+        handlers.handleCreateMarketSubworkspace.onCall(1).resolves({
+          status: 503, body: { error: 'upstreamFailure' },
+        });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const ctx = fakeContext({ data });
+        const first = await controller.activate(ctx);
+        expect(first.status).to.equal(502);
+        expect((await readBody(first)).status).to.equal('pending');
+        expect(updateBrandStub).not.to.have.been.called;
+        expect(ensureMarketSiteStub).not.to.have.been.called;
+
+        handlers.handleCreateMarketSubworkspace.onCall(2).resolves({
+          status: 409, body: { publishStatus: 'done' },
+        });
+        handlers.handleCreateMarketSubworkspace.onCall(3).resolves({
+          status: 201, body: { publishStatus: 'done' },
+        });
+        const retry = await controller.activate(ctx);
+        expect(retry.status).to.equal(200);
+        expect((await readBody(retry)).status).to.equal('active');
+        expect(updateBrandStub).to.have.been.calledOnce;
+      });
+
+      it('does not activate when site linking fails', async () => {
+        ensureMarketSiteStub.resolves(null);
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(
+          fakeContext({ data }),
+        );
+        expect(response.status).to.equal(502);
+        expect((await readBody(response)).status).to.equal('pending');
+        expect(updateBrandStub).not.to.have.been.called;
+      });
+
+      it('does not generate prompts when the operator opts out', async () => {
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(fakeContext({
+          data: { ...data, generatePrompts: false },
+        }));
+        expect(response.status).to.equal(200);
+        expect(handlers.handleCreateMarketSubworkspace.firstCall.args[7].generateTopics)
+          .to.equal(false);
+        expect(maybeEnqueueMarketGenerationStub).not.to.have.been.called;
+      });
+
+      it('preserves the targeted Semrush 403 classification during full onboarding', async () => {
+        ensureSubworkspaceStub.rejects(new RealSerenityTransportError(403, 'secret', {}));
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(
+          fakeContext({ data }),
+        );
+        expect(response.status).to.equal(403);
+        expect((await readBody(response)).error).to.equal('semrushWorkspaceAdminRequired');
+        expect(handlers.handleCreateMarketSubworkspace).not.to.have.been.called;
+      });
+
+      it('rejects non-Slack brands instead of changing their approval flow', async () => {
+        getBrandIdentityStub.resolves({
+          id: BRAND, baseSiteId: 'site-uuid-1', createdBy: 'system',
+        });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(
+          fakeContext({ data }),
+        );
+        expect(response.status).to.equal(400);
+        expect(ensureSubworkspaceStub).not.to.have.been.called;
+      });
+
+      [
+        { markets: [] },
+        { markets: Array.from({ length: 51 }, () => ({ market: 'US', languageCode: 'en' })) },
+        { markets: [null] },
+        { markets: [{ market: 'US' }] },
+        { markets: [{ market: 'invalid', languageCode: 'en' }] },
+        { markets: [{ market: 'US', languageCode: 'invalid-language-code' }] },
+        { brandDomain: '' },
+      ].forEach((invalid) => {
+        it(`rejects incomplete wizard input before provisioning: ${JSON.stringify(invalid)}`, async () => {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const response = await controller.activate(fakeContext({
+            data: { ...data, ...invalid },
+          }));
+          expect(response.status).to.equal(400);
+          expect(ensureSubworkspaceStub).not.to.have.been.called;
+        });
+      });
+
+      [null, { id: BRAND, baseSiteId: null, createdBy: 'llmo-slack-onboarding' }]
+        .forEach((identity) => {
+          it(`rejects missing Slack identity or primary site before provisioning: ${JSON.stringify(identity)}`, async () => {
+            getBrandIdentityStub.resolves(identity);
+            const response = await SerenityController({ env: {} }, fakeLog(), {})
+              .activate(fakeContext({ data }));
+            expect(response.status).to.equal(identity ? 400 : 404);
+            expect(ensureSubworkspaceStub).not.to.have.been.called;
+          });
+        });
+
+      it('does not bypass organization authorization', async () => {
+        accessControlHasAccessStub.resolves(false);
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(
+          fakeContext({ data }),
+        );
+        expect(response.status).to.equal(403);
+        expect(ensureSubworkspaceStub).not.to.have.been.called;
+        expect(handlers.handleCreateMarketSubworkspace).not.to.have.been.called;
+      });
+
+      it('still requires an IMS identity to provision the Slack brand', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.activate(fakeContext({ bearer: null, data }));
+        expect(response.status).to.equal(401);
+        expect(ensureSubworkspaceStub).not.to.have.been.called;
       });
     });
 

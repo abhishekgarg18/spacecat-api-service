@@ -152,6 +152,7 @@ import {
   updateBrand,
   getBrandBaseSiteId,
   getBrandIdentity,
+  SLACK_ONBOARDING_CREATED_BY,
 } from '../support/brands-storage.js';
 import {
   ErrorWithStatusCode,
@@ -2313,9 +2314,9 @@ function SerenityController(context, log, env) {
   /**
    * POST /serenity/activate — flips a brand into subworkspace mode (design flow 5):
    * ensure the subworkspace, then per caller-supplied market create a draft,
-   * publish once, and confirm. Sets brands.status = 'active' once ≥1 market is
-   * live. Body: { brandDomain, brandNames, brandDisplayName?, markets: [{ market,
-   * languageCode }] }. Markets are supplied by the caller (reactivation
+   * publish once, and confirm. Sets brands.status = 'active' once every requested market is
+   * live and site linking succeeds. Body: { brandDomain, brandNames, brandDisplayName?,
+   * markets: [{ market, languageCode }] }. Markets are supplied by the caller (reactivation
    * re-supplies them — there is no stored memory).
    */
   const activate = async (ctx) => {
@@ -2353,6 +2354,26 @@ function SerenityController(context, log, env) {
       const asyncGenActivate = isAsyncPromptGenEnabled(ctx.env) && generatePrompts;
       const syncGenPrompts = generatePrompts && !asyncGenActivate;
       const wasPending = brand.getStatus?.() === 'pending';
+      const completeOnboarding = body.completeOnboarding === true;
+      let onboardingBaseSiteId = null;
+      if (completeOnboarding) {
+        const identity = await getBrandIdentity(
+          ctx?.params?.spaceCatId,
+          brandUuid,
+          ctx.dataAccess.services.postgrestClient,
+        );
+        if (identity?.createdBy !== SLACK_ONBOARDING_CREATED_BY) {
+          throw new ErrorWithStatusCode('Full pending-brand onboarding is only available for Slack-onboarded brands', 400);
+        }
+        if (!identity.baseSiteId || !hasText(body.brandDomain)
+          || !Array.isArray(body.markets) || body.markets.length === 0
+          || body.markets.length > MAX_MARKETS
+          || body.markets.some((m) => !m || !/^[A-Za-z]{2}$/.test(m.market)
+            || !normalizeLanguageCode(m.languageCode))) {
+          throw new ErrorWithStatusCode('Full onboarding requires a primary site, brandDomain, and explicit markets with languages', 400);
+        }
+        onboardingBaseSiteId = identity.baseSiteId;
+      }
       // The Semrush project domain: the request's brandDomain.
       // SITES-49448 retired the pending_semrush_provisioning stash, so brandDomain
       // now comes from the request body only (no stashed-URL fallback).
@@ -2370,21 +2391,38 @@ function SerenityController(context, log, env) {
         ? body.primaryUrl
         : brandDomainFallback;
 
-      // ----- Pending-brand activation is ALWAYS sub-workspace-only (LLMO-6405) -----
-      // Markets are Semrush projects added afterwards from the Markets tab, never
-      // auto-created at activation — so a pending brand activates to just its
-      // sub-workspace (the anchor, persisted by ensureSubworkspace) plus a status
-      // flip. The brand's primary site (brands.site_id) was set at create for
-      // every brand created after LLMO-6405 — but SITES-49449 tightened
-      // chk_active_brand_has_site_id to require site_id unconditionally, so a
-      // legacy pre-LLMO-6405 pending brand with none would otherwise provision a
-      // live sub-workspace upstream and THEN fail the active-flip write with a
-      // raw DB constraint violation. Guard it upfront instead of wasting that
-      // provisioning call, mirroring the flat-brand activate handler's own guard
-      // (brands.js) for the same legacy-drain scenario.
-      // Reactivation of an already ACTIVE brand (body-driven markets) is handled
-      // by the branches below.
-      if (wasPending) {
+      // Ordinary pending approval creates only the sub-workspace. Slack completion
+      // opts into the project path below. Both paths require a primary site before
+      // provisioning: the active-brand DB constraint rejects legacy drafts without one.
+      const ensureActivationSubworkspace = async (createReadiness) => {
+        try {
+          return await ensureSubworkspace(
+            transport,
+            brand,
+            auth.parentWorkspaceId ?? '',
+            log,
+            {},
+            brandPointerReloader(ctx, auth.brandUuid),
+            { createReadiness, brandCollection: ctx?.dataAccess?.Brand },
+          );
+        } catch (e) {
+          const unwrapped = unwrapTransportCause(e);
+          if (isSemrushTransportError(unwrapped) && unwrapped.status === 403) {
+            const workspaceAuthError = new ErrorWithStatusCode(
+              'Semrush denied access while provisioning this brand\'s workspace. '
+                + 'The signed-in account may be missing workspace-admin access on '
+                + 'the brand\'s parent Semrush workspace.',
+              403,
+            );
+            workspaceAuthError.code = ERROR_CODES.SEMRUSH_WORKSPACE_ADMIN_REQUIRED;
+            /** @type {{ serenityLogged?: boolean }} */ (workspaceAuthError).serenityLogged = true;
+            logUpstreamError(log, 'Serenity upstream error', unwrapped, reqCtxOf(ctx, auth));
+            throw workspaceAuthError;
+          }
+          throw e;
+        }
+      };
+      if (wasPending && !completeOnboarding) {
         const existingSiteId = await getBrandBaseSiteId(
           /** @type {string} */ (ctx?.params?.spaceCatId),
           brandUuid,
@@ -2393,23 +2431,9 @@ function SerenityController(context, log, env) {
         if (!existingSiteId) {
           throw new ErrorWithStatusCode(`Brand has no onboarded primary site: ${brandUuid}`, 400);
         }
-        const pendingWorkspaceId = await ensureSubworkspace(
-          transport,
-          brand,
-          auth.parentWorkspaceId ?? '',
-          log,
-          {},
-          brandPointerReloader(ctx, auth.brandUuid),
-          {
-            // createReadiness 'skip' (LLMO-6569): pending→active is sub-workspace-only — no project
-            // or prompts are created here — so skip the up-to-30s settle poll. This is the path
-            // where a poll timeout otherwise leaves the brand row present but its sub-workspace
-            // pointer unwritten (the "created upstream, never linked" orphan); persisting the
-            // pointer immediately closes that window. Self-heals on retry, but the user ate a 504.
-            createReadiness: 'skip',
-            brandCollection: ctx?.dataAccess?.Brand,
-          },
-        );
+        // Approval without markets links the workspace immediately; project
+        // provisioning below uses the normal readiness poll before creating slices.
+        const pendingWorkspaceId = await ensureActivationSubworkspace('skip');
         let pendingActivateSucceeded = true;
         if (typeof brand.setStatus === 'function') {
           brand.setStatus('active');
@@ -2535,15 +2559,17 @@ function SerenityController(context, log, env) {
       // Ensure the sub-workspace ONCE for the whole batch, then create each market against the
       // resolved workspace. (Calling ensureSubworkspace per market would re-poll N times —
       // seconds of redundant settling that risks the Lambda timeout.)
-      const workspaceId = await ensureSubworkspace(
-        transport,
-        brand,
-        auth.parentWorkspaceId ?? '',
-        log,
-        {},
-        brandPointerReloader(ctx, auth.brandUuid),
-        { brandCollection: ctx?.dataAccess?.Brand },
-      );
+      const workspaceId = completeOnboarding
+        ? await ensureActivationSubworkspace(undefined)
+        : await ensureSubworkspace(
+          transport,
+          brand,
+          auth.parentWorkspaceId ?? '',
+          log,
+          {},
+          brandPointerReloader(ctx, auth.brandUuid),
+          { brandCollection: ctx?.dataAccess?.Brand },
+        );
       // LLMO-6554: resolved ONCE for the whole batch (same brand, so every market
       // in this request gets the same default) — mirrors whichever models the
       // brand's existing markets already track, falling back to the canonical
@@ -2687,6 +2713,8 @@ function SerenityController(context, log, env) {
       // body-threaded `primaryUrl` carrying a subpath moves. A null value is the
       // same malformed input the project provisioning above already rejected, and
       // resolves to null here, keeping the brand pending.
+      // Slack completion instead links the existing primary site by id; the caller's
+      // tracked URL must not replace the site already onboarded for that draft.
       let siteLinked = false;
       let linkedSiteId = null;
       if (allMarketsLive) {
@@ -2702,6 +2730,8 @@ function SerenityController(context, log, env) {
           organizationId: ctx?.params?.spaceCatId,
           brandId: auth.brandUuid,
           domain: brandPrimaryUrl,
+          // Slack completion must retain the site already onboarded for this brand.
+          ...(onboardingBaseSiteId ? { siteId: onboardingBaseSiteId } : {}),
           updatedBy: 'serenity-activate',
           log,
         });
@@ -2844,14 +2874,19 @@ function SerenityController(context, log, env) {
         );
       }
 
-      // Not fully succeeded. The body-driven market path (reactivation / onboarding
-      // API) runs ONLY for a brand that is already ACTIVE — a pending brand activates
-      // sub-workspace-only above (LLMO-6405) and never reaches here. An already-active
-      // brand is never downgraded on a partial failure: a failed market is reported as
-      // 207 Multi-Status while the brand stays active.
+      // A Slack draft stays pending until every selected market and the site link
+      // succeed. Existing active brands are never demoted on partial failure.
       return createResponse(
-        { brandId: auth.brandUuid, status: 'active', markets: results },
-        207,
+        {
+          brandId: auth.brandUuid,
+          status: wasPending ? 'pending' : 'active',
+          ...(wasPending ? {
+            error: 'serenityActivationIncomplete',
+            message: 'Not all selected markets and site links were provisioned. Retry onboarding.',
+          } : {}),
+          markets: results,
+        },
+        wasPending ? 502 : 207,
       );
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));

@@ -13979,12 +13979,21 @@ SerenityActivateRequest:
   description: |
     Activates a brand into sub-workspace mode.
 
-    A PENDING (draft) brand activates SUB-WORKSPACE-ONLY: it ensures the brand's
+    By default a PENDING (draft) brand activates SUB-WORKSPACE-ONLY: it ensures the brand's
     own Semrush sub-workspace and flips the brand active, with NO project. The
     wizard's approve sends an EMPTY body `{}`; any `markets`/`brandDomain` are
     IGNORED for provisioning. The brand is anchored by its primary site
     (`brands.site_id`, set at create), and markets are added afterwards from the
     Markets tab.
+
+    A Slack-onboarded brand can opt into full project provisioning with
+    `completeOnboarding: true`. The server verifies immutable creation provenance
+    (`created_by = llmo-slack-onboarding`) and requires an existing primary site,
+    `brandDomain`, and explicit non-empty `markets` with languages. It ensures
+    the sub-workspace, provisions and publishes the selected projects, and links
+    their site. A pending brand becomes active only when the full chain succeeds;
+    incomplete provisioning returns 502 with per-market results and remains pending.
+    Retry the same brand and slices; already-live projects are reused.
 
     An ALREADY-ACTIVE brand (reactivation / onboarding API) provisions the markets
     supplied in the body: per market it creates-or-resumes a draft project and
@@ -13992,12 +14001,22 @@ SerenityActivateRequest:
     fallback project is provisioned. An active brand is never downgraded on a
     partial failure (207 Multi-Status). All fields are optional.
   properties:
+    completeOnboarding:
+      type: boolean
+      default: false
+      description: >-
+        Opt into full provisioning for a Slack-onboarded brand. Other pending
+        approvals remain sub-workspace-only. Non-Slack brands are rejected with 400
+        when this option is true.
+    primaryUrl:
+      type: string
+      description: Full tracked URL, including subdomain and path.
     generatePrompts:
       type: boolean
       description: >-
         Whether to generate topics/prompts for a supplied market's project
-        (already-active brand only). Ignored for a pending brand, which activates
-        sub-workspace-only with no project.
+        (already-active brand or Slack brand with completeOnboarding enabled).
+        Ignored for an ordinary pending approval.
     brandDomain:
       type: string
       description: Primary domain for the brand's upstream projects.

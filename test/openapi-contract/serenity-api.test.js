@@ -1919,6 +1919,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
               id: BRAND,
               name: 'Test Brand',
               baseSiteId: SITE,
+              createdBy: 'llmo-slack-onboarding',
             }),
             getBrandAliases: () => Promise.resolve([]),
             getBrandUrlSources: () => Promise.resolve({
@@ -2003,6 +2004,28 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         throw new Error(`AJV validation failed for ${operationId} ${fx.expectedStatus} response:\n  ${detail}\nbody: ${JSON.stringify(body, null, 2)}`);
       }
       expect(validBody).to.equal(true);
+      if (operationId === 'activateSerenityBrand') {
+        const pendingBrand = await ctx.dataAccess.Brand.findById(BRAND);
+        pendingBrand.getStatus = () => 'pending';
+        ctx.data = { ...fx.data, completeOnboarding: true };
+        handlerStubs.handleCreateMarketSubworkspace.resolves({
+          status: 503, body: { error: 'serenityUpstreamError', message: 'Market activation failed' },
+        });
+        const incomplete = await controller.activate(ctx);
+        expect(incomplete.status).to.equal(502);
+        const incompleteBody = await readJsonBody(incomplete);
+        expect(incompleteBody.status).to.equal('pending');
+        const validateIncomplete = ajv.compile(op.responseSchema(502));
+        expect(validateIncomplete(incompleteBody), JSON.stringify(validateIncomplete.errors)).to.equal(true);
+
+        handlerStubs.ensureSubworkspace.rejects(new SerenityTransportError(403, 'provider detail', {}));
+        const denied = await controller.activate(ctx);
+        expect(denied.status).to.equal(403);
+        const deniedBody = await readJsonBody(denied);
+        expect(deniedBody.error).to.equal('semrushWorkspaceAdminRequired');
+        const validateDenied = ajv.compile(op.responseSchema(403));
+        expect(validateDenied(deniedBody), JSON.stringify(validateDenied.errors)).to.equal(true);
+      }
     });
   });
 });
