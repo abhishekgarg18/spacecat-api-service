@@ -420,3 +420,28 @@ export const INDEX_OPPTY = Object.freeze({
   citedPending: oppty(21), // listed with 2 (PENDING_VALIDATION)
   errorPage403Approved: oppty(22), // listed with 1 (APPROVED)
 });
+
+// ── FACS-enforced list reads (shared/tests/facs-list-reads.js) ──
+// Subjects are canonical IMS user idents; each one is minted a JWT with an EMPTY `facs_permissions`
+// claim, so what it may read comes only from the state-layer bindings seeded for it
+// (seed-data/facs-list-reads.js).
+export const FACS_LLMO_VIEWER_SUBJECT = 'facs-llmo-viewer@AdobeID'; // llmo/can_view on BRAND_1
+export const FACS_LLMO_CONFIGURE_ONLY_SUBJECT = 'facs-llmo-configure-only@AdobeID'; // llmo/can_configure on BRAND_1
+export const FACS_LLMO_OTHER_BRAND_SUBJECT = 'facs-llmo-other-brand@AdobeID'; // llmo/can_view on FACS_OTHER_BRAND_ID
+export const FACS_LLMO_NO_GRANT_SUBJECT = 'facs-llmo-no-grant@AdobeID'; // no binding at all
+export const FACS_ASO_CODE_SUBJECT = 'facs-aso-code@AdobeID'; // aso/can_view on SITE_1: code-suggestions only
+export const FACS_ASO_FAQ_SUBJECT = 'facs-aso-faq@AdobeID'; // aso/can_view on SITE_1: faq only
+export const FACS_ASO_SITE_WIDE_SUBJECT = 'facs-aso-site-wide@AdobeID'; // aso/can_view on SITE_1: every type
+// A second ORG_1 brand, anchored at SITE_2 (BRAND_1 holds SITE_1). A viewer of this brand must read
+// SITE_2 and nothing of SITE_1.
+export const FACS_OTHER_BRAND_ID = 'fc000001-0000-4000-8000-000000000001';
+// A paid-media opportunity on SITE_1 (the only type `top-paid` lists without an Athena query).
+export const FACS_PAID_OPPTY_ID = 'fc000002-0000-4000-8000-000000000002';
+// Opportunity-view fixture: a site linked to BRAND_1, a prerender opportunity with two page
+// suggestions, and a non-prerender opportunity that edge-deployed one of those two pages.
+export const FACS_VIEW_SITE_ID = 'fc000003-0000-4000-8000-000000000003';
+export const FACS_VIEW_PRERENDER_OPPTY_ID = 'fc000004-0000-4000-8000-000000000004';
+export const FACS_VIEW_EDGE_OPPTY_ID = 'fc000005-0000-4000-8000-000000000005';
+export const FACS_VIEW_PAGE_EDGE_SUGG_ID = 'fc000006-0000-4000-8000-000000000006';
+export const FACS_VIEW_PAGE_PLAIN_SUGG_ID = 'fc000007-0000-4000-8000-000000000007';
+export const FACS_VIEW_EDGE_SUGG_ID = 'fc000008-0000-4000-8000-000000000008';

@@ -90,6 +90,29 @@ export async function createUserToken({ facsPermissions = [] } = {}) {
 }
 
 /**
+ * A non-admin ORG_1 member with its own subject. `sub` (and `email`) is the canonical IMS ident the
+ * state layer matches a binding's `subject_id` against, so a suite can seed per-subject bindings
+ * instead of sharing the one subject of the `user` persona. `facsPermissions` is the org-wide JWT
+ * claim (empty by default: the subject then holds only what its bindings grant). `trialEmail`
+ * resolves the subject to a seeded TrialUser, which the LLMO FREE_TRIAL entitlement check needs.
+ */
+export async function createFacsSubjectToken({ sub, facsPermissions = [], trialEmail } = {}) {
+  return signToken({
+    sub,
+    email: sub,
+    is_admin: false,
+    is_llmo_administrator: false,
+    facs_permissions: facsPermissions,
+    ...(trialEmail && { trial_email: trialEmail }),
+    tenants: [{
+      id: IMS_ORG_IDENT,
+      subServices: [],
+      entitlement: {},
+    }],
+  });
+}
+
+/**
  * LLMO administrator — same ORG_1 tenancy as the `user` persona (so org/site access resolves
  * identically) but with `is_llmo_administrator: true`. Required to reach the LLMO Cloudflare
  * onboarding endpoints, which gate every handler behind `AccessControlUtil.isLLMOAdministrator()`

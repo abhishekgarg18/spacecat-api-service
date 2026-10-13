@@ -31,6 +31,16 @@ import {
 import { organizations } from './seed-data/organizations.js';
 import { facsAccessMappingAuditEvents } from './seed-data/facs-access-mapping-audit-events.js';
 import { facsAccessMappings } from './seed-data/facs-access-mappings.js';
+import {
+  facsListReadsBrands,
+  facsListReadsMappings,
+  facsListReadsOpportunities,
+  facsListReadsViewBrandSites,
+  facsListReadsViewOpportunities,
+  facsListReadsViewSiteEnrollments,
+  facsListReadsViewSites,
+  facsListReadsViewSuggestions,
+} from './seed-data/facs-list-reads.js';
 import { sites } from './seed-data/sites.js';
 import { audits } from './seed-data/audits.js';
 import { opportunities } from './seed-data/opportunities.js';
@@ -654,6 +664,27 @@ export async function seedAbvOnboardingConsumer() {
     updated_at: '2026-01-15T10:00:00.000Z',
     updated_by: 'system',
   }]);
+}
+
+/**
+ * Optional per-suite fixture for the FACS-enforced list reads (shared/tests/facs-list-reads.js):
+ * state-layer bindings for the LLMO and ASO personas, a second ORG_1 brand anchored at SITE_2, a
+ * paid-media opportunity on SITE_1, and an opportunity-view site whose prerender page has been
+ * edge-deployed by another opportunity. NOT part of the baseline seed (ORG_1 holds only BRAND_1
+ * there and SITE_1 holds four opportunities); cleared by the next resetPostgres.
+ */
+export async function seedFacsListReadsFixture() {
+  await insertRows('facs_access_mappings', facsListReadsMappings);
+  await insertRows('sites', facsListReadsViewSites);
+  await Promise.all([
+    insertRows('brands', facsListReadsBrands),
+    insertRows('site_enrollments', facsListReadsViewSiteEnrollments),
+    insertRows('opportunities', [...facsListReadsOpportunities, ...facsListReadsViewOpportunities]),
+  ]);
+  await Promise.all([
+    insertRows('brand_sites', facsListReadsViewBrandSites),
+    insertRows('suggestions', facsListReadsViewSuggestions),
+  ]);
 }
 
 /** Lean narrative-only fixture, isolated from the baseline. */

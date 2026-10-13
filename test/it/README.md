@@ -91,6 +91,7 @@ test/it/
 | Product feedback (Send feedback) | `product-feedback.js` | POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback (MinIO record + screenshot, brand scoping) | ~10 |
 | Prompt removal feedback | `prompt-removal-feedback.js` | POST /v2/orgs/:id/brands/:id/prompts/delete with `reason` / `note` | ~4 |
 | Opportunity view | `opportunity-view.js`, `opportunity-view-agentic.js` | GET /sites/:siteId/opportunity-views/:opportunityId (narrative families; agentic errors with its server-side selectors) | ~44 |
+| FACS-enforced list reads | `facs-list-reads.js` | The opportunity-, suggestion- and fix-derived reads FACS narrows by opportunity type (`/sites/:siteId/opportunities`, `.../by-status`, `.../top-paid`, `.../fixes`, `.../deployed-opportunities`, `.../edge-deployed-urls`, `POST .../opportunities\|suggestions/by-urls\|by-topics\|by-claims`) and the prerender view's edge-deployment overlay, under enforced FACS | ~26 |
 
 **Total**: ~170+ test cases across 17 test suites.
 
@@ -291,6 +292,29 @@ dispatch, ownership, lazy views/text, executable actions, paging, partial errors
 and exact complete-output byte boundaries. These are simulated acceptance
 checks, **not** evidence of live IMS exchange, deployed FACS, CDN behavior or ABV
 consumer acceptance. The deployed-auth e2e suite and S17 live gates remain separate.
+
+## FACS-enforced list reads
+
+`shared/tests/facs-list-reads.js`, wired in `postgres/facs-list-reads.test.js`, drives the reads that
+`facsWrapper` hands to their controller for result filtering, with FACS enforced for the caller's
+IMS org. The harness lists the ORG_1 personas in `FACS_EXCEPTION_INTERNAL_ORGS` (the wrapper
+bypasses them) and has no LaunchDarkly SDK key, so the suite empties that list and answers the
+per-product flag itself, on the LaunchDarkly client instance the wrapper uses. Routing, the
+wrapper's resolvers, the controllers, the state-layer bindings and PostgreSQL stay real.
+
+- **Identities.** Each caller is a non-admin ORG_1 member minted with `createFacsSubjectToken`
+  and an EMPTY org-wide `facs_permissions` claim, so what it may read comes from its binding in
+  `seed-data/facs-list-reads.js` (seeded by `seedFacsListReadsFixture`, not part of the baseline).
+- **LLMO.** A brand-scoped `llmo/can_view` binding on BRAND_1 must be served the exact non-empty
+  set an unrestricted (admin) caller reads on SITE_1, on every route above.
+- **Controls.** No binding, a different capability, or a binding on a brand that is not linked to
+  the site answer 403; the same no-grant caller is served when the flag is off for its org (the 403
+  is FACS and nothing else); ASO callers scoped by opportunity type are served only their types.
+
+```bash
+npx mocha --require test/it/postgres/harness.js --timeout 60000 \
+  test/it/postgres/facs-list-reads.test.js
+```
 
 ## Market Discovery: Brand24 vendor mock
 
