@@ -1,3 +1,10 @@
+# [1.857.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.3...v1.857.0) (2026-10-13)
+
+
+### Features
+
+* **brands:** add brand:write brand-context-prefill route (LLMO-8282) ([#158](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/158)) ([20c86c2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/20c86c2740806c31384cc7130d623ee5690280fa)), closes [Adobe-AEM-Sites/mystique#913](https://github.com/Adobe-AEM-Sites/mystique/issues/913) [#31](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/31) [Hi#level](https://github.com/Hi/issues/level) [adobe/mysticat-data-service#1214](https://github.com/adobe/mysticat-data-service/issues/1214) [Adobe-AEM-Sites/mystique#913](https://github.com/Adobe-AEM-Sites/mystique/issues/913) [#1214](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1214) [adobe/mysticat-data-service#1214](https://github.com/adobe/mysticat-data-service/issues/1214) [mysticat-data-service#1214](https://github.com/mysticat-data-service/issues/1214)
+
 ## [1.856.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.2...v1.856.3) (2026-10-13)
 
 
