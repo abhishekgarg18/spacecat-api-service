@@ -49,6 +49,8 @@ export const MARKET_SITE_1_BASE_URL = 'https://semrush-market.example.fr';
 // ── Brands ──
 
 export const BRAND_1_ID = 'ab111111-1111-4111-b111-111111111111'; // ORG_1, "Test Brand"
+export const SHARED_PRIMARY_SIBLING_BRAND_ID = 'af829501-0000-4000-8000-000000000001';
+export const SHARED_PRIMARY_SIBLING_WORKSPACE_ID = 'af829501-0000-4000-8000-000000000002';
 
 // ── Brand Presence (topic-prompts intent enrichment) ──
 // A prompt row carrying an `intent`, plus a brand_presence_executions row that

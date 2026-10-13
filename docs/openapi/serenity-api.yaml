@@ -3178,6 +3178,110 @@ v2-serenity-brand-presence-topic-prompts:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
 
+v2-serenity-brand-presence-weeks:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: List available Brand Presence weeks for a brand
+    description: |
+      Reads the Semrush Weeks element in the requested brand's resolved workspace.
+      Daily data rows are expanded into ISO weeks spanning the earliest and latest
+      dates, newest first. An empty upstream dataset returns an empty `weeks` array.
+      No `CBF_ws_brand` name filter is sent; an optional site is a membership
+      cross-check only, not an upstream filter.
+
+      This read-only endpoint does not enable shared bindings. Sharing requires
+      LLMO-8301's authoritative policy rollout and uniqueness-index removal.
+    operationId: listSerenityBrandPresenceWeeks
+    security:
+      - session_token: []
+    parameters:
+      - name: model
+        in: query
+        required: false
+        description: |
+          Semrush model name or UI platform code, translated server-side.
+          Omitted or unrecognized values fall back to `search-gpt`.
+        schema: { type: string }
+      - name: platform
+        in: query
+        required: false
+        description: Legacy alias for `model`; `model` takes precedence when both are given.
+        schema: { type: string }
+      - name: siteId
+        in: query
+        required: false
+        description: |
+          Must match the requested active brand's primary site (`brands.site_id`);
+          nonmembers, citation-only links and market mirrors return 400. Other
+          brands may share that primary site after LLMO-8301's authoritative policy
+          rollout and uniqueness-index removal; `brandId` still selects the workspace.
+        schema: { type: string, format: uuid }
+      - name: site_id
+        in: query
+        required: false
+        description: Snake_case alias for `siteId`.
+        schema: { type: string, format: uuid }
+    responses:
+      '200':
+        description: Available ISO weeks, newest first.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [weeks]
+              properties:
+                weeks:
+                  type: array
+                  items:
+                    type: object
+                    required: [week, startDate, endDate]
+                    properties:
+                      week:
+                        type: string
+                        pattern: '^[0-9]{4}-W[0-9]{2}$'
+                        example: '2026-W27'
+                      startDate:
+                        type: string
+                        format: date
+                        description: Monday of the ISO week.
+                        example: '2026-06-29'
+                      endDate:
+                        type: string
+                        format: date
+                        description: Sunday of the ISO week.
+                        example: '2026-07-05'
+      '400': { $ref: './responses.yaml#/400' }
+      '401': { $ref: './responses.yaml#/401' }
+      '403':
+        description: Caller lacks organization access, or user-scoped upstream authorization failed.
+      '404':
+        description: Organization or brand not found, Serenity inactive, no resolvable workspace, or upstream element not found.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '502':
+        description: Upstream failure other than element-not-found or user-scoped authorization rejection.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503':
+        description: PostgREST or upstream credentials not configured.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '500': { $ref: './responses.yaml#/500' }
+
 v2-serenity-brand-presence-stats:
   parameters:
     - name: spaceCatId
@@ -3279,7 +3383,13 @@ v2-serenity-brand-presence-stats:
       - name: siteId
         in: query
         required: false
-        description: Must resolve to the same brand as `:brandId`; 400 if it belongs to a different brand. Used only as a cross-check — does not itself narrow the Semrush query.
+        description: |
+          Must equal the requested active brand's primary site (`brands.site_id`);
+          400 for nonmembers, including citation-only links. Other brands may share
+          this primary site; the requested `:brandId` still selects the workspace.
+          Used only as a cross-check; does not itself narrow the Semrush query.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string, format: uuid }
       - name: site_id
         in: query
@@ -3448,7 +3558,13 @@ v2-serenity-url-inspector-stats:
       - name: siteId
         in: query
         required: false
-        description: Must resolve to the same brand as `:brandId`; 400 if it belongs to a different brand. Used only as a cross-check — does not itself narrow the Semrush query.
+        description: |
+          Must equal the requested active brand's primary site (`brands.site_id`);
+          400 for nonmembers, including citation-only links. Other brands may share
+          this primary site; the requested `:brandId` still selects the workspace.
+          Used only as a cross-check; does not itself narrow the Semrush query.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string, format: uuid }
       - name: site_id
         in: query
@@ -3579,7 +3695,13 @@ v2-serenity-url-inspector-prompts-count:
       - name: siteId
         in: query
         required: false
-        description: Must resolve to the same brand as `:brandId`; 400 if it belongs to a different brand. Used only as a cross-check — does not itself narrow the Semrush query.
+        description: |
+          Must equal the requested active brand's primary site (`brands.site_id`);
+          400 for nonmembers, including citation-only links. Other brands may share
+          this primary site; the requested `:brandId` still selects the workspace.
+          Used only as a cross-check; does not itself narrow the Semrush query.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string, format: uuid }
       - name: site_id
         in: query
@@ -3912,9 +4034,13 @@ v2-serenity-url-inspector-owned-urls:
           SpaceCat site UUID. OPTIONAL and semantically different from the
           same-named parameter on `/url-inspector/stats`: citations come from
           Semrush (brand-scoped, no site concept), so `siteId` here feeds
-          ONLY the Postgres agentic/referral traffic join. Must resolve to
-          this brand (400 otherwise, mirrors `/brand-presence/weeks`).
+          ONLY the Postgres agentic/referral traffic join. Must equal the requested
+          active brand's primary site (`brands.site_id`); 400 for nonmembers,
+          including citation-only links. Other brands may share this primary site;
+          the requested `:brandId` still selects the workspace.
           Omitted → `agenticHits`/`referralHits` degrade to `0`/`[]`.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string, format: uuid }
       - name: site_id
         in: query
@@ -4473,8 +4599,12 @@ v2-serenity-market-tracking-trends:
         in: query
         required: false
         description: |
-          Optional cross-check: must resolve to the same brand as `:brandId`
-          (400 otherwise). Alias `site_id`. Does not itself narrow the query.
+          Optional cross-check: must equal the requested active brand's primary
+          site (`brands.site_id`); 400 for nonmembers, including citation-only links.
+          Other brands may share this primary site; `:brandId` still selects the
+          workspace. Alias `site_id`. Does not itself narrow the query.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
       - name: category
         in: query
@@ -4725,8 +4855,12 @@ v2-serenity-kpi-headlines:
         in: query
         required: false
         description: |
-          Optional cross-check: must resolve to the same brand as `:brandId`
-          (400 otherwise). Alias `site_id`. Does not itself narrow the query.
+          Optional cross-check: must equal the requested active brand's primary
+          site (`brands.site_id`); 400 for nonmembers, including citation-only links.
+          Other brands may share this primary site; `:brandId` still selects the
+          workspace. Alias `site_id`. Does not itself narrow the query.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
       - name: categoryId
         in: query
@@ -4915,8 +5049,12 @@ v2-serenity-source-visibility-headline:
         in: query
         required: false
         description: |
-          Optional cross-check: must resolve to the same brand as `:brandId`
-          (400 otherwise). Alias `site_id`. Does not itself narrow the query.
+          Optional cross-check: must equal the requested active brand's primary
+          site (`brands.site_id`); 400 for nonmembers, including citation-only links.
+          Other brands may share this primary site; `:brandId` still selects the
+          workspace. Alias `site_id`. Does not itself narrow the query.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
       - name: categoryId
         in: query
@@ -5078,7 +5216,12 @@ v2-serenity-total-responses:
       - name: siteId
         in: query
         required: false
-        description: Optional cross-check; must resolve to the same brand as `:brandId` (400 otherwise).
+        description: |
+          Optional cross-check: must equal the requested active brand's primary
+          site (`brands.site_id`); 400 for nonmembers, including citation-only links.
+          Other brands may share this primary site; `:brandId` still selects the workspace.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
       - name: site_id
         in: query
@@ -5313,7 +5456,12 @@ v2-serenity-prompt-rankings:
       - name: siteId
         in: query
         required: false
-        description: Optional cross-check; must resolve to the same brand as `:brandId` (400 otherwise).
+        description: |
+          Optional cross-check: must equal the requested active brand's primary
+          site (`brands.site_id`); 400 for nonmembers, including citation-only links.
+          Other brands may share this primary site; `:brandId` still selects the workspace.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
       - name: site_id
         in: query
@@ -5501,8 +5649,12 @@ v2-serenity-competitor-summary:
         in: query
         required: false
         description: |
-          Optional cross-check: must resolve to the same brand as `:brandId`
-          (400 otherwise). Alias `site_id`. Does not itself narrow the query.
+          Optional cross-check: must equal the requested active brand's primary
+          site (`brands.site_id`); 400 for nonmembers, including citation-only links.
+          Other brands may share this primary site; `:brandId` still selects the
+          workspace. Alias `site_id`. Does not itself narrow the query.
+          Shared bindings require LLMO-8301's authoritative policy rollout and
+          uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
     responses:
       '200':

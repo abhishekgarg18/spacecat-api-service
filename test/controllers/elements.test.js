@@ -207,7 +207,6 @@ async function readBody(response) {
 
 describe('ElementsController', () => {
   let getBrandIdentityStub;
-  let getBrandBySiteStub;
   let resolveBrandWorkspaceStub;
   let isSerenityActiveForBrandStub;
   let accessControlHasAccessStub;
@@ -230,7 +229,6 @@ describe('ElementsController', () => {
     accessControlHasAccessStub = sinon.stub().resolves(true);
 
     getBrandIdentityStub = sinon.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
-    getBrandBySiteStub = sinon.stub().resolves(null);
 
     serviceStub = {
       getUrlInspectorFilterDimensions: sinon.stub().resolves(URL_INSPECTOR_RESULT),
@@ -240,9 +238,11 @@ describe('ElementsController', () => {
       getUrlInspectorStats: sinon.stub().resolves(URL_INSPECTOR_STATS_RESULT),
       getDomainUrls: sinon.stub().resolves({ urls: [], totalCount: 0 }),
       getOwnedUrlProjects: sinon.stub().resolves([{ region: 'US', projectId: 'proj-1' }]),
+      getOwnedUrls: sinon.stub().resolves([]),
       getTopics: sinon.stub().resolves([]),
       getTopicPrompts: sinon.stub().resolves([]),
       getMarketTrackingTrends: sinon.stub().resolves({ weeklyTrends: [] }),
+      getCompetitorSummary: sinon.stub().resolves({ competitors: [] }),
       getSentimentOverview: sinon.stub().resolves({ metric: 'prompts', weeklyTrends: [] }),
       getKpiHeadlines: sinon.stub().resolves({
         shareOfVoice: { value: 0, comparisonValue: null },
@@ -301,7 +301,6 @@ describe('ElementsController', () => {
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: getBrandIdentityStub,
-        getBrandBySite: getBrandBySiteStub,
       },
       '../../src/support/serenity/workspace-resolver.js': {
         resolveBrandWorkspace: resolveBrandWorkspaceStub,
@@ -325,6 +324,73 @@ describe('ElementsController', () => {
   afterEach(() => sinon.restore());
 
   // ─── constructor ──────────────────────────────────────────────────────────
+
+  describe('requested primary membership across all nine guard paths', () => {
+    const guardPaths = [
+      ['getUrlInspectorStats', 'url-inspector/stats'],
+      ['listWeeks', 'weeks'],
+      ['listOwnedUrls', 'url-inspector/owned-urls'],
+      ['getMarketTrackingTrends', 'market-tracking/trends'],
+      ['getStats', 'stats'],
+      ['getCompetitorSummary', 'competitor-summary'],
+      ['getKpiHeadlines', 'kpi-headlines'],
+      ['getSourceVisibilityHeadline', 'source-visibility/headline'],
+      ['getTotalResponses', 'total-responses'],
+    ];
+
+    guardPaths.forEach(([method, path]) => {
+      const url = `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/brand-presence/${path}?startDate=2026-09-01&endDate=2026-09-07&siteId=shared-site`;
+      const makeContext = () => fakeContext({
+        url,
+        withBrandSemrushProject: true,
+        brandSemrushProjects: [makeBrandSemrushProject()],
+      });
+
+      it(`${method} uses the requested active sibling identity once and its selected workspace`, async () => {
+        getBrandIdentityStub.resolves({
+          id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'shared-site', status: 'active',
+        });
+        const ctx = makeContext();
+        const ctrl = ElementsController(ctx, ctx.log, ENV);
+        const response = await ctrl[method](ctx);
+        expect(response.status).to.equal(200);
+        const { postgrestClient } = ctx.dataAccess.services;
+        sinon.assert.calledOnceWithExactly(getBrandIdentityStub, ORG_ID, BRAND_ID, postgrestClient);
+        expect(resolveBrandWorkspaceStub).to.have.been.calledOnceWithExactly(ctx, ORG_ID, BRAND_ID);
+        const vendorCalls = Object.values(serviceStub).flatMap((stub) => stub.getCalls());
+        expect(vendorCalls.length).to.be.greaterThan(0);
+        vendorCalls.forEach((call) => expect(call.args[0]).to.equal(SUB_WORKSPACE_ID));
+      });
+
+      it(`${method} rejects a nonmember before invoking the vendor service`, async () => {
+        const ctx = makeContext();
+        const ctrl = ElementsController(ctx, ctx.log, ENV);
+        const response = await ctrl[method](ctx);
+        expect(response.status).to.equal(400);
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+
+      it(`${method} fails closed and logs the initial identity lookup failure`, async () => {
+        getBrandIdentityStub.rejects(new Error('identity database unavailable'));
+        const ctx = makeContext();
+        const ctrl = ElementsController(ctx, ctx.log, ENV);
+        const response = await ctrl[method](ctx);
+        expect(response.status).to.equal(500);
+        expect(ctx.log.error).to.have.been.called;
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+
+      it(`${method} retains authorization before checking membership`, async () => {
+        accessControlHasAccessStub.resolves(false);
+        const ctx = makeContext();
+        const ctrl = ElementsController(ctx, ctx.log, ENV);
+        const response = await ctrl[method](ctx);
+        expect(response.status).to.equal(403);
+        expect(getBrandIdentityStub).to.not.have.been.called;
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+  });
 
   describe('constructor', () => {
     it('throws when context is missing', () => {
@@ -1290,17 +1356,7 @@ describe('ElementsController', () => {
       expect(serviceStub.getWeeks).to.not.have.been.called;
     });
 
-    it('returns 400 when siteId does not resolve to any brand', async () => {
-      getBrandBySiteStub.resolves(null);
-      const ctx = fakeContext({ url: weeksUrl('?siteId=site-without-brand') });
-      const ctrl = ElementsController(ctx, fakeLog(), ENV);
-      const res = await ctrl.listWeeks(ctx);
-      expect(res.status).to.equal(400);
-      expect(serviceStub.getWeeks).to.not.have.been.called;
-    });
-
-    it('returns 400 when siteId resolves to a different brand than :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: 'some-other-brand-id', name: 'Other Brand' });
+    it('returns 400 when the requested site is not a primary member of :brandId', async () => {
       const ctx = fakeContext({ url: weeksUrl('?siteId=site-of-other-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.listWeeks(ctx);
@@ -1310,8 +1366,10 @@ describe('ElementsController', () => {
       expect(serviceStub.getWeeks).to.not.have.been.called;
     });
 
-    it('proceeds when siteId resolves to the same brand as :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    it('proceeds when the requested-brand membership guard accepts siteId', async () => {
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = fakeContext({ url: weeksUrl('?siteId=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.listWeeks(ctx);
@@ -1319,13 +1377,25 @@ describe('ElementsController', () => {
       expect(serviceStub.getWeeks).to.have.been.calledOnce;
     });
 
+    it('wires the requested brand and site to the membership guard', async () => {
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Zebra Brand', baseSiteId: 'shared-site', status: 'active',
+      });
+      const ctx = fakeContext({ url: weeksUrl('?siteId=shared-site') });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listWeeks(ctx);
+      expect(res.status).to.equal(200);
+      expect(serviceStub.getWeeks).to.have.been.calledWith(SUB_WORKSPACE_ID);
+    });
+
     it('accepts the site_id snake_case alias for siteId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = fakeContext({ url: weeksUrl('?site_id=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.listWeeks(ctx);
       expect(res.status).to.equal(200);
-      expect(getBrandBySiteStub).to.have.been.calledWith(ORG_ID, 'site-of-this-brand');
     });
 
     it('returns the auth error when brandId is not a valid UUID', async () => {
@@ -1690,16 +1760,7 @@ describe('ElementsController', () => {
       expect(body.error).to.equal('configurationError');
     });
 
-    it('returns 400 when siteId does not resolve to any brand', async () => {
-      getBrandBySiteStub.resolves(null);
-      const ctx = fakeContext({ url: statsUrl('?siteId=site-without-brand') });
-      const ctrl = ElementsController(ctx, fakeLog(), ENV);
-      const res = await ctrl.getStats(ctx);
-      expect(res.status).to.equal(400);
-    });
-
-    it('returns 400 when siteId resolves to a different brand than :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: 'some-other-brand-id', name: 'Other Brand' });
+    it('returns 400 when the requested site is not a primary member of :brandId', async () => {
       const ctx = fakeContext({ url: statsUrl('?siteId=site-of-other-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getStats(ctx);
@@ -1708,8 +1769,10 @@ describe('ElementsController', () => {
       expect(body.message).to.match(/siteId does not belong to the specified brand/);
     });
 
-    it('proceeds when siteId resolves to the same brand as :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    it('proceeds when the requested-brand membership guard accepts siteId', async () => {
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = statsCtx({ url: statsUrl('?siteId=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getStats(ctx);
@@ -1717,12 +1780,13 @@ describe('ElementsController', () => {
     });
 
     it('accepts the site_id snake_case alias for siteId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = statsCtx({ url: statsUrl('?site_id=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getStats(ctx);
       expect(res.status).to.equal(200);
-      expect(getBrandBySiteStub).to.have.been.calledWith(ORG_ID, 'site-of-this-brand');
     });
 
     it('returns the auth error when brandId is not a valid UUID', async () => {
@@ -1981,16 +2045,7 @@ describe('ElementsController', () => {
       expect(body.error).to.equal('configurationError');
     });
 
-    it('returns 400 when siteId does not resolve to any brand', async () => {
-      getBrandBySiteStub.resolves(null);
-      const ctx = fakeContext({ url: urlInspectorStatsUrl('?siteId=site-without-brand') });
-      const ctrl = ElementsController(ctx, fakeLog(), ENV);
-      const res = await ctrl.getUrlInspectorStats(ctx);
-      expect(res.status).to.equal(400);
-    });
-
-    it('returns 400 when siteId resolves to a different brand than :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: 'some-other-brand-id', name: 'Other Brand' });
+    it('returns 400 when the requested site is not a primary member of :brandId', async () => {
       const ctx = fakeContext({ url: urlInspectorStatsUrl('?siteId=site-of-other-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getUrlInspectorStats(ctx);
@@ -1999,8 +2054,10 @@ describe('ElementsController', () => {
       expect(body.message).to.match(/siteId does not belong to the specified brand/);
     });
 
-    it('proceeds when siteId resolves to the same brand as :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    it('proceeds when the requested-brand membership guard accepts siteId', async () => {
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = urlInspectorStatsCtx({ url: urlInspectorStatsUrl('?siteId=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getUrlInspectorStats(ctx);
@@ -2008,12 +2065,13 @@ describe('ElementsController', () => {
     });
 
     it('accepts the site_id snake_case alias for siteId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = urlInspectorStatsCtx({ url: urlInspectorStatsUrl('?site_id=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getUrlInspectorStats(ctx);
       expect(res.status).to.equal(200);
-      expect(getBrandBySiteStub).to.have.been.calledWith(ORG_ID, 'site-of-this-brand');
     });
 
     it('returns the auth error when brandId is not a valid UUID', async () => {
@@ -2318,16 +2376,17 @@ describe('ElementsController', () => {
       expect(serviceStub.getPrompts).to.not.have.been.called;
     });
 
-    it('returns 400 when siteId resolves to a different brand than :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: 'some-other-brand-id', name: 'Other Brand' });
+    it('returns 400 when the requested site is not a primary member of :brandId', async () => {
       const ctx = fakeContext({ url: promptsCountUrl('?siteId=site-of-other-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getUrlInspectorPromptsCount(ctx);
       expect(res.status).to.equal(400);
     });
 
-    it('proceeds when siteId resolves to the same brand as :brandId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    it('proceeds when the requested-brand membership guard accepts siteId', async () => {
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = promptsCountCtx({ url: promptsCountUrl('?siteId=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getUrlInspectorPromptsCount(ctx);
@@ -2335,12 +2394,13 @@ describe('ElementsController', () => {
     });
 
     it('accepts the site_id snake_case alias for siteId', async () => {
-      getBrandBySiteStub.resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+      getBrandIdentityStub.resolves({
+        id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+      });
       const ctx = promptsCountCtx({ url: promptsCountUrl('?site_id=site-of-this-brand') });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       const res = await ctrl.getUrlInspectorPromptsCount(ctx);
       expect(res.status).to.equal(200);
-      expect(getBrandBySiteStub).to.have.been.calledWith(ORG_ID, 'site-of-this-brand');
     });
 
     it('returns 503 (not a masked 404) when the PostgREST client is not available', async () => {
@@ -2881,15 +2941,16 @@ describe('ElementsController', () => {
       });
 
       it('rejects a siteId that belongs to another brand with 400', async () => {
-        getBrandBySiteStub.resolves({ id: 'other-brand' });
-        const ctx = bpCtx('total-responses', '?siteId=site-x');
+        const ctx = bpCtx('total-responses', '?siteId=site-of-this-brand');
         const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
         expect(res.status).to.equal(400);
       });
 
       it('accepts a siteId that belongs to the brand', async () => {
-        getBrandBySiteStub.resolves({ id: BRAND_ID });
-        const ctx = bpCtx('total-responses', '?siteId=site-x');
+        getBrandIdentityStub.resolves({
+          id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+        });
+        const ctx = bpCtx('total-responses', '?siteId=site-of-this-brand');
         const res = await ElementsController(ctx, fakeLog(), ENV).getTotalResponses(ctx);
         expect(res.status).to.equal(200);
       });
@@ -3137,15 +3198,16 @@ describe('ElementsController', () => {
       });
 
       it('accepts a siteId that belongs to the brand', async () => {
-        getBrandBySiteStub.resolves({ id: BRAND_ID });
-        const ctx = bpCtx('prompt-rankings', '?siteId=site-x');
+        getBrandIdentityStub.resolves({
+          id: BRAND_ID, name: 'Adobe Brand', baseSiteId: 'site-of-this-brand', status: 'active',
+        });
+        const ctx = bpCtx('prompt-rankings', '?siteId=site-of-this-brand');
         const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
         expect(res.status).to.equal(200);
       });
 
       it('rejects a siteId that belongs to another brand with 400', async () => {
-        getBrandBySiteStub.resolves({ id: 'other-brand' });
-        const ctx = bpCtx('prompt-rankings', '?siteId=site-x');
+        const ctx = bpCtx('prompt-rankings', '?siteId=site-of-this-brand');
         const res = await ElementsController(ctx, fakeLog(), ENV).listPromptRankings(ctx);
         expect(res.status).to.equal(400);
       });

@@ -15,6 +15,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import chaiAsPromised from 'chai-as-promised';
+import * as brandsStorage from '../../src/support/brands-storage.js';
 import {
   listBrands,
   brandBelongsToSite,
@@ -1157,10 +1158,20 @@ describe('brands-storage', () => {
     });
 
     it('returns the lightweight identity with the primary Site id', async () => {
-      const query = createChainableQuery({
-        data: { id: BRAND_ID, name: 'TestBrand', site_id: 'site-1' },
-        error: null,
-      });
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({
+          data: {
+            id: BRAND_ID,
+            name: 'TestBrand',
+            site_id: 'site-1',
+            created_by: 'llmo-slack-onboarding',
+            status: 'active',
+          },
+          error: null,
+        }),
+      };
       const postgrestClient = { from: sinon.stub().returns(query) };
 
       const result = await getBrandIdentity(ORG_ID, BRAND_ID, postgrestClient);
@@ -1169,8 +1180,14 @@ describe('brands-storage', () => {
         id: BRAND_ID,
         name: 'TestBrand',
         baseSiteId: 'site-1',
-        status: null,
+        createdBy: 'llmo-slack-onboarding',
+        status: 'active',
       });
+      expect(postgrestClient.from).to.have.been.calledOnceWithExactly('brands');
+      expect(query.select).to.have.been.calledOnceWithExactly('id, name, site_id, created_by, status');
+      expect(query.eq.getCalls().map((call) => call.args)).to.deep.equal([
+        ['organization_id', ORG_ID], ['id', BRAND_ID],
+      ]);
     });
 
     it('returns a null primary Site id for an unanchored brand', async () => {
@@ -1219,6 +1236,41 @@ describe('brands-storage', () => {
 
       await expect(getBrandIdentity(ORG_ID, BRAND_ID, postgrestClient))
         .to.be.rejectedWith('Failed to get brand identity');
+    });
+  });
+
+  describe('brandOwnsPrimarySite', () => {
+    const siteId = 'cd829501-0000-4000-8000-000000000004';
+    const brand = { id: BRAND_ID, baseSiteId: siteId, status: 'active' };
+
+    [
+      ['active primary owner', {}, siteId, true],
+      ['uppercase site UUID', {}, siteId.toUpperCase(), true],
+      ['mixed-case site UUID', {}, siteId.replace('cd', 'cD'), true],
+      ['uppercase stored UUID', { baseSiteId: siteId.toUpperCase() }, siteId, true],
+      ['another primary site', { baseSiteId: PRODUCT_SITE_ID }, siteId, false],
+      ['unanchored brand', { baseSiteId: null }, siteId, false],
+      ['missing primary site', { baseSiteId: undefined }, siteId, false],
+      ['pending brand', { status: 'pending' }, siteId, false],
+      ['deleted brand', { status: 'deleted' }, siteId, false],
+      ['null status', { status: null }, siteId, false],
+      ['missing status', { status: undefined }, siteId, false],
+      ['citation-only link', { baseSiteId: null, brandSites: [{ siteId }] }, siteId, false],
+      ['market-mirror link', { baseSiteId: PRODUCT_SITE_ID, brandSites: [{ siteId }] }, siteId, false],
+      ['missing requested site', {}, undefined, false],
+      ['null requested site', {}, null, false],
+      ['empty requested site', {}, '', false],
+      ['non-string requested site', {}, 42, false],
+    ].forEach(([label, overrides, requestedSiteId, expected]) => {
+      it(`recognizes ${label} directly from the authorized identity`, () => {
+        expect(brandsStorage.brandOwnsPrimarySite({ ...brand, ...overrides }, requestedSiteId))
+          .to.equal(expected);
+      });
+    });
+
+    it('rejects an absent authorized identity', () => {
+      expect(brandsStorage.brandOwnsPrimarySite(null, siteId)).to.equal(false);
+      expect(brandsStorage.brandOwnsPrimarySite(undefined, siteId)).to.equal(false);
     });
   });
 

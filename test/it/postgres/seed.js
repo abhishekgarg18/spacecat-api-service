@@ -98,8 +98,8 @@ import { ticketSuggestions } from './seed-data/ticket-suggestions.js';
 
 const POSTGREST_PORT = process.env.IT_POSTGREST_PORT || '3300';
 const POSTGREST_URL = `http://localhost:${POSTGREST_PORT}`;
-const POSTGRES_CONTAINER = 'spacecat-it-db';
-const POSTGRES_DB = 'mysticat';
+export const POSTGRES_CONTAINER = 'spacecat-it-db';
+export const POSTGRES_DB = 'mysticat';
 
 /**
  * Inserts rows into a PostgREST table one at a time.

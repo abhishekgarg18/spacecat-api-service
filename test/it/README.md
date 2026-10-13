@@ -168,6 +168,30 @@ import siteTests from '../shared/tests/sites.js';
 siteTests(() => ctx.httpClient, resetPostgres);
 ```
 
+### Shared-primary-site fixture recovery
+
+`postgres/elements-shared-site.test.js` is PostgreSQL-only because it temporarily
+removes `brands_base_site_unique` inside the ownership-checked disposable database.
+Each test restores the exact captured index definition; the suite retries failed
+cleanup and verifies restoration. It does not alter production schema or enable
+sharing.
+
+Run this suite exclusively: the harness uses fixed container names, and other
+integration suites reset the same database. After an interrupted run, first stop
+its test process and confirm that `spacecat-it-db` belongs to this disposable
+`spacecat-api-service-it` Compose project. Then, from this repository root, an
+operator can remove only that test stack and its data:
+
+```bash
+SERENITY_PE_MOCK_TAG="$(node -p "require('./node_modules/@adobe/spacecat-shared-project-engine-client/package.json').version")" \
+SERENITY_UM_MOCK_TAG="$(node -p "require('./node_modules/@adobe/spacecat-shared-user-manager-client/package.json').version")" \
+docker compose -p spacecat-api-service-it -f test/it/postgres/docker-compose.yml down -v
+```
+
+This is manual recovery, not an additional automatic cleanup step. The next
+harness invocation rebuilds the disposable database and applies its migrations.
+Never run the recovery command against another session's active stack.
+
 ### Authentication (Three Personas)
 
 Tests use ES256 JWTs generated at startup with an ephemeral keypair:

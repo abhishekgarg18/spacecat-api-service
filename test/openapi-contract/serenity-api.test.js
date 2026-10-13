@@ -1265,6 +1265,19 @@ const FIXTURES = {
   },
   // Also served by ElementsController — see the note on
   // listSerenityUrlInspectorFilterDimensions above.
+  listSerenityBrandPresenceWeeks: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listWeeks',
+    serviceMethod: 'getWeeks',
+    query: { model: 'search-gpt', platform: 'chatgpt' },
+    expectServiceParams: { model: 'search-gpt', platform: 'chatgpt' },
+    handlerResult: {
+      weeks: [{
+        week: '2026-W27', startDate: '2026-06-29', endDate: '2026-07-05',
+      }],
+    },
+  },
   getSerenityBrandPresenceStats: {
     expectedStatus: 200,
     usesElementsController: true,
@@ -1462,6 +1475,37 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     const ids = ops.map((o) => o.operationId).sort();
     const fixtureKeys = Object.keys(FIXTURES).sort();
     expect(ids).to.deep.equal(fixtureKeys);
+  });
+
+  it('documents the existing weeks route and both query aliases', () => {
+    const pathItem = spec.paths['/v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/weeks'];
+    expect(pathItem).to.exist;
+    expect(pathItem.parameters.map(({ name }) => name)).to.deep.equal(['spaceCatId', 'brandId']);
+    expect(pathItem.get.operationId).to.equal('listSerenityBrandPresenceWeeks');
+    expect(pathItem.get.parameters.map(({ name }) => name)).to.deep.equal([
+      'model', 'platform', 'siteId', 'site_id',
+    ]);
+    expect(Object.keys(pathItem.get.responses).sort()).to.deep.equal([
+      '200', '400', '401', '403', '404', '500', '502', '503',
+    ]);
+  });
+
+  it('requires the complete weeks shape while allowing an empty dataset', () => {
+    const schema = opsByOperationId.get('listSerenityBrandPresenceWeeks').responseSchema(200);
+    const validate = makeAjv().compile(schema);
+    expect(validate({ weeks: [] })).to.equal(true);
+    expect(validate({ weeks: [{ week: '2026-W27' }] })).to.equal(false);
+    expect(validate({ weeks: [{ week: '2026-W27', startDate: 'invalid', endDate: '2026-07-05' }] })).to.equal(false);
+  });
+
+  it('qualifies every documented primary-site cross-check with the sharing rollout gate', () => {
+    const parameters = ops.flatMap(({ operation }) => operation.parameters ?? [])
+      .filter(({ name, description }) => name === 'siteId' && description?.includes('primary site'));
+    expect(parameters).to.have.lengthOf(11);
+    parameters.forEach(({ description }) => {
+      expect(description).to.include('LLMO-8301');
+      expect(description).to.include('uniqueness-index removal');
+    });
   });
 
   it('shares the response-feed slice without changing GET and HEAD contracts', () => {

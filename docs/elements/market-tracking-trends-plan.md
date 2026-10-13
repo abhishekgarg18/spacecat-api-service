@@ -36,7 +36,11 @@ brand access, resolves the brand's Semrush workspace). FACS `llmo/can_view`; S2S
 | `endDate` | `end_date` | today | Range end, `YYYY-MM-DD`. 400 if invalid, or before `startDate`. |
 | `model` | `platform` | `search-gpt` (via `resolveElementModel`) | AI model/platform filter. Unrecognized values fall back to the default. |
 | `regionCode` | `region_code`, `region` | — | One region+language code (e.g. `US`) → a single Semrush `projectId` via `resolveRegionProjectId`; 404 if it matches no market. `all`/absent → aggregate across **every** project the brand owns. |
-| `siteId` | `site_id` | — | Cross-check only: must resolve (via `getBrandBySite`) to the same brand as `:brandId`; 400 otherwise. Does not itself narrow the query. |
+| `siteId` | `site_id` | — | Cross-check only: must match the requested active brand's primary site (`brands.site_id`); 400 otherwise, including citation-only or market-mirror links. The requested `:brandId` still selects the workspace; this does not itself narrow the query. |
+
+This read-only membership check accepts independent active owners of one primary
+site; it does not enable shared bindings. Sharing requires LLMO-8301's
+authoritative policy rollout and uniqueness-index removal.
 
 **Both or neither** (mirrors the URL-inspector handlers): if only one of `startDate`/`endDate`
 is supplied, both are ignored and the full 28-day default range is used as a unit — a

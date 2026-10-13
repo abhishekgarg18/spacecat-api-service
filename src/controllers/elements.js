@@ -17,7 +17,7 @@ import {
 import { hasText, isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 
-import { getBrandIdentity, getBrandBySite } from '../support/brands-storage.js';
+import { getBrandIdentity, brandOwnsPrimarySite } from '../support/brands-storage.js';
 import { createElementsTransport } from '../support/elements/elements-transport.js';
 import { ElementsTransportError } from '../support/elements/errors.js';
 import { createElementsService } from '../support/elements/elements-service.js';
@@ -729,7 +729,7 @@ async function authorizeOrgAccess(ctx) {
  * back to the org's parent workspace when the brand hasn't been provisioned
  * one yet (per `resolveBrandWorkspace`'s dual-mode resolution). `brand` is
  * looked up via {@link getBrandIdentity} (a lightweight
- * `id, name, baseSiteId` select) — a missing PostgREST client is reported as
+ * `id, name, baseSiteId, status` identity) — a missing PostgREST client is reported as
  * 503, not masked as a brand 404.
  *
  * Returns `{ workspaceId, brand }` on success or `{ error: Response }` on failure.
@@ -780,7 +780,7 @@ async function authorizeOrg(ctx) {
  * @param {object} log - Logger (for the misconfiguration alert).
  * @returns {Promise<{workspaceId: string, brandUuid: string, brand: object} | {error: Response}>}
  *   the brand's sub-workspace id, resolved Postgres brand UUID and brand identity
- *   (`{ id, name }`) on success, or a
+ *   (`{ id, name, baseSiteId, status }`) on success, or a
  *   Response on failure (400 non-UUID brandId, 403 no access, 404 org/brand not found
  *   or brand has no sub-workspace, 409 sub-workspace misconfigured as the parent).
  *   `brandUuid` lets callers run the project-ownership guard (see listUrlPrompts);
@@ -852,6 +852,17 @@ async function authorizeBrandSubWorkspace(ctx, log) {
     };
   }
   return { workspaceId, brandUuid, brand };
+}
+
+/**
+ * @param {object} brand - Identity from organization-scoped authorization.
+ * @param {string} siteId - Optional requested primary site.
+ * @returns {Response|null} Existing membership rejection, or null when allowed/omitted.
+ */
+function assertSiteMembership(brand, siteId) {
+  return hasText(siteId) && !brandOwnsPrimarySite(brand, siteId)
+    ? badRequest('siteId does not belong to the specified brand')
+    : null;
 }
 
 /**
@@ -1540,17 +1551,14 @@ export default function ElementsController(context, log, env) {
     if (auth.error) {
       return { error: auth.error };
     }
-    const { spaceCatId, brandId } = ctx?.params ?? {};
+    const { brandId } = ctx?.params ?? {};
     const { workspaceId, brand } = auth;
     const query = extractQuery(ctx);
 
     const siteId = query.siteId || query.site_id;
-    if (hasText(siteId)) {
-      const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-      const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-      if (!resolved || resolved.id !== brand.id) {
-        return { error: badRequest('siteId does not belong to the specified brand') };
-      }
+    const membershipError = assertSiteMembership(brand, siteId);
+    if (membershipError) {
+      return { error: membershipError };
     }
 
     const service = await buildService(ctx);
@@ -1655,7 +1663,6 @@ export default function ElementsController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const { spaceCatId } = ctx?.params ?? {};
       const query = extractQuery(ctx);
       const siteId = query.siteId || query.site_id;
 
@@ -1663,12 +1670,9 @@ export default function ElementsController(context, log, env) {
       // honored when it actually belongs to that brand — this catches a
       // caller mixing a brand-scoped path with a stale/mismatched siteId
       // filter from a different brand.
-      if (hasText(siteId)) {
-        const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-        const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-        if (!resolved || resolved.id !== auth.brand.id) {
-          return badRequest('siteId does not belong to the specified brand');
-        }
+      const membershipError = assertSiteMembership(auth.brand, siteId);
+      if (membershipError) {
+        return membershipError;
       }
 
       // The workspace/sub-workspace resolved for :brandId already scopes the
@@ -2467,7 +2471,6 @@ export default function ElementsController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
 
@@ -2499,12 +2502,11 @@ export default function ElementsController(context, log, env) {
       // agentic/referral degrade to 0/[].
       const siteId = query.siteId || query.site_id;
       let resolvedSiteId;
+      const membershipError = assertSiteMembership(brand, siteId);
+      if (membershipError) {
+        return membershipError;
+      }
       if (hasText(siteId)) {
-        const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-        const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-        if (!resolved || resolved.id !== brand.id) {
-          return badRequest('siteId does not belong to the specified brand');
-        }
         resolvedSiteId = siteId;
       }
 
@@ -2728,7 +2730,6 @@ export default function ElementsController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
       // No fallback: absent → legacy weekly `{ weeklyTrends }`; an explicit value (e.g. MCP
@@ -2742,12 +2743,9 @@ export default function ElementsController(context, log, env) {
       // The path already names the brand; a siteId filter is only honored when it
       // belongs to that brand (mirrors listWeeks / listCitedDomains).
       const siteId = query.siteId || query.site_id;
-      if (hasText(siteId)) {
-        const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-        const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-        if (!resolved || resolved.id !== brand.id) {
-          return badRequest('siteId does not belong to the specified brand');
-        }
+      const membershipError = assertSiteMembership(brand, siteId);
+      if (membershipError) {
+        return membershipError;
       }
 
       // Date range is optional (defaults to a 28-day trailing window); when a value is
@@ -2848,17 +2846,14 @@ export default function ElementsController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const { spaceCatId, brandId } = ctx?.params ?? {};
+      const { brandId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
       const siteId = query.siteId || query.site_id;
 
-      if (hasText(siteId)) {
-        const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-        const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-        if (!resolved || resolved.id !== brand.id) {
-          return badRequest('siteId does not belong to the specified brand');
-        }
+      const membershipError = assertSiteMembership(brand, siteId);
+      if (membershipError) {
+        return membershipError;
       }
 
       const startDate = query.startDate || query.start_date;
@@ -3082,17 +3077,13 @@ export default function ElementsController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
 
       const siteId = query.siteId || query.site_id;
-      if (hasText(siteId)) {
-        const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-        const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-        if (!resolved || resolved.id !== brand.id) {
-          return badRequest('siteId does not belong to the specified brand');
-        }
+      const membershipError = assertSiteMembership(brand, siteId);
+      if (membershipError) {
+        return membershipError;
       }
 
       let startDate = query.startDate || query.start_date;
@@ -3175,7 +3166,6 @@ export default function ElementsController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
       // No fallback: absent → legacy `{ value, comparisonValue }` with daily
@@ -3188,12 +3178,9 @@ export default function ElementsController(context, log, env) {
       const { granularity } = granularityResult;
 
       const siteId = query.siteId || query.site_id;
-      if (hasText(siteId)) {
-        const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-        const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-        if (!resolved || resolved.id !== brand.id) {
-          return badRequest('siteId does not belong to the specified brand');
-        }
+      const membershipError = assertSiteMembership(brand, siteId);
+      if (membershipError) {
+        return membershipError;
       }
 
       let startDate = query.startDate || query.start_date;
@@ -3280,7 +3267,6 @@ export default function ElementsController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      const { spaceCatId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
       const query = extractQuery(ctx);
       // No fallback: absent → legacy `{ value, comparisonValue }` with daily
@@ -3293,12 +3279,9 @@ export default function ElementsController(context, log, env) {
       const { granularity } = granularityResult;
 
       const siteId = query.siteId || query.site_id;
-      if (hasText(siteId)) {
-        const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-        const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-        if (!resolved || resolved.id !== brand.id) {
-          return badRequest('siteId does not belong to the specified brand');
-        }
+      const membershipError = assertSiteMembership(brand, siteId);
+      if (membershipError) {
+        return membershipError;
       }
 
       let startDate = query.startDate || query.start_date;
@@ -3392,16 +3375,12 @@ export default function ElementsController(context, log, env) {
     if (auth.error) {
       return auth;
     }
-    const { spaceCatId } = ctx?.params ?? {};
     const { workspaceId, brand } = auth;
     const query = extractQuery(ctx);
     const siteId = query.siteId || query.site_id;
-    if (hasText(siteId)) {
-      const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
-      const resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-      if (!resolved || resolved.id !== brand.id) {
-        return { error: badRequest('siteId does not belong to the specified brand') };
-      }
+    const membershipError = assertSiteMembership(brand, siteId);
+    if (membershipError) {
+      return { error: membershipError };
     }
     return { workspaceId, brand, query };
   }

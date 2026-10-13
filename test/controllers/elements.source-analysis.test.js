@@ -181,7 +181,6 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: getBrandIdentityStub,
-        getBrandBySite: sinon.stub().resolves(null),
       },
       '../../src/support/serenity/workspace-resolver.js': {
         resolveBrandWorkspace: resolveBrandWorkspaceStub,

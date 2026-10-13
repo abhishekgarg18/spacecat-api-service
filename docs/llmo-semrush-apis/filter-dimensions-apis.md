@@ -121,7 +121,7 @@ Returns the weeks that have Brand Presence data, for the week/date filter dropdo
 | `spaceCatId` | path | ✅ | SpaceCat organisation UUID |
 | `brandId` | path | ✅ | SpaceCat brand UUID. Weeks are scoped to this brand via its resolved Semrush (sub-)workspace — the request does **not** add a `CBF_ws_brand` name filter (see note below) |
 | `model` / `platform` | query | ❌ | AI model filter. Accepts **either** key (`model` wins if both are sent). UI platform codes are translated to Semrush models — see [Supported Models](#5-supported-models) (default: `search-gpt`) |
-| `siteId` / `site_id` | query | ❌ | Site UUID. Must resolve (via `brands.site_id`) to the **same brand** named in the path — a mismatched or unrelated `siteId` is rejected with `400` |
+| `siteId` / `site_id` | query | ❌ | Site UUID. Must match the requested **active brand's primary site** (`brands.site_id`) — a mismatched, citation-only or market-mirror link is rejected with `400` |
 
 ### Underlying Element
 
@@ -148,7 +148,7 @@ The daily rows are rolled up into ISO weeks spanning the earliest→latest day p
 }
 ```
 
-> **`siteId` → brand:** Semrush has no concept of a site. When `siteId` is sent, the endpoint resolves it to the site's primary brand via `getBrandBySite` and verifies it matches the path's `:brandId` — a mismatch is rejected with `400`. It is used only for this validation, not as an upstream filter.
+> **Primary membership:** Semrush has no concept of a site. When `siteId` is sent, the endpoint checks the already authorized requested brand's active status and primary `brands.site_id`, without choosing among other owners. A mismatch is rejected with `400`. The requested `:brandId` still selects the workspace; `siteId` is not an upstream filter. This read-only check does not enable shared bindings: sharing requires LLMO-8301's authoritative policy rollout and uniqueness-index removal.
 
 > **`CBF_ws_brand` filter:** `buildWeeksPayload` still supports an optional brand-name filter (`{ op: 'eq', val: brand, col: 'CBF_ws_brand' }`), but the controller no longer passes it — brand scoping comes entirely from the resolved workspace/sub-workspace for `:brandId`. Passing a brand name (e.g. `"Lovesac"`) that isn't registered as a `CBF_ws_brand` value in that workspace caused upstream `404 element not found in workspace` errors, so it's omitted by default.
 

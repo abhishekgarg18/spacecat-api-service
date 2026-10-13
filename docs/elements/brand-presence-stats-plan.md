@@ -43,9 +43,13 @@ org + brand access, resolves the brand's Semrush workspace).
 | `startDate` | `start_date` | No | 28 days before today | Range start, `YYYY-MM-DD`. 400 if not a valid calendar date. |
 | `endDate` | `end_date` | No | today | Range end, `YYYY-MM-DD`. 400 if not a valid calendar date, or if before `startDate`. |
 | `model` | `platform` | No | `search-gpt` (via `resolveElementModel`) | AI model/platform filter, e.g. `search-gpt`, `gpt-5`, `perplexity`, `microsoft-copilot`. Unrecognized values fall back to the default. |
-| `siteId` | `site_id` | No | — | Must resolve (via `getBrandBySite`) to the same brand as `:brandId`; 400 otherwise. Used only as a cross-check today — it does not itself narrow the Semrush query. |
+| `siteId` | `site_id` | No | — | Must match the requested active brand's primary site (`brands.site_id`); 400 otherwise, including citation-only or market-mirror links. The requested `:brandId` still selects the workspace; this does not itself narrow the Semrush query. |
 | `regionCode` | `region_code`, `region` | No | — | One region+language code (e.g. `US`). Resolves to a single Semrush `projectId` via `resolveRegionProjectId`; 404 if it doesn't match any of the brand's markets. When omitted, the response aggregates across **every** project the brand owns. |
 | `showTrends` | `show_trends` | No | `false` | `true`/`1` (case-insensitive string or boolean/number) → include the weekly `trends[]` array, split backward from `endDate` into up to 8 7-day weeks. |
+
+This read-only membership check accepts independent active owners of one primary
+site; it does not enable shared bindings. Sharing requires LLMO-8301's
+authoritative policy rollout and uniqueness-index removal.
 
 **Accepted but not yet implemented** (present in the reference Postgres-backed contract,
 no confirmed Semrush Elements equivalent yet — see §2's gap notes): `categoryId(s)`,

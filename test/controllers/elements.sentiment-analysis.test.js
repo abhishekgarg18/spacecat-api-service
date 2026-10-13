@@ -201,7 +201,6 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
       },
       '../../src/support/brands-storage.js': {
         getBrandIdentity: getBrandIdentityStub,
-        getBrandBySite: sinon.stub().resolves(null),
       },
       '../../src/support/serenity/workspace-resolver.js': {
         resolveBrandWorkspace: resolveBrandWorkspaceStub,

@@ -1213,7 +1213,7 @@ export async function getBrandContext(organizationId, brandId, postgrestClient) 
 
 /**
  * Lightweight brand/org-membership + primary-site lookup. Selects only
- * `id, name, site_id, created_by`
+ * `id, name, site_id, created_by, status`
  * — unlike {@link getBrandById}, which pays for a wide 8-table join
  * (`BRAND_SELECT`: aliases, social accounts, earned sources, competitors, sites,
  * urls) to build the full brand DTO. Callers that only need to confirm a brand
@@ -1223,8 +1223,10 @@ export async function getBrandContext(organizationId, brandId, postgrestClient) 
  * @param {string} organizationId - SpaceCat organization UUID.
  * @param {string} brandId - Brand UUID.
  * @param {object} postgrestClient - PostgREST client.
- * @returns {Promise<{id: string, name: string, baseSiteId: string | null,
- *   createdBy?: string, status: string | null} | null>}
+ * @returns {Promise<{
+ *   id: string, name: string, baseSiteId: string | null,
+ *   createdBy?: string, status: string | null
+ * } | null>}
  *   the brand's id, name, and primary Site id, or null if it doesn't exist /
  *   doesn't belong to the org.
  */
@@ -1250,9 +1252,27 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
     ...(hasText(data.created_by) ? { createdBy: data.created_by } : {}),
     // Soft-delete marker. Deletion keeps the row (renamed, status 'deleted'),
     // so callers that must not act on a deleted brand can check this. Live
-    // brands may legitimately carry a null status.
+    // brands may legitimately carry a null status; primary-site membership
+    // below rejects null and all other non-active statuses.
     status: data.status ?? null,
   } : null;
+}
+
+/**
+ * Tests the requested active brand's primary-site membership without choosing
+ * an owner from the site's other brands. Citation and market-mirror links do
+ * not establish primary ownership. UUID comparisons retain PostgreSQL's
+ * case-insensitive matching.
+ *
+ * @param {object|null} brand - Requested brand identity from organization-scoped authorization.
+ * @param {string} siteId - Requested primary Site UUID.
+ * @returns {boolean} Whether the requested active brand owns this primary site.
+ */
+export function brandOwnsPrimarySite(brand, siteId) {
+  return brand?.status === 'active'
+    && hasText(brand.baseSiteId)
+    && hasText(siteId)
+    && brand.baseSiteId.toLowerCase() === siteId.toLowerCase();
 }
 
 /**
