@@ -138,12 +138,19 @@ site-opportunity-view:
       sources are mapped to it. A consumer missing one of those receives 403 on the
       families that need it, not a degraded body.
 
-      Failures are bodyless and split by whether a retry can help, with the 503
+      Server failures are bodyless and split by whether a retry can help, with the 503
       carrying `x-opportunity-view-failure` so the two causes are
       distinguishable without server logs. An input read
-      that failed (the opportunity, the suggestion feed, a stored source) answers
-      503 and is worth retrying. A throw from the projection itself answers 500 and
-      is not: the projection is pure, so the same request returns the same throw.
+      that failed (the site or opportunity lookup, the suggestion-feed authorization
+      check or the suggestion feed itself) answers 503 `input-unavailable` and is
+      worth retrying. A stored source that is merely unavailable does not fail the
+      view: it answers 200, with the fields only that source can supply `null` and a
+      warning code. The one stored-source outage that answers 503 is a source that
+      resolves a requested scope (today `storeView`, resolved from the commerce
+      config): with it down there is no row set to compute, so the view answers 503
+      `scope-unavailable`, while the same type's unscoped view still degrades. A throw
+      from the projection itself answers 500 and is not worth retrying: the
+      projection is pure, so the same request returns the same throw.
 
       The response carries a common identity (`type`, optional `variant`,
       `opportunityId`, `asOf`, `opportunityUpdatedAt`, `opportunityStatus`) plus the slots the
@@ -177,10 +184,14 @@ site-opportunity-view:
 
       Authentication and authorization reuse the installed wrapper and opportunity
       service. Native FACS denials may return 403 before the handler; a missing or
-      foreign opportunity returns 404 when the service is reached. A required source
-      that is unavailable returns 503 and one that denies the caller returns 403, with
-      no body; an optional source that is unavailable or denied yields `null` fields
-      plus a distinct warning rather than failing the response.
+      foreign opportunity returns 404 when the service is reached. A source that
+      denies the caller returns 403, except the optional live-traffic source (agentic
+      hits), whose denial yields `null` traffic plus the `traffic-not-authorized`
+      warning. A stored source that is unavailable yields `null` fields plus a
+      distinct warning rather than failing the response, except a source that
+      resolves a requested scope, which answers 503 `scope-unavailable`. An
+      opportunity, suggestion-feed or authorization read that cannot be completed
+      answers 503 `input-unavailable`, with no body.
     tags:
       - opportunities
     responses:
@@ -240,10 +251,12 @@ site-opportunity-view:
         description: |
           A required input could not be read. The body is empty;
           `x-opportunity-view-failure` names the class of failure:
-          `input-unavailable` for an opportunity, suggestion-feed or stored-source
-          read (retry), or `scope-unavailable` when the source that resolves a
-          requested scope (for example `storeView`) is down, in which case the
-          same scoped request cannot be served until configuration returns.
+          `input-unavailable` for a site, opportunity, suggestion-feed or
+          feed-authorization read (retry), or `scope-unavailable` when the source that
+          resolves a requested scope (for example `storeView`) is down, in which case
+          the same scoped request cannot be served until configuration returns. A
+          stored source that is merely unavailable is not a 503: the view answers 200
+          with that source's fields `null` and a warning code.
         headers:
           x-opportunity-view-failure:
             description: >

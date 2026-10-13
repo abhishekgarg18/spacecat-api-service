@@ -20573,8 +20573,8 @@ LeanOpportunityNarrativeView:
           format: date-time
           description: |
             Maximum valid recorded timestamp among opportunity updatedAt (falling
-            back to createdAt when absent or invalid) and visible NEW/SKIPPED/FIXED
-            suggestion updatedAt. Null when none is valid. Hidden or rejected
+            back to createdAt when absent or invalid) and visible NEW, PENDING_VALIDATION,
+            SKIPPED, FIXED suggestion updatedAt. Null when none is valid. Hidden or rejected
             suggestions and the current clock never contribute.
         # Declared here, the first root in the file, and aliased by every other family's root.
         opportunityUpdatedAt: &leanOpportunityUpdatedAt
@@ -20835,7 +20835,7 @@ LeanOpportunityCompetitorView:
     rows:
       type: array
       description: |
-        All eligible visible NEW/SKIPPED/FIXED gaps, with real persisted IDs.
+        All eligible visible NEW, PENDING_VALIDATION, SKIPPED, FIXED gaps, with real persisted IDs.
         Eligibility requires a meaningful product line, competitor name, offering,
         or safe website; relevance alone is insufficient. Ordered by finite
         relevance descending, with nulls last (including after finite negatives),

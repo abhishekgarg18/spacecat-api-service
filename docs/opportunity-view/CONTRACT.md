@@ -187,7 +187,7 @@ no `productInfo` at all, so the product-page shape described none of its content
 
 ### Generic Narrative specifics
 
-- Load NEW, SKIPPED, FIXED; order by status tier, then by suggestion id inside each tier. Retain empty cards. Check ownership and deduplicate IDs across status reads.
+- Load NEW, PENDING_VALIDATION, SKIPPED, FIXED (the default status set, `DEFAULT_SUGGESTION_STATUSES`); order by status tier in that same order, then by suggestion id inside each tier. Retain empty cards. Check ownership and deduplicate IDs across status reads.
 - The response directly projects authorized inputs into `type`, `variant`, `opportunityId`, `asOf`, `opportunityUpdatedAt`, `opportunityStatus`, `summary`, `report`, and `rows`.
 - Content summary metrics parse finite numeric strings/numbers or become null; stored zero is retained. Offsite variants without header metrics use an empty summary object.
 - Report title/description use native locale fallback; guidance and suggestion Markdown are not localized by this endpoint. Only explicit guidance/narrative fields are projected.
@@ -365,8 +365,9 @@ contract and a client that does not ask for pages must keep getting all of them.
 
 **Whether a failure is worth retrying.** 503 yes, 500 no, and the two are now distinct (see the
 table above). There is no `Retry-After`: the failures behind a 503 are an opportunity read, a feed
-read or a stored source, and nothing here knows how long any of them will take to recover, so a
-number would be invented. Clients should back off on their own.
+read or its authorization check, or the stored source that resolves a requested scope (an outage of
+any other stored source is a partial 200, not a 503), and nothing here knows how long any of them
+will take to recover, so a number would be invented. Clients should back off on their own.
 
 ## Opportunity index
 
