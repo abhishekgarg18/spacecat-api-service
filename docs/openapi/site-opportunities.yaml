@@ -1,3 +1,63 @@
+x-suggestion-content-validation: &suggestionContentValidation |
+  Caller-supplied content is checked for executable constructs before it is
+  stored. This covers the whole `data` payload (including nested `i18n` values)
+  and the free-text `skipDetail` field.
+
+  Accepted: ordinary text, markdown and HTML markup, including the `<meta>`,
+  `<link rel="canonical">` and JSON-LD `<script type="application/ld+json">`
+  tags that the metadata, canonical and structured-data fixes emit, and
+  attributeless elements used as prose (`Promise<Object>`, "wrap the inputs in
+  a `<form>`").
+
+  Rejected:
+    * `<script>` other than a terminated JSON-LD block. A JSON-LD body is read
+      as markup like any other content, so benign markup inside a JSON string
+      value (`{"description":"Visit <b>our shop</b>"}`) is accepted while a
+      disallowed construct in one (`{"text":"Remove the <script> tag"}`) is
+      not. An unterminated block, or one whose body opens an HTML comment, is
+      rejected outright.
+    * `<style>`, `<iframe>`, `<svg>`, `<math>`, `<template>`, `<noscript>`
+    * `<object>`, `<embed>`, `<form>`, `<frame>`, `<frameset>`, `<base>` when
+      they carry any attribute
+    * `<meta http-equiv>` and `<link rel="import">`
+    * inline `on*` event handlers, as attributes or as HAST properties
+    * the `srcdoc`, `formaction` and `xlink:href` attributes
+    * `javascript:`, `vbscript:` and `data:text/html` / `data:text/xml` /
+      `data:image/svg` / `data:application/*` URIs, in a URI position —
+      an attribute value, a markdown link target, a CSS `url()` or a
+      URL-valued field. The same scheme in prose ("replace javascript: links
+      with buttons") is not a sink and is accepted.
+
+  The check does not depend on where a construct sits. Quoting, nesting or
+  commenting one out does not exempt it, because whether a browser would treat
+  it as inert depends on context the stored value does not carry: `<p
+  title="the <script> tag">`, `<!-- <img src=x onerror=1> -->` and `<img
+  alt="x onerror=1">` are all rejected. Anything shaped like `name=value` is
+  judged as an attribute wherever it appears, including inside a quoted value
+  and outside any tag, so prose that names one (`remove the onclick=doThing()
+  attribute`) is rejected in a field that also contains a literal `<`. The
+  practical consequence is that content describing markup or attributes should
+  escape it (`&lt;script&gt;`, `onclick&#61;`), which is accepted anywhere. A
+  benign pair is unaffected (`<img src="/a.png" alt="width=100">`).
+
+  Fields that quote the customer's own page for diagnostic display are exempt:
+  `diffContent`, and the captured-source leaves of `htmlWithIssues`
+  (`updateFrom`, `targetSelector`), which legitimately contain the very markup
+  an accessibility rule is reporting.
+
+  On `POST` a rejected item is reported with status code 400 inside the 207
+  response and is not persisted; the rest of the batch is unaffected. On
+  `PATCH` the request is rejected with 400 and the suggestion is left
+  unchanged — only the values the request actually changes are checked, so a
+  stored payload that predates this check does not block unrelated edits.
+
+  A payload too large or too deeply nested to scan is reported as 413 rather
+  than 400, so a caller can tell "split this up" apart from "this is unsafe".
+  On the batch endpoints that 413 is a per-item `statusCode` inside the 207
+  body, not a top-level response status; the batch shares one scanning budget,
+  so an oversized item can push later items in the same request over it even
+  though they would have passed on their own.
+
 site-opportunities:
   parameters:
     - $ref: './parameters.yaml#/siteId'
@@ -252,6 +312,7 @@ site-opportunity-suggestions:
     operationId: createSiteOpportunitySuggestions
     summary: |
       Create and add a list of one or more suggestions to an opportunity in one transaction
+    description: *suggestionContentValidation
     tags:
       - opportunity-suggestions
     requestBody:
@@ -268,6 +329,9 @@ site-opportunity-suggestions:
         description: |
           A list of suggestions created and added to the opportunity,
           or the status code and error message for the ones failed.
+
+          An item rejected by content validation carries `statusCode` 400, or
+          413 when the payload was too large to scan.
         content:
           application/json:
             schema:
@@ -511,6 +575,12 @@ site-opportunity-suggestions-status:
       call this endpoint. The admin-only gate for `REJECTED` status transitions is bypassed
       for S2S callers holding this capability; all other validations (site membership,
       opportunity lookup, valid status transition) apply unchanged.
+
+      The free-text `skipDetail` field is checked for executable constructs under
+      the content-validation rules documented on `createSiteOpportunitySuggestions`
+      — stated once there rather than restated here, so the two cannot drift. An
+      item that carries one is reported with status code 400 in the 207 response
+      (413 if the value is too large to scan) and is not persisted.
     tags:
       - opportunity-suggestions
     requestBody:
@@ -527,6 +597,9 @@ site-opportunity-suggestions-status:
         description: |
           A list of suggestions updated,
           or the status code and error message for the ones failed.
+
+          An item whose `skipDetail` is rejected by content validation carries
+          `statusCode` 400, or 413 when the value was too large to scan.
         content:
           application/json:
             schema:
@@ -1516,6 +1589,7 @@ site-opportunity-suggestion:
     operationId: updateSiteOpportunitySuggestion
     summary: |
       Update specific attributes of an existing suggestion
+    description: *suggestionContentValidation
     tags:
       - opportunity-suggestions
     requestBody:
@@ -1543,6 +1617,11 @@ site-opportunity-suggestion:
         $ref: './responses.yaml#/401'
       '404':
         $ref: './responses.yaml#/404'
+      '413':
+        description: |
+          The `data` or `skipDetail` payload is too large or too deeply nested to
+          be scanned for executable content. Nothing is persisted. Split the
+          payload and retry.
       '429':
         $ref: './responses.yaml#/429'
       '500':

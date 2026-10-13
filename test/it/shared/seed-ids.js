@@ -146,6 +146,7 @@ export const SUGG_6_ID = 'bb666666-6666-4666-a666-666666666666'; // OPPTY_5 edge
 export const SUGG_7_ID = 'bb777777-7777-4777-b777-777777777777'; // OPPTY_5 edge deployment
 export const SUGG_8_ID = 'bb888888-8888-4888-8888-888888888888'; // OPPTY_5 edge deployment
 export const SUGG_9_ID = 'bb999999-9999-4999-b999-999999999999'; // under OPPTY_6 (SITE_2, AEM CS), REDIRECT_UPDATE, FIXED
+export const SUGG_10_ID = 'bbaaaaaa-aaaa-4aaa-baaa-aaaaaaaaaaaa'; // under OPPTY_4 (SITE_1), stored data trips the content denylist (VULN-37518 legacy row)
 
 // ── FixEntities (all under OPPTY_1) ──
 

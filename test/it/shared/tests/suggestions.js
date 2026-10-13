@@ -18,8 +18,10 @@ import {
   OPPTY_1_ID,
   OPPTY_2_ID,
   OPPTY_3_ID,
+  OPPTY_4_ID,
   SUGG_1_ID,
   SUGG_2_ID,
+  SUGG_10_ID,
   FIX_1_ID,
   FIX_2_ID,
   NON_EXISTENT_SUGG_ID,
@@ -27,6 +29,8 @@ import {
 
 const BASE = `/sites/${SITE_1_ID}/opportunities/${OPPTY_1_ID}/suggestions`;
 const DENIED_BASE = `/sites/${SITE_3_ID}/opportunities/${OPPTY_3_ID}/suggestions`;
+// Holds SUGG_10, the seeded row whose stored data trips the content denylist.
+const LEGACY_BASE = `/sites/${SITE_1_ID}/opportunities/${OPPTY_4_ID}/suggestions`;
 
 /**
  * Asserts that an object has the SuggestionDto shape (full view).
@@ -482,6 +486,248 @@ export default function suggestionTests(getHttpClient, resetData) {
         const http = getHttpClient();
         const res = await http.user.delete(`${BASE}/${NON_EXISTENT_SUGG_ID}`);
         expect(res.status).to.equal(404);
+      });
+    });
+
+    // ── Content validation (VULN-37518) ──
+
+    // Full-stack checks that the validator actually sits in the request path and
+    // that a rejected payload leaves nothing behind in the database — neither is
+    // observable from a unit test with a stubbed data layer.
+    describe('suggestion content validation', () => {
+      const XSS_PAYLOAD = '<img src=x onerror=alert(1)>';
+      let cleanSuggId;
+
+      before(async () => {
+        await resetData();
+        const http = getHttpClient();
+        const res = await http.user.post(BASE, [
+          { type: 'CODE_CHANGE', rank: 70, data: { title: 'Content validation test' } },
+        ]);
+        expect(res.status).to.equal(207);
+        cleanSuggId = res.body.suggestions[0].suggestion.id;
+      });
+
+      it('user: POST rejects an item whose data carries an event handler', async () => {
+        const http = getHttpClient();
+        const res = await http.user.post(BASE, [
+          { type: 'CODE_CHANGE', rank: 71, data: { suggestionValue: XSS_PAYLOAD } },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.metadata.failed).to.equal(1);
+        expect(res.body.suggestions[0].statusCode).to.equal(400);
+        expect(res.body.suggestions[0].message).to.contain('inline event handler');
+
+        // Nothing was written: the list is unchanged from the baseline + the one
+        // clean suggestion created in `before`.
+        const list = await http.user.get(BASE);
+        expect(list.status).to.equal(200);
+        expect(list.body.some((s) => JSON.stringify(s.data).includes('onerror'))).to.be.false;
+      });
+
+      it('user: POST rejects an item whose skipDetail carries an event handler', async () => {
+        const http = getHttpClient();
+        const res = await http.user.post(BASE, [
+          {
+            type: 'CODE_CHANGE',
+            rank: 72,
+            data: { title: 'ok' },
+            skipDetail: `not relevant ${XSS_PAYLOAD}`,
+          },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.suggestions[0].statusCode).to.equal(400);
+        expect(res.body.suggestions[0].message).to.contain('inline event handler');
+        expect(res.body.suggestions[0].message).to.match(/^skipDetail /);
+
+        const list = await http.user.get(BASE);
+        expect(list.status).to.equal(200);
+        expect(list.body.some((s) => s.rank === 72)).to.be.false;
+        expect(list.body.some((s) => (s.skipDetail || '').includes('onerror'))).to.be.false;
+      });
+
+      it('user: POST persists the clean items of a mixed batch', async () => {
+        const http = getHttpClient();
+        const res = await http.user.post(BASE, [
+          { type: 'CODE_CHANGE', rank: 73, data: { title: 'Mixed clean' } },
+          { type: 'CODE_CHANGE', rank: 74, data: { suggestionValue: XSS_PAYLOAD } },
+        ]);
+        expectBatch207(res, 2, 'suggestions');
+        expect(res.body.metadata.success).to.equal(1);
+        expect(res.body.metadata.failed).to.equal(1);
+        expect(res.body.suggestions[0].statusCode).to.equal(201);
+        expect(res.body.suggestions[1].statusCode).to.equal(400);
+
+        const created = res.body.suggestions[0].suggestion;
+        const fetched = await http.user.get(`${BASE}/${created.id}`);
+        expect(fetched.status).to.equal(200);
+        expect(fetched.body.data.title).to.equal('Mixed clean');
+      });
+
+      it('user: POST accepts autofix output that merely contains HTML', async () => {
+        const http = getHttpClient();
+        const res = await http.user.post(BASE, [
+          {
+            type: 'CODE_CHANGE',
+            rank: 75,
+            data: { semanticHtml: '<h1>Title</h1><p>Body with <a href="/x">a link</a>.</p>' },
+          },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.suggestions[0].statusCode).to.equal(201);
+      });
+
+      it('user: PATCH rejects a data payload and leaves the stored row untouched', async () => {
+        const http = getHttpClient();
+        const before = await http.user.get(`${BASE}/${cleanSuggId}`);
+        expect(before.status).to.equal(200);
+
+        const res = await http.user.patch(`${BASE}/${cleanSuggId}`, {
+          rank: 999,
+          data: { suggestionValue: XSS_PAYLOAD },
+        });
+        expect(res.status).to.equal(400);
+
+        const after = await http.user.get(`${BASE}/${cleanSuggId}`);
+        expect(after.status).to.equal(200);
+        expect(after.body.data).to.deep.equal(before.body.data);
+        expect(after.body.rank).to.equal(before.body.rank);
+      });
+
+      it('user: PATCH rejects an unsafe skipDetail', async () => {
+        const http = getHttpClient();
+        const res = await http.user.patch(`${BASE}/${cleanSuggId}`, {
+          status: 'SKIPPED',
+          skipReason: 'OTHER',
+          skipDetail: `not relevant ${XSS_PAYLOAD}`,
+        });
+        expect(res.status).to.equal(400);
+
+        const after = await http.user.get(`${BASE}/${cleanSuggId}`);
+        expect(after.status).to.equal(200);
+        expect(after.body.status).to.not.equal('SKIPPED');
+        expect(after.body.skipDetail || '').to.not.contain('onerror');
+      });
+
+      it('user: PATCH status rejects an unsafe skipDetail in the 207 body', async () => {
+        const http = getHttpClient();
+        const res = await http.user.patch(`${BASE}/status`, [
+          {
+            id: cleanSuggId,
+            status: 'SKIPPED',
+            skipReason: 'OTHER',
+            skipDetail: `not relevant ${XSS_PAYLOAD}`,
+          },
+        ]);
+        expectBatch207(res, 1, 'suggestions');
+        expect(res.body.suggestions[0].statusCode).to.equal(400);
+
+        const after = await http.user.get(`${BASE}/${cleanSuggId}`);
+        expect(after.status).to.equal(200);
+        expect(after.body.status).to.not.equal('SKIPPED');
+        expect(after.body.skipDetail || '').to.not.contain('onerror');
+      });
+
+      // The negative control for the round-trip: ordinary prose in skipDetail
+      // is persisted and read back unchanged, so the check is not simply
+      // rejecting everything that reaches it.
+      it('user: PATCH accepts ordinary prose in skipDetail and stores it', async () => {
+        const http = getHttpClient();
+        const created = await http.user.post(BASE, [
+          { type: 'CODE_CHANGE', rank: 76, data: { title: 'Skip round-trip' } },
+        ]);
+        expect(created.status).to.equal(207);
+        const { id } = created.body.suggestions[0].suggestion;
+
+        const detail = 'Already fixed — the <h2> heading now reads "Contact us".';
+        const res = await http.user.patch(`${BASE}/${id}`, {
+          status: 'SKIPPED',
+          skipReason: 'ALREADY_IMPLEMENTED',
+          skipDetail: detail,
+        });
+        expect(res.status).to.equal(200);
+
+        const after = await http.user.get(`${BASE}/${id}`);
+        expect(after.status).to.equal(200);
+        expect(after.body.status).to.equal('SKIPPED');
+        expect(after.body.skipDetail).to.equal(detail);
+      });
+
+      // A payload the validator cannot finish checking is a different failure
+      // from an unsafe one, and the caller has to be able to tell them apart.
+      // Depth is the cheapest bound to cross; the size bound behaves the same.
+      const tooDeep = () => {
+        let node = { leaf: 'bottom' };
+        for (let i = 0; i < 150; i += 1) {
+          node = { nested: node };
+        }
+        return node;
+      };
+
+      it('user: POST reports a payload too deep to scan as a per-item 413', async () => {
+        const http = getHttpClient();
+        const res = await http.user.post(BASE, [
+          { type: 'CODE_CHANGE', rank: 77, data: { title: 'Fits fine' } },
+          { type: 'CODE_CHANGE', rank: 78, data: tooDeep() },
+        ]);
+        expectBatch207(res, 2, 'suggestions');
+        expect(res.body.suggestions[0].statusCode).to.equal(201);
+        expect(res.body.suggestions[1].statusCode).to.equal(413);
+        expect(res.body.suggestions[1].message).to.contain('nested too deeply');
+
+        const list = await http.user.get(BASE);
+        expect(list.status).to.equal(200);
+        expect(list.body.some((s) => s.rank === 77)).to.be.true;
+        expect(list.body.some((s) => s.rank === 78)).to.be.false;
+      });
+
+      it('user: PATCH reports a payload too deep to scan as 413', async () => {
+        const http = getHttpClient();
+        const before = await http.user.get(`${BASE}/${cleanSuggId}`);
+        expect(before.status).to.equal(200);
+
+        const res = await http.user.patch(`${BASE}/${cleanSuggId}`, { data: tooDeep() });
+        expect(res.status).to.equal(413);
+        // The message separates a scan-limit rejection from any other 413.
+        expect(res.body.message).to.contain('nested too deeply');
+
+        const after = await http.user.get(`${BASE}/${cleanSuggId}`);
+        expect(after.body.data).to.deep.equal(before.body.data);
+      });
+
+      // The regression test for the diff-aware comparison: a suggestion whose
+      // stored data predates this check must stay editable. SUGG_10 is seeded
+      // with content the write path rejects, which is the only way to get such a
+      // row — exactly the position a worker-written row is in.
+      it('user: PATCH allows an unrelated edit when stored data trips the denylist', async () => {
+        const http = getHttpClient();
+        const before = await http.user.get(`${LEGACY_BASE}/${SUGG_10_ID}`);
+        expect(before.status).to.equal(200);
+        expect(before.body.data.markup).to.contain('<iframe');
+
+        const res = await http.user.patch(`${LEGACY_BASE}/${SUGG_10_ID}`, {
+          data: { ...before.body.data, note: 'new' },
+        });
+        expect(res.status).to.equal(200);
+        expect(res.body.data.note).to.equal('new');
+        expect(res.body.data.markup).to.equal(before.body.data.markup);
+      });
+
+      // ...and the negative control: the exemption is the *stored* value, not
+      // the shape of it. Changing that same leaf re-validates it.
+      it('user: PATCH still rejects an edit to the flagged leaf itself', async () => {
+        const http = getHttpClient();
+        const res = await http.user.patch(`${LEGACY_BASE}/${SUGG_10_ID}`, {
+          data: {
+            title: 'Legacy row written before content validation',
+            markup: '<iframe src="https://evil.example/widget"></iframe>',
+            note: 'old',
+          },
+        });
+        expect(res.status).to.equal(400);
+
+        const after = await http.user.get(`${LEGACY_BASE}/${SUGG_10_ID}`);
+        expect(after.body.data.markup).to.not.contain('evil.example');
       });
     });
 

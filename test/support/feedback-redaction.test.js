@@ -66,6 +66,42 @@ describe('feedback-redaction', () => {
       expect(sanitizeMarkdown('a<object data=x></object>b<embed src=y>c')).to.equal('abc');
     });
 
+    // Removal reassembles: a single pass over `<<script>script>` leaves a live
+    // `<script>` behind. The fixpoint loop is what closes this.
+    it('does not leave a reassembled tag behind', () => {
+      expect(sanitizeMarkdown('<<script>script>alert(1)')).to.not.contain('<script');
+    });
+
+    it('does not leave a reassembled scheme behind', () => {
+      expect(sanitizeMarkdown('[x](jajavascript:vascript:alert(1))')).to.not.match(/javascript:/i);
+      expect(sanitizeMarkdown('[x](vbvbscript:script:alert(1))')).to.not.match(/vbscript:/i);
+    });
+
+    it('neutralises vbscript: URIs', () => {
+      expect(sanitizeMarkdown('[x](vbscript:msgbox(1))')).to.equal('[x](msgbox(1))');
+    });
+
+    it('falls back to a blunt strip when the pass cap is exhausted', () => {
+      // Deeply nested reassembly: each pass peels one layer, so convergence
+      // needs more passes than the cap allows.
+      const nested = `${'<'.repeat(12)}script>${'script>'.repeat(11)}alert(1)`;
+      const out = sanitizeMarkdown(nested);
+      expect(out).to.not.contain('<');
+      expect(out).to.not.contain('>');
+    });
+
+    // Stripping only `<` and `>` in the fallback left a scheme intact, because
+    // a scheme needs neither character.
+    it('does not leave a live scheme behind when the pass cap is exhausted', () => {
+      const nested = `[x](${'ja'.repeat(8)}${'vascript:'.repeat(8)}alert(1))`;
+      expect(sanitizeMarkdown(nested)).to.not.match(/javascript:/i);
+    });
+
+    it('does not leave a live vbscript scheme behind when the cap is exhausted', () => {
+      const nested = `[x](${'vb'.repeat(8)}${'script:'.repeat(8)}alert(1))`;
+      expect(sanitizeMarkdown(nested)).to.not.match(/vbscript:/i);
+    });
+
     it('passes non-string values through untouched', () => {
       expect(sanitizeMarkdown(undefined)).to.equal(undefined);
       expect(sanitizeMarkdown(42)).to.equal(42);

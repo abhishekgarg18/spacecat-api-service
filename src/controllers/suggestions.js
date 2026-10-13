@@ -92,6 +92,7 @@ import {
 } from '../support/utils.js';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../support/access-control-util.js';
 import { redactFeedbackContent } from '../support/feedback-redaction.js';
+import { createValidationBudget, isValidationLimitError, validateSuggestionDataContent } from '../support/suggestion-data-validation.js';
 import {
   filterOpportunitiesByFacsComposite,
   permittedOpportunityTypesByFacsComposite,
@@ -111,6 +112,58 @@ import OaeValidationController from './oae-validation.js';
 import { PLG_OPPORTUNITY_TYPES } from './plg/plg-onboarding/displacement.js';
 
 const VALIDATION_ERROR_NAME = 'ValidationError';
+
+/**
+ * Status code for a content-validator rejection (VULN-37518). A size or depth
+ * limit is a different failure from unsafe content: the payload may be entirely
+ * legitimate and merely too large to scan, and the caller's remedy is to split
+ * it rather than to change it. Returning 413 for that case lets a client tell
+ * "too big" apart from "unsafe" without parsing the message.
+ *
+ * @param {string} reason - the validator's message
+ * @returns {number} 413 for a limit rejection, 400 for a content rejection
+ */
+const contentRejectionStatus = (reason) => (isValidationLimitError(reason) ? 413 : 400);
+
+/**
+ * Describe the stored row behind a PATCH content rejection, for the log line
+ * (VULN-37518).
+ *
+ * A rejection has two causes that need opposite responses: a caller sending
+ * something unsafe is the check working, while a stored row the diff-aware
+ * carve-out failed to exempt is a bug here that has left a suggestion
+ * un-editable. The message cannot tell them apart, so the stored payload is
+ * re-validated on its own.
+ *
+ * What that settles, and what it does not: a stored row that passes proves the
+ * unsafe content arrived with this request. A stored row that fails does *not*
+ * prove the rejection came from it — the carve-out may have exempted it
+ * correctly while new content was rejected alongside — so the code names the
+ * measurement rather than claiming a cause, and a flagged row marks a candidate
+ * lockout to look at, not a confirmed one.
+ *
+ * Runs only on the failure path, over a payload already bounded by the
+ * validator's own traversal limits, so the second pass is bounded too.
+ *
+ * @param {object|undefined} previousData - the stored payload
+ * @returns {string} `no-stored-row`, `stored-row-clean`, `stored-row-flagged`
+ *   or `stored-row-too-large`
+ */
+const storedRowCondition = (previousData) => {
+  if (!isNonEmptyObject(previousData)) {
+    return 'no-stored-row';
+  }
+  const storedError = validateSuggestionDataContent(previousData, {
+    budget: createValidationBudget(),
+  });
+  if (storedError === null) {
+    return 'stored-row-clean';
+  }
+  // An oversized stored row is the documented lockout: the limit is reached
+  // before the carve-out can run, so no PATCH of it can succeed. That is a
+  // different operational problem from a row flagged for its content.
+  return isValidationLimitError(storedError) ? 'stored-row-too-large' : 'stored-row-flagged';
+};
 
 // TODO: switch to GeoExperimentModel.METADATA_KEYS.OAE_VALIDATION_JOBS once the
 // spacecat-shared release containing that key is pulled in (@adobe/spacecat-shared-data-access
@@ -1084,10 +1137,36 @@ function SuggestionsController(ctx, sqs, env) {
     const suggKeyS2SResult = await accessControlUtil.hasS2SCapability(CAP_SUGGESTION_WRITE);
     const canSetSuggestionKey = suggKeyS2SResult.allowed || accessControlUtil.hasAdminAccess();
 
+    // One traversal budget for the whole batch, so the validator's CPU bound is
+    // per request rather than per item and a large batch cannot multiply it.
+    const contentBudget = createValidationBudget();
+
     const suggestionPromises = context.data.map(async (suggData, index) => {
       try {
         // eslint-disable-next-line no-param-reassign
         suggData.opportunityId = opptyId;
+
+        // Reject stored-XSS payloads before they are persisted (VULN-37518).
+        // `skipDetail` is checked alongside `data`: it is a writable attribute
+        // that `Suggestion.create` persists straight from the request body and
+        // it reaches the same render path, so leaving it out would keep stored
+        // XSS reachable on the very endpoint this guards. Validated separately
+        // from `data` so the reported path stays accurate.
+        const contentError = validateSuggestionDataContent(
+          suggData.data,
+          { budget: contentBudget },
+        ) ?? validateSuggestionDataContent(
+          suggData.skipDetail,
+          { budget: contentBudget, rootPath: 'skipDetail' },
+        );
+        if (contentError) {
+          context.log.warn(`[suggestion-content-rejected] POST site: ${siteId}, opportunity: ${opptyId}, index: ${index}, reason: ${contentError}`);
+          return {
+            index,
+            message: contentError,
+            statusCode: contentRejectionStatus(contentError),
+          };
+        }
 
         if (hasText(suggData.suggestionKey)) {
           if (!canSetSuggestionKey) {
@@ -1183,6 +1262,55 @@ function SuggestionsController(ctx, sqs, env) {
     const {
       rank, data, kpiDeltas, status, skipReason, skipDetail,
     } = context.data;
+
+    // Reject stored-XSS payloads before any setter runs, so a rejected request
+    // leaves the entity untouched (VULN-37518).
+    //
+    // `setData` replaces the whole object, so clients round-trip fields they
+    // never touched — including ones written by workers that predate this check.
+    // Validating against the stored payload means only the leaves this request
+    // actually changes are inspected, so an existing flagged value cannot make a
+    // suggestion permanently un-editable.
+    const contentBudget = createValidationBudget();
+    if (data) {
+      const previousData = suggestion.getData();
+      const contentError = validateSuggestionDataContent(data, {
+        previousData,
+        budget: contentBudget,
+      });
+      if (contentError) {
+        // `storedRow` says what the stored payload looks like on its own, which
+        // separates a 400 the caller can fix from a candidate carve-out lockout.
+        const storedRow = storedRowCondition(previousData);
+        context.log.warn(`[suggestion-content-rejected] PATCH site: ${siteId}, opportunity: ${opportunityId}, suggestion: ${suggestionId}, storedRow: ${storedRow}, reason: ${contentError}`);
+        return createResponse({ message: contentError }, contentRejectionStatus(contentError));
+      }
+    }
+
+    // `skipDetail` is free text that reaches the same render path as `data`.
+    // Only checked when the request will actually write it — the setters below
+    // run only on a SKIPPED status, so validating an ignored field would reject
+    // requests that never persist it.
+    const willWriteSkipDetail = hasText(skipDetail)
+      && status === SuggestionModel.STATUSES.SKIPPED;
+    if (willWriteSkipDetail) {
+      const skipDetailError = validateSuggestionDataContent(
+        skipDetail,
+        {
+          previousData: suggestion.getSkipDetail?.(),
+          budget: contentBudget,
+          rootPath: 'skipDetail',
+        },
+      );
+      if (skipDetailError) {
+        context.log.warn(`[suggestion-content-rejected] PATCH skipDetail site: ${siteId}, opportunity: ${opportunityId}, suggestion: ${suggestionId}, reason: ${skipDetailError}`);
+        return createResponse(
+          { message: skipDetailError },
+          contentRejectionStatus(skipDetailError),
+        );
+      }
+    }
+
     try {
       if (rank != null && rank !== suggestion.getRank()) {
         hasUpdates = true;
@@ -1330,6 +1458,9 @@ function SuggestionsController(ctx, sqs, env) {
 
     const isPlgSite = await isSitePlgTier(site, context.log);
 
+    // One traversal budget for the whole batch (VULN-37518).
+    const statusContentBudget = createValidationBudget();
+
     const suggestionPromises = context.data.map(async (item, index) => {
       const {
         id, status, skipReason, skipDetail,
@@ -1370,6 +1501,7 @@ function SuggestionsController(ctx, sqs, env) {
           statusCode: 404,
         };
       }
+
       const opportunity = await suggestion.getOpportunity();
       if (!opportunity || opportunity.getSiteId() !== siteId) {
         return {
@@ -1378,6 +1510,32 @@ function SuggestionsController(ctx, sqs, env) {
           message: 'Suggestion not found',
           statusCode: 404,
         };
+      }
+
+      // `skipDetail` is free text that reaches the same render path as `data`
+      // (VULN-37518). Checked after the entity is loaded so an unchanged legacy
+      // value round-tripped by the caller does not block an unrelated status
+      // change, matching the single-PATCH path — and after the ownership check,
+      // so a caller with no access to this site learns nothing from it beyond
+      // the 404 they would have got anyway.
+      if (hasText(skipDetail)) {
+        const contentError = validateSuggestionDataContent(
+          skipDetail,
+          {
+            previousData: suggestion.getSkipDetail?.(),
+            budget: statusContentBudget,
+            rootPath: 'skipDetail',
+          },
+        );
+        if (contentError) {
+          context.log.warn(`[suggestion-content-rejected] PATCH status skipDetail site: ${siteId}, opportunity: ${opportunityId}, suggestion: ${id}, reason: ${contentError}`);
+          return {
+            index,
+            uuid: id,
+            message: contentError,
+            statusCode: contentRejectionStatus(contentError),
+          };
+        }
       }
 
       const currentStatus = suggestion.getStatus();
@@ -3997,6 +4155,23 @@ function SuggestionsController(ctx, sqs, env) {
     const scrubbed = Object.entries(scrubHits);
     if (scrubbed.length > 0) {
       context.log?.info?.(`feedback_capture.scrub_hit_total ${JSON.stringify(scrubHits)} suggestion=${suggestionId}`);
+    }
+
+    // Same detection engine as the suggestion write paths, but a different
+    // response: the ESE has already submitted their verdict, so a flagged
+    // payload is logged and still persisted rather than rejected (losing the
+    // training signal is worse than storing text the Backoffice renders through
+    // react-markdown without rehype-raw). This runs on the *sanitised* output,
+    // so a hit means `sanitizeMarkdown` left something behind — see its
+    // documented residual gaps (VULN-37518).
+    const residue = validateSuggestionDataContent({
+      detailMarkdown: cleanMarkdown,
+      guidanceMarkdown: cleanGuidance,
+      previousFix: cleanPreviousFix,
+      editedFix: cleanEditedFix,
+    }, { rootPath: 'feedback' });
+    if (residue) {
+      context.log.warn(`[feedback-content-flagged] ${residue} suggestion=${suggestionId} site=${siteId}`);
     }
 
     const row = {

@@ -46,10 +46,23 @@ export const SECRET_PATTERNS = [
 ];
 
 /**
+ * Pass cap for `sanitizeMarkdown`'s fixpoint loop. Each pass strictly shortens
+ * the string, so legitimate markdown converges in one or two.
+ */
+const MAX_SANITIZE_PASSES = 5;
+
+/**
+ * Replacement used by the fallback path for a blocked URI scheme. Must be
+ * non-empty and must not end in a prefix of any blocked scheme, so that
+ * substituting it cannot help rebuild one.
+ */
+const BLOCKED_SCHEME_MARKER = 'blocked-scheme:';
+
+/**
  * Strip dangerous HTML from a markdown string (NFR-05). Removes
  * script/style/iframe/svg/noscript/template blocks, inline event-handler
- * attributes, and javascript:/data: URI schemes. Conservative — leaves ordinary
- * markdown intact.
+ * attributes, and javascript:/vbscript:/data: URI schemes. Conservative — leaves
+ * ordinary markdown intact.
  *
  * NOTE: this is a denylist, not an allowlist. The spec (§5.1.5) calls for an
  * allowlist sanitiser (nh3/bleach-equivalent; sanitize-html on the Node side).
@@ -58,6 +71,27 @@ export const SECRET_PATTERNS = [
  * react-markdown WITHOUT rehype-raw, so embedded HTML is not executed. Moving to
  * an allowlist sanitiser is tracked as a follow-up (SITES-43974 / OQ-5).
  *
+ * Known residual gaps, measured — do not assume this output is inert:
+ *  - An entity-encoded scheme (`&#106;avascript:`) passes through untouched and
+ *    is decoded by the browser when it lands in an `href`.
+ *  - A separator this cannot safely widen to still hides a handler:
+ *    `<img src="x"onerror=1>` (closing quote) and `<img/onerror=1>` (slash).
+ *    Widening the separator set would strip legitimate prose — `"online=yes"` in
+ *    a quote, or a `/online=1` URL path — so these are deliberately left.
+ * A stripper cannot close these without corrupting real content; the allowlist
+ * migration is the fix. `validateSuggestionDataContent` is the hardened
+ * *detector* for the same vectors and is run alongside this for visibility.
+ *
+ * Every replacement runs inside a fixpoint loop, because removal reassembles:
+ * `<<script>script>` leaves `<script>` and `jajavascript:vascript:` leaves
+ * `javascript:`. If the loop's pass cap is exhausted while the string is still
+ * changing — only reachable on adversarial input — the output falls back to a
+ * strip that cannot reassemble anything: `<` and `>` are removed outright (a tag
+ * needs them, and removing *every* instance of a required character is safe at
+ * any nesting depth), and the script-bearing schemes are rewritten to an inert
+ * marker rather than deleted. Deletion is precisely what lets two halves join;
+ * a non-empty replacement separates them permanently in a single pass.
+ *
  * @param {string} markdown
  * @returns {string} sanitised markdown
  */
@@ -65,17 +99,50 @@ export function sanitizeMarkdown(markdown) {
   if (typeof markdown !== 'string') {
     return markdown;
   }
-  return markdown
-    // drop whole dangerous elements (with or without a closing tag), incl. the
-    // svg/noscript/template smuggling vectors and object/embed.
-    .replace(/<\s*(script|style|iframe|svg|noscript|template|object|embed)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-    .replace(/<\s*(script|style|iframe|svg|noscript|template|object|embed)\b[^>]*>/gi, '')
-    // strip inline event-handler attributes: onclick=, onerror=, ... (the
-    // leading \s avoids mangling legitimate markdown URLs that contain `/on...=`).
-    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    // neutralise dangerous URI schemes (incl. data:image/svg+xml — an XSS vector)
-    .replace(/javascript:/gi, '')
-    .replace(/data:(?=text\/html|application|image\/svg)/gi, '');
+  let out = markdown;
+  // Every removal can reassemble a live construct out of a dead one —
+  // `<<script>script>` leaves `<script>`, and `jajavascript:vascript:` leaves
+  // `javascript:` — so ALL the replacements run together and repeat until the
+  // string stops changing. Running the scheme and handler strips once, after the
+  // loop, would leave exactly those reassembled forms behind.
+  let stable = false;
+  for (let i = 0; i < MAX_SANITIZE_PASSES && !stable; i += 1) {
+    const next = out
+      // drop whole dangerous elements (with or without a closing tag), incl. the
+      // svg/noscript/template smuggling vectors and object/embed.
+      .replace(/<\s*(script|style|iframe|svg|noscript|template|object|embed)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+      .replace(/<\s*(script|style|iframe|svg|noscript|template|object|embed)\b[^>]*>/gi, '')
+      // strip inline event-handler attributes: onclick=, onerror=, ... (the
+      // leading \s avoids mangling legitimate markdown URLs that contain `/on...=`).
+      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      // neutralise dangerous URI schemes (incl. data:image/svg+xml — an XSS vector)
+      .replace(/javascript:/gi, '')
+      .replace(/vbscript:/gi, '')
+      .replace(/data:(?=text\/html|application|image\/svg)/gi, '');
+    stable = next === out;
+    out = next;
+  }
+
+  if (!stable) {
+    // The cap was exhausted while the string was still changing, so a construct
+    // may yet be reassembled. Only reachable on adversarial input: each pass
+    // strictly shortens the string, so legitimate markdown converges in one or
+    // two passes.
+    //
+    // `<` and `>` go entirely — a tag cannot be rebuilt out of characters that
+    // are no longer present at any depth. The schemes are *rewritten* rather
+    // than removed, because removal is the reassembly mechanism itself: deleting
+    // the inner `javascript:` of `jajavascript:vascript:` joins its two halves,
+    // whereas substituting a marker that shares no prefix with any blocked
+    // scheme keeps them apart and converges in a single pass.
+    return out
+      .replace(/[<>]/g, '')
+      .replace(/javascript:/gi, BLOCKED_SCHEME_MARKER)
+      .replace(/vbscript:/gi, BLOCKED_SCHEME_MARKER)
+      .replace(/data:(?=text\/html|application|image\/svg)/gi, BLOCKED_SCHEME_MARKER);
+  }
+
+  return out;
 }
 
 /**

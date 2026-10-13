@@ -191,6 +191,45 @@ describe('Suggestions Controller - backoffice reviews', () => {
     expect(inserted.reviewer_id).to.equal('82521DEADBEEF0123@AdobeOrg');
   });
 
+  // VULN-37518: the ESE has already submitted their verdict, so a flagged
+  // payload is logged and STILL persisted — losing the training signal is worse
+  // than storing text the Backoffice renders without rehype-raw.
+  it('logs but still persists content the sanitiser leaves behind (VULN-37518)', async () => {
+    const context = makeContext({
+      postgrest: { onInsert: () => ({ data: { event_id: EVENT_ID, signal: 'negative', tier: 'free' }, error: null }) },
+    });
+    // A documented residual gap of `sanitizeMarkdown`: the closing quote acts as
+    // the attribute separator, so the handler survives the strip.
+    context.data.detailMarkdown = 'see <img src="x"onerror=alert(1)>';
+
+    const response = await controller.createBackofficeReview(context);
+
+    expect(response.status).to.equal(201);
+    const flagged = log.warn.getCalls()
+      .map((c) => c.args[0])
+      .find((m) => typeof m === 'string' && m.startsWith('[feedback-content-flagged]'));
+    expect(flagged, 'expected a [feedback-content-flagged] warning').to.be.a('string');
+    expect(flagged).to.contain('inline event handler');
+    expect(flagged).to.contain(SUGGESTION_ID);
+    const inserted = context.dataAccess.services.postgrestClient.capturedInserts[0];
+    expect(inserted.detail_markdown).to.contain('onerror');
+  });
+
+  it('does not flag ordinary review prose', async () => {
+    const context = makeContext({
+      postgrest: { onInsert: () => ({ data: { event_id: EVENT_ID, signal: 'negative', tier: 'free' }, error: null }) },
+    });
+    context.data.detailMarkdown = 'The `<h2>` selector targets the wrong property — see [the docs](https://example.com/a).';
+
+    const response = await controller.createBackofficeReview(context);
+
+    expect(response.status).to.equal(201);
+    const flagged = log.warn.getCalls()
+      .map((c) => c.args[0])
+      .find((m) => typeof m === 'string' && m.startsWith('[feedback-content-flagged]'));
+    expect(flagged).to.be.undefined;
+  });
+
   it('rejects a missing event_id with 400 (FR-09)', async () => {
     const context = makeContext();
     delete context.data.eventId;

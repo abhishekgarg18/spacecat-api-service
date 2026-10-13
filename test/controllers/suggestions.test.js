@@ -3035,6 +3035,464 @@ describe('Suggestions Controller', () => {
     });
   });
 
+  // VULN-37518: the two write paths persisted caller-supplied `data` verbatim,
+  // and the UI renders many of those fields.
+  describe('suggestion data content validation', () => {
+    const XSS_PAYLOAD = '<img src=x onerror=alert(1)>';
+
+    it('rejects an offending item in the 207 body without persisting it', async () => {
+      const response = await suggestionsController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{ ...suggs[0], data: { suggestionValue: XSS_PAYLOAD } }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.metadata).to.have.property('success', 0);
+      expect(body.metadata).to.have.property('failed', 1);
+      expect(body.suggestions[0]).to.have.property('statusCode', 400);
+      expect(body.suggestions[0].message).to.contain('inline event handler');
+      expect(body.suggestions[0].suggestion).to.not.exist;
+      expect(mockSuggestion.create.called).to.be.false;
+    });
+
+    it('persists the clean items of a batch and rejects only the offending index', async () => {
+      const response = await suggestionsController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [
+          { ...suggs[0], data: { info: 'clean' } },
+          { ...suggs[1], data: { suggestionValue: XSS_PAYLOAD } },
+          { ...suggs[2], data: { info: 'also clean' } },
+        ],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.metadata).to.have.property('success', 2);
+      expect(body.metadata).to.have.property('failed', 1);
+      expect(body.suggestions[1]).to.have.property('index', 1);
+      expect(body.suggestions[1]).to.have.property('statusCode', 400);
+      expect(mockSuggestion.create.callCount).to.equal(2);
+      const persisted = mockSuggestion.create.getCalls().map((c) => c.args[0].data);
+      expect(persisted).to.deep.equal([{ info: 'clean' }, { info: 'also clean' }]);
+    });
+
+    it('logs the rejection reason on the POST path', async () => {
+      await suggestionsController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{ ...suggs[0], data: { suggestionValue: XSS_PAYLOAD } }],
+        ...context,
+      });
+
+      const logged = context.log.warn.getCalls()
+        .map((c) => c.args[0])
+        .find((m) => typeof m === 'string' && m.startsWith('[suggestion-content-rejected]'));
+      expect(logged, 'expected a [suggestion-content-rejected] warning').to.be.a('string');
+      expect(logged).to.contain('POST');
+      expect(logged).to.contain('index: 0');
+      expect(logged).to.contain('inline event handler');
+    });
+
+    it('accepts autofix output that merely contains HTML', async () => {
+      const response = await suggestionsController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{
+          ...suggs[0],
+          data: { semanticHtml: '<h1>Title</h1><p>Body with <a href="/x">a link</a>.</p>' },
+        }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.suggestions[0]).to.have.property('statusCode', 201);
+      expect(mockSuggestion.create.calledOnce).to.be.true;
+    });
+
+    it('rejects a PATCH payload and leaves the entity untouched', async () => {
+      const storedData = suggs[0].data;
+
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: { rank: 99, data: { suggestionValue: XSS_PAYLOAD } },
+        ...context,
+      });
+
+      expect(response.status).to.equal(400);
+      const error = await response.json();
+      expect(error.message).to.contain('inline event handler');
+      // No setter ran: both the flagged field and the unrelated rank are unchanged.
+      expect(suggs[0].data).to.equal(storedData);
+      expect(suggs[0].rank).to.equal(1);
+    });
+
+    it('logs the rejection reason on the PATCH path', async () => {
+      await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: { data: { suggestionValue: XSS_PAYLOAD } },
+        ...context,
+      });
+
+      const logged = context.log.warn.getCalls()
+        .map((c) => c.args[0])
+        .find((m) => typeof m === 'string' && m.startsWith('[suggestion-content-rejected]'));
+      expect(logged, 'expected a [suggestion-content-rejected] warning').to.be.a('string');
+      expect(logged).to.contain('PATCH');
+      expect(logged).to.contain(SUGGESTION_IDS[0]);
+      // The stored row passes on its own, so the unsafe content arrived here.
+      expect(logged).to.contain('storedRow: stored-row-clean');
+    });
+
+    // The log field names what was measured rather than claiming a cause: a
+    // flagged stored row and genuinely new unsafe content can coexist, because
+    // the carve-out exempts the stored value correctly and rejects the new one.
+    it('reports a flagged stored row without claiming it caused the rejection', async () => {
+      suggs[0].data = { rule: '<img src=x onerror=alert(1)>' };
+
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: {
+          data: { rule: '<img src=x onerror=alert(1)>', extra: '<iframe src=//evil></iframe>' },
+        },
+        ...context,
+      });
+
+      expect(response.status).to.equal(400);
+      // The rejection names the new field, not the carried-over one.
+      const body = await response.json();
+      expect(body.message).to.contain('iframe');
+      const logged = context.log.warn.getCalls()
+        .flatMap((call) => call.args)
+        .find((m) => typeof m === 'string' && m.startsWith('[suggestion-content-rejected]'));
+      expect(logged, 'expected a [suggestion-content-rejected] warning').to.be.a('string');
+      expect(logged).to.contain('storedRow: stored-row-flagged');
+    });
+
+    it('reports an absent stored payload as no-stored-row', async () => {
+      suggs[0].data = undefined;
+
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: { data: { note: '<img src=x onerror=alert(1)>' } },
+        ...context,
+      });
+
+      expect(response.status).to.equal(400);
+      const logged = context.log.warn.getCalls()
+        .flatMap((call) => call.args)
+        .find((m) => typeof m === 'string' && m.startsWith('[suggestion-content-rejected]'));
+      expect(logged, 'expected a [suggestion-content-rejected] warning').to.be.a('string');
+      expect(logged).to.contain('storedRow: no-stored-row');
+    });
+
+    // The documented lockout: a stored row over a traversal bound trips the
+    // limit before the carve-out can exempt it, so no PATCH of it can succeed.
+    // That needs raising the bound, not a content fix, so it gets its own code.
+    it('reports an oversized stored payload as stored-row-too-large', async () => {
+      let deep = { note: 'x' };
+      for (let i = 0; i < 150; i += 1) {
+        deep = { nested: deep };
+      }
+      suggs[0].data = deep;
+
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: { data: { note: '<img src=x onerror=alert(1)>' } },
+        ...context,
+      });
+
+      expect(response.status).to.equal(400);
+      const logged = context.log.warn.getCalls()
+        .flatMap((call) => call.args)
+        .find((m) => typeof m === 'string' && m.startsWith('[suggestion-content-rejected]'));
+      expect(logged, 'expected a [suggestion-content-rejected] warning').to.be.a('string');
+      expect(logged).to.contain('storedRow: stored-row-too-large');
+    });
+
+    // `setData` replaces the whole object, so clients round-trip fields written
+    // by workers that never went through this check. Re-validating them would
+    // make such a suggestion permanently un-editable.
+    it('allows an unrelated edit when the stored data already trips the denylist', async () => {
+      suggs[0].data = { rule: 'avoid <iframe> elements without a title', note: 'old' };
+
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: {
+          rank: 7,
+          data: { rule: 'avoid <iframe> elements without a title', note: 'new' },
+        },
+        ...context,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(suggs[0].data.note).to.equal('new');
+      expect(suggs[0].rank).to.equal(7);
+    });
+
+    it('still rejects a new payload introduced alongside an unchanged flagged field', async () => {
+      suggs[0].data = { rule: 'avoid <iframe> elements without a title', note: 'old' };
+
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: {
+          data: { rule: 'avoid <iframe> elements without a title', note: XSS_PAYLOAD },
+        },
+        ...context,
+      });
+
+      expect(response.status).to.equal(400);
+      const error = await response.json();
+      expect(error.message).to.contain('inline event handler');
+      expect(suggs[0].data.note).to.equal('old');
+    });
+
+    it('rejects executable content in skipDetail on PATCH', async () => {
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: {
+          status: 'SKIPPED',
+          skipReason: 'OTHER',
+          skipDetail: `not relevant ${XSS_PAYLOAD}`,
+        },
+        ...context,
+      });
+
+      expect(response.status).to.equal(400);
+      const error = await response.json();
+      expect(error.message).to.contain('inline event handler');
+      // The field the client has to fix, not the `data` it did not send.
+      expect(error.message).to.match(/^skipDetail /);
+      expect(suggs[0].skipDetail).to.be.undefined;
+    });
+
+    it('rejects executable content in skipDetail on the bulk status path', async () => {
+      const response = await suggestionsController.patchSuggestionsStatus({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{
+          id: SUGGESTION_IDS[0],
+          status: 'SKIPPED',
+          skipReason: 'OTHER',
+          skipDetail: `not relevant ${XSS_PAYLOAD}`,
+        }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.suggestions[0]).to.have.property('statusCode', 400);
+      expect(body.suggestions[0].message).to.contain('inline event handler');
+      expect(body.suggestions[0].message).to.match(/^skipDetail /);
+      expect(suggs[0].skipDetail).to.be.undefined;
+    });
+
+    it('rejects executable content in skipDetail on POST create', async () => {
+      const response = await suggestionsController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{
+          ...suggs[0],
+          data: { info: 'clean' },
+          skipDetail: `not relevant ${XSS_PAYLOAD}`,
+        }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.suggestions[0]).to.have.property('statusCode', 400);
+      expect(body.suggestions[0].message).to.contain('inline event handler');
+      expect(body.suggestions[0].message).to.match(/^skipDetail /);
+      expect(mockSuggestion.create.called).to.be.false;
+    });
+
+    // A content error must not become an oracle for which suggestions exist on
+    // a site the caller cannot see.
+    it('reports a suggestion from another opportunity as 404, not a content error', async () => {
+      const response = await suggestionsController.patchSuggestionsStatus({
+        params: { siteId: SITE_ID, opportunityId: '11111111-1111-4111-8111-111111111111' },
+        data: [{
+          id: SUGGESTION_IDS[0],
+          status: 'SKIPPED',
+          skipReason: 'OTHER',
+          skipDetail: `not relevant ${XSS_PAYLOAD}`,
+        }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.suggestions[0]).to.have.property('statusCode', 404);
+      expect(body.suggestions[0].message).to.equal('Suggestion not found');
+    });
+
+    // The same, one check further in: the suggestion does belong to this
+    // opportunity, but the opportunity belongs to another site. That is the
+    // check the skipDetail validation was moved behind, so it is the one that
+    // has to be proven to still run first.
+    it('reports a suggestion whose opportunity belongs to another site as 404', async () => {
+      mockSuggestion.findById.callsFake(async (id) => {
+        const stored = suggs.find((s) => s.id === id);
+        const entity = mockSuggestionEntity(stored, removeStub);
+        entity.getOpportunity = () => ({
+          getSiteId: () => SITE_ID_NOT_FOUND,
+          getType: () => 'test-opportunity-type',
+        });
+        return entity;
+      });
+
+      const response = await suggestionsController.patchSuggestionsStatus({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{
+          id: SUGGESTION_IDS[0],
+          status: 'SKIPPED',
+          skipReason: 'OTHER',
+          skipDetail: `not relevant ${XSS_PAYLOAD}`,
+        }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.suggestions[0]).to.have.property('statusCode', 404);
+      expect(body.suggestions[0].message).to.equal('Suggestion not found');
+    });
+
+    it('accepts ordinary prose in skipDetail on POST create', async () => {
+      const response = await suggestionsController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{ ...suggs[0], data: { info: 'clean' }, skipDetail: 'Already handled upstream.' }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.suggestions[0]).to.have.property('statusCode', 201);
+      expect(mockSuggestion.create.calledOnce).to.be.true;
+    });
+
+    // A payload too large to scan is a different failure from an unsafe one:
+    // the caller's remedy is to split it, not to change it.
+    it('reports a payload too large to scan as 413, not 400', async () => {
+      const oversized = { blob: 'x'.repeat(3_000_000) };
+      const response = await suggestionsController.createSuggestions({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [
+          { ...suggs[0], data: oversized },
+          { ...suggs[1], data: oversized },
+          { ...suggs[2], data: oversized },
+        ],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      // The budget is cumulative across the batch, so the first item fits and
+      // the ones that push past the cap are reported as a limit, not a
+      // violation — the prefix `isValidationLimitError` keys on.
+      expect(body.suggestions[0].statusCode).to.equal(201);
+      const limited = body.suggestions.filter((s) => s.statusCode === 413);
+      expect(limited, 'expected the later items to exceed the shared budget').to.have.lengthOf(2);
+      limited.forEach((item) => {
+        expect(item.message).to.match(/^payload not validated: /);
+        expect(item.message).to.contain('too large to validate');
+      });
+      // Nothing past the budget reaches the database.
+      expect(mockSuggestion.create.calledOnce).to.be.true;
+      expect(mockSuggestion.create.firstCall.args[0].data).to.deep.equal(oversized);
+    });
+
+    it('does not validate skipDetail on PATCH when the request will not write it', async () => {
+      // The setters only run on a SKIPPED status, so a skipDetail sent
+      // alongside a rank change is ignored rather than rejected.
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: { rank: 5, skipDetail: `ignored ${XSS_PAYLOAD}` },
+        ...context,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(suggs[0].rank).to.equal(5);
+      expect(suggs[0].skipDetail).to.be.undefined;
+    });
+
+    it('allows an unrelated status change when the stored skipDetail is flagged', async () => {
+      suggs[0].skipDetail = 'legacy <iframe src=x> note';
+      suggs[0].status = 'SKIPPED';
+
+      const response = await suggestionsController.patchSuggestionsStatus({
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: [{
+          id: SUGGESTION_IDS[0],
+          status: 'SKIPPED',
+          skipReason: 'OTHER',
+          skipDetail: 'legacy <iframe src=x> note',
+        }],
+        ...context,
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.suggestions[0].statusCode).to.equal(200);
+      expect(suggs[0].skipDetail).to.equal('legacy <iframe src=x> note');
+    });
+
+    it('accepts ordinary prose in skipDetail', async () => {
+      const response = await suggestionsController.patchSuggestion({
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
+          suggestionId: SUGGESTION_IDS[0],
+        },
+        data: {
+          status: 'SKIPPED',
+          skipReason: 'OTHER',
+          skipDetail: 'Already fixed — the <h2> heading now reads "Contact us".',
+        },
+        ...context,
+      });
+
+      expect(response.status).to.equal(200);
+      expect(suggs[0].skipDetail).to.contain('Already fixed');
+    });
+  });
+
   it('creates a suggestion returns bad request if no site ID is passed', async () => {
     const response = await suggestionsController.createSuggestions({
       params: { opportunityId: OPPORTUNITY_ID },

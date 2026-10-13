@@ -93,4 +93,20 @@ export const suggestions = [
     status: 'FIXED',
     data: { title: 'Fix dispatcher redirect', from: '/old', to: '/new' },
   },
+  {
+    // SUGG_10: under OPPTY_4 (SITE_1), carrying content the write-path content
+    // check rejects. It cannot be created through the API — that is the point:
+    // it stands in for a row a worker or the DAL wrote before VULN-37518 was
+    // fixed, and proves such a row is still editable.
+    id: 'bbaaaaaa-aaaa-4aaa-baaa-aaaaaaaaaaaa',
+    opportunity_id: 'aa444444-4444-4444-a444-444444444444',
+    type: 'CODE_CHANGE',
+    rank: 1,
+    status: 'NEW',
+    data: {
+      title: 'Legacy row written before content validation',
+      markup: '<iframe src="https://legacy.example/widget"></iframe>',
+      note: 'old',
+    },
+  },
 ];
