@@ -295,6 +295,22 @@ export default function serenityTests(
       expect(res.body.error).to.equal('invalidRequest');
     });
 
+    // LLMO-8182: a view-only org member could bulk-write prompts, because the prompt
+    // mutations proved org MEMBERSHIP (`hasAccess`) and never write AUTHORITY. The `user`
+    // persona is exactly that caller — a member of ORG_1 with no `is_admin`, no
+    // `is_llmo_administrator` and an empty `facs_permissions` set. Asserted here rather
+    // than only in the unit tests because this path runs the real wrapper stack, which is
+    // where the authority actually resolves. The gate precedes body validation, so a
+    // well-formed body must still be refused.
+    it('POST /serenity/prompts 403s for a view-only org member', async () => {
+      const res = await getHttpClient().user.post(`${base}/prompts`, {
+        prompts: [{
+          text: 'Which running shoes are best?', tagIds: [], geoTargetId: 2840, languageCode: 'en',
+        }],
+      });
+      expect(res.status).to.equal(403);
+    });
+
     it('POST /serenity/prompts/import-reports accepts a scoped report without a promise token', async () => {
       const res = await getHttpClient().admin.post(`${base}/prompts/import-reports`, {
         schemaVersion: 1,
@@ -1565,16 +1581,21 @@ export default function serenityTests(
     // The caller id is resolved from the REQUEST's own token (`user_id ?? sub`), never from the
     // bearer forwarded upstream — post promise-token exchange that principal can differ from the
     // caller. Two personas writing to the same slice must therefore stamp two different authors.
+    //
+    // The second persona is `llmoAdmin`, not `user`: since LLMO-8182 every prompt mutation
+    // requires LLMO write authority, and the `user` persona is deliberately a view-only member
+    // (no `is_admin`, no `is_llmo_administrator`, empty `facs_permissions`), so it now gets a 403.
+    // `llmoAdmin` shares ORG_1 tenancy with `user`, so org/site resolution is unchanged.
     it('stamps the requesting caller as the author, per persona', async () => {
       await createUsMarket();
       const tagId = await createCategory('Cameras');
 
       const byAdmin = await createPrompt('admin', 'Which DSLR suits a beginner?', [tagId]);
-      const byUser = await createPrompt('user', 'Which mirrorless camera is best?', [tagId]);
+      const byUser = await createPrompt('llmoAdmin', 'Which mirrorless camera is best?', [tagId]);
 
       // The IT tokens carry no `user_id` claim, so `resolveCallerId` falls through to `sub`.
       expect((await storedMetadataById(byAdmin)).created_by).to.equal('test-admin@adobe.com');
-      expect((await storedMetadataById(byUser)).created_by).to.equal('test-user@example.com');
+      expect((await storedMetadataById(byUser)).created_by).to.equal('test-llmo-admin@example.com');
     });
 
     // An edit bumps ONLY the updated pair. Asserted across two personas rather than by comparing
@@ -1586,7 +1607,7 @@ export default function serenityTests(
       const promptId = await createPrompt('admin', 'What are the best running shoes?', [tagId]);
       const before = await storedMetadataById(promptId);
 
-      const patched = await getHttpClient().user.patch(`${base}/prompts/${promptId}`, {
+      const patched = await getHttpClient().llmoAdmin.patch(`${base}/prompts/${promptId}`, {
         text: 'What are the best trail running shoes?',
         tagIds: [tagId],
         geoTargetId: US_GEO,
@@ -1599,7 +1620,7 @@ export default function serenityTests(
       expect(after.created_by).to.equal('test-admin@adobe.com');
       expect(after.created_at).to.equal(before.created_at);
       // The update pair now names the EDITOR, not the original author.
-      expect(after.updated_by).to.equal('test-user@example.com');
+      expect(after.updated_by).to.equal('test-llmo-admin@example.com');
       expect(Date.parse(after.updated_at)).to.be.at.least(Date.parse(before.updated_at));
     });
 
@@ -1614,7 +1635,7 @@ export default function serenityTests(
       const promptId = await createPrompt('admin', text, [firstTag]);
       const before = await storedMetadataById(promptId);
 
-      const patched = await getHttpClient().user.patch(`${base}/prompts/${promptId}`, {
+      const patched = await getHttpClient().llmoAdmin.patch(`${base}/prompts/${promptId}`, {
         text, // unchanged
         tagIds: [secondTag],
         geoTargetId: US_GEO,
@@ -1625,7 +1646,7 @@ export default function serenityTests(
       const after = await storedMetadataById(promptId);
       expect(after.created_at).to.equal(before.created_at);
       expect(after.created_by).to.equal('test-admin@adobe.com');
-      expect(after.updated_by).to.equal('test-user@example.com');
+      expect(after.updated_by).to.equal('test-llmo-admin@example.com');
       // Asserted on the VALUE, not just its presence: a future change that skipped the metadata
       // merge-patch when the text is unchanged would leave a stale-but-valid `updated_at` string,
       // which a presence check alone would accept.
@@ -1645,7 +1666,7 @@ export default function serenityTests(
       const promptId = await createPrompt('admin', text, [tagId]);
       const before = await storedMetadataById(promptId);
 
-      const second = await getHttpClient().user.post(`${base}/prompts`, {
+      const second = await getHttpClient().llmoAdmin.post(`${base}/prompts`, {
         prompts: [{
           text, tagIds: [tagId], geoTargetId: US_GEO, languageCode: 'en',
         }],
@@ -1659,7 +1680,7 @@ export default function serenityTests(
       expect(after.created_at).to.equal(before.created_at);
       expect(after.created_by).to.equal(before.created_by);
       // The re-submitter is recorded as the editor, because they genuinely edited it.
-      expect(after.updated_by).to.equal('test-user@example.com');
+      expect(after.updated_by).to.equal('test-llmo-admin@example.com');
     });
 
     // Gate G2 refusal: a rename onto a sibling's exact text is a 409 and the combined upstream
@@ -1675,7 +1696,7 @@ export default function serenityTests(
       const beforeFirst = await storedMetadataById(firstId);
       const beforeSecond = await storedMetadataById(secondId);
 
-      const res = await getHttpClient().user.patch(`${base}/prompts/${secondId}`, {
+      const res = await getHttpClient().llmoAdmin.patch(`${base}/prompts/${secondId}`, {
         text: firstText, // the FIRST prompt's exact text
         tagIds: [tagId],
         geoTargetId: US_GEO,
@@ -1695,7 +1716,7 @@ export default function serenityTests(
       const promptId = await createPrompt('admin', 'Which prompt survives?', [tagId]);
       const before = await storedMetadataById(promptId);
 
-      const res = await getHttpClient().user.patch(
+      const res = await getHttpClient().llmoAdmin.patch(
         `${base}/prompts/00000000-0000-4000-8000-00000000dead`,
         {
           text: 'x', tagIds: [tagId], geoTargetId: US_GEO, languageCode: 'en',
@@ -1881,7 +1902,7 @@ export default function serenityTests(
       const promptId = await createPrompt('admin', 'What are the best running shoes?', [tagId]);
       const before = await readPromptById(promptId);
 
-      const patched = await getHttpClient().user.patch(`${base}/prompts/${promptId}`, {
+      const patched = await getHttpClient().llmoAdmin.patch(`${base}/prompts/${promptId}`, {
         text: 'What are the best trail running shoes?',
         tagIds: [tagId],
         geoTargetId: US_GEO,
@@ -1892,7 +1913,7 @@ export default function serenityTests(
       const after = await readPromptById(promptId);
       expect(after.createdBy, 'the original author survives the edit').to.equal('test-admin@adobe.com');
       expect(after.createdAt).to.equal(before.createdAt);
-      expect(after.updatedBy, 'the editor is attributed').to.equal('test-user@example.com');
+      expect(after.updatedBy, 'the editor is attributed').to.equal('test-llmo-admin@example.com');
       expect(Date.parse(after.updatedAt)).to.be.at.least(Date.parse(before.updatedAt));
     });
 

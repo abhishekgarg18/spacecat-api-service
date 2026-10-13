@@ -1024,6 +1024,241 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(403);
     });
 
+    // LLMO-8182: `hasAccess(organization)` only proves org MEMBERSHIP. A view-only
+    // member of an entitled org passed it and could write prompts (GM reported a
+    // view-only user adding ~300 prompts from Visibility Overview). These assert the
+    // membership-but-no-write-capability case that the old tests never covered: the
+    // existing "lacks access" tests use a non-member, which fails one check earlier.
+    describe('prompt write capability (LLMO-8182)', () => {
+      const viewOnlyProfile = {
+        is_admin: false,
+        is_llmo_administrator: false,
+        tenants: [{ id: IMS_ORG_ID.split('@')[0] }],
+      };
+
+      const controllerForProfile = (profile) => BrandsController({
+        ...context,
+        dataAccess: mockDataAccess,
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile(profile)
+            .withAuthenticated(true),
+        },
+      }, loggerStub, mockEnv);
+
+      const baseParams = {
+        spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID, promptId: PROMPT_ID,
+      };
+
+      const mutations = [
+        ['createPromptsByBrand', { data: [{ prompt: 'New', regions: [] }] }],
+        ['updatePromptByBrandAndId', { data: { prompt: 'Updated text' } }],
+        ['deletePromptByBrandAndId', {}],
+        ['bulkDeletePromptsByBrand', { data: { promptIds: [PROMPT_ID] } }],
+      ];
+
+      mutations.forEach(([method, payload]) => {
+        it(`${method} returns 403 for an org member without write capability`, async () => {
+          const response = await controllerForProfile(viewOnlyProfile)[method]({
+            ...context,
+            params: baseParams,
+            dataAccess: mockDataAccess,
+            ...payload,
+          });
+
+          expect(response.status).to.equal(403);
+          const body = await response.json();
+          expect(body.message).to.include('Only LLMO administrators can modify prompts');
+        });
+      });
+
+      it('createPromptsByBrand rejects a bulk 3000-prompt write and persists nothing', async () => {
+        const insert = sandbox.stub();
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake(() => ({
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          insert,
+          update: sandbox.stub().returnsThis(),
+          maybeSingle: sandbox.stub().resolves({ data: { id: BRAND_UUID }, error: null }),
+        }));
+
+        const response = await controllerForProfile(viewOnlyProfile).createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: Array.from({ length: 3000 }, (_, i) => ({ prompt: `p${i}`, regions: ['us'] })),
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(403);
+        expect(insert).to.have.callCount(0);
+      });
+
+      it('createPromptsByBrand still allows a legacy LLMO administrator', async () => {
+        const thenable = (v) => ({ then: (resolve) => resolve(v), catch: () => thenable(v) });
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+          if (table === 'prompts') {
+            return {
+              select: () => ({ eq: () => ({ eq: () => thenable({ data: [], error: null }) }) }),
+              insert: () => ({ select: () => thenable({ data: [{ prompt_id: 'new-1' }], error: null }) }),
+              update: () => ({ eq: () => thenable({ error: null }) }),
+            };
+          }
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            maybeSingle: sandbox.stub().resolves({ data: null, error: null }),
+          };
+          if (table === 'brands') {
+            chain.maybeSingle = sandbox.stub().resolves({ data: { id: BRAND_UUID }, error: null });
+          }
+          if (table === 'llmo_customer_config') {
+            chain.maybeSingle = sandbox.stub()
+              .resolves({ data: { config: { customer: { brands: [] } } }, error: null });
+          }
+          return chain;
+        });
+
+        const response = await controllerForProfile({
+          ...viewOnlyProfile, is_llmo_administrator: true,
+        }).createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: [{ prompt: 'New prompt text', regions: ['us'] }],
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(201);
+      });
+
+      // FACS-enrolled org: the legacy `is_llmo_administrator` claim is irrelevant —
+      // `facsWrapper` already vetted `llmo/can_configure` upstream, and only defers
+      // (sets `attributes.facs.enabled`) when it could not confirm.
+      it('createPromptsByBrand returns 403 when FACS-enrolled and the wrapper deferred', async () => {
+        const response = await BrandsController({
+          ...context,
+          dataAccess: mockDataAccess,
+          attributes: {
+            authInfo: new AuthInfo()
+              .withType('jwt')
+              .withScopes([{ name: 'user' }])
+              .withProfile({
+                ...viewOnlyProfile, is_llmo_administrator: true, facs_enabled: true,
+              })
+              .withAuthenticated(true),
+            facs: { enabled: true },
+          },
+        }, loggerStub, mockEnv).createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: [{ prompt: 'New', regions: [] }],
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(403);
+      });
+
+      // The cell every FACS-migrated org depends on: enrolled AND the wrapper
+      // CONFIRMED the capability (it leaves `attributes.facs` unset in that case).
+      // Untested, this would be the branch that silently locks out every enrolled
+      // customer if the wrapper's defer contract ever changed shape.
+      it('createPromptsByBrand allows a FACS-enrolled caller the wrapper confirmed', async () => {
+        const thenable = (v) => ({ then: (resolve) => resolve(v), catch: () => thenable(v) });
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+          if (table === 'prompts') {
+            return {
+              select: () => ({ eq: () => ({ eq: () => thenable({ data: [], error: null }) }) }),
+              insert: () => ({ select: () => thenable({ data: [{ prompt_id: 'new-1' }], error: null }) }),
+              update: () => ({ eq: () => thenable({ error: null }) }),
+            };
+          }
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            maybeSingle: sandbox.stub().resolves({ data: null, error: null }),
+          };
+          if (table === 'brands') {
+            chain.maybeSingle = sandbox.stub().resolves({ data: { id: BRAND_UUID }, error: null });
+          }
+          if (table === 'llmo_customer_config') {
+            chain.maybeSingle = sandbox.stub()
+              .resolves({ data: { config: { customer: { brands: [] } } }, error: null });
+          }
+          return chain;
+        });
+
+        const response = await controllerForProfile({
+          ...viewOnlyProfile, facs_enabled: true,
+        }).createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: [{ prompt: 'New prompt text', regions: ['us'] }],
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(201);
+      });
+
+      // Second line of defence: `readOnlyAdminWrapper` does an ownership check rather
+      // than blocking every non-GET, and `hasAccess` passes a read-only admin through
+      // via `hasAdminReadAccess()`. So one genuinely reaches this gate.
+      it('createPromptsByBrand returns 403 for a read-only admin', async () => {
+        const response = await controllerForProfile({
+          ...viewOnlyProfile, is_read_only_admin: true,
+        }).createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: [{ prompt: 'New', regions: [] }],
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(403);
+      });
+
+      // Regression guard for the service-principal arms: `s2sAuthWrapper` hands the
+      // token to the JWT handler, so an S2S consumer looks like `type === 'jwt'`
+      // WITHOUT `is_admin` and holds no LLMO claim. Gating on admin+capability alone
+      // would 403 the documented DRS write path. Driven through the CONSTRUCTION
+      // context, because that is the one `canWritePrompts` closes over.
+      it('createPromptsByBrand still allows an S2S consumer', async () => {
+        const thenable = (v) => ({ then: (resolve) => resolve(v), catch: () => thenable(v) });
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+          if (table === 'prompts') {
+            return {
+              select: () => ({ eq: () => ({ eq: () => thenable({ data: [], error: null }) }) }),
+              insert: () => ({ select: () => thenable({ data: [{ prompt_id: 'new-1' }], error: null }) }),
+              update: () => ({ eq: () => thenable({ error: null }) }),
+            };
+          }
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            maybeSingle: sandbox.stub().resolves({ data: null, error: null }),
+          };
+          if (table === 'brands') {
+            chain.maybeSingle = sandbox.stub().resolves({ data: { id: BRAND_UUID }, error: null });
+          }
+          if (table === 'llmo_customer_config') {
+            chain.maybeSingle = sandbox.stub()
+              .resolves({ data: { config: { customer: { brands: [] } } }, error: null });
+          }
+          return chain;
+        });
+
+        const response = await controllerForProfile({
+          ...viewOnlyProfile, is_s2s_consumer: true,
+        }).createPromptsByBrand({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: [{ prompt: 'New prompt text', regions: ['us'] }],
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(201);
+      });
+    });
+
     it('createPromptsByBrand returns 201 with created/updated counts', async () => {
       const thenable = (v) => ({ then: (resolve) => resolve(v), catch: () => thenable(v) });
       const contextWithEmail = {

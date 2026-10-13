@@ -1592,7 +1592,15 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         },
         '../../src/support/access-control-util.js': {
           default: {
-            fromContext: () => ({ hasAccess: () => Promise.resolve(true) }),
+            // These fixtures model an AUTHORIZED caller: the subject here is the response
+            // SCHEMA, not authorization. Prompt mutations additionally require LLMO write
+            // authority (LLMO-8182), so the stub must answer that question too — otherwise
+            // the controller throws and every op collapses to a 500. Refusal is covered by
+            // the controller and access-control unit tests, and end to end by the IT suite.
+            fromContext: () => ({
+              hasAccess: () => Promise.resolve(true),
+              canWriteLlmoPrompts: () => true,
+            }),
             isS2SConsumer: () => false,
           },
         },
@@ -1725,7 +1733,10 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
             },
             '../../src/support/access-control-util.js': {
               default: {
-                fromContext: () => ({ hasAccess: () => Promise.resolve(true) }),
+                fromContext: () => ({
+                  hasAccess: () => Promise.resolve(true),
+                  canWriteLlmoPrompts: () => true,
+                }),
                 isS2SConsumer: () => false,
               },
             },
@@ -1881,7 +1892,12 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
             }),
           },
           '../../src/support/access-control-util.js': {
-            default: { fromContext: () => ({ hasAccess: () => Promise.resolve(true) }) },
+            default: {
+              fromContext: () => ({
+                hasAccess: () => Promise.resolve(true),
+                canWriteLlmoPrompts: () => true,
+              }),
+            },
           },
           '../../src/support/prompts-storage.js': {
             resolveBrandUuid: () => Promise.resolve(BRAND),

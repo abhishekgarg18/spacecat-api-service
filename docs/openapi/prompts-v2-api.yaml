@@ -151,6 +151,12 @@ v2-prompts-by-brand:
       If a matched prompt has status `deleted` or `expired`, it is reactivated to `active` and
       counted as updated. Prompts with status `ignored` remain unchanged. A generation-aware
       write touches a matched `pending` prompt's generation marker without changing its status.
+
+      **Authorization:** requires LLMO write authority on the organization —
+      organization membership alone is not sufficient. The caller must be an admin
+      or S2S/service principal, hold the `llmo/can_configure` capability (FACS-enrolled
+      organizations), or carry the legacy `is_llmo_administrator` claim. View-only
+      members receive `403`.
     operationId: createPromptsByBrand
     security:
       - session_token: [ ]
@@ -289,6 +295,8 @@ v2-prompts-by-brand:
                       description: Null only when the first generation is refused before any ledger entry exists.
       '400':
         $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
       '404':
         description: Organization or brand not found
       '409':
@@ -425,6 +433,8 @@ v2-prompts-by-brand-and-id:
       writer that created the row and is never re-derived on update
       (origin-dimension.md §3 item 3); an `origin` in the body is ignored,
       leaving the stored value untouched.
+
+      **Authorization:** requires LLMO write authority — see `createPromptsByBrand`.
     operationId: updatePromptByBrandAndId
     security:
       - session_token: [ ]
@@ -441,6 +451,8 @@ v2-prompts-by-brand-and-id:
           application/json:
             schema:
               $ref: './schemas.yaml#/V2Prompt'
+      '403':
+        $ref: './responses.yaml#/403'
       '404':
         description: Organization, brand, or prompt not found
       '503':
@@ -451,7 +463,10 @@ v2-prompts-by-brand-and-id:
     tags:
       - customer-config
     summary: Soft-delete a prompt
-    description: Sets status to 'deleted'.
+    description: >-
+      Sets status to 'deleted'.
+
+      **Authorization:** requires LLMO write authority — see `createPromptsByBrand`.
     operationId: deletePromptByBrandAndId
     security:
       - session_token: [ ]
@@ -459,6 +474,8 @@ v2-prompts-by-brand-and-id:
     responses:
       '204':
         description: Prompt deleted
+      '403':
+        $ref: './responses.yaml#/403'
       '404':
         description: Organization, brand, or prompt not found
       '503':
@@ -489,6 +506,8 @@ v2-prompts-by-brand-bulk-delete:
       Soft-deletes multiple prompts by setting their status to 'deleted'.
       Uses POST instead of DELETE because the body-data middleware does not parse DELETE request bodies.
       See ADR-001 for details.
+
+      **Authorization:** requires LLMO write authority — see `createPromptsByBrand`.
     operationId: bulkDeletePromptsByBrand
     security:
       - session_token: [ ]
@@ -508,6 +527,8 @@ v2-prompts-by-brand-bulk-delete:
               $ref: './schemas.yaml#/V2PromptBulkDeleteResponse'
       '400':
         $ref: './responses.yaml#/400'
+      '403':
+        $ref: './responses.yaml#/403'
       '404':
         description: Organization or brand not found
       '503':

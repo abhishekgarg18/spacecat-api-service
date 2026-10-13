@@ -242,6 +242,29 @@ function BrandsController(ctx, log, env) {
 
   const accessControlUtil = AccessControlUtil.fromContext(ctx);
 
+  /**
+   * Write gate for the v2 prompt mutations (LLMO-8182). The policy itself lives on
+   * `AccessControlUtil.canWriteLlmoPrompts()` so this controller and `serenity.js`
+   * cannot drift apart; see that method for the full rationale and the known gap.
+   *
+   * Ordering contract: call only AFTER `hasAccess(organization)`.
+   *
+   * @returns {boolean} True when the caller may mutate prompts.
+   */
+  const canWritePrompts = () => accessControlUtil.canWriteLlmoPrompts();
+
+  const promptWriteForbidden = (route) => {
+    // Attribution for the false-deny direction (LLMO-8182). This change TIGHTENS a
+    // previously open path, so the likely next incident is a legitimate caller being
+    // refused; an opaque 403 with no org/arm context would be undiagnosable. Mirrors
+    // the `[acl] Denied` convention used by the other controllers.
+    const profile = accessControlUtil.authInfo?.getProfile?.() || {};
+    log?.info(`[acl] Denied ${route} - reason=no-llmo-write organizationId=${ctx?.params?.spaceCatId || 'n/a'} facsEnabled=${profile.facs_enabled === true} facsConfirmed=${!ctx?.attributes?.facs?.enabled} requestId=${ctx?.invocation?.id || 'unknown'}`);
+    return forbidden(
+      accessControlUtil.llmoForbiddenMessage('Only LLMO administrators can modify prompts'),
+    );
+  };
+
   // Best-effort P1 alerting signal (LLMO-5587): a write path tried to silently demote
   // an active brand to pending and was rejected. Alarm on the count (Mysticat/Brands ->
   // BrandDemotionBlocked); attribute the specific caller via the WARN log that follows.
@@ -901,6 +924,10 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
+      if (!canWritePrompts()) {
+        return promptWriteForbidden('POST /v2/.../prompts');
+      }
+
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
         return unavailable;
@@ -1101,6 +1128,10 @@ function BrandsController(ctx, log, env) {
         return forbidden('User does not have access to this organization');
       }
 
+      if (!canWritePrompts()) {
+        return promptWriteForbidden('PATCH /v2/.../prompts/:promptId');
+      }
+
       const unavailable = requirePostgrestForV2Config(context);
       if (unavailable) {
         return unavailable;
@@ -1157,6 +1188,10 @@ function BrandsController(ctx, log, env) {
       }
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
+      }
+
+      if (!canWritePrompts()) {
+        return promptWriteForbidden('DELETE /v2/.../prompts/:promptId');
       }
 
       const unavailable = requirePostgrestForV2Config(context);
@@ -1225,6 +1260,10 @@ function BrandsController(ctx, log, env) {
       }
       if (!await accessControlUtil.hasAccess(organization)) {
         return forbidden('User does not have access to this organization');
+      }
+
+      if (!canWritePrompts()) {
+        return promptWriteForbidden('POST /v2/.../prompts/bulk-delete');
       }
 
       const unavailable = requirePostgrestForV2Config(context);

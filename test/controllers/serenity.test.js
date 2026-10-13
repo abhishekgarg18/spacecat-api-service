@@ -27,6 +27,7 @@ import { brandPointerReloader } from '../../src/controllers/serenity.js';
 // ProjectEngineApiError by `instanceof`. The mapError tests below must feed those real types
 // (a bare mock class would not be recognised → would wrongly fall through to the generic 500).
 import { SerenityTransportError as RealSerenityTransportError } from '../../src/support/serenity/serenity-transport-error.js';
+import RealAccessControlUtil from '../../src/support/access-control-util.js';
 import { assertCreatePromptTagLimits } from '../../src/support/serenity/handlers/prompts.js';
 import { claimClientCsvImportAlert } from '../../src/support/serenity/csv-import-alert-claim.js';
 import { createAlertStore } from '../support/serenity/csv-import-alert-store.js';
@@ -201,6 +202,10 @@ describe('SerenityController', () => {
   let getBrandCompetitorsStub;
   let updateBrandStub;
   let accessControlHasAccessStub;
+  // LLMO-8182: write authority, separate from org membership (`hasAccess`).
+  let accessControlCanWriteStub;
+  // LLMO-8182: S2S service-principal arm of the write gate.
+  let accessControlIsS2SStub;
   let ensureMarketSiteStub;
   let resolveSiteIdentityStub;
   let unlinkMarketSiteIfOrphanedStub;
@@ -251,6 +256,8 @@ describe('SerenityController', () => {
     // tests override it to reject (409 conflict / transient divergence).
     updateBrandStub = sinon.stub().resolves({ getId: () => BRAND, getStatus: () => 'active' });
     accessControlHasAccessStub = sinon.stub().resolves(true);
+    accessControlCanWriteStub = sinon.stub().returns(true);
+    accessControlIsS2SStub = sinon.stub().returns(false);
     ensureMarketSiteStub = sinon.stub().resolves('site-uuid-1');
     resolveSiteIdentityStub = sinon.stub().resolves({ domain: 'resolved.example.com', primaryUrl: 'resolved.example.com' });
     unlinkMarketSiteIfOrphanedStub = sinon.stub().resolves(true);
@@ -290,6 +297,18 @@ describe('SerenityController', () => {
       default: {
         fromContext: () => ({
           hasAccess: accessControlHasAccessStub,
+          // Default-allow so the existing suites exercise their own behaviour;
+          // the LLMO-8182 suite flips `accessControlCanWriteStub` to assert the
+          // write gate. The non-user arms stay false so the capability arm is the
+          // one under test; `accessControlIsS2SStub` flips the S2S arm.
+          hasAdminAccess: () => false,
+          hasS2SAdminAccess: () => false,
+          authInfo: { isS2SConsumer: () => accessControlIsS2SStub() },
+          hasLlmoAdminCapability: accessControlCanWriteStub,
+          llmoForbiddenMessage: (legacy) => legacy,
+          // Borrow the REAL composition rather than restating it, so this suite
+          // actually covers how the arms are OR-ed together (LLMO-8182).
+          canWriteLlmoPrompts: RealAccessControlUtil.prototype.canWriteLlmoPrompts,
         }),
       },
     };
@@ -658,6 +677,70 @@ describe('SerenityController', () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listPrompts(fakeContext());
       expect(response.status).to.equal(403);
+    });
+
+    // LLMO-8182: org membership alone let a view-only user mutate prompts. The
+    // mutating handlers now pass `requireWrite` to the shared `authorize()`;
+    // reads must stay open to the same caller.
+    describe('prompt write gate (LLMO-8182)', () => {
+      beforeEach(() => {
+        accessControlCanWriteStub.returns(false);
+      });
+
+      [
+        ['createPrompts', { prompts: [{ text: 'p' }] }],
+        ['finalizePrompts', { slices: [] }],
+        ['updatePrompt', { text: 'updated' }],
+        ['bulkDeletePrompts', { semrushPromptIds: ['1'] }],
+        ['bulkTagPrompts', { semrushPromptIds: ['1'], tags: ['t'] }],
+      ].forEach(([method, data]) => {
+        it(`${method} 403s for an org member without write authority`, async () => {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const response = await controller[method](fakeContext({
+            data,
+            params: { semrushPromptId: '1' },
+          }));
+
+          expect(response.status).to.equal(403);
+          const body = await readBody(response);
+          expect(body.message).to.match(/Only LLMO administrators can modify prompts/);
+        });
+      });
+
+      it('listPrompts stays readable for the same caller', async () => {
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.listPrompts(fakeContext());
+
+        expect(response.status).to.not.equal(403);
+      });
+
+      it('still allows an S2S consumer, which holds no LLMO claim', async () => {
+        // s2sAuthWrapper hands the token to the JWT handler, so these callers look
+        // like `type === 'jwt'` WITHOUT `is_admin` and would be caught by the gate.
+        // The route capability was already enforced against the consumer record
+        // upstream. Regression guard: the Semrush/DRS write path must keep working.
+        accessControlIsS2SStub.returns(true);
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.createPrompts(fakeContext({
+          data: { prompts: [{ text: 'p' }] },
+        }));
+
+        expect(response.status).to.not.equal(403);
+      });
+
+      it('does not resolve an IMS token before rejecting an unauthorized update', async () => {
+        // The token exchange is an upstream credential operation; an unauthorized
+        // caller must not be able to drive it (LLMO-8182 review follow-up).
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.updatePrompt(fakeContext({
+          data: { text: 'updated' },
+          params: { semrushPromptId: '1' },
+          promiseToken: 'promise-token-abc',
+        }));
+
+        expect(response.status).to.equal(403);
+        expect(exchangePromiseTokenStub).to.not.have.been.called;
+      });
     });
 
     it('404s when the org has no semrush_workspace_id (flat mode, no parent)', async () => {

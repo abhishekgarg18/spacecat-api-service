@@ -750,8 +750,14 @@ function SerenityController(context, log, env) {
    *   - `workspaceId` is the workspace handlers call upstream (subworkspace ws in subworkspace
    *     mode, org parent in flat mode)
    *   - `parentWorkspaceId` is the org parent (needed for subworkspace create/activate)
+   *
+   * @param {object} ctx - Request context.
+   * @param {object} [options] - Authorization options.
+   * @param {boolean} [options.requireLlmoWrite=false] - When true, additionally require
+   *   LLMO write authority (see the gate below). Pass it from every mutating
+   *   handler; reads leave it off.
    */
-  async function authorize(ctx) {
+  async function authorize(ctx, { requireLlmoWrite = false } = {}) {
     const spaceCatId = ctx?.params?.spaceCatId;
     const brandId = ctx?.params?.brandId;
     if (!isValidUUID(brandId)) {
@@ -776,6 +782,22 @@ function SerenityController(context, log, env) {
     const accessControl = AccessControlUtil.fromContext(ctx);
     if (!await accessControl.hasAccess(organization)) {
       return { error: forbidden('User does not have access to this organization') };
+    }
+    // LLMO-8182: `hasAccess` proves org MEMBERSHIP only, so the serenity prompt
+    // mutations were reachable by a view-only member. The policy lives on
+    // `AccessControlUtil.canWriteLlmoPrompts()` (shared with the v2 prompt routes in
+    // `brands.js`); see it for the rationale, the service-principal arms and the
+    // known claim-issuance gap. Must run AFTER `hasAccess` — it sets the delegation
+    // flag `isLLMOAdministrator()` reads.
+    if (requireLlmoWrite && !accessControl.canWriteLlmoPrompts()) {
+      // Attribution for the false-deny direction — see the same log in `brands.js`.
+      const profile = accessControl.authInfo?.getProfile?.() || {};
+      log?.info(`[acl] Denied ${ctx?.pathInfo?.method || 'WRITE'} /serenity/... - reason=no-llmo-write organizationId=${spaceCatId || 'n/a'} brandId=${brandId || 'n/a'} facsEnabled=${profile.facs_enabled === true} facsConfirmed=${!ctx?.attributes?.facs?.enabled} requestId=${ctx?.invocation?.id || 'unknown'}`);
+      return {
+        error: forbidden(
+          accessControl.llmoForbiddenMessage('Only LLMO administrators can modify prompts'),
+        ),
+      };
     }
     const postgrestClient = ctx.dataAccess?.services?.postgrestClient;
     if (!postgrestClient?.from) {
@@ -931,7 +953,7 @@ function SerenityController(context, log, env) {
   const createPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1227,7 +1249,7 @@ function SerenityController(context, log, env) {
   const finalizePrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1257,15 +1279,18 @@ function SerenityController(context, log, env) {
   const updatePrompt = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
       const { semrushPromptId } = ctx?.params || {};
       if (!hasText(semrushPromptId)) {
         throw new ErrorWithStatusCode('Missing semrushPromptId', 400);
       }
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
+      // Resolved AFTER authorize (LLMO-8182): this performs an IMS token exchange,
+      // so doing it first let an unauthorized caller drive an upstream credential
+      // operation before being rejected.
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       const classifyPromptType = await buildPromptTypeClassifier(ctx, auth.brandUuid);
       const writeDeadline = computeWriteDeadline();
@@ -1306,11 +1331,12 @@ function SerenityController(context, log, env) {
   const bulkDeletePrompts = async (ctx) => {
     let auth;
     try {
-      const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }
+      // Resolved AFTER authorize (LLMO-8182) — see `updatePrompt`.
+      const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
       // Requester identity (LLMO-6289 pattern, SITES-50099 audit trail): resolve
       // from the auth profile — NEVER the forwarded upstream bearer — and thread
@@ -1361,7 +1387,7 @@ function SerenityController(context, log, env) {
   const bulkTagPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { requireLlmoWrite: true });
       if (auth.error) {
         return auth.error;
       }

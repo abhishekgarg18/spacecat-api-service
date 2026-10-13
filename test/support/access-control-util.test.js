@@ -2464,6 +2464,83 @@ describe('Access Control Util', () => {
     });
   });
 
+  describe('canWriteLlmoPrompts (LLMO-8182)', () => {
+    function makeCtx({ profile = {}, facs, type = 'jwt' } = {}) {
+      return {
+        pathInfo: {
+          method: 'POST',
+          suffix: '/organizations/o/brands/b/prompts',
+          headers: { 'x-product': 'llmo' },
+        },
+        attributes: {
+          authInfo: new AuthInfo().withType(type).withProfile(profile).withScopes([{ name: 'user' }]),
+          ...(facs ? { facs } : {}),
+        },
+        dataAccess: {
+          Entitlement: {}, TrialUser: {}, OrganizationIdentityProvider: {},
+        },
+      };
+    }
+
+    it('denies a view-only org member — the LLMO-8182 regression', () => {
+      const util = AccessControlUtil.fromContext(makeCtx({
+        profile: { is_admin: false, is_llmo_administrator: false },
+      }));
+      expect(util.canWriteLlmoPrompts()).to.be.false;
+    });
+
+    it('denies a read-only admin', () => {
+      const util = AccessControlUtil.fromContext(makeCtx({
+        profile: { is_admin: false, is_read_only_admin: true, is_llmo_administrator: false },
+      }));
+      expect(util.canWriteLlmoPrompts()).to.be.false;
+    });
+
+    it('allows a full admin', () => {
+      const util = AccessControlUtil.fromContext(makeCtx({ profile: { is_admin: true } }));
+      expect(util.canWriteLlmoPrompts()).to.be.true;
+    });
+
+    it('allows a legacy LLMO administrator when the org is not FACS-enrolled', () => {
+      const util = AccessControlUtil.fromContext(makeCtx({
+        profile: { is_admin: false, is_llmo_administrator: true },
+      }));
+      expect(util.canWriteLlmoPrompts()).to.be.true;
+    });
+
+    it('denies a FACS-enrolled caller the wrapper could not confirm (deferred)', () => {
+      const util = AccessControlUtil.fromContext(makeCtx({
+        profile: { is_admin: false, is_llmo_administrator: true, facs_enabled: true },
+        facs: { enabled: true, product: 'LLMO', subjectId: 'u@AdobeID' },
+      }));
+      expect(util.canWriteLlmoPrompts()).to.be.false;
+    });
+
+    it('allows a FACS-enrolled caller the wrapper confirmed', () => {
+      const util = AccessControlUtil.fromContext(makeCtx({
+        profile: { is_admin: false, is_llmo_administrator: false, facs_enabled: true },
+      }));
+      expect(util.canWriteLlmoPrompts()).to.be.true;
+    });
+
+    it('allows an S2S consumer, which authenticates as a JWT without is_admin', () => {
+      // s2sAuthWrapper routes the token through the JWT handler, so `hasAdminAccess()`
+      // falls through to `isAdmin()` and these callers hold no LLMO claim. Without an
+      // explicit arm the gate would 403 the documented DRS prompt-write path.
+      const util = AccessControlUtil.fromContext(makeCtx({
+        profile: { is_admin: false, is_llmo_administrator: false, is_s2s_consumer: true },
+      }));
+      expect(util.canWriteLlmoPrompts()).to.be.true;
+    });
+
+    it('allows an S2S admin', () => {
+      const util = AccessControlUtil.fromContext(makeCtx({
+        profile: { is_admin: false, is_llmo_administrator: false, is_s2s_admin: true },
+      }));
+      expect(util.canWriteLlmoPrompts()).to.be.true;
+    });
+  });
+
   describe('llmoForbiddenMessage', () => {
     function makeCtx({
       profile = {}, facs, suffix = '/sites/site-1/llmo/config', method = 'POST',
