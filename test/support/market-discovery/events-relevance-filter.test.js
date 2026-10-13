@@ -453,6 +453,16 @@ describe('events-relevance-filter', () => {
       expect(SYSTEM_PROMPT).to.include('is NOT a reason to drop');
     });
 
+    it('drops a surname-only event in the colliding person\'s political context (Kellogg\'s Ukraine stance)', () => {
+      expect(SYSTEM_PROMPT).to.include('Reading the events together also works in the other direction');
+      expect(SYSTEM_PROMPT).to.include('the name also belongs to a person outside the company');
+      // Keeps the company's own people under the KEEP rule for executive controversies.
+      expect(SYSTEM_PROMPT).to.include('(not its founder, executives or official accounts)');
+      // The limiting clause that stops the rule from dropping real brand events.
+      expect(SYSTEM_PROMPT).to.include('with no link to the company\'s products or business');
+      expect(SYSTEM_PROMPT).to.include('even when it gives only the surname');
+    });
+
     it('drops name collisions with a different person or company (Keith Kellogg)', () => {
       expect(SYSTEM_PROMPT).to.include('a different company or person that merely shares a name');
     });

@@ -28,6 +28,12 @@
  * - Events are read together, and a wrong detail is not a reason to drop: Brand24's summaries are
  *   machine-written, and the POC prompt intermittently dropped a real Lovesac customer-service
  *   controversy because one summary miscast the customer as the CEO.
+ * - Reading together also works the other way: once other events name a person outside the
+ *   company that the brand collides with, a surname-only event in that person's political/public
+ *   context is about them. The company's own founder, executives and official accounts are
+ *   excluded, so their controversies stay under the KEEP rule. Without this rule the model kept or
+ *   dropped "Replies to @RepDonBacon debating Kellogg's stance on the Ukraine war" (Keith Kellogg)
+ *   about 50/50 across identical runs (measured 2026-10-12 against the deployment then in use).
  *
  * Design contract — mirrors `support/intent-classifier.js`:
  * - Best-effort / fail-open. Any failure (no client configured, LLM error, timeout, malformed
@@ -65,6 +71,8 @@ An event should be KEPT if it is about THIS company's BRAND — its products, cu
 An event should be DROPPED if it is financial or investor news — earnings, revenue, guidance, stock price or ticker discussion, analyst ratings, filings — even when it is about this company, since that is about the company's finances, not its brand; or if it is about a different company or person that merely shares a name; is generic industry news with no bearing on this company; or does not clearly involve the company. When unsure, keep it.
 
 Read the events together: they come from one monitoring project, so if one event ties a person, hashtag or story to the company, the other events about that same story are about the company too. Otherwise, drop an event only when it is clearly about a different entity (a person or organization that merely shares the name). A detail that contradicts what you know (e.g. a wrong job title in the summary) is NOT a reason to drop — these summaries are machine-written and often imprecise.
+
+Reading the events together also works in the other direction: if other events in the list show the name also belongs to a person outside the company (not its founder, executives or official accounts), for example a politician or public official, then an event that refers to the name only in that person's context (their political positions, statements or public role, with no link to the company's products or business) is about that person and should be dropped, even when it gives only the surname.
 
 Output requirements (strict): reply with ONLY a JSON object listing the events to drop (an empty list when every event should be kept), in this format:
 {"dropped": [{"id": <event id>, "reason": "<at most 15 words>"}]}
