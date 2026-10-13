@@ -1,3 +1,10 @@
+## [1.856.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.0...v1.856.1) (2026-10-13)
+
+
+### Bug Fixes
+
+* **elements:** accept shared primary-site brand membership (LLMO-8295) ([#138](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/138)) ([f46176b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f46176b014094bf7db77c3991a2dd4905c3114c0)), closes [Hi#level](https://github.com/Hi/issues/level) [throu#API](https://github.com/throu/issues/API)
+
 # [1.856.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.855.0...v1.856.0) (2026-10-13)
 
 
