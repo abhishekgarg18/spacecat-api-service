@@ -17,16 +17,15 @@ import apex from './trigger/apex.js';
 import cwv from './trigger/cwv.js';
 import canonical from './trigger/canonical.js';
 import sitemap from './trigger/sitemap.js';
-import backlinks from './trigger/backlinks.js';
 import organictraffic from './trigger/organictraffic.js';
 import rumConfigRefresh from './trigger/rum-config-refresh.js';
+import { isRetiredAudit } from '../support/retired-audits.js';
 
 const AUDITS = {
   apex,
   cwv,
   canonical,
   sitemap,
-  'broken-backlinks': backlinks,
   'organic-traffic': organictraffic,
   'rum-config-refresh': rumConfigRefresh,
 };
@@ -42,6 +41,10 @@ export default async function triggerHandler(context) {
 
   if (!hasText(type) || !hasText(url)) {
     return badRequest('required query params missing');
+  }
+
+  if (isRetiredAudit(type)) {
+    return badRequest(`audit type ${type} has been retired from SpaceCat`);
   }
 
   const audit = AUDITS[type];

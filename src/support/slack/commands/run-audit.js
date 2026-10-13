@@ -27,6 +27,7 @@ import {
 } from '../../../utils/slack/base.js';
 
 import { isOffsiteAuditType, triggerAuditForSite } from '../../utils.js';
+import { isRetiredAudit } from '../../retired-audits.js';
 
 const PHRASES = ['run audit'];
 const LHS_MOBILE = 'lhs-mobile';
@@ -109,7 +110,6 @@ const ALL_AUDITS = [
   '404',
   'sitemap',
   'canonical',
-  'broken-backlinks',
   'broken-internal-links',
   'llm-error-pages',
   'experimentation-opportunities',
@@ -226,6 +226,11 @@ function RunAuditCommand(context) {
    */
   const runAuditForSite = async (baseURL, auditType, auditData, slackContext) => {
     const { say } = slackContext;
+
+    if (isRetiredAudit(auditType)) {
+      await say(`:x: Audit \`${auditType}\` has been retired from SpaceCat. Check Mystique (https://m.adobe.io/) for the new version of the audit.`);
+      return;
+    }
 
     try {
       const site = await Site.findByBaseURL(baseURL);

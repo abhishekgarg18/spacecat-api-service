@@ -14,22 +14,18 @@ import { readFileSync } from 'fs';
 import { expect } from 'chai';
 
 import { PLG_CONFIG_HANDLERS } from '../../src/controllers/plg/plg-onboarding/site-setup.js';
+import { RETIRED_AUDITS } from '../../src/support/retired-audits.js';
 
-// V1 audits retired in favour of Mystique V2 scheduled scans. Onboarding must
-// never auto-enable them again (manual runs are not covered here). To retire
-// another audit, add it here and remove it from PLG_CONFIG_HANDLERS and
+// Onboarding must never auto-enable a retired audit. To retire another audit, add it
+// to src/support/retired-audits.js and remove it from PLG_CONFIG_HANDLERS and
 // static/onboard/profiles.json.
-const RETIRED_V1_AUDITS = [
-  'broken-backlinks',
-  'broken-backlinks-auto-suggest',
-];
 
 describe('Retired V1 audits are not auto-enabled by onboarding', () => {
   const profiles = JSON.parse(
     readFileSync(new URL('../../static/onboard/profiles.json', import.meta.url), 'utf8'),
   );
 
-  RETIRED_V1_AUDITS.forEach((auditType) => {
+  RETIRED_AUDITS.forEach((auditType) => {
     it(`PLG_CONFIG_HANDLERS does not include ${auditType}`, () => {
       expect(PLG_CONFIG_HANDLERS).to.not.include(auditType);
     });

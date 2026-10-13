@@ -1134,6 +1134,31 @@ describe('RunAuditCommand', () => {
       expect(slackContext.say).to.have.been.calledWith(':x: Audit `lhs-mobile` is explicitly disabled for site `https://validsite.com`. Re-enable it via the audit configuration before running on-demand.');
     });
 
+    it('refuses to run the retired broken-backlinks audit', async () => {
+      const command = RunAuditCommand(context);
+      await command.handleExecution(['validsite.com', 'broken-backlinks'], slackContext);
+
+      expect(dataAccessStub.Site.findByBaseURL).to.not.have.been.called;
+      expect(sqsStub.sendMessage).to.not.have.been.called;
+      expect(slackContext.say).to.have.been.calledWith(':x: Audit `broken-backlinks` has been retired from SpaceCat. Check Mystique (https://m.adobe.io/) for the new version of the audit.');
+    });
+
+    it('audit:all does not queue the retired broken-backlinks audit', async () => {
+      dataAccessStub.Site.findByBaseURL.resolves({ getId: () => '123' });
+      dataAccessStub.Configuration.findLatest.resolves({
+        isHandlerEnabledForSite: () => true,
+        isHandlerDisabledForSite: () => false,
+        getHandlers: () => ({}),
+      });
+
+      const command = RunAuditCommand(context);
+      await command.handleExecution(['validsite.com', 'all'], slackContext);
+
+      const queuedTypes = sqsStub.sendMessage.getCalls().map((call) => call.args[1].type);
+      expect(queuedTypes.length).to.be.greaterThan(0);
+      expect(queuedTypes).to.not.include('broken-backlinks');
+    });
+
     it('audit:all skips audit types explicitly disabled for the site but queues the rest', async () => {
       const site = { getId: () => '123' };
       dataAccessStub.Site.findByBaseURL.resolves(site);

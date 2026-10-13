@@ -88,6 +88,13 @@ describe('trigger handler', () => {
     expect(resp.status).to.equal(400);
   });
 
+  it('rejects the retired broken-backlinks audit type', async () => {
+    context.data.type = 'broken-backlinks';
+    const response = await handler(context);
+    expect(response.status).to.equal(400);
+    expect(response.headers.get('x-error')).to.equal('audit type broken-backlinks has been retired from SpaceCat');
+  });
+
   it('fails when cvw handler returns exception', async () => {
     context.env = {
       RUM_DOMAIN_KEY: 'domainkey',
