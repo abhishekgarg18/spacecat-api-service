@@ -103,7 +103,7 @@ export const ELEMENT_IDS = Object.freeze({
   // is a `line` element returning one series per market participant, keyed by
   // `legend` = brand/competitor NAME. Its primary numeric field is `y__mentions`, but
   // in this element that value is the CITATION count (not mentions) — Semrush reuses
-  // the generic key. Scoped by `CBF_projects` (plural, unlike TRENDS_MV's `CBF_project`).
+  // the generic key. Scoped by `CBF_project` (singular, same as TRENDS_MV).
   // Backs the competitor-comparison chart's Citations view (see market-tracking-trends).
   MARKET_CITATIONS_TREND: '2e5a6f4e-f287-4951-a7e2-7e29981c86d8',
   // Shared UUID: powers rows 13 (daily) and 14 (weekly) Sentiment.

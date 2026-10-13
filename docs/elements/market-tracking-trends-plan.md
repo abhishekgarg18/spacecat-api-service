@@ -78,8 +78,9 @@ Enriched `competitors[]` carry `name` plus the same explicit count fields, `aver
 — each competitor's own `y__sov`/`y__visibility` from the mentions (TRENDS_MV) element,
 independent of the brand's `shareOfVoice`/`brandVisibility` above. `brandVisibility`/
 `sourceVisibility` (the brand-only, bucket-level fields) are never added to competitors;
-`competitors[].visibility` is a separate per-competitor field, mentions element only for
-now — the citations element's per-competitor source visibility is not yet surfaced. Example
+`competitors[].visibility` is a separate per-competitor field from the mentions element;
+the citations element's per-competitor source visibility is now surfaced as
+`competitors[].sourceVisibility` (citations `y__visibility`, re-verified 2026-10-13). Example
 (2026-09-06 capture, US-en + US-es, search-gpt, day): Lovesac `mentionOccurrences` 5552 /
 `promptsMentioned` 3104 / `totalPrompts` 7837; West Elm `mentionOccurrences` 1084 /
 `promptsMentioned` 941.
@@ -177,7 +178,7 @@ Semrush benchmarks). Each `blocks.lines[]` row is `{ legend, x, y__mentions, …
 | Chart metric | Element | Constant | Project filter col | Value field |
 |---|---|---|---|---|
 | Mentions | `b5281393-ee98-4c38-9ed5-3437b0c450c3` | `TRENDS_MV` (pre-existing) | `CBF_project` (singular) | `y__mentions` |
-| Citations | `2e5a6f4e-f287-4951-a7e2-7e29981c86d8` | `MARKET_CITATIONS_TREND` (new) | `CBF_projects` (**plural**) | `y__mentions` |
+| Citations | `2e5a6f4e-f287-4951-a7e2-7e29981c86d8` | `MARKET_CITATIONS_TREND` (new) | `CBF_project` (singular — re-verified 2026-10-13; the earlier `CBF_projects` plural claim is **superseded**) | `y__mentions` |
 
 > ⚠️ **`y__mentions` means different things per element.** In `TRENDS_MV` it is the mention
 > count; in `MARKET_CITATIONS_TREND` the *same key* carries the **citation** count (Semrush
@@ -219,7 +220,9 @@ same defaulting rule as mentions/citations. The headline KPI number for each car
 }
 ```
 
-Citations differs only in the project column name (`CBF_projects`). Note: unlike the KPI/URL
+Both elements use the **identical** payload, including the `CBF_project` singular project
+column (the earlier claim that citations used `CBF_projects` plural, "confirmed against live
+payloads", is **superseded** — re-verified 2026-10-13). Note: unlike the KPI/URL
 elements, these trend elements take plain `start_date`/`end_date` in `simple` (not
 `CBF_date__start`/`end`) and send **no** `comparison_data_formatting`.
 
@@ -230,7 +233,8 @@ elements, these trend elements take plain `start_date`/`end_date` in `simple` (n
 - **`src/support/elements/element-ids.js`** — new `MARKET_CITATIONS_TREND` constant.
 - **`src/support/elements/definitions/market-tracking-trends.js`** (new) —
   `buildMarketMentionsTrendPayload` (`CBF_project`), `buildMarketCitationsTrendPayload`
-  (`CBF_projects`), and `transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandName)`
+  (`CBF_project` — same singular column, superseding the earlier `CBF_projects` plural claim),
+  and `transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandName)`
   which groups both `blocks.lines[]` by ISO week, splits the brand line
   (`legend === brandName`, case-insensitive) from competitor lines, and defaults a missing
   metric to 0. Exported from `definitions/index.js`.

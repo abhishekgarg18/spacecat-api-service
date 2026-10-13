@@ -35,7 +35,7 @@ describe('market-tracking-trends definitions', () => {
   describe('buildMarketMentionsTrendPayload / buildMarketCitationsTrendPayload', () => {
     const range = { startDate: '2026-07-01', endDate: '2026-07-28' };
 
-    it('scopes mentions to CBF_project (singular) and citations to CBF_projects (plural)', () => {
+    it('scopes both mentions and citations to CBF_project (singular)', () => {
       const mentions = buildMarketMentionsTrendPayload({ ...range, model: 'search-gpt', projectIds: ['p1'] });
       const citations = buildMarketCitationsTrendPayload({ ...range, model: 'search-gpt', projectIds: ['p1'] });
       expect(mentions.auto_bucketing).to.equal('week');
@@ -43,7 +43,7 @@ describe('market-tracking-trends definitions', () => {
         op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_project' }],
       });
       expect(citations.filters.advanced.filters).to.deep.include({
-        op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_projects' }],
+        op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_project' }],
       });
     });
 
@@ -510,6 +510,7 @@ describe('market-tracking-trends definitions', () => {
         averagePosition: 3.2,
         shareOfVoice: 0.05,
         visibility: 0.12,
+        sourceVisibility: null,
       }],
     });
 
@@ -568,7 +569,37 @@ describe('market-tracking-trends definitions', () => {
         },
       };
       const [row] = transformMarketTrackingTrends(raw, undefined, 'Lovesac', { granularity: 'day' });
-      expect(row.competitors[0]).to.include({ name: 'Rival', shareOfVoice: null, visibility: null });
+      expect(row.competitors[0]).to.include({
+        name: 'Rival', shareOfVoice: null, visibility: null, sourceVisibility: null,
+      });
+    });
+
+    it('clamps a competitor sourceVisibility into [0,1] and sources it from the citations element', () => {
+      const raw = {
+        blocks: {
+          lines: [
+            {
+              x: '2026-09-06', legend: 'Lovesac', y__mentions: 10, y__visibility: 0.6,
+            },
+            {
+              x: '2026-09-06', legend: 'Rival', y__mentions: 4, y__visibility: 0.3,
+            },
+          ],
+        },
+      };
+      const citationsOnly = {
+        blocks: {
+          lines: [
+            {
+              x: '2026-09-06', legend: 'Rival', y__mentions: 2, y__visibility: 1.4,
+            },
+          ],
+        },
+      };
+      const [row] = transformMarketTrackingTrends(raw, citationsOnly, 'Lovesac', { granularity: 'day' });
+      // sourceVisibility comes from the citations element (clamped 1.4 → 1); visibility
+      // stays the mentions element's own 0.3 — the two are independent per-competitor fields.
+      expect(row.competitors[0]).to.include({ name: 'Rival', visibility: 0.3, sourceVisibility: 1 });
     });
 
     it('clamps a competitor visibility into [0,1] and does not source it from the citations element', () => {

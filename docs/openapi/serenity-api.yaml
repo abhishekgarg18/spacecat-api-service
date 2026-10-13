@@ -4578,6 +4578,7 @@ v2-serenity-market-tracking-trends:
                           averagePosition: null
                           shareOfVoice: 0.07
                           visibility: 0.15
+                          sourceVisibility: 0.09
                   pointsTotal: 1
                   pointsReturned: 1
                   truncated: false

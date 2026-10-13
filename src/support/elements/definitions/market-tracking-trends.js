@@ -31,18 +31,18 @@ import { buildFacetedTagFilters } from './prompts.js';
  *     multi-value element carrying `y__mentions` (mention count), `y__sov` (share of
  *     voice) and `y__visibility` (brand visibility = prompts_mentioned /
  *     total_num_prompts) per row.
- *   - MARKET_CITATIONS_TREND (2e5a6f4e), project filter col `CBF_projects` (plural)
- *     — carries `y__mentions` (⚠️ the CITATION count, not mentions — Semrush reuses
- *     the generic field name) and `y__visibility` (source visibility =
+ *   - MARKET_CITATIONS_TREND (2e5a6f4e), project filter col `CBF_project` (singular,
+ *     same as TRENDS_MV) — carries `y__mentions` (⚠️ the CITATION count, not mentions
+ *     — Semrush reuses the generic field name) and `y__visibility` (source visibility =
  *     prompts_with_mentions / total_prompts).
  *
  * `y__visibility` and `y__sov` ARE both per-legend (brand and competitors alike) —
  * Semrush computes them the same way for every row, there's nothing brand-specific
  * about the metric itself. They're surfaced per-competitor too, but only in the
- * enriched/`granularity` response shape (`competitors[].visibility` /
- * `competitors[].shareOfVoice`, see {@link transformMarketTrackingTrends}), and so far
- * only for the TRENDS_MV (mentions) element — MARKET_CITATIONS_TREND's per-competitor
- * `y__visibility` (source visibility) is not yet surfaced here, pending a follow-up.
+ * enriched/`granularity` response shape: `competitors[].shareOfVoice` /
+ * `competitors[].visibility` from the TRENDS_MV (mentions) element, and
+ * `competitors[].sourceVisibility` from the MARKET_CITATIONS_TREND (citations)
+ * element's per-competitor `y__visibility` (see {@link transformMarketTrackingTrends}).
  * The legacy `weeklyTrends` shape's `competitors[]` still carry only mentions/citations.
  */
 
@@ -121,7 +121,7 @@ function buildSharedFacetFilter({
  * @param {string[]} [params.projectIds] - Semrush project UUIDs to OR together. A
  *   single selected region → one id; the aggregate "all regions" view → every project
  *   the brand owns. Empty → no project scoping (workspace-wide).
- * @param {string} params.projectCol - `CBF_project` (mentions) or `CBF_projects` (citations).
+ * @param {string} params.projectCol - `CBF_project` (both mentions and citations).
  * @param {string[]} [params.categories] - See {@link buildSharedFacetFilter}; multiple
  *   pre-formatted `CBF_tags` values, merged with `origin`/`source`/`type` into one OR block.
  * @param {string} [params.origin] - Single value → `origin__<val>` (merged, see above).
@@ -181,12 +181,12 @@ export function buildMarketMentionsTrendPayload(params = {}) {
 }
 
 /**
- * Weekly citations trend (MARKET_CITATIONS_TREND) — project scope via `CBF_projects`
- * (plural col — the one field this element differs from mentions on).
+ * Weekly citations trend (MARKET_CITATIONS_TREND) — project scope via `CBF_project`
+ * (singular col — identical to the mentions element).
  * @param {object} params - See {@link buildMarketTrendPayload}.
  */
 export function buildMarketCitationsTrendPayload(params = {}) {
-  return buildMarketTrendPayload({ ...params, projectCol: 'CBF_projects' });
+  return buildMarketTrendPayload({ ...params, projectCol: 'CBF_project' });
 }
 
 // Raw TRENDS_MV / MARKET_CITATIONS_TREND count + position keys surfaced verbatim when the
@@ -249,15 +249,15 @@ function addCount(target, field, value) {
  * `mentionOccurrences`, `promptsMentioned`, `totalPrompts`, `citationOccurrences`,
  * `promptsCited`, `sourceTotalPrompts` and `averagePosition` (`null` when Semrush did not
  * send the raw field), and `competitors[]` with the same explicit count fields +
- * `averagePosition` + `shareOfVoice` + `visibility` (each competitor's own `y__sov` /
- * `y__visibility` from the mentions (TRENDS_MV) element, independent of the brand's;
+ * `averagePosition` + `shareOfVoice` + `visibility` + `sourceVisibility` (each competitor's
+ * own `y__sov` / `y__visibility` from the mentions (TRENDS_MV) element plus `y__visibility`
+ * from the citations (MARKET_CITATIONS_TREND) element, independent of the brand's;
  * `null` when Semrush did not send it). There are deliberately NO `mentions`/`citations`
  * aliases and no week-only fields in enriched rows.
- * `brandVisibility`/`sourceVisibility` (the bucket-level, brand-only fields) are never
- * added to competitors — `competitors[].visibility` is a separate, per-competitor field
- * sourced from the same raw `y__visibility` key, mentions element only for now; the
- * citations element's per-competitor `y__visibility` (source visibility) is not yet
- * surfaced.
+ * `brandVisibility` (the bucket-level, brand-only field) is never added to competitors —
+ * `competitors[].visibility` is a separate, per-competitor field sourced from the mentions
+ * element's `y__visibility`, and `competitors[].sourceVisibility` is its citations-element
+ * counterpart (`y__visibility` on MARKET_CITATIONS_TREND).
  *
  * @param {object} mentionsRaw - Raw TRENDS_MV response (mentions, share of voice,
  *   brand visibility).
@@ -302,6 +302,7 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
         averagePosition: undefined,
         shareOfVoice: undefined,
         visibility: undefined,
+        sourceVisibility: undefined,
       };
       bucket.competitors.set(name, comp);
     }
@@ -342,8 +343,8 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
         // should carry its own share of voice + visibility alongside averagePosition,
         // the same per-legend rates Semrush already returns on this (mentions) element
         // (enriched shape only; legacy competitors[] stays unchanged). The citations
-        // element's per-competitor y__visibility (source visibility) is not surfaced
-        // here yet.
+        // element's per-competitor y__visibility (source visibility) is captured in the
+        // citations pass below.
         if (!isBrand) {
           const sov = finiteOrNull(line.y__sov);
           if (sov !== null) {
@@ -353,6 +354,14 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
           if (visibility !== null) {
             target.visibility = Math.min(1, Math.max(0, visibility));
           }
+        }
+      }
+      // Each competitor's own source visibility (y__visibility on the citations element,
+      // independent of the brand's bucket-level sourceVisibility assigned via brandFields).
+      if (metric === 'citations' && !isBrand) {
+        const sourceVisibility = finiteOrNull(line.y__visibility);
+        if (sourceVisibility !== null) {
+          target.sourceVisibility = Math.min(1, Math.max(0, sourceVisibility));
         }
       }
       if (isBrand) {
@@ -408,6 +417,7 @@ export function transformMarketTrackingTrends(mentionsRaw, citationsRaw, brandNa
     averagePosition: comp.averagePosition ?? null,
     shareOfVoice: comp.shareOfVoice ?? null,
     visibility: comp.visibility ?? null,
+    sourceVisibility: comp.sourceVisibility ?? null,
   });
 
   const enrichedRow = (bucket) => {

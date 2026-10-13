@@ -634,6 +634,7 @@ const FIXTURES = {
           averagePosition: null,
           shareOfVoice: 0.07,
           visibility: 0.15,
+          sourceVisibility: 0.09,
         }],
       };
       return {
