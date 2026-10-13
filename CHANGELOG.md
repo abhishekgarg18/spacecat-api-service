@@ -1,3 +1,11 @@
+## [1.856.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.2...v1.856.3) (2026-10-13)
+
+
+### Bug Fixes
+
+* ignore Semrush-bound brand configuration regions ([#150](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/150)) ([f02ba4d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f02ba4d4b7d14c3f747a40084c72325f4903491c)), closes [Hi#level](https://github.com/Hi/issues/level)
+* require LLMO write authority for prompt mutations (LLMO-8182) ([#154](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/154)) ([d4137b8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d4137b8b7d3dc886e2a8c3bd5790d1cc5dd16f04))
+
 ## [1.856.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.856.1...v1.856.2) (2026-10-13)
 
 
