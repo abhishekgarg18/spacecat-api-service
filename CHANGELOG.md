@@ -1,3 +1,19 @@
+# [1.856.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.855.0...v1.856.0) (2026-10-13)
+
+
+### Bug Fixes
+
+* **llmo:** hand off Semrush provisioning for Slack-onboarded Serenity brands (LLMO-7369) ([#54](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/54)) ([91fd584](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/91fd584b436e2f9a192cf9701fd6986961953073)), closes [#148](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/148) [#84](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/84) [#148](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/148)
+* **market-discovery:** drop surname-only events in a colliding person's political context ([#153](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/153)) ([37d55fa](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/37d55faa5c856bfc18168fd6566fbc1750f17b33))
+* reject executable content in suggestion data (VULN-37518) ([#132](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/132)) ([7204d8b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7204d8bb0ad61011de93cb2f1dada7e637fab0b5)), closes [#106](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/106)
+
+
+### Features
+
+* **llmo:** record the prompt text in product-feedback records ([#147](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/147)) ([ae6c443](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ae6c443c46ee4a185108650fdab3da4e167094cd)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **llmo:** serve brand-scoped brand claims runs (LLMO-8298) ([#143](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/143)) ([4b9f48a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4b9f48a6dda12dfb89b74f719c604356e7447b8a)), closes [Hi#level](https://github.com/Hi/issues/level)
+* serenity market tracking trends API enhancements ([#155](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/155)) ([d1ac6db](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d1ac6dbeacf034849b7e717aea8da345f181d8bd))
+
 # [1.855.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.854.1...v1.855.0) (2026-10-13)
 
 
