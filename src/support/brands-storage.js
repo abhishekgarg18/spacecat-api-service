@@ -603,10 +603,11 @@ async function replaceCustomerRows(table, brandId, rows, onConflict, postgrestCl
  *   for the error message only — upsertBrand passes the brand name (not yet
  *   persisted, so no id exists yet); updateBrand passes the fetched brand's
  *   name when its existing-row read found one, else falls back to brandId.
+ * @param {object} log - Request logger
  * @throws {Error} status 409, code 'brand_site_org_mismatch', if the site does not
  *   belong to organizationId (including if it doesn't exist at all)
  */
-async function assertSiteBelongsToOrg(postgrestClient, siteId, organizationId, brandLabel) {
+async function assertSiteBelongsToOrg(postgrestClient, siteId, organizationId, brandLabel, log) {
   const { data: anchorSite, error: anchorSiteError } = await postgrestClient
     .from('sites')
     .select('id')
@@ -614,9 +615,10 @@ async function assertSiteBelongsToOrg(postgrestClient, siteId, organizationId, b
     .eq('organization_id', organizationId)
     .maybeSingle();
   if (anchorSiteError) {
-    throw new Error(
-      `Failed to verify primary site org for brand "${brandLabel}": ${anchorSiteError.message}`,
-    );
+    log.error('[llmo-8295] primary-site organization lookup failed', {
+      organizationId, siteId, brandLabel, error: anchorSiteError.message,
+    });
+    throw new Error('Failed to verify primary-site organization', { cause: anchorSiteError });
   }
   if (!anchorSite) {
     // Plain ASCII (no em dash) to match this file's other thrown, client-facing
@@ -632,6 +634,270 @@ async function assertSiteBelongsToOrg(postgrestClient, siteId, organizationId, b
     );
     err.status = 409;
     err.code = BRAND_SITE_ORG_MISMATCH;
+    throw err;
+  }
+}
+
+function requirePrimarySiteLogger(log) {
+  if (typeof log?.warn !== 'function' || typeof log?.error !== 'function') {
+    throw new Error('Primary-site verification requires a structured logger');
+  }
+}
+
+/**
+ * Complete non-deleted primary owners, including pending brands, not citation or market links.
+ *
+ * @param {string} organizationId
+ * @param {string} siteId
+ * @param {object} postgrestClient
+ * @param {object} log - Structured request logger
+ * @returns {Promise<Array<{id: string, semrush_sub_workspace_id: string|null}>>}
+ */
+export async function listPrimarySiteOwners(organizationId, siteId, postgrestClient, log) {
+  requirePrimarySiteLogger(log);
+  const { data, error, count } = await postgrestClient
+    .from('brands')
+    .select('id, semrush_sub_workspace_id', { count: 'exact' })
+    .eq('organization_id', organizationId)
+    .eq('site_id', siteId)
+    .neq('status', 'deleted');
+  if (error) {
+    log.error('[llmo-8295] primary-site owner lookup failed', {
+      organizationId, siteId, error: error.message,
+    });
+    throw new Error('Failed to verify shared primary-site owners', { cause: error });
+  }
+  if (!Array.isArray(data) || !Number.isInteger(count) || count !== data.length) {
+    throw new Error('Failed to verify shared primary-site owners: incomplete result');
+  }
+  return data;
+}
+
+/**
+ * Identify supported Slack draft enrichment from persisted provenance.
+ * @param {object|null} existing - Persisted brand identity, not caller-supplied provenance
+ * @param {string} [requestedStatus]
+ * @returns {boolean}
+ */
+export function isPreservedSlackDraft(existing, requestedStatus) {
+  const status = requestedStatus || 'active';
+  return existing?.status === 'pending'
+    && existing.created_by === SLACK_ONBOARDING_CREATED_BY
+    && (status === 'active' || status === 'pending');
+}
+
+/**
+ * Resolve by-name status without letting enrichment activate a Slack draft.
+ * @param {object|null} existing - Persisted brand identity
+ * @param {string} [requestedStatus]
+ * @returns {string}
+ */
+export function resolveBrandUpsertStatus(existing, requestedStatus) {
+  return isPreservedSlackDraft(existing, requestedStatus)
+    ? 'pending' : (requestedStatus || 'active');
+}
+
+/**
+ * Resolves the scoped exact-name identity shared by provisioning and upsert.
+ *
+ * @param {string} organizationId
+ * @param {string} name
+ * @param {object} postgrestClient
+ * @param {object} log - Request logger
+ * @param {object} [options]
+ * @param {boolean} [options.includeDeleted=false] - Include writer resurrection candidates
+ * @returns {Promise<object|null>} Persisted identity/bindings, or null for a fresh create.
+ */
+async function findExistingBrandByName(
+  organizationId,
+  name,
+  postgrestClient,
+  log,
+  { includeDeleted = false } = {},
+) {
+  let query = postgrestClient
+    .from('brands')
+    .select('id, site_id, status, semrush_sub_workspace_id, created_by')
+    .eq('organization_id', organizationId)
+    .eq('name', name);
+  if (!includeDeleted) {
+    query = query.neq('status', 'deleted');
+  }
+  const { data, error } = await query.maybeSingle();
+
+  if (error) {
+    log.error('[llmo-8295] existing brand identity lookup failed', {
+      organizationId, brandName: name, error: error.message,
+    });
+    throw new Error('Failed to look up existing brand', { cause: error });
+  }
+  return data;
+}
+
+/**
+ * Temporary pre-vendor guard until LLMO-8301 removes uniqueness with transactional
+ * enforcement. The rollout flag alone must never admit an occupied target.
+ * By-name upserts preserve an existing anchor; promotions still require admission.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId
+ * @param {string} [params.siteId]
+ * @param {string} [params.brandId]
+ * @param {string} [params.brandName] - Exact create/upsert conflict key
+ * @param {string} [params.brandStatus] - Effective non-pending intent requires admission
+ * @param {boolean} [params.provisioning=false] - May establish a first Semrush workspace
+ * @param {object} params.postgrestClient
+ * @param {object} params.log - Structured request logger
+ * @returns {Promise<object|null>} Existing by-name identity for create-only provisioning.
+ */
+export async function assertPrimarySiteAvailable({
+  organizationId, siteId, brandId, brandName, brandStatus,
+  provisioning = false, postgrestClient, log,
+}) {
+  requirePrimarySiteLogger(log);
+  let candidateId = brandId;
+  let effectiveSiteId = siteId;
+  let existing = null;
+  if (hasText(brandName)) {
+    existing = await findExistingBrandByName(organizationId, brandName, postgrestClient, log);
+    if (hasText(existing?.site_id)) {
+      // Unknown internal statuses still require admission; persisted Slack drafts stay pending.
+      const requestedPending = resolveBrandUpsertStatus(existing, brandStatus) === 'pending';
+      const promotion = existing.status === 'pending' && !requestedPending;
+      // LLMO-8301 must remove this guard with the uniqueness-index transition.
+      const firstWorkspace = provisioning && !requestedPending && existing.status === 'active'
+        && existing.semrush_sub_workspace_id == null;
+      if (!promotion && !firstWorkspace) {
+        // Preserve legacy re-saves; upsertBrand still rejects active-to-pending demotion.
+        return existing;
+      }
+      // Upsert preserves the saved anchor, so admission must not use a different request siteId.
+      effectiveSiteId = existing.site_id;
+    }
+    candidateId = existing?.id;
+  }
+  if (!hasText(effectiveSiteId)) {
+    return existing;
+  }
+  const brandLabel = brandName || candidateId;
+  await assertSiteBelongsToOrg(postgrestClient, effectiveSiteId, organizationId, brandLabel, log);
+  const owners = await listPrimarySiteOwners(organizationId, effectiveSiteId, postgrestClient, log);
+  if (owners.some((owner) => owner.id !== candidateId)) {
+    log.warn('[llmo-8295] rejected occupied primary site before vendor mutation', {
+      organizationId, siteId: effectiveSiteId, brandId: candidateId,
+    });
+    const error = new Error('This site is already the primary URL for another brand');
+    error.status = 409;
+    error.code = 'siteUrlTaken';
+    throw error;
+  }
+  return existing;
+}
+
+/**
+ * Preflight for shared primary bindings, including pending owners. The DB must
+ * enforce the same policy transactionally before brands_base_site_unique is dropped.
+ *
+ * @param {object} params
+ * @param {string} params.organizationId
+ * @param {string} params.siteId
+ * @param {string} [params.brandId] - Existing or pre-generated candidate UUID
+ * @param {string|null} [params.semrushSubWorkspaceId]
+ * @param {object} params.postgrestClient
+ * @param {object} params.log - Structured request logger
+ * @returns {Promise<void>}
+ */
+export async function assertSharedPrimarySiteEligible({
+  organizationId,
+  siteId,
+  brandId,
+  semrushSubWorkspaceId,
+  postgrestClient,
+  log,
+}) {
+  requirePrimarySiteLogger(log);
+  if (!hasText(siteId)) {
+    return;
+  }
+  const ownersForSite = await listPrimarySiteOwners(organizationId, siteId, postgrestClient, log);
+  const siblings = ownersForSite.filter((owner) => owner.id !== brandId);
+  if (siblings.length === 0) {
+    return;
+  }
+
+  let rolloutScopes;
+  try {
+    rolloutScopes = await readFeatureFlagScopes({
+      organizationId,
+      product: SERENITY_FEATURE_FLAG_PRODUCT,
+      flagName: 'shared_primary_sites',
+      postgrestClient,
+    });
+  } catch (error) {
+    log.error('[llmo-8295] shared primary-site rollout lookup failed', {
+      organizationId, siteId, brandId, error: error.message,
+    });
+    throw new Error('Failed to read shared primary-site rollout policy', { cause: error });
+  }
+  if (rolloutScopes.orgRow?.flag_value !== true) {
+    log.warn('[llmo-8295] shared primary-site rollout is disabled', {
+      organizationId, siteId, brandId,
+    });
+    const err = new Error('Shared primary sites are not enabled for this organization.');
+    err.status = 409;
+    err.code = 'shared_sites_not_enabled';
+    throw err;
+  }
+
+  let orgResult;
+  let scopes;
+  try {
+    [orgResult, scopes] = await Promise.all([
+      postgrestClient.from('organizations')
+        .select('semrush_workspace_id')
+        .eq('id', organizationId)
+        .maybeSingle(),
+      readSerenityFlagScopes(organizationId, postgrestClient),
+    ]);
+  } catch (error) {
+    log.error('[llmo-8295] shared primary-site policy lookup failed', {
+      organizationId, siteId, brandId, error: error.message,
+    });
+    throw new Error('Failed to read shared primary-site policy', { cause: error });
+  }
+  const { data: organization, error: orgError } = orgResult;
+  if (orgError) {
+    log.error('[llmo-8295] shared primary-site organization lookup failed', {
+      organizationId, siteId, brandId, error: orgError.message,
+    });
+    throw new Error('Failed to verify shared primary-site organization', { cause: orgError });
+  }
+
+  const owners = [
+    ...siblings,
+    { id: brandId, semrush_sub_workspace_id: semrushSubWorkspaceId },
+  ];
+  const workspaces = new Set();
+  const eligible = hasText(organization?.semrush_workspace_id) && owners.every((owner) => {
+    const workspace = owner.semrush_sub_workspace_id;
+    if (!hasText(workspace)
+      || workspaces.has(workspace)
+      || resolveFlagRowForBrand(scopes, owner.id)?.flag_value !== true) {
+      return false;
+    }
+    workspaces.add(workspace);
+    return true;
+  });
+  if (!eligible) {
+    log.warn('[llmo-8295] rejected ineligible shared primary-site binding', {
+      organizationId, siteId, brandId, ownerCount: owners.length,
+    });
+    const err = new Error(
+      'Sharing a primary site requires Serenity enabled and a distinct Semrush '
+      + 'sub-workspace for every non-deleted brand, and an organization workspace.',
+    );
+    err.status = 409;
+    err.code = 'shared_site_not_eligible';
     throw err;
   }
 }
@@ -1957,10 +2223,12 @@ export async function assertNoDuplicateActiveBrandName({
  * @param {string} [params.updatedBy] - User performing the operation
  * @param {string} [params.createdBy] - Creation provenance, only stamped on a new brand.
  * @param {object} [params.log] - Logger (defaults to console).
- * @param {string|null} [params.forceBrandId] - Pre-generated brand id to persist
- *   (serenity-first provisioning); null lets the DB generate it.
+ * @param {string|null} [params.forceBrandId] - Resolved or pre-generated brand id to persist
+ *   (serenity-first provisioning); null keeps normal by-name upsert identity.
  * @param {string|null} [params.semrushSubWorkspaceId] - Provisioned sub-workspace
- *   pointer to persist atomically with the row; null keeps the brand in flat mode.
+ *   pointer to persist atomically; null preserves an existing workspace binding.
+ * @param {string|null} [params.expectedSemrushSubWorkspaceId] - Trusted pre-vendor
+ *   binding snapshot; omitted for metadata-only callers.
  * @returns {Promise<object>} Created/updated brand in V2 config shape
  */
 export async function upsertBrand({
@@ -1972,13 +2240,14 @@ export async function upsertBrand({
   log = console,
   // Serenity-first provisioning: when a brand is created in Semrush-prompts mode
   // the sub-workspace + project are provisioned BEFORE the row is written, so the
-  // controller supplies the pre-generated brand id (used as the sub-workspace
+  // controller supplies the resolved/pre-generated brand id (used as the sub-workspace
   // title key) and the resulting sub-workspace pointer to persist atomically with
   // the row. Both default to null (normal create — DB generates the id, the brand
   // stays in flat mode). These are explicit params, NOT read from `brand`, so a
   // client-supplied id can never force a row id.
   forceBrandId = null,
   semrushSubWorkspaceId = null,
+  expectedSemrushSubWorkspaceId,
 }) {
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
@@ -1991,35 +2260,41 @@ export async function upsertBrand({
 
   // Read the named identity, including deleted rows so resurrection can be
   // fenced on the writer. Deleted rows retain fresh-create anchoring semantics.
-  const { data: persisted, error: existingError } = await postgrestClient
-    .from('brands')
-    .select('id, site_id, status, semrush_sub_workspace_id, created_by')
-    .eq('organization_id', organizationId)
-    .eq('name', brand.name)
-    .maybeSingle();
+  const persisted = await findExistingBrandByName(
+    organizationId,
+    brand.name,
+    postgrestClient,
+    log,
+    { includeDeleted: true },
+  );
   const existing = persisted?.status === 'deleted' ? null : persisted;
   const resurrecting = persisted?.status === 'deleted'
     && !hasText(forceBrandId) && semrushSubWorkspaceId == null;
-
-  // Fail closed (LLMO-5556): PostgREST returns { data: null, error } on a query
-  // failure instead of throwing. If we ignored the error, `existing` would be
-  // null and the immutability guard below would treat the brand as new — letting
-  // a transient failure overwrite an existing primary site. Surface the error
-  // instead so the caller (and SQS retry) handles it rather than guessing.
-  if (existingError) {
-    throw new Error(`Failed to look up existing brand "${brand.name}": ${existingError.message}`);
-  }
   if (existing && hasText(forceBrandId) && forceBrandId !== existing.id) {
     const err = new Error(`A brand named "${brand.name}" already exists in this organization.`);
     err.status = 409;
     err.code = 'brand_name_conflict';
     throw err;
   }
+  const guardedProvisioning = expectedSemrushSubWorkspaceId !== undefined;
+  if (guardedProvisioning
+    && ((existing
+      && (existing.semrush_sub_workspace_id != null
+        ? existing.semrush_sub_workspace_id !== semrushSubWorkspaceId
+        : existing.semrush_sub_workspace_id !== expectedSemrushSubWorkspaceId))
+      || (persisted?.status === 'deleted' && persisted.id === forceBrandId))) {
+    const err = new Error('The brand changed during provisioning - reload before retrying.');
+    err.status = 409;
+    err.code = 'brand_stale_write';
+    throw err;
+  }
+
   let binding = semrushSubWorkspaceId;
   if (existing || resurrecting) {
     binding = persisted.semrush_sub_workspace_id;
   }
-  brand = normalizeConfigurationRegions(brand, binding);
+  const changingWorkspace = binding == null && hasText(semrushSubWorkspaceId);
+  brand = normalizeConfigurationRegions(brand, changingWorkspace ? semrushSubWorkspaceId : binding);
   const regions = sanitizeRegions(brand.region);
 
   // An active brand must be anchored by a SpaceCat base site (chk_active_brand_has_site_id,
@@ -2028,15 +2303,11 @@ export async function upsertBrand({
   // create path, subworkspace mode or not, so semrush_sub_workspace_id is no
   // longer a substitute anchor. Respect persisted site_id on the update path.
   const hasAnchor = hasText(brand.baseSiteId) || hasText(existing?.site_id);
-  // The writer status fence rejects an already-activated draft instead of demoting it.
-  const preserveSlackDraft = existing?.status === 'pending'
-    && existing.created_by === SLACK_ONBOARDING_CREATED_BY
-    && (brand.status || 'active') === 'active';
-  const requestedStatus = preserveSlackDraft ? 'pending' : (brand.status || 'active');
+  const requestedStatus = resolveBrandUpsertStatus(existing, brand.status);
   // Brandalf enrichment must not approve a Slack draft before its authenticated
   // project-provisioning flow. That flow persists activation via updateBrand.
-  if (preserveSlackDraft) {
-    log.info('Preserving pending Slack onboarding draft during enrichment', {
+  if (isPreservedSlackDraft(existing, brand.status)) {
+    log.info('[llmo-8295] Preserving pending Slack onboarding draft during enrichment', {
       organizationId, brandId: existing.id, brandName: brand.name,
     });
   }
@@ -2099,13 +2370,15 @@ export async function upsertBrand({
     row.created_by = createdBy;
   }
 
-  // Serenity-first create: force the pre-generated id (so the row matches the
+  // Serenity-first provisioning: force the resolved/pre-generated id (so the row matches the
   // sub-workspace title key) and bind the brand to its sub-workspace in the same
-  // write. Both only ever set on a fresh Semrush-mode create.
+  // write, for a fresh brand or an existing brand receiving its first workspace.
   if (!existing && hasText(forceBrandId)) {
     row.id = forceBrandId;
   }
-  if (!existing && !resurrecting && binding != null) {
+  if (changingWorkspace) {
+    row.semrush_sub_workspace_id = semrushSubWorkspaceId;
+  } else if (!existing && !resurrecting && binding != null) {
     row.semrush_sub_workspace_id = binding;
   }
 
@@ -2152,7 +2425,13 @@ export async function upsertBrand({
   const wantsNewAnchor = hasText(brand.baseSiteId)
     && (existing === null || !hasText(existing.site_id));
   if (wantsNewAnchor) {
-    await assertSiteBelongsToOrg(postgrestClient, brand.baseSiteId, organizationId, brand.name);
+    await assertSiteBelongsToOrg(
+      postgrestClient,
+      brand.baseSiteId,
+      organizationId,
+      brand.name,
+      log,
+    );
   }
 
   if (existing === null || !hasText(existing.site_id)) {
@@ -2170,16 +2449,37 @@ export async function upsertBrand({
     row.site_id = existing.site_id;
   }
 
+  // Disabling new sharing must not reject re-saves of an unchanged binding.
+  const needsSharedSiteAdmission = wantsNewAnchor
+    || (status === 'active' && existing?.status !== 'active')
+    || changingWorkspace;
+  if (status !== 'deleted' && needsSharedSiteAdmission) {
+    await assertSharedPrimarySiteEligible({
+      organizationId,
+      siteId: row.site_id,
+      brandId: existing?.id || forceBrandId,
+      semrushSubWorkspaceId: row.semrush_sub_workspace_id ?? binding,
+      postgrestClient,
+      log,
+    });
+  }
+
   const target = existing || (resurrecting ? persisted : null);
   const writeExisting = (bound) => {
     let query = postgrestClient.from('brands')
-      .update({ ...row, regions: bound ? [] : sanitizeRegions(configuration.region) })
+      .update({
+        ...row, regions: bound || changingWorkspace ? [] : sanitizeRegions(configuration.region),
+      })
       .eq('organization_id', organizationId).eq('id', target.id)
       .eq('name', brand.name)
       .eq('status', target.status);
-    query = bound
-      ? query.not('semrush_sub_workspace_id', 'is', null)
-      : query.is('semrush_sub_workspace_id', null);
+    if ((changingWorkspace || guardedProvisioning) && bound) {
+      query = query.eq('semrush_sub_workspace_id', target.semrush_sub_workspace_id);
+    } else {
+      query = bound
+        ? query.not('semrush_sub_workspace_id', 'is', null)
+        : query.is('semrush_sub_workspace_id', null);
+    }
     return query.select(BRAND_SELECT).maybeSingle();
   };
   // INSERT never replaces an identity hidden by replica lag. A visible deleted
@@ -2187,7 +2487,8 @@ export async function upsertBrand({
   let { data: upserted, error } = target
     ? await writeExisting(binding != null)
     : await postgrestClient.from('brands').insert(row).select(BRAND_SELECT).maybeSingle();
-  if (target && !error && !upserted) {
+  // A requested workspace change must not retry against a newly claimed binding.
+  if (target && !error && !upserted && !changingWorkspace && !guardedProvisioning) {
     log.debug?.('upsertBrand: retrying opposite binding class', { organizationId, brandId: target.id });
     ({ data: upserted, error } = await writeExisting(binding == null));
   }
@@ -2196,7 +2497,7 @@ export async function upsertBrand({
     if (error.code === '23505' && error.message?.includes('brands_base_site_unique')) {
       const err = new Error('This site is already the primary URL for another brand');
       err.status = 409;
-      err.code = BRAND_BASE_SITE_CONFLICT;
+      err.code = 'siteUrlTaken';
       throw err;
     }
     if (error.code === '23505' && error.message?.includes('uq_brand_name_per_org')) {
@@ -2411,7 +2712,13 @@ export async function updateBrand({
     // serenity-docs#346: same org-ID mismatch guard as upsertBrand — verify the
     // new/re-pointed site actually belongs to this brand's org before persisting.
     const brandLabel = existing?.name || brandId;
-    await assertSiteBelongsToOrg(postgrestClient, updates.baseSiteId, organizationId, brandLabel);
+    await assertSiteBelongsToOrg(
+      postgrestClient,
+      updates.baseSiteId,
+      organizationId,
+      brandLabel,
+      log,
+    );
     patch.site_id = updates.baseSiteId;
   }
 
@@ -2467,6 +2774,19 @@ export async function updateBrand({
       organizationId,
       name: resultingName,
       excludeBrandId: brandId,
+      log,
+    });
+  }
+
+  if (existing && (patch.site_id || isPromotion) && patch.status !== 'deleted') {
+    // Re-read at the write seam: the controller's temporary availability gate protects
+    // vendor mutations, while this eligibility check also protects direct storage callers.
+    await assertSharedPrimarySiteEligible({
+      organizationId,
+      siteId: patch.site_id || existing.site_id,
+      brandId,
+      semrushSubWorkspaceId: existing.semrush_sub_workspace_id,
+      postgrestClient,
       log,
     });
   }
@@ -2538,7 +2858,7 @@ export async function updateBrand({
     if (error.code === '23505' && error.message?.includes('brands_base_site_unique')) {
       const err = new Error('This site is already the primary URL for another brand');
       err.status = 409;
-      err.code = BRAND_BASE_SITE_CONFLICT;
+      err.code = 'siteUrlTaken';
       throw err;
     }
     rethrowCheckViolation(error, `Failed to update brand: ${error.message}`);
@@ -2809,7 +3129,7 @@ export async function setBrandStatus({
   if (status === 'active') {
     const { data: current, error: currentError } = await postgrestClient
       .from('brands')
-      .select('name, status')
+      .select('name, status, site_id, semrush_sub_workspace_id')
       .eq('organization_id', organizationId)
       .eq('id', brandId)
       .neq('status', 'deleted')
@@ -2820,6 +3140,14 @@ export async function setBrandStatus({
     if (current && current.status !== 'active') {
       await assertNoDuplicateActiveBrandName({
         postgrestClient, organizationId, name: current.name, excludeBrandId: brandId, log,
+      });
+      await assertSharedPrimarySiteEligible({
+        organizationId,
+        siteId: current.site_id,
+        brandId,
+        semrushSubWorkspaceId: current.semrush_sub_workspace_id,
+        postgrestClient,
+        log,
       });
     }
   }

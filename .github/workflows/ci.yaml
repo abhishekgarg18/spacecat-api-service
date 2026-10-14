@@ -51,7 +51,8 @@ jobs:
   # it-postgres.
   ci:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@v3.6.0
+    # Immutable timeout input pending Adobe-AEM-Sites/mysticat-ci#6 release.
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@3da5d19626afef351988af106dc45c74245ef407
     with:
       service-name: api-service
       # The default `gh-hosted` runner (2 vCPU, 7.8 GB, no swap) is killed with
@@ -61,6 +62,7 @@ jobs:
       validate-pr-title: true
       docs-lint: true
       it-postgres: true
+      it-postgres-timeout-minutes: 30
       vpc-enabled: true
       bundle-build: true
       dedup-pr-runs: true

@@ -69,12 +69,67 @@ v2-brands-for-org:
     description: |
       Creates a new brand for the organization. If a brand with the same name
       already exists for this organization, the existing brand is updated
-      (upsert on `organization_id, name` conflict).
+      through organization-scoped conditional writer guards; new identities are inserted.
+
+      An existing active, site-anchored brand with a provisioned Semrush
+      sub-workspace retains its identity and skips create-only provisioning,
+      including when the shared-site rollout gate is off. A legacy
+      `semrushMarket` field does not create a new market on this re-upsert;
+      validated legacy market/prompt-generation inputs are ignored with an
+      informational diagnostic, and no market, project or prompt-generation
+      result is returned. Use the market-creation endpoint instead.
+      Invalid Semrush create inputs
+      return `400` before primary-site ownership preflight.
+
+      An existing pending Slack-onboarding draft remains pending on an omitted
+      or `active` status enrichment re-upsert. Admission, storage and provisioning
+      use that effective status: no workspace, market, project or prompt job is
+      created, including for an unchanged shared anchor. UUID, saved primary
+      site, workspace and provenance are retained; the response remains `201`
+      with the pending brand. Market/prompt inputs are still validated; valid
+      create-only inputs are ignored with an informational diagnostic and are
+      not staged for later execution. Use authenticated Serenity activation
+      with `completeOnboarding: true` for Slack draft provisioning and approval.
+
+      Persisted `status: pending` signals that activation did not happen.
+
+      Only an omitted `status` defaults to `active`. A provided value must be
+      exactly `active` or `pending`; unsupported values, including `deleted`,
+      mixed-case strings, null and empty strings, return `400` before controller
+      organization/storage reads and before vendor work.
 
       Supplied nested arrays replace customer configuration. Omitted or null
       child collections are preserved; discovered and rejected rows retain
       their review lifecycle. For Semrush-bound brands, supplied brand and child
       configuration regions are accepted but stored as empty arrays.
+
+      An active anchored brand without a workspace uses its persisted UUID and
+      primary site for the pre-vendor occupancy check before first provisioning.
+      Its own binding is not a conflict. Another owner returns 409 siteUrlTaken
+      before market or bare workspace provisioning; the rollout flag alone does
+      not bypass this temporary guard. Flat re-saves and existing workspace reuse
+      are unchanged.
+
+      Ownership admission uses the saved anchor. The initial market's domain and
+      normalized primary URL still come from the request's `urls`; a different
+      incoming `baseSiteId` does not re-point an existing anchor, and this
+      preflight does not infer URL-to-anchor alignment. A `status: pending`
+      request skips new workspace provisioning, but an active-to-pending by-name
+      upsert returns `409 brand_status_demotion_not_allowed`. Intentional
+      demotion uses the dedicated brand status endpoint.
+
+      A shared primary-site binding requires an organization Semrush workspace
+      and effective `LLMO/serenity=true` plus distinct Semrush sub-workspaces for
+      every non-deleted owner, including pending brands. Brand flag overrides
+      take precedence over the organization Serenity flag. Sharing also requires
+      the separate organization-only `LLMO/shared_primary_sites=true` rollout
+      flag; it defaults off and brand overrides do not enable it. Enable it only
+      after the coordinated database migration and pipeline guards are deployed.
+      An unchanged existing shared upsert remains allowed when the rollout flag
+      is disabled; new anchors, changed sub-workspaces and promotions remain guarded.
+      This API preflight does not
+      replace transactional database enforcement. The existing uniqueness index
+      continues to reject a second binding until the coordinated migration.
 
       **Note:** The current implementation always returns 201 regardless of
       create vs update. Per HTTP semantics, upsert-update should return 200.
@@ -110,6 +165,8 @@ v2-brands-for-org:
         description: |
           Conflict. One of (disambiguated by the `code` field in the response body,
           where present):
+          - Shared-site rollout is disabled for the organization
+            (`code: shared_sites_not_enabled`).
           - A by-name upsert matched an existing **active** brand and the supplied
             `status` would demote it to `pending`. Silent demotion is rejected
             (`code: brand_status_demotion_not_allowed`). Use
@@ -118,8 +175,14 @@ v2-brands-for-org:
           - The supplied `baseSiteId` is a fresh anchor (the brand has no
             persisted primary site yet) but that site belongs to a different
             organization (`code: brand_site_org_mismatch`).
-          - The brand's primary URL is already the primary URL (base site) of
-            another brand in this organization (`code: brand_base_site_conflict`).
+          - A new/first primary anchor or a by-name promotion's persisted anchor
+            is already owned by another non-deleted
+            brand (`code: siteUrlTaken`). Until LLMO-8301 this is rejected before
+            any Semrush provisioning, regardless of the sharing flag. Unchanged
+            by-name upserts preserve existing anchors.
+          - Shared primary-site eligibility is not met
+            (`code: shared_site_not_eligible`), including an unprovisioned pending
+            draft or an existing classic-only owner.
           - A create/upsert that resolves to `active` would produce a second
             active brand with the same normalized name (case- and
             whitespace-insensitive) in this organization
@@ -256,6 +319,8 @@ v2-brand-for-org:
         description: |
           Conflict. One of (disambiguated by the `code` field in the response body,
           where present):
+          - Shared-site rollout is disabled for the organization
+            (`code: shared_sites_not_enabled`).
           - The PATCH would demote an **active** brand to `pending` via the
             generic update path (`code: brand_status_demotion_not_allowed`). Use
             `PATCH /v2/orgs/{spaceCatId}/brands/{brandId}/status` for intentional
@@ -270,8 +335,15 @@ v2-brand-for-org:
             persisted primary site, or is `pending` and re-pointing) but that
             site belongs to a different organization
             (`code: brand_site_org_mismatch`).
-          - The brand's primary URL is already the primary URL (base site) of
-            another brand in this organization (`code: brand_base_site_conflict`).
+          - The requested primary site is already owned by another non-deleted
+            brand (`code: siteUrlTaken`). Until LLMO-8301 this is rejected before
+            Semrush propagation or project relinking, regardless of the sharing flag.
+          - A primary-site re-point or promotion would leave an ineligible shared
+            binding (`code: shared_site_not_eligible`). The rule includes pending
+            owners and requires each owner's effective Serenity flag and distinct
+            sub-workspace, plus an organization workspace. Storage eligibility is
+            re-read at the write seam; the temporary occupied-target guard is
+            checked before Semrush URL propagation.
           - A `pending -> active` promotion, or a rename of an active brand,
             would produce a second active brand with the same normalized name
             (case- and whitespace-insensitive) in this organization
@@ -496,8 +568,12 @@ v2-brand-for-org-activate:
         description: |
           Conflict. One of (disambiguated by the `code` field in the response
           body, where present):
+          - Shared-site rollout is disabled for the organization
+            (`code: shared_sites_not_enabled`).
           - The brand's primary URL is already the primary URL (base site) of
-            another brand in this organization (`code: brand_base_site_conflict`).
+            another brand in this organization (`code: siteUrlTaken`).
+          - Shared primary-site eligibility is not met
+            (`code: shared_site_not_eligible`).
           - Activation (a `pending -> active` promotion) would produce a second
             active brand with the same normalized name (case- and
             whitespace-insensitive) in this organization
@@ -583,6 +659,9 @@ v2-brand-status-for-org:
             activated only via
             `POST /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/activate`,
             which provisions its Semrush sub-workspace; the brand stays `pending`.
+          - The transition would leave an ineligible shared primary binding
+            (`code: shared_site_not_eligible`), or sharing is disabled by the
+            organization rollout flag (`code: shared_sites_not_enabled`).
       '500':
         $ref: './responses.yaml#/500'
       '503':

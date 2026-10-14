@@ -40,7 +40,7 @@ test/it/
 └── postgres/                     # PostgreSQL backend
     ├── harness.js                # Mocha root hooks (beforeAll/afterAll)
     ├── setup.js                  # Container stack startup/poll + Semrush mock reset/version-pinning
-    ├── seed.js                   # TRUNCATE + re-seed via PostgREST HTTP API
+    ├── seed.js                   # Targeted DELETE + re-seed via PostgREST HTTP API
     ├── docker-compose.yml        # PostgreSQL + PostgREST + MinIO + Semrush vendor mocks
     ├── .mocharc.postgres.yml     # Mocha config
     ├── seed-data/                # Seed data in snake_case
@@ -127,7 +127,7 @@ test/it/
                 │  └─ Create HTTP client     │
                 │                            │
                 │  seed.js                   │
-                │  ├─ TRUNCATE CASCADE       │
+                │  ├─ DELETE roots/CASCADE   │
                 │  ├─ POST via PostgREST     │
                 │  └─ snake_case format      │
                 └────────────────────────────┘
@@ -440,6 +440,34 @@ build ─┬─ it-postgres       (all push/PR events)
 
 `it-postgres` authenticates to AWS ECR to pull the private PostgREST image.
 
+The API requests `it-postgres-timeout-minutes: 30` for the complete job, including
+checkout, dependency/image setup, the full suite and container cleanup. Mocha's
+per-test timeout remains 30 seconds; a job timeout or test failure still blocks
+CI. The workflow is pinned to the immutable timeout-input commit pending review
+and release of [Adobe-AEM-Sites/mysticat-ci#6](https://github.com/Adobe-AEM-Sites/mysticat-ci/pull/6).
+Other shared-CI consumers retain the 15-minute default. After the shared change
+is released, move the caller to its released version; reverting the pin and
+override restores the previous budget without changing tests.
+
+The override is a temporary guardrail, not a demonstrated latency fix. The
+October 13 rerun at `76c06edc` completed all 1,527 passing tests and container
+cleanup in 10m31s, below the old 15-minute limit. The canceled run used identical
+application code, tests and dependencies; its matched test execution was about
+1.55x slower across the suite, not an idle post-test hang. Local full-suite
+profiling identified repeated fixture resets, SQL cascades and Docker invocation
+cost as substantial overhead. A rollback-only comparison found TRUNCATE slower
+than the existing DELETE strategy, so neither reset semantics nor budgets were
+changed on that evidence.
+
+Compare dependency installation, imports/container readiness, hooks, test bodies
+and genuine teardown separately. Mocha reports test-body durations, not fixture
+hook cost; a passing test line is not a cleanup receipt. Record runner CPU/IO
+telemetry before attributing broad variance to contention. The
+[investigation and retirement gates](https://github.com/Adobe-AEM-Sites/mysticat-ci/issues/5)
+require full finite-budget execution and explicit release/pin coordination before
+retiring the workaround. PostgreSQL integration is not proof of the separate
+credentialed, deployed `npm run test-e2e` suite.
+
 ## Extending the Tests
 
 ### Adding Tests for a New Entity
@@ -570,7 +598,9 @@ Response shape: `{ status: number, headers: object, body: object | string }`
 **Tests pass locally but fail in CI**
 - Ensure seed data is deterministic (no `Date.now()`, no random values)
 - Check that all seed IDs are valid UUIDv4 (position 13 = `4`, position 17 in `{8,9,a,b}`)
-- CI uses `--timeout 30000` - if tests are slow, increase the timeout
+- CI uses `--timeout 30000` per test and a separate 30-minute whole-job budget.
+  An Actions annotation about maximum execution time refers to the job budget,
+  not Mocha's test timeout. Check setup, suite and cleanup duration separately.
 
 **`resetData()` seems to not work**
 - Each `describe` block should call `before(() => resetData())` - not `beforeEach`

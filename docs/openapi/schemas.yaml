@@ -1151,9 +1151,10 @@ SiteUpdate:
       type: string
     baseURL:
       description: >-
-        The base URL of the site. Changing the URL of a site attached to a
-        Semrush-managed brand's own primary site propagates the change to
-        Semrush; a market-mirror site stays immutable — see PATCH /sites/{siteId}.
+        The base URL of the site. A primary site with multiple non-deleted
+        brand owners (including pending brands) rejects URL changes with 409
+        shared_site_url_immutable. Single-owner primary changes follow existing
+        Semrush propagation; market-mirror URLs stay immutable — see PATCH /sites/{siteId}.
       $ref: '#/URL'
     deliveryType:
       description: The type of the delivery this site is using
@@ -4136,10 +4137,12 @@ Brand:
       type: string
     baseSiteId:
       description: >-
-        UUID of the brand's primary site. Unique per organization. Immutable once
-        set on an active brand. On a pending brand it may be re-pointed to a
-        different site or cleared (send null) to free the site for reuse by
-        another brand.
+        UUID of the brand's primary site in the same organization. An upsert
+        preserves an existing anchor; an explicit PATCH may set or re-point it
+        subject to shared-site eligibility and the organization-only
+        LLMO/shared_primary_sites rollout gate. The existing uniqueness index
+        still rejects a second binding until the coordinated migration.
+        A pending brand may clear its anchor (send null) to free the site for reuse.
       type: [string, 'null']
       format: uuid
     baseUrl:
@@ -8829,7 +8832,13 @@ V2BrandInput:
         Id of the brand's primary SpaceCat Site — an existing onboarded site or one
         onboarded inline. Written to `brands.site_id` as the brand's primary-URL
         anchor. Sent on every create (a Serenity brand is anchored by BOTH its
-        sub-workspace and this primary Site).
+        sub-workspace and this primary Site). A shared binding requires the
+        organization-only LLMO/shared_primary_sites rollout flag (defaults off,
+        otherwise 409 `shared_sites_not_enabled`), the organization's Semrush
+        workspace, effective Serenity enablement and
+        distinct sub-workspaces for every non-deleted owner, including pending
+        owners; otherwise returns 409 `shared_site_not_eligible`. The existing
+        uniqueness index remains authoritative until the coordinated migration.
 
 V2BrandPromptPreferences:
   type: object

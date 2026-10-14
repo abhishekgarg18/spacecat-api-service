@@ -700,7 +700,14 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
   });
 
   describe('Brands v2 pending-brand primary URL: unset + reuse (LLMO-5870)', () => {
-    before(() => resetData());
+    before(async () => {
+      await resetData();
+      const enabled = await getHttpClient().admin.put(
+        `/organizations/${ORG_1_ID}/feature-flags/llmo/shared_primary_sites`,
+        { value: true },
+      );
+      expect(enabled.status).to.be.oneOf([200, 201]);
+    });
 
     it('clears a pending brand baseSiteId so the freed site can be reused by another brand', async () => {
       const http = getHttpClient();
@@ -737,6 +744,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         baseSiteId: SITE_2_ID,
       });
       expect(conflict.status).to.equal(409);
+      expect(conflict.body.code).to.equal('siteUrlTaken');
 
       // 4. Clearing brand A's primary URL (pending -> baseSiteId: null) frees the site.
       const clearA = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandAId}`, {
@@ -886,12 +894,17 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(repoint.body.status).to.equal('active');
     });
 
-    it('rejects re-pointing to a site already owned by another ACTIVE brand with 409 siteUrlTaken', async () => {
+    it('rejects an occupied target with 409 siteUrlTaken even when sharing is enabled', async () => {
       const http = getHttpClient();
+      const enabled = await http.admin.put(
+        `/organizations/${ORG_1_ID}/feature-flags/llmo/shared_primary_sites`,
+        { value: true },
+      );
+      expect(enabled.status).to.be.oneOf([200, 201]);
 
       // A fresh pending brand in ORG_1 that tries to claim SITE_1 — still the
-      // seeded ACTIVE BRAND_1's primary — must be refused with the typed code the
-      // frontend maps to a specific message.
+      // seeded ACTIVE BRAND_1's primary — must be refused before vendor mutation
+      // with the existing collision code until LLMO-8301.
       const create = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
         name: 'Wants An Active Brand Site', region: ['US'], status: 'pending',
       });
@@ -907,6 +920,20 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       // No partial write — the brand keeps its (absent) anchor.
       const getRes = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
       expect(getRes.body.baseSiteId == null).to.equal(true);
+    });
+
+    it('rejects occupied-site draft creation with the existing collision code while the gate is off', async () => {
+      const http = getHttpClient();
+      const name = 'Unprovisioned Shared Draft';
+      const res = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name, status: 'pending', baseSiteId: SITE_1_ID,
+      });
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal('siteUrlTaken');
+      const listed = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands`);
+      expect(listed.body.brands.some((brand) => brand.name === name)).to.equal(false);
+      const sibling = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);
+      expect(sibling.body.baseSiteId).to.equal(SITE_1_ID);
     });
   });
 

@@ -27,6 +27,7 @@ scripts/*
 !scripts/serenity-job-runner-ops.mjs
 !scripts/serenity-retype-backfill.mjs
 !scripts/serenity-tag-flag-migration.mjs
+!scripts/verify-dev-e2e.mjs
 docs/index.html
 mcp-server.log
 # Scout MCP local config (per-developer, never commit)

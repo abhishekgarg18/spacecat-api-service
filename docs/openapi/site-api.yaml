@@ -68,10 +68,14 @@ site:
       `PATCH /projects/{projectId}`) to keep a site and its project in the same
       organization.
 
-      Changing a site's `baseURL` is also rejected with 403 when the site backs a
-      Semrush-managed brand: that brand's tracked domain lives on its Semrush
-      projects/markets, which have no domain-update path, so the site URL is held
-      immutable to keep the two in sync.
+      Changing a site's `baseURL` is rejected with 409
+      `shared_site_url_immutable` when multiple non-deleted brands use it as
+      their primary site, including pending brands. No vendor or site mutation
+      occurs on rejection. Other fields and normalized no-op URL changes remain
+      editable.
+
+      Single-owner primary URL changes follow the existing Semrush propagation
+      path. Semrush market-mirror URLs remain immutable and return 403.
     operationId: patchSite
     security:
       - admin_key: [ ]
@@ -92,7 +96,7 @@ site:
         description: >-
           Attempted to change a field that is not allowed via this endpoint
           (organizationId or projectId), or to change the baseURL of a site
-          attached to a Semrush-managed brand.
+          that is a Semrush market mirror.
         content:
           application/json:
             schema:
@@ -100,13 +104,29 @@ site:
               properties:
                 message:
                   type: string
-                  example: "Updating the URL of a site attached to a Semrush-managed brand is not allowed"
+                  example: "Updating the URL of a Semrush market-mirror site is not allowed"
       '400':
         $ref: './responses.yaml#/400-no-site-id-request-body-no-updates'
       '401':
         $ref: './responses.yaml#/401'
       '404':
         $ref: './responses.yaml#/404-site-not-found-with-id'
+      '409':
+        description: >-
+          The primary site is shared (shared_site_url_immutable), the URL is
+          already used by another site (siteUrlTaken), or Semrush quota is
+          exceeded (quotaExceeded).
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  example: Updating the URL of a shared primary site is not allowed
+                code:
+                  type: string
+                  example: shared_site_url_immutable
       '500':
         $ref: './responses.yaml#/500'
   delete:

@@ -75,8 +75,7 @@ describe('Import as a Service end-to-end tests', async () => {
   describe('Import - positive tests', async () => {
     it('should create a new Import Job and download the resulting archive', async () => {
       // Create and validate the new job
-      const { id: jobId } = await createAndValidateNewImportJob();
-      jobIdsToCleanUp.push(jobId);
+      const { id: jobId } = await createAndValidateNewImportJob({ jobIdsToCleanUp });
 
       // Download the archive
       const presignedZipUrl = await getPreSignedZipUrl(jobId);
@@ -103,8 +102,8 @@ describe('Import as a Service end-to-end tests', async () => {
       const { id: jobId } = await createAndValidateNewImportJob({
         bundledImportJsPath: path.join(thisDirectory, 'fixtures', 'import-full-replacement.bundle.js'),
         expectedJobResult: expectedJob2ResultCustomImportJs,
+        jobIdsToCleanUp,
       });
-      jobIdsToCleanUp.push(jobId);
 
       // Download the archive
       const presignedZipUrl = await getPreSignedZipUrl(jobId);

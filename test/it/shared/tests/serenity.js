@@ -1130,6 +1130,38 @@ export default function serenityTests(
       expect(brand.body.status).to.equal('pending');
     });
 
+    [
+      { sharing: false, ownerEligible: true, error: 'shared_sites_not_enabled' },
+      { sharing: true, ownerEligible: false, error: 'shared_site_not_eligible' },
+      { sharing: true, ownerEligible: true, error: 'serenityActivationSiteConflict' },
+    ].forEach(({ sharing, ownerEligible, error }) => {
+      it(`POST /serenity/activate preserves terminal ${error} after provisioning an occupied target`, async () => {
+        const ownerId = await mockControls.seedActivationSiteConflict({ ownerEligible });
+        const gatePath = `/organizations/${ORG_1_ID}/feature-flags/llmo/shared_primary_sites`;
+        const gate = sharing
+          ? await getHttpClient().admin.put(gatePath, { value: true })
+          : await getHttpClient().admin.delete(gatePath);
+        expect(gate.status).to.be.oneOf([200, 201]);
+        expect(gate.body.flagValue).to.equal(sharing);
+        const response = await getHttpClient().admin.post(`${base}/activate`, {
+          brandDomain: 'site2.example.com',
+          brandNames: ['Test Brand'],
+          markets: [{ market: 'US', languageCode: 'en' }],
+        });
+        expect(response.status).to.equal(409);
+        expect(response.body).to.include({ error, status: 'active' });
+        expect(response.body.markets).to.have.length(1);
+        expect(response.body.markets[0].status).to.equal(201);
+        expect(response.body.markets[0].body.published).to.equal(true);
+        const brand = await getHttpClient().admin.get(`/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`);
+        const owner = await getHttpClient().admin.get(`/v2/orgs/${ORG_1_ID}/brands/${ownerId}`);
+        expect(brand.status).to.equal(200);
+        expect(owner.status).to.equal(200);
+        expect(brand.body).to.include({ status: 'active', baseSiteId: SITE_1_ID });
+        expect(owner.body).to.include({ status: 'active', baseSiteId: SITE_2_ID });
+      });
+    });
+
     it('POST /serenity/activate provisions + publishes, then deactivate decommissions', async () => {
       const activated = await getHttpClient().admin.post(`${base}/activate`, {
         brandDomain: 'example.com',

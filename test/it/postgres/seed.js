@@ -146,8 +146,9 @@ async function insertRows(table, rows, { asWriter = false, batch = false } = {})
 
 /**
  * Clears all test data via targeted DELETEs instead of TRUNCATE.
- * TRUNCATE acquires ACCESS EXCLUSIVE locks on every table even when empty (~1.4s).
- * DELETE from root tables with ON DELETE CASCADE is <1ms.
+ * TRUNCATE acquires ACCESS EXCLUSIVE locks on every table even when empty.
+ * DELETE from root tables avoids those locks, but cascade cost grows with the
+ * schema. Measure SQL and Docker invocation time separately when profiling resets.
  *
  * Strategy (from mysticat-data-service#176):
  * 1. Delete blocker tables (ON DELETE RESTRICT/SET NULL or standalone)
@@ -436,6 +437,22 @@ export async function seedActivationDuplicateNameFixture() {
     origin: 'human',
     updated_by: 'seed',
   }]);
+}
+
+export async function seedActivationSiteConflictFixture({ ownerEligible = true } = {}) {
+  const ownerId = 'af829500-0000-4000-8000-000000000010';
+  await insertRows('brands', [{
+    id: ownerId,
+    organization_id: ORG_1_ID,
+    name: 'Occupied Activation Target',
+    site_id: SITE_2_ID,
+    semrush_sub_workspace_id: ownerEligible ? 'af829500-0000-4000-8000-000000000011' : null,
+    status: 'active',
+    origin: 'human',
+    regions: ['us'],
+    updated_by: 'seed',
+  }]);
+  return ownerId;
 }
 
 /**
@@ -785,8 +802,8 @@ export async function seedOpportunityViewIndexFixture() {
 }
 
 /**
- * Resets the PostgreSQL database: truncates all tables, then re-seeds baseline.
- * Called by each test suite in before() for full isolation.
+ * Resets the PostgreSQL database: clears blockers and root rows, then re-seeds baseline.
+ * Called in suite and per-test hooks for full isolation.
  */
 export async function resetPostgres() {
   clearData();

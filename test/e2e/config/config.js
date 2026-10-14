@@ -17,10 +17,9 @@ function isTestingProd() {
 
 const BASE_URL = 'https://spacecat.experiencecloud.live/api';
 const IMPORT_JOBS_SUFFIX = 'tools/import/jobs';
-const DEV_API_URL = `${BASE_URL}/ci/${IMPORT_JOBS_SUFFIX}`;
-const PROD_API_URL = `${BASE_URL}/v1/${IMPORT_JOBS_SUFFIX}`;
+export const apiBaseUrl = `${BASE_URL}/${isTestingProd() ? 'v1' : 'ci'}`;
 
-export const apiUrl = isTestingProd() ? PROD_API_URL : DEV_API_URL;
+export const apiUrl = `${apiBaseUrl}/${IMPORT_JOBS_SUFFIX}`;
 
 export const apiKey = isTestingProd()
   ? process.env.AEM_E2E_IMPORT_API_KEY_PROD : process.env.AEM_E2E_IMPORT_API_KEY_DEV;

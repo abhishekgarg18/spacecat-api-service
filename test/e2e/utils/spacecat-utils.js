@@ -11,23 +11,21 @@
  */
 
 import { expect } from 'chai';
+import { apiBaseUrl } from '../config/config.js';
+import { getSessionToken } from './session-auth.js';
 
 // Environment configuration - follows existing pattern from config/config.js
 function isTestingProd() {
   return process.env.ENVIRONMENT === 'prod';
 }
 
-const BASE_URL = 'https://spacecat.experiencecloud.live/api';
-const CI_API_BASE = `${BASE_URL}/ci`;
-const PROD_API_BASE = `${BASE_URL}/v1`;
-
-export const apiBaseUrl = isTestingProd() ? PROD_API_BASE : CI_API_BASE;
+export { apiBaseUrl };
 
 // Hardcoded test site ID - no env variable needed
 // This site has opportunities and suggestions for testing
 export const TEST_SITE_ID = '3e9c2eab-b7ae-4366-aab7-00b37e722f94';
 
-// Use USER_API_KEY for authentication (same as existing e2e tests)
+// Retained for scheduled PROD and explicit legacy-key probes.
 export const apiKey = process.env.USER_API_KEY;
 
 /**
@@ -46,7 +44,7 @@ export async function makeSpacecatRequest({
   method = 'GET',
   body = null,
   headers = {},
-  key = apiKey,
+  key,
   skipAuth = false,
 }) {
   const url = `${apiBaseUrl}${path}`;
@@ -56,9 +54,17 @@ export async function makeSpacecatRequest({
     ...headers,
   });
 
-  // Add authentication unless explicitly skipped
-  if (!skipAuth && key) {
-    requestHeaders.set('x-api-key', key);
+  if (!skipAuth) {
+    const sessionToken = key === undefined && !isTestingProd()
+      ? await getSessionToken() : null;
+    if (sessionToken) {
+      requestHeaders.set('Authorization', `Bearer ${sessionToken}`);
+    } else {
+      const authKey = key === undefined ? apiKey : key;
+      if (authKey) {
+        requestHeaders.set('x-api-key', authKey);
+      }
+    }
   }
 
   const requestOptions = {

@@ -37,46 +37,33 @@ describe('Suggestion Projection Views - E2E Tests', () => {
   let OPPORTUNITY_ID = null;
   let opportunities = [];
 
-  before(async function beforeHook() {
+  before(async () => {
     // Auto-discover opportunities
     console.log('[SETUP] Auto-discovering opportunities for site:', SITE_ID);
-    try {
-      const response = await makeSpacecatRequest({
-        path: `/sites/${SITE_ID}/opportunities`,
+    const response = await makeSpacecatRequest({
+      path: `/sites/${SITE_ID}/opportunities`,
+      method: 'GET',
+    });
+    expect(response.status, 'opportunity fixture discovery HTTP status').to.equal(200);
+    opportunities = await response.json();
+    expect(opportunities, 'live opportunity fixtures').to.be.an('array');
+    for (const opp of opportunities) {
+      // eslint-disable-next-line no-await-in-loop
+      const sugResponse = await makeSpacecatRequest({
+        path: `/sites/${SITE_ID}/opportunities/${opp.id}/suggestions?limit=1`,
         method: 'GET',
       });
-
-      if (response.status === 200) {
-        opportunities = await response.json();
-        if (opportunities.length > 0) {
-          // Find an opportunity that has suggestions
-          for (const opp of opportunities) {
-            // eslint-disable-next-line no-await-in-loop
-            const sugResponse = await makeSpacecatRequest({
-              path: `/sites/${SITE_ID}/opportunities/${opp.id}/suggestions?limit=1`,
-              method: 'GET',
-            });
-            if (sugResponse.status === 200) {
-              // eslint-disable-next-line no-await-in-loop
-              const suggestions = await sugResponse.json();
-              if (suggestions.length > 0) {
-                OPPORTUNITY_ID = opp.id;
-                console.log(`[OK] Found opportunity with suggestions: ${opp.id} (type: ${opp.type})`);
-                break;
-              }
-            }
-          }
-        }
+      expect(sugResponse.status, 'suggestion fixture discovery HTTP status').to.equal(200);
+      // eslint-disable-next-line no-await-in-loop
+      const suggestions = await sugResponse.json();
+      expect(suggestions, 'live suggestion fixtures').to.be.an('array');
+      if (suggestions.length > 0) {
+        OPPORTUNITY_ID = opp.id;
+        console.log(`[OK] Found opportunity with suggestions: ${opp.id} (type: ${opp.type})`);
+        break;
       }
-    } catch (err) {
-      console.log('[WARN] Failed to auto-discover opportunities:', err.message);
     }
-
-    if (!OPPORTUNITY_ID) {
-      console.log('[WARN] No opportunity with suggestions found - skipping tests');
-      this.skip();
-      return;
-    }
+    expect(OPPORTUNITY_ID, 'live fixture needs an opportunity with suggestions').to.be.a('string');
 
     console.log(`[INFO] Testing with opportunity: ${OPPORTUNITY_ID}`);
   });

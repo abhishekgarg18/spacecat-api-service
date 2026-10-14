@@ -153,6 +153,7 @@ describe('Sites Controller', () => {
   let context;
   let updateRumConfigStub;
   let getBrandBySiteStub;
+  let listPrimarySiteOwnersStub;
   let isSemrushMarketMirrorSiteStub;
   let resolveSemrushImsTokenStub;
   let createSerenityTransportStub;
@@ -162,6 +163,7 @@ describe('Sites Controller', () => {
   before(async () => {
     updateRumConfigStub = sandbox.stub().resolves(true);
     getBrandBySiteStub = sandbox.stub().resolves(null);
+    listPrimarySiteOwnersStub = sandbox.stub().resolves([]);
     isSemrushMarketMirrorSiteStub = sandbox.stub().resolves(false);
     resolveSemrushImsTokenStub = sandbox.stub().resolves('ims-token-abc');
     createSerenityTransportStub = sandbox.stub().returns({ name: 'fake-transport' });
@@ -172,6 +174,7 @@ describe('Sites Controller', () => {
       },
       '../../src/support/brands-storage.js': {
         getBrandBySite: getBrandBySiteStub,
+        listPrimarySiteOwners: listPrimarySiteOwnersStub,
         isSemrushMarketMirrorSite: isSemrushMarketMirrorSiteStub,
       },
       '../../src/support/utils.js': {
@@ -194,6 +197,8 @@ describe('Sites Controller', () => {
     // stub state into the next one.
     getBrandBySiteStub.reset();
     getBrandBySiteStub.resolves(null);
+    listPrimarySiteOwnersStub.reset();
+    listPrimarySiteOwnersStub.resolves([]);
     isSemrushMarketMirrorSiteStub.reset();
     isSemrushMarketMirrorSiteStub.resolves(false);
     resolveSemrushImsTokenStub.reset();
@@ -961,6 +966,95 @@ describe('Sites Controller', () => {
     expect(updated).to.have.property('baseURL', 'https://site1.com/new-path');
   });
 
+  [['brand-a', 'brand-z'], ['brand-z', 'brand-a']].forEach((ownerIds) => {
+    it(`blocks a shared primary URL before mutations for owner order ${ownerIds.join(', ')}`, async () => {
+      const site = sites[0];
+      site.save = sandbox.spy(site.save);
+      const setBaseURL = sandbox.spy(site, 'setBaseURL');
+      listPrimarySiteOwnersStub.resolves(ownerIds.map((id) => ({ id })));
+      const postgrestClient = { from: () => {} };
+
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { baseURL: 'https://site1.com/new-path', name: 'Must not persist' },
+        dataAccess: { services: { postgrestClient } },
+        ...defaultAuthAttributes,
+      });
+
+      expect(response.status).to.equal(409);
+      expect(await response.json()).to.have.property('code', 'shared_site_url_immutable');
+      expect(listPrimarySiteOwnersStub).to.have.been.calledOnceWith(
+        site.getOrganizationId(),
+        site.getId(),
+        postgrestClient,
+      );
+      expect(setBaseURL).to.have.not.been.called;
+      expect(site.save).to.have.not.been.called;
+      expect(getBrandBySiteStub).to.have.not.been.called;
+      expect(resolveSemrushImsTokenStub).to.have.not.been.called;
+      expect(createSerenityTransportStub).to.have.not.been.called;
+      expect(propagateSiteUrlToSemrushStub).to.have.not.been.called;
+    });
+  });
+
+  it('does not read primary owners for a non-URL patch on a shared site', async () => {
+    const site = sites[0];
+    site.save = sandbox.spy(site.save);
+    listPrimarySiteOwnersStub.rejects(new Error('Owner read must not happen'));
+
+    const response = await sitesController.updateSite({
+      params: { siteId: SITE_IDS[0] },
+      data: { name: 'Shared Site Metadata' },
+      dataAccess: { services: { postgrestClient: { from: () => {} } } },
+      ...defaultAuthAttributes,
+    });
+
+    expect(response.status).to.equal(200);
+    expect(listPrimarySiteOwnersStub).to.have.not.been.called;
+    expect(propagateSiteUrlToSemrushStub).to.have.not.been.called;
+    expect(site.save).to.have.been.calledOnce;
+  });
+
+  it('returns the shared-owner 409 before the market-mirror 403 without mutations', async () => {
+    const site = sites[0];
+    site.save = sandbox.spy(site.save);
+    const setBaseURL = sandbox.spy(site, 'setBaseURL');
+    listPrimarySiteOwnersStub.resolves([{ id: 'brand-a' }, { id: 'brand-b' }]);
+    isSemrushMarketMirrorSiteStub.resolves(true);
+    const response = await sitesController.updateSite({
+      params: { siteId: SITE_IDS[0] },
+      data: { baseURL: 'https://site1.com/new-path' },
+      dataAccess: { services: { postgrestClient: { from: () => {} } } },
+      ...defaultAuthAttributes,
+    });
+    expect(response.status).to.equal(409);
+    expect(await response.json()).to.have.property('code', 'shared_site_url_immutable');
+    expect(isSemrushMarketMirrorSiteStub).to.not.have.been.called;
+    expect(getBrandBySiteStub).to.not.have.been.called;
+    expect(setBaseURL).to.not.have.been.called;
+    expect(site.save).to.not.have.been.called;
+    expect(propagateSiteUrlToSemrushStub).to.not.have.been.called;
+  });
+
+  it('fails closed without mutations when primary-owner verification fails', async () => {
+    const site = sites[0];
+    site.save = sandbox.spy(site.save);
+    listPrimarySiteOwnersStub.rejects(new Error('Incomplete owner result'));
+
+    const response = await sitesController.updateSite({
+      params: { siteId: SITE_IDS[0] },
+      data: { baseURL: 'https://site1.com/new-path' },
+      dataAccess: { services: { postgrestClient: { from: () => {} } } },
+      ...defaultAuthAttributes,
+    });
+
+    expect(response.status).to.equal(500);
+    expect(await response.json()).to.have.property('message', 'Could not verify whether this site URL is editable; please retry');
+    expect(site.save).to.have.not.been.called;
+    expect(getBrandBySiteStub).to.have.not.been.called;
+    expect(propagateSiteUrlToSemrushStub).to.have.not.been.called;
+  });
+
   it('saves the SpaceCat URL after Semrush stages it but publish is pending', async () => {
     const site = sites[0];
     site.save = sandbox.spy(site.save);
@@ -994,6 +1088,7 @@ describe('Sites Controller', () => {
     });
 
     expect(getBrandBySiteStub).to.have.not.been.called;
+    expect(listPrimarySiteOwnersStub).to.have.not.been.called;
     expect(site.save).to.have.been.calledOnce; // deliveryType still changed
     expect(response.status).to.equal(200);
     const updated = await response.json();
@@ -1016,6 +1111,7 @@ describe('Sites Controller', () => {
     });
 
     expect(getBrandBySiteStub).to.have.not.been.called;
+    expect(listPrimarySiteOwnersStub).to.have.not.been.called;
     expect(site.save).to.have.been.calledOnce; // deliveryType still changed
     expect(response.status).to.equal(200);
     const updated = await response.json();
@@ -1150,6 +1246,7 @@ describe('Sites Controller', () => {
     });
 
     expect(getBrandBySiteStub).to.have.not.been.called;
+    expect(listPrimarySiteOwnersStub).to.have.not.been.called;
     expect(site.save).to.have.been.calledOnce;
     expect(response.status).to.equal(200);
   });
@@ -1178,7 +1275,7 @@ describe('Sites Controller', () => {
     expect(response.status).to.equal(403);
     expect(error).to.have.property(
       'message',
-      'Updating the URL of a site attached to a Semrush-managed brand is not allowed',
+      'Updating the URL of a Semrush market-mirror site is not allowed',
     );
   });
 

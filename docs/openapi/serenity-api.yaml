@@ -1738,10 +1738,10 @@ v2-serenity-activate:
       status write leaves a pending brand pending with HTTP 502 and its workspace
       pointer intact, except for the permanent conflicts described below.
       Retrying activation re-reads state server-side before the guarded write;
-      persistent failures may require investigation. Permanent name, primary-site and site-ownership
-      conflicts return specific HTTP 409 responses instead of suggesting a blind
-      retry. An already-active brand re-supplying markets is never downgraded
-      (a partial failure is reported as 207).
+      persistent failures may require investigation. Permanent name, primary-site,
+      sharing-policy and site-ownership conflicts return specific HTTP 409 responses
+      instead of suggesting a blind retry. An already-active brand re-supplying
+      markets is never downgraded (other incomplete outcomes are reported as 207).
     operationId: activateSerenityBrand
     security:
       - session_token: []
@@ -1758,8 +1758,11 @@ v2-serenity-activate:
             schema: { $ref: './schemas.yaml#/SerenityActivateResponse' }
       '207':
         description: >-
-          An already-active brand re-supplied markets and at least one failed; the
+          An already-active brand re-supplied markets but provisioning, Site linking,
+          or the final status write did not fully complete; the
           brand is NOT downgraded (stays `active`). Body lists per-market outcomes.
+          Markets may already be live when persistence fails. Known terminal storage
+          conflicts use the corrective 409 response instead.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityActivateResponse' }
@@ -1777,16 +1780,21 @@ v2-serenity-activate:
         description: Organization, brand, or parent workspace not found, or serenity is not active for the organization.
       '409':
         description: >-
-          Either (a) the primary domain is already another active brand's primary
-          site (`brands_base_site_unique`): the brand retains its status and the body
-          carries `error: serenityActivationSiteConflict` plus the per-market
+          Either (a) the primary domain is already another brand's primary
+          site (legacy `brand_base_site_conflict` or current `siteUrlTaken`,
+          including `brands_base_site_unique`): the brand retains its status and
+          the body carries `error: serenityActivationSiteConflict` plus the per-market
           outcomes — the operator must choose a different primary URL; or (b)
           an active brand already has the same normalized name
           (`error: brand_duplicate_active_name`), requiring a different name or
           reuse of the existing brand; or (c) the primary site does not exist or
           belongs to a different organization (`error: brand_site_org_mismatch`),
-          requiring a site in this organization. These storage conflicts retain
-          the brand's status and per-market outcomes. Also returned for
+          requiring a site in this organization; or (d) sharing is disabled
+          (`error: shared_sites_not_enabled`) or its eligibility requirements are
+          not met (`error: shared_site_not_eligible`), preserving the typed policy
+          message rather than returning partial success or suggesting a blind retry.
+          These storage conflicts retain the brand's status and per-market outcomes.
+          Also returned for
           misconfiguration: the brand's sub-workspace equals the organization parent
           workspace (refused to avoid acting on the shared parent pool).
         content:

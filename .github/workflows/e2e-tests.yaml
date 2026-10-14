@@ -3,14 +3,18 @@ name: End-to-end API Tests
 on:
   schedule:
     - cron: "0 14 * * *" # Runs daily at 14:00 UTC
-  workflow_dispatch: # Allows us to manually trigger the workflow if needed
+  workflow_dispatch: # Manual verification is DEV-only.
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   e2e-tests:
     runs-on: gh-hosted
     strategy:
       matrix:
-        environment: [prod, dev] # S2S consumer credentials (SITES-48671) are injected on dev only
+        environment: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["dev"]' || '["prod", "dev"]') }}
 
     steps:
       - name: Checkout code
@@ -18,26 +22,30 @@ jobs:
         with:
           persist-credentials: 'false'
 
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: '.nvmrc'
-
-      - name: Configure Git auth for private repos
-        run: |
-          git config --global url."https://x-access-token:${MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN}@github.com/".insteadOf "https://github.com/"
+      - name: Setup Node & NPM
+        uses: Adobe-AEM-Sites/mysticat-ci/.github/actions/setup-node-npm@v3.5.1
         env:
+          MYSTICAT_RELEASE_BOT_APP_ID: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_ID }}
+          MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY: ${{ secrets.MYSTICAT_RELEASE_BOT_APP_PRIVATE_KEY }}
           MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN: ${{ secrets.MYSTICAT_DATA_SERVICE_REPO_READ_TOKEN }}
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Verify deployed DEV revision
+        id: dev-revision
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-dev-e2e.mjs before
 
       - name: Run tests
         env:
           ENVIRONMENT: ${{ matrix.environment }}
-          AEM_E2E_IMPORT_API_KEY_PROD: ${{ secrets.AEM_E2E_IMPORT_API_KEY_PROD }}
-          AEM_E2E_IMPORT_API_KEY_DEV: ${{ secrets.AEM_E2E_IMPORT_API_KEY_DEV }}
+          AEM_E2E_IMPORT_API_KEY_PROD: ${{ matrix.environment == 'prod' && secrets.AEM_E2E_IMPORT_API_KEY_PROD || '' }}
+          AEM_E2E_IMPORT_API_KEY_DEV: ${{ matrix.environment == 'dev' && secrets.AEM_E2E_IMPORT_API_KEY_DEV || '' }}
           USER_API_KEY: ${{ secrets.USER_API_KEY }}
           API_E2E_TESTS_CLIENT_ID_DEV: ${{ matrix.environment == 'dev' && secrets.API_E2E_TESTS_CLIENT_ID_DEV || '' }}
           API_E2E_TESTS_CLIENT_SECRET_DEV: ${{ matrix.environment == 'dev' && secrets.API_E2E_TESTS_CLIENT_SECRET_DEV || '' }}
-        run: npm run test-e2e
+        run: npm run test-e2e ${{ github.event_name == 'workflow_dispatch' && '-- --forbid-pending' || '' }}
+
+      - name: Verify DEV did not change during e2e
+        if: always() && github.event_name == 'workflow_dispatch' && steps.dev-revision.outcome == 'success'
+        run: node scripts/verify-dev-e2e.mjs after

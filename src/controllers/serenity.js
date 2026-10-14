@@ -2859,7 +2859,8 @@ function SerenityController(context, log, env) {
           fullySucceeded = false;
           // A primary-site collision requires a different URL, not a blind retry.
           // Retain the brand's status and the upstream market results.
-          if (saveError?.status === 409 && saveError?.code === BRAND_BASE_SITE_CONFLICT) {
+          if (saveError?.status === 409
+            && [BRAND_BASE_SITE_CONFLICT, 'siteUrlTaken'].includes(saveError?.code)) {
             log.info('serenity activate: SERENITY_ACTIVATE_SITE_CONFLICT — primary site already owned by another active brand; status retained', {
               brandId: auth.brandUuid,
               semrushWorkspaceId: workspaceId,
@@ -2877,10 +2878,18 @@ function SerenityController(context, log, env) {
             );
           }
           if (saveError?.status === 409
-            && [BRAND_DUPLICATE_ACTIVE_NAME, BRAND_SITE_ORG_MISMATCH].includes(saveError?.code)) {
-            const message = saveError.code === BRAND_DUPLICATE_ACTIVE_NAME
-              ? 'A brand with this name is already active in this organization. Rename the brand or reuse the existing one.'
-              : 'The primary site must exist and belong to this organization. Choose a primary URL or domain in this organization.';
+            && [
+              BRAND_DUPLICATE_ACTIVE_NAME,
+              BRAND_SITE_ORG_MISMATCH,
+              'shared_sites_not_enabled',
+              'shared_site_not_eligible',
+            ].includes(saveError?.code)) {
+            let { message } = saveError;
+            if (saveError.code === BRAND_DUPLICATE_ACTIVE_NAME) {
+              message = 'A brand with this name is already active in this organization. Rename the brand or reuse the existing one.';
+            } else if (saveError.code === BRAND_SITE_ORG_MISMATCH) {
+              message = 'The primary site must exist and belong to this organization. Choose a primary URL or domain in this organization.';
+            }
             log.info('serenity activate: SERENITY_ACTIVATE_GUARD_CONFLICT — activation requires corrective action', {
               brandId: auth.brandUuid,
               semrushWorkspaceId: workspaceId,

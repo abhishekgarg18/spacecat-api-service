@@ -6782,6 +6782,7 @@ describe('Brands Controller', () => {
     beforeEach(() => {
       mockDataAccess.services.postgrestClient = {
         from: sandbox.stub().callsFake(() => ({
+          then: (resolve) => resolve({ data: [], error: null, count: 0 }),
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
           neq: sandbox.stub().returnsThis(),
@@ -6931,7 +6932,8 @@ describe('Brands Controller', () => {
 
       async function buildController({
         provisionBrandSubworkspace, provisionBrandSubworkspaceBare, upsertBrand, ensureMarketSite,
-        upsertMappingRow, linkSiteToLiveRows,
+        upsertMappingRow, linkSiteToLiveRows, emptyProvisionedWorkspace,
+        maybeEnqueueMarketGeneration,
         // Serenity active by default (org-wide LLMO/serenity flag ON) so the
         // Semrush-mode create reaches provisioning. The inactive case overrides this.
         isSerenityActiveForOrg = sinon.stub().resolves(true),
@@ -6943,6 +6945,7 @@ describe('Brands Controller', () => {
             // market-less serenity create does not reach the real upstream helper.
             provisionBrandSubworkspaceBare:
               provisionBrandSubworkspaceBare || sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' }),
+            ...(emptyProvisionedWorkspace ? { emptyProvisionedWorkspace } : {}),
           },
           // Stub the site mirror by default so these tests stay isolated from the
           // Site/brand_sites side effect; a test that cares passes its own stub.
@@ -6950,6 +6953,12 @@ describe('Brands Controller', () => {
             ensureMarketSite: ensureMarketSite || sinon.stub().resolves('site-x'),
           },
           '../../src/support/serenity/serenity-active.js': { isSerenityActiveForOrg },
+          ...(maybeEnqueueMarketGeneration ? {
+            '../../src/support/serenity/async-prompt-gen.js': {
+              isAsyncPromptGenEnabled: () => true,
+              maybeEnqueueMarketGeneration,
+            },
+          } : {}),
           ...(upsertBrand ? { '../../src/support/brands-storage.js': { upsertBrand } } : {}),
           ...((upsertMappingRow || linkSiteToLiveRows) ? {
             '../../src/support/serenity/mapping-rows.js': {
@@ -6960,6 +6969,1075 @@ describe('Brands Controller', () => {
         });
         return Mocked.default(context, loggerStub, mockEnv);
       }
+
+      function anchoredCreateClient(existing = null, owners = [
+        { id: 'sibling', semrush_sub_workspace_id: 'sibling-ws' },
+      ]) {
+        return {
+          from: sinon.stub().callsFake((table) => ({
+            select: sinon.stub().returnsThis(),
+            eq: sinon.stub().returnsThis(),
+            neq: sinon.stub().returnsThis(),
+            maybeSingle: sinon.stub().resolves({
+              data: table === 'sites' ? { id: 'b2222222-2222-4222-b222-222222222222' } : existing,
+              error: null,
+            }),
+            then: (resolve) => resolve({
+              data: table === 'brands' ? owners : [],
+              count: table === 'brands' ? owners.length : 0,
+              error: null,
+            }),
+          })),
+        };
+      }
+
+      ['', ' '].forEach((workspace) => {
+        it(`preserves a non-null legacy binding without first-workspace admission (${JSON.stringify(workspace)})`, async () => {
+          const client = anchoredCreateClient({
+            id: BRAND_UUID,
+            site_id: SITE_ID,
+            status: 'active',
+            semrush_sub_workspace_id: workspace,
+          });
+          const provision = sandbox.stub();
+          const bare = sandbox.stub();
+          const upsert = sandbox.stub().resolves({
+            id: BRAND_UUID, status: 'active', semrushSubWorkspaceId: workspace,
+          });
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: bare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { ...semrushData, name: 'Legacy Bound' },
+            dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+          });
+          expect(response.status).to.equal(201);
+          expect((await response.json()).semrushSubWorkspaceId).to.equal(workspace);
+          expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+          expect(client.from).to.not.have.been.calledWith('sites');
+          expect(upsert.firstCall.args[0]).to.not.have.property('semrushSubWorkspaceId');
+          expect(upsert.firstCall.args[0]).to.not.have.property('expectedSemrushSubWorkspaceId');
+          expect(provision).to.not.have.been.called;
+          expect(bare).to.not.have.been.called;
+        });
+      });
+
+      it('logs successful fresh pending upserts with their persisted identity', async () => {
+        loggerStub.info.resetHistory();
+        const created = { id: BRAND_UUID, name: 'New Draft', status: 'pending' };
+        const upsert = sandbox.stub().resolves(created);
+        const provision = sandbox.stub();
+        const bare = sandbox.stub();
+        const controller = await buildController({
+          upsertBrand: upsert,
+          provisionBrandSubworkspace: provision,
+          provisionBrandSubworkspaceBare: bare,
+        });
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { ...semrushData, name: 'New Draft', status: 'pending' },
+          dataAccess: {
+            ...mockDataAccess,
+            services: { postgrestClient: anchoredCreateClient(null, []) },
+          },
+        });
+        expect(response.status).to.equal(201);
+        const diagnostic = loggerStub.info.withArgs(
+          '[llmo-8295] brand upsert skips create-only market provisioning',
+        );
+        expect(diagnostic).to.have.been.calledOnce;
+        expect(upsert).to.have.been.calledBefore(diagnostic);
+        expect(diagnostic.firstCall.args[1]).to.include({
+          brandId: BRAND_UUID, reason: 'pending_requested',
+        });
+        expect(provision).to.not.have.been.called;
+        expect(bare).to.not.have.been.called;
+      });
+
+      [null, 'live-workspace'].forEach((workspace) => {
+        [409, 500].forEach((status) => {
+          it(`does not log skipped provisioning for rejected upserts (status=${status}, workspace=${workspace})`, async () => {
+            loggerStub.info.resetHistory();
+            const existing = {
+              id: BRAND_UUID,
+              site_id: SITE_ID,
+              status: 'active',
+              semrush_sub_workspace_id: workspace,
+            };
+            const error = Object.assign(new Error('write rejected'), {
+              status,
+              ...(status === 409 ? { code: 'brand_status_demotion_not_allowed' } : {}),
+            });
+            const upsert = sandbox.stub().rejects(error);
+            const provision = sandbox.stub();
+            const bare = sandbox.stub();
+            const empty = sandbox.stub();
+            const controller = await buildController({
+              upsertBrand: upsert,
+              provisionBrandSubworkspace: provision,
+              provisionBrandSubworkspaceBare: bare,
+              emptyProvisionedWorkspace: empty,
+            });
+            const response = await controller.createBrandForOrg({
+              ...context,
+              params: { spaceCatId: ORGANIZATION_ID },
+              data: { ...semrushData, status: 'pending', generatePrompts: true },
+              dataAccess: {
+                ...mockDataAccess,
+                services: { postgrestClient: anchoredCreateClient(existing) },
+              },
+            });
+            expect(response.status).to.equal(status);
+            expect(upsert).to.have.been.calledOnce;
+            expect(upsert.firstCall.args[0]).to.not.have.property('expectedSemrushSubWorkspaceId');
+            const diagnostics = loggerStub.info.getCalls().filter(({ args }) => (
+              /skips create-only market provisioning/.test(args[0])
+            ));
+            expect(diagnostics).to.be.empty;
+            for (const effect of [provision, bare, empty]) {
+              expect(effect).to.not.have.been.called;
+            }
+          });
+        });
+      });
+
+      [undefined, 'active'].forEach((status) => {
+        [
+          ['missing primary URL', { urls: [] }, 'A primary URL is required'],
+          ['missing model IDs', { semrushModelIds: [] }, 'semrushModelIds must list'],
+        ].forEach(([label, invalid, message]) => {
+          it(`retains strict draft re-save validation for ${label} (status=${status})`, async () => {
+            const existing = {
+              id: BRAND_UUID,
+              site_id: SITE_ID,
+              status: 'pending',
+              created_by: 'llmo-slack-onboarding',
+            };
+            const client = anchoredCreateClient(existing);
+            const upsert = sandbox.stub();
+            const provision = sandbox.stub();
+            const bare = sandbox.stub();
+            const controller = await buildController({
+              upsertBrand: upsert,
+              provisionBrandSubworkspace: provision,
+              provisionBrandSubworkspaceBare: bare,
+            });
+            const response = await controller.createBrandForOrg({
+              ...context,
+              params: { spaceCatId: ORGANIZATION_ID },
+              data: {
+                ...semrushData, status, generatePrompts: true, ...invalid,
+              },
+              dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+            });
+            expect(response.status).to.equal(400);
+            expect((await response.json()).message).to.include(message);
+            expect(client.from).to.not.have.been.called;
+            for (const effect of [upsert, provision, bare]) {
+              expect(effect).to.not.have.been.called;
+            }
+          });
+        });
+      });
+
+      [undefined, 'active', 'pending'].forEach((status) => {
+        [true, false].forEach((withMarket) => {
+          [false, true].forEach((shared) => {
+            it(`keeps Slack draft enrichment pending without ${withMarket ? 'market' : 'bare'} side effects (status=${status}, shared=${shared})`, async () => {
+              loggerStub.info.resetHistory();
+              const existing = {
+                id: BRAND_UUID,
+                site_id: SITE_ID,
+                status: 'pending',
+                created_by: 'llmo-slack-onboarding',
+                semrush_sub_workspace_id: null,
+              };
+              const owners = [{ id: BRAND_UUID }, ...(shared ? [{ id: 'sibling' }] : [])];
+              const client = anchoredCreateClient(existing, owners);
+              const provision = sandbox.stub().resolves({
+                semrushSubWorkspaceId: 'unexpected-workspace',
+                projectId: 123,
+                geoTargetId: 2840,
+                languageCode: 'en',
+              });
+              const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'unexpected-workspace' });
+              const upsert = sandbox.stub().resolves({
+                id: BRAND_UUID,
+                name: 'Slack Draft',
+                status: 'pending',
+                baseSiteId: SITE_ID,
+                semrushSubWorkspaceId: null,
+                createdBy: 'llmo-slack-onboarding',
+              });
+              const mirror = sandbox.stub().resolves(SITE_ID);
+              const mapping = sandbox.stub().resolves();
+              const link = sandbox.stub().resolves();
+              const empty = sandbox.stub().resolves();
+              const enqueue = sandbox.stub().resolves({ jobId: 'unexpected-job' });
+              const controller = await buildController({
+                provisionBrandSubworkspace: provision,
+                provisionBrandSubworkspaceBare: bare,
+                upsertBrand: upsert,
+                ensureMarketSite: mirror,
+                upsertMappingRow: mapping,
+                linkSiteToLiveRows: link,
+                emptyProvisionedWorkspace: empty,
+                maybeEnqueueMarketGeneration: enqueue,
+              });
+              const response = await controller.createBrandForOrg({
+                ...context,
+                params: { spaceCatId: ORGANIZATION_ID },
+                data: {
+                  name: 'Slack Draft',
+                  status,
+                  ...(withMarket ? { ...semrushData, name: 'Slack Draft', generatePrompts: true } : {}),
+                },
+                dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+              });
+              expect(response.status).to.equal(201);
+              expect(await response.json()).to.include({
+                id: BRAND_UUID,
+                status: 'pending',
+                baseSiteId: SITE_ID,
+                semrushSubWorkspaceId: null,
+                createdBy: 'llmo-slack-onboarding',
+              }).and.not.have.property('promptGeneration');
+              for (const effect of [provision, bare, mirror, mapping, link, empty, enqueue]) {
+                expect(effect).to.not.have.been.called;
+              }
+              expect(upsert).to.have.been.calledOnce;
+              expect(upsert.firstCall.args[0]).to.include({
+                forceBrandId: null, semrushSubWorkspaceId: null,
+              });
+              const diagnostic = loggerStub.info.withArgs(
+                '[llmo-8295] brand upsert skips create-only market provisioning',
+              );
+              if (withMarket) {
+                expect(diagnostic).to.have.been.calledOnce;
+                expect(diagnostic.firstCall.args[1]).to.deep.equal({
+                  organizationId: ORGANIZATION_ID,
+                  brandId: BRAND_UUID,
+                  reason: 'slack_draft_pending',
+                  market: 'us',
+                  languageCode: 'en',
+                  generatePrompts: true,
+                });
+              } else {
+                expect(diagnostic).to.not.have.been.called;
+              }
+            });
+          });
+        });
+      });
+
+      [undefined, 'active', 'pending'].forEach((status) => {
+        [true, false].forEach((withMarket) => {
+          ['none', 'free', 'occupied'].forEach((anchor) => {
+            it(`keeps an unanchored Slack draft vendor-free with ${anchor} requested site (${withMarket ? 'market' : 'bare'}, status=${status})`, async () => {
+              loggerStub.info.resetHistory();
+              const existing = {
+                id: BRAND_UUID,
+                site_id: null,
+                status: 'pending',
+                created_by: 'llmo-slack-onboarding',
+                semrush_sub_workspace_id: null,
+              };
+              const client = anchoredCreateClient(existing, anchor === 'occupied' ? [{ id: 'sibling' }] : []);
+              const effects = Array.from({ length: 7 }, () => sandbox.stub());
+              const [provision, bare, mirror, mapping, link, empty, enqueue] = effects;
+              const upsert = sandbox.stub().resolves({
+                id: BRAND_UUID,
+                name: 'Slack Draft',
+                status: 'pending',
+                baseSiteId: anchor === 'none' ? null : SITE_ID,
+                semrushSubWorkspaceId: null,
+                createdBy: 'llmo-slack-onboarding',
+              });
+              const controller = await buildController({
+                provisionBrandSubworkspace: provision,
+                provisionBrandSubworkspaceBare: bare,
+                upsertBrand: upsert,
+                ensureMarketSite: mirror,
+                upsertMappingRow: mapping,
+                linkSiteToLiveRows: link,
+                emptyProvisionedWorkspace: empty,
+                maybeEnqueueMarketGeneration: enqueue,
+              });
+              const response = await controller.createBrandForOrg({
+                ...context,
+                params: { spaceCatId: ORGANIZATION_ID },
+                data: {
+                  name: 'Slack Draft',
+                  status,
+                  ...(anchor === 'none' ? {} : { baseSiteId: SITE_ID }),
+                  ...(withMarket ? { ...semrushData, name: 'Slack Draft', generatePrompts: true } : {}),
+                },
+                dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+              });
+              expect(response.status).to.equal(anchor === 'occupied' ? 409 : 201);
+              const body = await response.json();
+              if (anchor === 'occupied') {
+                expect(body.code).to.equal('siteUrlTaken');
+                expect(upsert).to.not.have.been.called;
+              } else {
+                expect(body).to.include({
+                  id: BRAND_UUID,
+                  status: 'pending',
+                  baseSiteId: anchor === 'none' ? null : SITE_ID,
+                }).and.not.have.property('provisioningDeferred');
+                expect(upsert).to.have.been.calledOnce;
+              }
+              effects.forEach((effect) => expect(effect).to.not.have.been.called);
+              const siteReads = client.from.getCalls().filter(({ args }) => args[0] === 'sites');
+              expect(siteReads).to.have.lengthOf(anchor === 'none' ? 0 : 1);
+              if (siteReads.length) {
+                expect(siteReads[0].returnValue.eq).to.have.been.calledWith('id', SITE_ID);
+                const ownerReads = client.from.getCalls().filter(({ args, returnValue }) => (
+                  args[0] === 'brands'
+                  && returnValue.eq.calledWith('site_id', SITE_ID)
+                ));
+                expect(ownerReads).to.have.lengthOf(1);
+                expect(ownerReads[0].returnValue.eq)
+                  .to.have.been.calledWith('organization_id', ORGANIZATION_ID);
+              }
+            });
+          });
+        });
+      });
+
+      [undefined, 'active', 'pending'].forEach((status) => {
+        [true, false].forEach((withMarket) => {
+          it(`retains ordinary pending ${status === 'pending' ? 'deferral' : 'promotion provisioning'} (${withMarket ? 'market' : 'bare'}, status=${status})`, async () => {
+            loggerStub.info.resetHistory();
+            const pending = status === 'pending';
+            const existing = {
+              id: BRAND_UUID,
+              site_id: SITE_ID,
+              status: 'pending',
+              created_by: 'human',
+              semrush_sub_workspace_id: null,
+            };
+            const client = anchoredCreateClient(existing, [{ id: BRAND_UUID }]);
+            const provision = sandbox.stub().resolves({
+              semrushSubWorkspaceId: 'ordinary-workspace',
+              projectId: 'ordinary-project',
+              geoTargetId: 2840,
+              languageCode: 'en',
+            });
+            const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'ordinary-workspace' });
+            const upsert = sandbox.stub().resolves({
+              id: BRAND_UUID,
+              name: 'Ordinary Pending',
+              baseSiteId: SITE_ID,
+              status: pending ? 'pending' : 'active',
+              semrushSubWorkspaceId: pending ? null : 'ordinary-workspace',
+            });
+            const mapping = sandbox.stub().resolves();
+            const mirror = sandbox.stub().resolves(SITE_ID);
+            const link = sandbox.stub().resolves();
+            const controller = await buildController({
+              provisionBrandSubworkspace: provision,
+              provisionBrandSubworkspaceBare: bare,
+              upsertBrand: upsert,
+              upsertMappingRow: mapping,
+              ensureMarketSite: mirror,
+              linkSiteToLiveRows: link,
+            });
+            const response = await controller.createBrandForOrg({
+              ...context,
+              params: { spaceCatId: ORGANIZATION_ID },
+              data: {
+                name: 'Ordinary Pending',
+                status,
+                ...(withMarket ? {
+                  ...semrushData, name: 'Ordinary Pending', generatePrompts: false,
+                } : {}),
+              },
+              dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+            });
+            expect(response.status).to.equal(201);
+            expect(await response.json()).to.include({
+              id: BRAND_UUID,
+              baseSiteId: SITE_ID,
+              status: pending ? 'pending' : 'active',
+              semrushSubWorkspaceId: pending ? null : 'ordinary-workspace',
+            }).and.not.have.property('provisioningDeferred');
+            expect(provision.callCount).to.equal(!pending && withMarket ? 1 : 0);
+            expect(bare.callCount).to.equal(!pending && !withMarket ? 1 : 0);
+            expect(mapping.callCount).to.equal(!pending && withMarket ? 1 : 0);
+            expect(mirror.callCount).to.equal(!pending && withMarket ? 1 : 0);
+            expect(link.callCount).to.equal(!pending && withMarket ? 1 : 0);
+            expect(upsert.firstCall.args[0]).to.include({
+              forceBrandId: pending ? null : BRAND_UUID,
+              semrushSubWorkspaceId: pending ? null : 'ordinary-workspace',
+            });
+            if (pending) {
+              expect(upsert.firstCall.args[0]).to.not.have.property('expectedSemrushSubWorkspaceId');
+            } else {
+              expect(upsert.firstCall.args[0]).to.have.property('expectedSemrushSubWorkspaceId', null);
+            }
+            const diagnostic = loggerStub.info.withArgs(
+              '[llmo-8295] brand upsert skips create-only market provisioning',
+            );
+            expect(diagnostic.callCount).to.equal(pending && withMarket ? 1 : 0);
+            if (pending && withMarket) {
+              expect(diagnostic.firstCall.args[1].reason).to.equal('pending_requested');
+            }
+          });
+        });
+      });
+
+      ['deleted', 'Active', 'invalid', null, '', false, 0, [], {}].forEach((status) => {
+        [true, false].forEach((withMarket) => {
+          it(`rejects unsupported provided status ${JSON.stringify(status)} before reads or ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
+            const existing = {
+              id: BRAND_UUID, site_id: SITE_ID, status: 'active', semrush_sub_workspace_id: null,
+            };
+            const client = anchoredCreateClient(existing);
+            const provision = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+            const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+            const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+            const controller = await buildController({
+              provisionBrandSubworkspace: provision,
+              provisionBrandSubworkspaceBare: bare,
+              upsertBrand: upsert,
+              linkSiteToLiveRows: sandbox.stub().resolves(),
+            });
+            const response = await controller.createBrandForOrg({
+              ...context,
+              params: { spaceCatId: ORGANIZATION_ID },
+              data: {
+                name: 'New Brand',
+                status,
+                ...(withMarket ? {
+                  urls: semrushData.urls, semrushMarket: semrushData.semrushMarket,
+                } : {}),
+              },
+              dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+            });
+            expect(response.status).to.equal(400);
+            expect((await response.json()).message).to.equal("status must be one of 'active' or 'pending'");
+            expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+            expect(client.from).to.not.have.been.called;
+            expect(provision).to.not.have.been.called;
+            expect(bare).to.not.have.been.called;
+            expect(upsert).to.not.have.been.called;
+          });
+        });
+      });
+
+      [
+        { semrushMarket: { market: 'us' }, urls: [{ value: 'https://acme.com' }] },
+        { semrushMarket: { market: 'us', languageCode: 'en' }, urls: [] },
+        { generatePrompts: true },
+        {
+          semrushMarket: { market: 'us', languageCode: 'en' },
+          urls: [{ value: 'https://acme.com' }],
+          generatePrompts: true,
+          semrushModelIds: [],
+        },
+      ].forEach((invalid) => {
+        it('returns a cheap malformed-create 400 before primary-site reads or provisioning', async () => {
+          const client = anchoredCreateClient();
+          const provision = sinon.stub();
+          const provisionBare = sinon.stub();
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: provisionBare,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: {
+              name: 'New Brand', baseSiteId: 'b2222222-2222-4222-b222-222222222222', ...invalid,
+            },
+            dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+            attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+          });
+          expect(response.status).to.equal(400);
+          expect(client.from).to.not.have.been.called;
+          expect(provision).to.not.have.been.called;
+          expect(provisionBare).to.not.have.been.called;
+        });
+      });
+
+      [null, { id: BRAND_UUID, site_id: null, status: 'pending' }].forEach((existing) => {
+        [true, false].forEach((withMarket) => {
+          it(`rejects an occupied ${existing ? 'first' : 'new'} anchor before ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
+            const provision = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-new' });
+            const provisionBare = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-new' });
+            const upsert = sinon.stub().resolves({ id: BRAND_UUID });
+            const controller = await buildController({
+              provisionBrandSubworkspace: provision,
+              provisionBrandSubworkspaceBare: provisionBare,
+              upsertBrand: upsert,
+            });
+            const data = {
+              ...semrushData, baseSiteId: 'b2222222-2222-4222-b222-222222222222',
+            };
+            if (!withMarket) {
+              delete data.semrushMarket;
+            }
+            const response = await controller.createBrandForOrg({
+              ...context,
+              params: { spaceCatId: ORGANIZATION_ID },
+              data,
+              dataAccess: {
+                ...mockDataAccess,
+                services: { postgrestClient: anchoredCreateClient(existing) },
+              },
+              attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+            });
+            expect(response.status).to.equal(409);
+            expect(await response.json()).to.have.property('code', 'siteUrlTaken');
+            expect(provision).to.not.have.been.called;
+            expect(provisionBare).to.not.have.been.called;
+            expect(upsert).to.not.have.been.called;
+          });
+        });
+      });
+
+      [true, false].forEach((includeSite) => {
+        it(`rejects an occupied by-name promotion before provisioning ${includeSite ? 'with' : 'without'} an input anchor`, async () => {
+          const siteId = 'b2222222-2222-4222-b222-222222222222';
+          const provision = sinon.stub();
+          const provisionBare = sinon.stub();
+          const upsert = sinon.stub();
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: provisionBare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { name: 'New Brand', ...(includeSite ? { baseSiteId: siteId } : {}) },
+            dataAccess: {
+              ...mockDataAccess,
+              services: {
+                postgrestClient: anchoredCreateClient({
+                  id: BRAND_UUID, site_id: siteId, status: 'pending',
+                }),
+              },
+            },
+            attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+          });
+          expect(response.status).to.equal(409);
+          expect(await response.json()).to.have.property('code', 'siteUrlTaken');
+          expect(provision).to.not.have.been.called;
+          expect(provisionBare).to.not.have.been.called;
+          expect(upsert).to.not.have.been.called;
+        });
+      });
+
+      [true, false].forEach((sameAnchor) => {
+        it(`preserves an existing shared pending by-name anchor with ${sameAnchor ? 'unchanged' : 'ignored changed'} input`, async () => {
+          const originalSite = 'b2222222-2222-4222-b222-222222222222';
+          const existing = { id: BRAND_UUID, site_id: originalSite, status: 'pending' };
+          const client = anchoredCreateClient(existing);
+          const provision = sinon.stub();
+          const provisionBare = sinon.stub();
+          const upsert = sinon.stub().resolves({
+            id: BRAND_UUID, baseSiteId: originalSite, status: 'pending',
+          });
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: provisionBare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: {
+              name: 'New Brand',
+              status: 'pending',
+              baseSiteId: sameAnchor ? originalSite : 'c3333333-3333-4333-b333-333333333333',
+            },
+            dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+            attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+          });
+          expect(response.status).to.equal(201);
+          expect(await response.json()).to.include({ baseSiteId: originalSite, status: 'pending' });
+          expect(upsert).to.have.been.calledOnce;
+          expect(provision).to.not.have.been.called;
+          expect(provisionBare).to.not.have.been.called;
+          expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+          expect(client.from).to.not.have.been.calledWith('sites');
+        });
+      });
+
+      [
+        { withMarket: false, generatePrompts: false },
+        { withMarket: true, generatePrompts: false },
+        { withMarket: true, generatePrompts: true },
+      ].forEach(({ withMarket, generatePrompts }) => {
+        it(`preserves an active shared by-name upsert after rollback (${withMarket ? 'market' : 'bare'}, prompts=${generatePrompts})`, async () => {
+          const existing = {
+            id: BRAND_UUID,
+            organization_id: ORGANIZATION_ID,
+            name: 'New Brand',
+            status: 'active',
+            site_id: SITE_ID,
+            semrush_sub_workspace_id: 'existing-workspace',
+          };
+          const sibling = {
+            id: 'c1111111-1111-4111-b111-111111111111',
+            organization_id: ORGANIZATION_ID,
+            site_id: SITE_ID,
+            status: 'active',
+            semrush_sub_workspace_id: 'sibling-workspace',
+          };
+          let persisted = { ...existing };
+          const writes = sandbox.spy();
+          const filters = [];
+          const flagValues = { serenity: true, shared_primary_sites: false };
+          const client = {
+            from: sandbox.stub().callsFake((table) => {
+              const query = {
+                select: sandbox.stub().returnsThis(),
+                eq: sandbox.stub().callsFake((...args) => {
+                  filters.push([table, ...args]);
+                  return query;
+                }),
+                neq: sandbox.stub().callsFake((...args) => {
+                  filters.push([table, ...args]);
+                  return query;
+                }),
+                in: sandbox.stub().returnsThis(),
+                or: sandbox.stub().returnsThis(),
+                delete: sandbox.stub().returnsThis(),
+                order: sandbox.stub().returnsThis(),
+                not: sandbox.stub().callsFake((...args) => {
+                  filters.push([table, 'NOT', ...args]);
+                  return query;
+                }),
+                is: sandbox.stub().returnsThis(),
+                update: sandbox.stub().callsFake((row) => {
+                  if (table === 'brands') {
+                    writes(row);
+                    persisted = { ...persisted, ...row };
+                  }
+                  return query;
+                }),
+                upsert: sandbox.stub().callsFake((row) => {
+                  if (table === 'brands') {
+                    writes(row);
+                    persisted = { ...persisted, ...row };
+                  }
+                  return query;
+                }),
+                single: sandbox.stub().callsFake(async () => ({
+                  data: { id: persisted.id, name: persisted.name }, error: null,
+                })),
+                maybeSingle: sandbox.stub().callsFake(async () => ({
+                  data: { ...persisted }, error: null,
+                })),
+                then: (resolve) => {
+                  const flagName = query.eq.args.find(([key]) => key === 'flag_name')?.[1];
+                  let data = table === 'brands' ? [persisted, sibling].filter((row) => (
+                    query.eq.args.every(([key, value]) => row[key] === value)
+                    && query.neq.args.every(([key, value]) => row[key] !== value)
+                  )) : [];
+                  if (table === 'feature_flags') {
+                    expect(flagValues).to.have.property(flagName);
+                    data = [{
+                      brand_id: null,
+                      flag_value: flagValues[flagName],
+                      updated_at: '2026-01-01T00:00:00Z',
+                    }];
+                  }
+                  return resolve({
+                    data,
+                    error: null,
+                    count: data.length,
+                  });
+                },
+              };
+              return query;
+            }),
+          };
+          mockDataAccess.services.postgrestClient = client;
+          const provision = sandbox.stub().resolves({ semrushSubWorkspaceId: 'replacement-workspace' });
+          const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'replacement-workspace' });
+          const mirror = sandbox.stub().resolves(SITE_ID);
+          const storage = await import('../../src/support/brands-storage.js');
+          const upsert = sinon.spy(storage.upsertBrand);
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: bare,
+            ensureMarketSite: mirror,
+            upsertBrand: upsert,
+          });
+          const infoCallsBefore = loggerStub.info.callCount;
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: {
+              name: existing.name,
+              status: 'active',
+              baseSiteId: SITE_ID,
+              ...(withMarket ? {
+                urls: [{ value: 'https://site1.com' }],
+                semrushMarket: { market: 'us', languageCode: 'en' },
+                generatePrompts,
+                semrushModelIds: ['model-a'],
+              } : {}),
+            },
+            dataAccess: mockDataAccess,
+          });
+
+          expect(response.status).to.equal(201);
+          expect(await response.json()).to.include({
+            id: BRAND_UUID,
+            baseSiteId: SITE_ID,
+            semrushSubWorkspaceId: 'existing-workspace',
+            serenityActive: true,
+          });
+          expect(persisted).to.include(existing);
+          expect(writes).to.have.been.calledOnce;
+          expect(upsert.firstCall.args[0]).to.not.have.property('forceBrandId');
+          expect(upsert.firstCall.args[0]).to.not.have.property('semrushSubWorkspaceId');
+          expect(provision).to.not.have.been.called;
+          expect(bare).to.not.have.been.called;
+          expect(mirror).to.not.have.been.called;
+          const ignoredInputLogs = loggerStub.info.getCalls().slice(infoCallsBefore)
+            .filter(({ args }) => args[0]
+              === '[llmo-8295] brand upsert skips create-only market provisioning');
+          expect(ignoredInputLogs).to.have.lengthOf(withMarket ? 1 : 0);
+          if (withMarket) {
+            expect(ignoredInputLogs[0].args[1]).to.deep.equal({
+              organizationId: ORGANIZATION_ID,
+              brandId: BRAND_UUID,
+              reason: 'already_provisioned',
+              market: 'us',
+              languageCode: 'en',
+              generatePrompts,
+            });
+          }
+          expect(filters).to.deep.include(['brands', 'organization_id', ORGANIZATION_ID]);
+          expect(filters).to.deep.include(['brands', 'name', existing.name]);
+          expect(filters).to.deep.include(['brands', 'status', 'deleted']);
+          expect(filters).to.deep.include(['brands', 'id', BRAND_UUID]);
+          expect(filters).to.deep.include(['brands', 'status', 'active']);
+          expect(filters).to.deep.include(['brands', 'NOT', 'semrush_sub_workspace_id', 'is', null]);
+          expect(filters.some(([table, column]) => table === 'brands' && column === 'site_id'))
+            .to.equal(false);
+        });
+      });
+
+      it('fails an existing-name lookup before any provisioning or brand write', async () => {
+        const query = mockDataAccess.services.postgrestClient.from();
+        query.maybeSingle.resolves({ data: null, error: { message: 'lookup unavailable' } });
+        mockDataAccess.services.postgrestClient.from.returns(query);
+        const provision = sandbox.stub();
+        const bare = sandbox.stub();
+        const upsert = sandbox.stub();
+        const controller = await buildController({
+          provisionBrandSubworkspace: provision,
+          provisionBrandSubworkspaceBare: bare,
+          upsertBrand: upsert,
+        });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { name: 'New Brand', status: 'active', baseSiteId: SITE_ID },
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(500);
+        expect((await response.json()).message).to.not.include('lookup unavailable');
+        expect(loggerStub.error).to.have.been.called;
+        expect(provision).to.not.have.been.called;
+        expect(bare).to.not.have.been.called;
+        expect(upsert).to.not.have.been.called;
+      });
+
+      it('never empties an existing live workspace when a re-upsert fails', async () => {
+        const existing = {
+          id: BRAND_UUID, site_id: SITE_ID, status: 'active', semrush_sub_workspace_id: 'live-workspace',
+        };
+        const bare = sandbox.stub();
+        const provision = sandbox.stub();
+        const empty = sandbox.stub();
+        const upsert = sandbox.stub().rejects(new Error('brand save failed'));
+        const controller = await buildController({
+          provisionBrandSubworkspace: provision,
+          provisionBrandSubworkspaceBare: bare,
+          emptyProvisionedWorkspace: empty,
+          upsertBrand: upsert,
+        });
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { name: 'New Brand', status: 'active', baseSiteId: SITE_ID },
+          dataAccess: {
+            ...mockDataAccess,
+            services: { postgrestClient: anchoredCreateClient(existing) },
+          },
+        });
+        expect(response.status).to.equal(500);
+        expect(upsert).to.have.been.calledOnce;
+        expect(upsert.firstCall.args[0]).to.not.have.property('forceBrandId');
+        expect(upsert.firstCall.args[0]).to.not.have.property('semrushSubWorkspaceId');
+        expect(bare).to.not.have.been.called;
+        expect(provision).to.not.have.been.called;
+        expect(empty).to.not.have.been.called;
+      });
+
+      [
+        { requestedStatus: 'pending', workspace: null, expectedStatus: 409 },
+        { requestedStatus: 'active', workspace: 'live-workspace', expectedStatus: 201 },
+      ].forEach(({ requestedStatus, workspace, expectedStatus }) => {
+        it(`excludes ${requestedStatus} requests with workspace=${workspace} from provisioning admission despite a sibling`, async () => {
+          const existing = {
+            id: BRAND_UUID,
+            site_id: SITE_ID,
+            status: 'active',
+            semrush_sub_workspace_id: workspace,
+          };
+          const sibling = {
+            id: 'c1111111-1111-4111-b111-111111111111',
+            site_id: SITE_ID,
+            status: 'active',
+            semrush_sub_workspace_id: 'sibling-workspace',
+          };
+          const client = anchoredCreateClient(existing, [existing, sibling]);
+          const provision = sandbox.stub();
+          const bare = sandbox.stub();
+          const storage = await import('../../src/support/brands-storage.js');
+          const upsert = requestedStatus === 'pending'
+            ? sinon.spy(storage.upsertBrand)
+            : sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: bare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { name: 'New Brand', status: requestedStatus },
+            dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+          });
+          expect(response.status).to.equal(expectedStatus);
+          if (requestedStatus === 'pending') {
+            expect((await response.json()).code).to.equal('brand_status_demotion_not_allowed');
+          } else {
+            expect(upsert.firstCall.args[0]).to.not.have.property('forceBrandId');
+            expect(upsert.firstCall.args[0]).to.not.have.property('semrushSubWorkspaceId');
+          }
+          expect(upsert).to.have.been.calledOnce;
+          expect(upsert.firstCall.args[0].brand.status).to.equal(requestedStatus);
+          expect(client.from).to.not.have.been.calledWith('sites');
+          expect(client.from.withArgs('brands').callCount)
+            .to.equal(requestedStatus === 'pending' ? 2 : 1);
+          expect(provision).to.not.have.been.called;
+          expect(bare).to.not.have.been.called;
+        });
+      });
+
+      it('provisions a pending unanchored brand with its persisted UUID', async () => {
+        const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+        const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+        const controller = await buildController({
+          provisionBrandSubworkspace: sandbox.stub(),
+          provisionBrandSubworkspaceBare: bare,
+          upsertBrand: upsert,
+        });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { name: 'New Brand', status: 'active', baseSiteId: SITE_ID },
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(201);
+        expect(bare.firstCall.args[1].brandId).to.equal(BRAND_UUID);
+        expect(upsert.firstCall.args[0]).to.include({
+          forceBrandId: BRAND_UUID,
+          semrushSubWorkspaceId: 'new-workspace',
+          expectedSemrushSubWorkspaceId: null,
+        });
+      });
+
+      [true, false].forEach((withMarket) => {
+        ['active', undefined].forEach((status) => {
+          it(`provisions an active own-only anchor with its persisted UUID (${withMarket ? 'market' : 'bare'}, status=${status})`, async () => {
+            const existing = {
+              id: BRAND_UUID, site_id: SITE_ID, status: 'active', semrush_sub_workspace_id: null,
+            };
+            const client = anchoredCreateClient(existing, [existing]);
+            const provision = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+            const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+            const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+            const controller = await buildController({
+              provisionBrandSubworkspace: provision,
+              provisionBrandSubworkspaceBare: bare,
+              upsertBrand: upsert,
+              linkSiteToLiveRows: sandbox.stub().resolves(),
+            });
+            const response = await controller.createBrandForOrg({
+              ...context,
+              params: { spaceCatId: ORGANIZATION_ID },
+              data: {
+                name: 'New Brand',
+                ...(status === undefined ? {} : { status }),
+                ...(withMarket ? {
+                  baseSiteId: 'b3333333-3333-4333-b333-333333333333',
+                  urls: semrushData.urls,
+                  semrushMarket: semrushData.semrushMarket,
+                } : {}),
+              },
+              dataAccess: {
+                ...mockDataAccess,
+                services: { postgrestClient: client },
+              },
+            });
+            expect(response.status).to.equal(201);
+            expect(withMarket ? provision : bare).to.have.been.calledOnce;
+            expect(withMarket ? bare : provision).to.not.have.been.called;
+            expect((withMarket ? provision : bare).firstCall.args[1].brandId).to.equal(BRAND_UUID);
+            if (withMarket) {
+              expect(provision.firstCall.args[1]).to.include({
+                brandDomain: 'acme.com', primaryUrl: 'acme.com/path',
+              });
+            }
+            expect(upsert.firstCall.args[0]).to.include({
+              forceBrandId: BRAND_UUID, semrushSubWorkspaceId: 'new-workspace',
+            });
+            expect(client.from.withArgs('brands')).to.have.been.calledTwice;
+            const ownerQuery = client.from.withArgs('brands').getCalls()[1].returnValue;
+            expect(ownerQuery.eq).to.have.been.calledWith('site_id', SITE_ID);
+            expect(client.from.withArgs('sites')).to.have.been.calledOnce;
+            expect(client.from.withArgs('sites').firstCall.returnValue.eq)
+              .to.have.been.calledWith('id', SITE_ID);
+          });
+        });
+      });
+
+      [
+        { withMarket: false, lookupError: false },
+        { withMarket: true, lookupError: false },
+        { withMarket: false, lookupError: true },
+        { withMarket: true, lookupError: true },
+      ].forEach(({ withMarket, lookupError }) => {
+        it(`fails closed on a ${lookupError ? 'failed' : 'foreign or missing'} saved-site lookup before ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
+          const existing = {
+            id: BRAND_UUID, site_id: SITE_ID, status: 'active', semrush_sub_workspace_id: null,
+          };
+          const client = anchoredCreateClient(existing, [existing]);
+          const originalFrom = client.from;
+          client.from = sandbox.stub().callsFake((table) => {
+            const query = originalFrom(table);
+            if (table === 'sites') {
+              query.maybeSingle.resolves({
+                data: null, error: lookupError ? { message: 'private-site-lookup-detail' } : null,
+              });
+            }
+            return query;
+          });
+          const provision = sandbox.stub();
+          const bare = sandbox.stub();
+          const upsert = sandbox.stub();
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: bare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: {
+              name: 'New Brand',
+              status: 'active',
+              ...(withMarket ? {
+                urls: semrushData.urls, semrushMarket: semrushData.semrushMarket,
+              } : {}),
+            },
+            dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+          });
+          expect(response.status).to.equal(lookupError ? 500 : 409);
+          const body = await response.json();
+          if (lookupError) {
+            expect(body.message).to.equal('Failed to verify primary-site organization');
+            expect(response.headers.get('x-error')).to.not.include('private-site-lookup-detail');
+          } else {
+            expect(body.code).to.equal('brand_site_org_mismatch');
+            expect(body.message).to.include('brand "New Brand"');
+          }
+          expect(client.from.withArgs('sites')).to.have.been.calledOnce;
+          expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+          expect(provision).to.not.have.been.called;
+          expect(bare).to.not.have.been.called;
+          expect(upsert).to.not.have.been.called;
+        });
+      });
+
+      [true, false].forEach((withMarket) => {
+        it(`rejects an occupied active anchored brand with omitted status before ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
+          const existing = {
+            id: BRAND_UUID, site_id: SITE_ID, status: 'active', semrush_sub_workspace_id: null,
+          };
+          const client = anchoredCreateClient(existing);
+          const provision = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+          const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+          const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: bare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: {
+              name: 'New Brand',
+              ...(withMarket ? {
+                urls: semrushData.urls, semrushMarket: semrushData.semrushMarket,
+              } : {}),
+            },
+            dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+          });
+          expect(response.status).to.equal(409);
+          expect((await response.json()).code).to.equal('siteUrlTaken');
+          expect(provision).to.not.have.been.called;
+          expect(bare).to.not.have.been.called;
+          expect(upsert).to.not.have.been.called;
+        });
+      });
+
+      it('preserves a flat active anchored re-save without new workspace admission', async () => {
+        const existing = {
+          id: BRAND_UUID, site_id: SITE_ID, status: 'active', semrush_sub_workspace_id: null,
+        };
+        const client = anchoredCreateClient(existing);
+        const provision = sandbox.stub();
+        const bare = sandbox.stub();
+        const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+        const controller = await buildController({
+          provisionBrandSubworkspace: provision,
+          provisionBrandSubworkspaceBare: bare,
+          upsertBrand: upsert,
+          isSerenityActiveForOrg: sandbox.stub().resolves(false),
+        });
+        const response = await controller.createBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { name: 'New Brand', status: 'active' },
+          dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+        });
+        expect(response.status).to.equal(201);
+        expect(client.from.withArgs('brands')).to.have.been.calledOnce;
+        expect(provision).to.not.have.been.called;
+        expect(bare).to.not.have.been.called;
+      });
 
       it('provisions the sub-workspace then creates the brand bound to it (201)', async () => {
         const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
@@ -8832,16 +9910,28 @@ describe('Brands Controller', () => {
       const NEW_SITE = 'b2222222-2222-4222-b222-222222222222';
       const NEW_BASE_URL = 'https://new-site.com';
 
-      // A postgrestClient whose only real read is the target `sites` lookup — every
-      // brand read/write in the handler is stubbed out via the brands-storage mock.
+      // Real preflight reads; vendor calls and brand writes are separately observable.
       function sitesPostgrest({
         targetSite = { id: NEW_SITE, base_url: NEW_BASE_URL, organization_id: ORGANIZATION_ID },
+        primaryOwners = [],
+        sharingEnabled = true,
+        ownersError = null,
+        targetError = null,
       } = {}) {
         return {
-          from: sinon.stub().callsFake(() => ({
+          from: sinon.stub().callsFake((table) => ({
+            then: (resolve) => resolve({
+              data: table === 'brands' ? primaryOwners : [{ flag_value: sharingEnabled }],
+              count: primaryOwners.length,
+              error: table === 'brands' ? ownersError : null,
+            }),
             select: sinon.stub().returnsThis(),
             eq: sinon.stub().returnsThis(),
-            maybeSingle: sinon.stub().resolves({ data: targetSite, error: null }),
+            neq: sinon.stub().returnsThis(),
+            maybeSingle: sinon.stub().resolves({
+              data: table === 'organizations' ? { semrush_workspace_id: 'org-ws' } : targetSite,
+              error: targetError,
+            }),
           })),
         };
       }
@@ -8851,7 +9941,7 @@ describe('Brands Controller', () => {
         updateBrand = sinon.stub().resolves({
           ...current, baseSiteId: NEW_SITE, baseUrl: NEW_BASE_URL,
         }),
-        getBrandBySite = sinon.stub().resolves(null),
+        assertPrimarySiteAvailable = sinon.stub().resolves(),
         propagateSiteUrlToSemrush = sinon.stub().resolves({ projectsUpdated: 1 }),
         projectsForSite = sinon.stub().resolves([{ getSemrushProjectId: () => 'proj-1' }]),
         relinkSiteForRows = sinon.stub().resolves(),
@@ -8860,7 +9950,7 @@ describe('Brands Controller', () => {
           '../../src/support/brands-storage.js': {
             updateBrand,
             getBrandById: sinon.stub().resolves(current),
-            getBrandBySite,
+            assertPrimarySiteAvailable,
             readSerenityFlagScopes: sinon.stub().resolves({ orgRow: null, brandRows: new Map() }),
             getBrandCompetitors: sinon.stub().resolves([]),
           },
@@ -8874,7 +9964,7 @@ describe('Brands Controller', () => {
         });
         const stubs = {
           updateBrand,
-          getBrandBySite,
+          assertPrimarySiteAvailable,
           propagateSiteUrlToSemrush,
           projectsForSite,
           relinkSiteForRows,
@@ -8892,6 +9982,92 @@ describe('Brands Controller', () => {
         };
       }
 
+      [true, false].forEach((sharingEnabled) => {
+        it(`rejects an occupied eligible target before vendor mutation with sharing ${sharingEnabled}`, async () => {
+          const current = {
+            id: BRAND_UUID,
+            name: 'Acme',
+            status: 'active',
+            baseSiteId: OLD_SITE,
+            semrushSubWorkspaceId: 'ws-9',
+          };
+          const postgrestClient = sitesPostgrest({
+            sharingEnabled,
+            primaryOwners: [{ id: 'other-brand', semrush_sub_workspace_id: 'sibling-ws' }],
+          });
+          const storage = await import('../../src/support/brands-storage.js');
+          if (sharingEnabled) {
+            await expect(storage.assertSharedPrimarySiteEligible({
+              organizationId: ORGANIZATION_ID,
+              siteId: NEW_SITE,
+              brandId: BRAND_UUID,
+              semrushSubWorkspaceId: 'ws-9',
+              postgrestClient,
+              log: loggerStub,
+            })).to.be.fulfilled;
+          }
+          const { controller, stubs } = await buildRepointController({
+            current, assertPrimarySiteAvailable: storage.assertPrimarySiteAvailable,
+          });
+          const response = await controller.updateBrandForOrg(repointRequest(postgrestClient));
+          expect(response.status).to.equal(409);
+          expect(await response.json()).to.have.property('code', 'siteUrlTaken');
+          expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
+          expect(stubs.relinkSiteForRows).to.not.have.been.called;
+          expect(stubs.updateBrand).to.not.have.been.called;
+        });
+      });
+
+      it('returns a sanitized owner-read 500 without vendor or brand mutation', async () => {
+        const storage = await import('../../src/support/brands-storage.js');
+        const { controller, stubs } = await buildRepointController({
+          current: {
+            id: BRAND_UUID,
+            name: 'Acme',
+            status: 'active',
+            baseSiteId: OLD_SITE,
+            semrushSubWorkspaceId: 'ws-9',
+          },
+          assertPrimarySiteAvailable: storage.assertPrimarySiteAvailable,
+        });
+        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest({
+          ownersError: { message: 'private-db-detail' },
+        })));
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.have.property('message', 'Failed to verify shared primary-site owners');
+        expect(loggerStub.error).to.have.been.calledWith(
+          '[llmo-8295] primary-site owner lookup failed',
+          sinon.match({ organizationId: ORGANIZATION_ID, siteId: NEW_SITE, error: 'private-db-detail' }),
+        );
+        expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
+        expect(stubs.relinkSiteForRows).to.not.have.been.called;
+        expect(stubs.updateBrand).to.not.have.been.called;
+      });
+
+      it('sanitizes the target-site lookup failure before any repoint mutation', async () => {
+        const { controller, stubs } = await buildRepointController({
+          current: {
+            id: BRAND_UUID,
+            name: 'Acme',
+            status: 'active',
+            baseSiteId: OLD_SITE,
+            semrushSubWorkspaceId: 'ws-9',
+          },
+        });
+        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest({
+          targetError: { message: 'private-target-detail' },
+        })));
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.have.property('message', 'Failed to resolve target site');
+        expect(loggerStub.error).to.have.been.calledWith(
+          '[llmo-8295] target-site lookup failed',
+          sinon.match({ organizationId: ORGANIZATION_ID, error: 'private-target-detail' }),
+        );
+        expect(stubs.updateBrand).to.not.have.been.called;
+        expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
+        expect(stubs.relinkSiteForRows).to.not.have.been.called;
+      });
+
       it('re-points an active Semrush brand: propagates new URL, re-links rows, returns 200', async () => {
         const current = {
           id: BRAND_UUID,
@@ -8907,6 +10083,14 @@ describe('Brands Controller', () => {
 
         expect(response.status).to.equal(200);
         expect(stubs.propagateSiteUrlToSemrush).to.have.been.calledOnce;
+        expect(stubs.assertPrimarySiteAvailable).to.have.been.calledBefore(
+          stubs.propagateSiteUrlToSemrush,
+        );
+        expect(stubs.assertPrimarySiteAvailable.firstCall.args[0]).to.include({
+          organizationId: ORGANIZATION_ID,
+          siteId: NEW_SITE,
+          brandId: BRAND_UUID,
+        });
         const propArgs = stubs.propagateSiteUrlToSemrush.firstCall.args[0];
         expect(propArgs.newBaseURL).to.equal(NEW_BASE_URL);
         expect(propArgs.workspaceId).to.equal('ws-9');
@@ -8943,13 +10127,16 @@ describe('Brands Controller', () => {
         expect(await response.json()).to.include({ baseSiteId: NEW_SITE, publishPending: true });
       });
 
-      it('returns 409 siteUrlTaken when the target is another active brand\'s primary site', async () => {
+      it('passes through an occupied-target conflict before Semrush propagation or persistence', async () => {
         const current = {
           id: BRAND_UUID, name: 'Acme', status: 'active', baseSiteId: OLD_SITE, semrushSubWorkspaceId: 'ws-9',
         };
         const { controller, stubs } = await buildRepointController({
           current,
-          getBrandBySite: sinon.stub().resolves({ id: 'other-brand-uuid' }),
+          assertPrimarySiteAvailable: sinon.stub().rejects(Object.assign(
+            new Error('Site is already in use'),
+            { status: 409, code: 'siteUrlTaken' },
+          )),
         });
 
         const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest()));
@@ -12543,24 +13730,19 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(200);
     });
 
-    it('returns 400 when status is not active or pending', async () => {
-      const response = await brandsController.transitionBrandStatusForOrg({
-        ...context,
-        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
-        data: { status: 'deleted' },
-        dataAccess: mockDataAccess,
+    [undefined, 'deleted', 'Active', 'invalid', null, '', false, 0, [], {}].forEach((status) => {
+      it(`rejects ${JSON.stringify(status)} status before organization or storage reads`, async () => {
+        const response = await brandsController.transitionBrandStatusForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: status === undefined ? {} : { status },
+          dataAccess: mockDataAccess,
+        });
+        expect(response.status).to.equal(400);
+        expect((await response.json()).message).to.equal("status must be one of 'active' or 'pending'");
+        expect(mockDataAccess.Organization.findById).to.not.have.been.called;
+        expect(mockDataAccess.services.postgrestClient.from).to.not.have.been.called;
       });
-      expect(response.status).to.equal(400);
-    });
-
-    it('returns 400 when status is missing', async () => {
-      const response = await brandsController.transitionBrandStatusForOrg({
-        ...context,
-        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
-        data: {},
-        dataAccess: mockDataAccess,
-      });
-      expect(response.status).to.equal(400);
     });
 
     it('returns 400 when organization ID is missing', async () => {
@@ -13054,6 +14236,7 @@ describe('Brands Controller — defensive branch coverage', () => {
             from: stub().callsFake(() => ({
               select: stub().returnsThis(),
               eq: stub().returnsThis(),
+              neq: stub().returnsThis(),
               maybeSingle: stub().resolves({
                 data: { id: BRAND_UUID, name: 'New Brand' },
                 error: null,

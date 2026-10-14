@@ -63,7 +63,9 @@ import {
   logSiteOrphanedAfterCreate,
   resolveProductCode,
 } from '../support/tier-provisioning.js';
-import { getBrandBySite, isSemrushMarketMirrorSite } from '../support/brands-storage.js';
+import {
+  getBrandBySite, isSemrushMarketMirrorSite, listPrimarySiteOwners,
+} from '../support/brands-storage.js';
 import { normalizeHostCase } from '../support/url-utils.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
 import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
@@ -1224,8 +1226,10 @@ function SitesController(ctx, log, env) {
       : requestBody.baseURL;
 
     // A site's URL backing a Semrush-managed brand can be changed, but only for the
-    // brand's OWN primary site — see serenity-docs#349. A registrable-domain change is
-    // ALSO allowed here today, on the strength of an earlier version of this comment that
+    // brand's OWN primary site with no non-deleted siblings — see serenity-docs#349.
+    // Shared primary URLs stay immutable until multi-brand propagation is supported.
+    // A registrable-domain change is ALSO allowed here today, on the strength of
+    // an earlier version of this comment that
     // claimed Semrush's project PATCH persists a changed `domain` (not just `primary_url`)
     // and that "would this lose history?" therefore does not apply to a cross-domain edit.
     // That claim was WRONG and has been corrected — live-verified 2026-09-01 against
@@ -1271,6 +1275,25 @@ function SitesController(ctx, log, env) {
         let attachedBrand = null;
         let isMirror = false;
         try {
+          const owners = await listPrimarySiteOwners(
+            site.getOrganizationId(),
+            site.getId(),
+            postgrestClient,
+            log,
+          );
+          if (owners.length > 1) {
+            log.warn('updateSite: rejected shared primary-site URL change', {
+              organizationId: site.getOrganizationId(),
+              siteId: site.getId(),
+              ownerCount: owners.length,
+            });
+            return createResponse({
+              message: 'Updating the URL of a shared primary site is not allowed',
+              code: 'shared_site_url_immutable',
+            }, 409);
+          }
+          // The complete minimal owner read includes pending rows; this active DTO read
+          // supplies aliases for propagation without widening all admission queries.
           attachedBrand = await getBrandBySite(
             site.getOrganizationId(),
             site.getId(),
@@ -1292,7 +1315,7 @@ function SitesController(ctx, log, env) {
 
         // v1 scope: market-mirror sites stay immutable (see comment above).
         if (isMirror) {
-          return forbidden('Updating the URL of a site attached to a Semrush-managed brand is not allowed');
+          return forbidden('Updating the URL of a Semrush market-mirror site is not allowed');
         }
 
         if (hasText(attachedBrand?.semrushSubWorkspaceId)) {

@@ -19,6 +19,7 @@ import {
 } from './utils.js';
 import { apiKey, apiUrl } from '../config/config.js';
 import { expectedJob1Result } from '../fixtures/jobs.js';
+import { expectValidUUID } from './spacecat-utils.js';
 
 const log = console;
 
@@ -27,7 +28,9 @@ export { makeSpacecatRequest } from './spacecat-utils.js';
 export async function createAndValidateNewImportJob({
   bundledImportJsPath,
   expectedJobResult = expectedJob1Result,
+  jobIdsToCleanUp,
 } = {}) {
+  expect(jobIdsToCleanUp, 'live import cleanup tracking').to.be.an('array');
   const data = getNewImportJobRequestData({
     urls: [
       'https://implementationdetails.dev/blog/2023/10/17/aem-trial-whats-in-the-box/',
@@ -51,6 +54,8 @@ export async function createAndValidateNewImportJob({
   expect(response.status).to.equal(202);
 
   const newJob = await response.json();
+  expectValidUUID(newJob.id);
+  jobIdsToCleanUp.push(newJob.id);
   log.info('Created job:', newJob.id);
 
   expect(newJob).to.be.an('object');
@@ -65,7 +70,8 @@ export async function createAndValidateNewImportJob({
 }
 
 export async function deleteJobs(jobIdsToCleanUp) {
-  for (const jobId of jobIdsToCleanUp) {
+  while (jobIdsToCleanUp.length > 0) {
+    const [jobId] = jobIdsToCleanUp;
     // eslint-disable-next-line no-await-in-loop
     const response = await makeRequest({
       url: `${apiUrl}/${jobId}`,
@@ -82,8 +88,7 @@ export async function deleteJobs(jobIdsToCleanUp) {
 
     log.info('Deleted job:', jobId);
 
-    // Remove from the array
-    jobIdsToCleanUp.splice(jobIdsToCleanUp.indexOf(jobId), 1);
+    jobIdsToCleanUp.shift();
   }
 }
 

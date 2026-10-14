@@ -4505,14 +4505,15 @@ describe('SerenityController', () => {
       });
     });
 
-    ['pending', 'active'].forEach((status) => {
-      it(`activate returns a terminal 409 without changing ${status} status on a primary-site collision`, async () => {
+    ['pending', 'active'].flatMap((status) => [BRAND_BASE_SITE_CONFLICT, 'siteUrlTaken']
+      .map((code) => ({ status, code }))).forEach(({ status, code }) => {
+      it(`activate returns a terminal 409 without changing ${status} status on ${code}`, async () => {
         getBrandIdentityStub.resolves({
           id: BRAND, baseSiteId: 'site-uuid-1', createdBy: 'llmo-slack-onboarding',
         });
         handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
         const conflict = Object.assign(new Error('This site is already the primary URL for another brand'), {
-          status: 409, code: BRAND_BASE_SITE_CONFLICT,
+          status: 409, code,
         });
         updateBrandStub.rejects(conflict);
         const log = fakeLog();
@@ -4534,6 +4535,86 @@ describe('SerenityController', () => {
         expect(result.markets[0].status).to.equal(201);
         expect(log.error).not.to.have.been.called;
         expect(log.info).to.have.been.calledWithMatch('SERENITY_ACTIVATE_SITE_CONFLICT');
+      });
+    });
+
+    ['pending', 'active'].flatMap((status) => ['shared_sites_not_enabled', 'shared_site_not_eligible']
+      .map((code) => ({ status, code }))).forEach(({ status, code }) => {
+      it(`activate preserves terminal ${code} and ${status} status after market provisioning`, async () => {
+        getBrandIdentityStub.resolves({
+          id: BRAND, baseSiteId: 'site-uuid-1', createdBy: 'llmo-slack-onboarding',
+        });
+        handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: { publishStatus: 'done' } });
+        const message = 'Shared primary-site policy rejected the binding';
+        updateBrandStub.rejects(Object.assign(new Error(message), { status: 409, code }));
+        const log = fakeLog();
+        const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+          brand: makeBrandModel({ getStatus: () => status }),
+          data: {
+            completeOnboarding: status === 'pending',
+            brandDomain: 'x.com',
+            brandNames: ['X'],
+            markets: [{ market: 'us', languageCode: 'en' }],
+          },
+        }));
+        expect(response.status).to.equal(409);
+        const result = await readBody(response);
+        expect(result).to.include({ status, error: code, message });
+        expect(result.markets).to.have.length(1);
+        expect(result.markets[0].status).to.equal(201);
+        expect(log.error).not.to.have.been.called;
+        expect(log.info).to.have.been.calledWithMatch('SERENITY_ACTIVATE_GUARD_CONFLICT');
+      });
+    });
+
+    ['pending', 'active'].forEach((status) => {
+      [
+        { status: 409, code: 'brand_stale_write' },
+        { status: 409, code: 'unknown_ownership_conflict' },
+        { status: 503, code: 'siteUrlTaken' },
+        { status: 503, code: 'shared_site_not_eligible' },
+      ].forEach((failure) => {
+        it(`activate retains save divergence for ${status} status (${failure.status}/${failure.code})`, async () => {
+          getBrandIdentityStub.resolves({
+            id: BRAND, baseSiteId: 'site-uuid-1', createdBy: 'llmo-slack-onboarding',
+          });
+          const market = { publishStatus: 'done' };
+          handlers.handleCreateMarketSubworkspace.resolves({ status: 201, body: market });
+          updateBrandStub.rejects(Object.assign(new Error('Save failed'), failure));
+          const log = fakeLog();
+          const brand = makeBrandModel({ getStatus: () => status });
+          const response = await SerenityController({ env: {} }, log, {}).activate(fakeContext({
+            brand,
+            data: {
+              completeOnboarding: status === 'pending',
+              brandDomain: 'x.com',
+              brandNames: ['X'],
+              markets: [{ market: 'us', languageCode: 'en' }],
+            },
+          }));
+          expect(response.status).to.equal(status === 'pending' ? 502 : 207);
+          const result = await readBody(response);
+          expect(result).to.include({ brandId: BRAND, status });
+          if (status === 'pending') {
+            expect(result.error).to.equal('serenityActivationIncomplete');
+          } else {
+            expect(result).not.to.have.property('error');
+          }
+          expect(result.markets).to.deep.equal([
+            {
+              market: 'us', languageCode: 'en', status: 201, body: market,
+            },
+          ]);
+          expect(updateBrandStub).to.have.been.calledOnce;
+          expect(brand.setStatus).not.to.have.been.called;
+          expect(brand.save).not.to.have.been.called;
+          expect(log.error).to.have.been.calledWithMatch(
+            'SERENITY_ACTIVATE_SAVE_DIVERGENCE',
+            failure,
+          );
+          expect(log.info).not.to.have.been.calledWithMatch('SERENITY_ACTIVATE_SITE_CONFLICT');
+          expect(log.info).not.to.have.been.calledWithMatch('SERENITY_ACTIVATE_GUARD_CONFLICT');
+        });
       });
     });
 

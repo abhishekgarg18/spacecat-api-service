@@ -18,7 +18,7 @@ import { apiBaseUrl } from './utils/spacecat-utils.js';
 describe('Serenity Product Analysis deployed authentication', function suite() {
   this.timeout(30000);
   before(function gate() {
-    if (process.env.ENVIRONMENT === 'prod' || !process.env.IMS_ACCESS_TOKEN) {
+    if (process.env.ENVIRONMENT === 'prod') {
       this.skip();
     }
   });

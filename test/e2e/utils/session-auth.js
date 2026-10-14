@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { apiBaseUrl } from './spacecat-utils.js';
+import { apiBaseUrl } from '../config/config.js';
 
 // x-api-key is deprecated starting August 2026. Two ways to authenticate:
 // - S2S consumer (SITES-48671, preferred - this is what CI uses): IMS
@@ -27,6 +27,14 @@ const IMS_SCOPE = 'openid,AdobeID,user_management_sdk';
 const IMS_ORG_ID = '8C6043F15F43B6390A49401A@AdobeOrg'; // AEM Sites Engineering
 
 let cachedSessionTokenPromise;
+
+async function readSessionToken(response, path) {
+  const { sessionToken } = await response.json();
+  if (typeof sessionToken !== 'string' || !sessionToken.trim()) {
+    throw new Error(`${path} response is missing sessionToken`);
+  }
+  return sessionToken;
+}
 
 async function getImsAccessToken(clientId, clientSecret) {
   const response = await fetch(IMS_TOKEN_ENDPOINT, {
@@ -64,8 +72,7 @@ async function loginViaS2S(clientId, clientSecret) {
     const body = await response.text();
     throw new Error(`POST /auth/s2s/login failed (${response.status}): ${body}`);
   }
-  const { sessionToken } = await response.json();
-  return sessionToken;
+  return readSessionToken(response, 'POST /auth/s2s/login');
 }
 
 async function loginViaImsUserToken(imsAccessToken) {
@@ -77,13 +84,15 @@ async function loginViaImsUserToken(imsAccessToken) {
   if (!response.ok) {
     throw new Error(`POST /auth/login failed with status ${response.status}`);
   }
-  const { sessionToken } = await response.json();
-  return sessionToken;
+  return readSessionToken(response, 'POST /auth/login');
 }
 
 async function login() {
   const clientId = process.env.API_E2E_TESTS_CLIENT_ID_DEV;
   const clientSecret = process.env.API_E2E_TESTS_CLIENT_SECRET_DEV;
+  if (Boolean(clientId) !== Boolean(clientSecret)) {
+    throw new Error('Both DEV S2S client credentials must be configured');
+  }
   if (clientId && clientSecret) {
     return loginViaS2S(clientId, clientSecret);
   }

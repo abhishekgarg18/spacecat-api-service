@@ -71,7 +71,7 @@ All brand endpoints return and accept the same shape:
 ```
 
 **Field notes:**
-- `baseSiteId` — UUID of the brand's primary site. Optional on create; **immutable** once set (ignored on PATCH). Must be unique per organization (409 if already taken). Brands created without `baseSiteId` are forced to `pending` status.
+- `baseSiteId` — UUID of the brand's primary site in the same organization. Optional on create; an upsert preserves an existing anchor, while an explicit PATCH can re-point it. Brands created without an anchor are forced to `pending`. Shared bindings follow the eligibility rule below; the existing database index still rejects a second binding until the coordinated migration.
 - `baseUrl` — read-only, resolved from `baseSiteId` (the site's `base_url`). Not accepted on write.
 - `status` — `active` (default), `pending`, or `deleted`; use `pending` for brands awaiting review. Forced to `pending` if `baseSiteId` is not provided on create.
 - `origin` — `human` (default) or `ai`
@@ -123,8 +123,11 @@ brands retain their status with HTTP 207.
 Activation routes `409 brand_stale_write` through the same incomplete path; a retry
 re-reads state server-side before the guarded write. Permanent name and site-ownership conflicts return HTTP 409
 with `error: brand_duplicate_active_name` or `error: brand_site_org_mismatch` and
-corrective messages. `brand_base_site_conflict` produces
-`409 serenityActivationSiteConflict`, requiring a different primary URL. These
+corrective messages. Both the legacy `brand_base_site_conflict` and current
+`siteUrlTaken` storage codes produce `409 serenityActivationSiteConflict`,
+requiring a different primary URL. Shared-binding policy rejections return
+HTTP 409 with `error: shared_sites_not_enabled` or `error: shared_site_not_eligible`
+and the policy's corrective message. These
 terminal conflicts preserve the brand's status and per-market results; an
 already-active brand is not reported as pending.
 The pointer-only model-save fallback without the binding writer emits
@@ -169,6 +172,99 @@ empty only the workspace created by that request.
 
 ---
 
+## Shared primary-site eligibility (LLMO-8295)
+
+Sharing is off by default. An organization must explicitly enable
+`LLMO/shared_primary_sites`; brand overrides do not enable this org-only gate.
+While off, storage admission of new shared bindings, changed sub-workspaces and
+promotions returns `409` with `code: shared_sites_not_enabled`.
+Until LLMO-8301, controller create/first-anchor, by-name promotion,
+first-workspace provisioning on an existing active anchor, and explicit
+re-point requests onto another non-deleted owner's site instead return `409`
+with `code: siteUrlTaken`
+before either provisioning path, URL propagation or project relinking, regardless
+of the sharing flag. Unchanged existing shared upserts preserve their bindings,
+including pending brands that remain pending. Enable it for reviewed canary orgs only
+after LLMO-8301 and the required pipeline guards are deployed. This flag is read
+without a TTL cache.
+
+Before a new binding, sub-workspace change, re-point or promotion is admitted, every
+non-deleted primary owner must have effective `LLMO/serenity=true` and a distinct
+`semrush_sub_workspace_id`. The organization must have a `semrush_workspace_id`.
+Brand-scoped flags override the organization flag. Pending owners count, so an
+unprovisioned draft cannot bind an already-owned site. Deleted owners and arbitrary
+`brand_sites` citation links do not determine primary ownership.
+
+An ineligible request returns `409` with `code: shared_site_not_eligible`.
+Failed policy reads are server errors; no owner is guessed. Re-point preflight
+runs before Semrush URL propagation. Single-owner legacy bindings remain allowed.
+
+The API check is not a concurrency or administrative-write guarantee. LLMO-8301
+must install transactional enforcement before dropping `brands_base_site_unique`.
+Until that migration, the temporary controller availability guard prevents an
+eligible second binding from reaching vendor mutation and then the existing
+database conflict. LLMO-8301 must remove that guard only together with transactional
+enforcement and index removal; turning on the flag is not sufficient. Storage
+eligibility is intentionally re-read at the write seam for direct callers.
+Shared-site UI creation and unsafe pipelines are not enabled by this API change.
+
+Primary-owner verification includes pending rows and uses a minimal projection.
+The subsequent active-brand lookup for single-owner URL propagation supplies
+the complete DTO and aliases; these are intentionally separate contracts.
+Shared URL immutability remains the safety policy until a separately reviewed
+fan-out design exists. Rollout owners must verify LLMO-8301 and pipeline guards
+before enablement; no production rollout or backfill is part of this change.
+
+### Collision codes and LLMO-8301 entry criteria
+
+Clients must distinguish the rejection reason, not key on one generic "taken site" code:
+
+| Code | Contract |
+| --- | --- |
+| `siteUrlTaken` | Exclusive-site collision, including a race at the current unique index; both create and update storage backstops use it. |
+| `shared_sites_not_enabled` | A new shared admission or relevant promotion requires an org rollout gate that is off. |
+| `shared_site_not_eligible` | Sharing policy rejects owner Serenity/workspace eligibility. |
+
+LLMO-8301 must map transactional policy rejections to the same rollout/eligibility
+codes, rather than collapsing them into an exclusive-site collision.
+
+After uniqueness removal, eligible sharing must succeed rather than produce a
+collision. The coordinated [LLMO-8301](https://jira.corp.adobe.com/browse/LLMO-8301)
+API/DB change must prove positive create, re-point and promotion with an occupied
+eligible site through real HTTP/PostgreSQL, plus concurrent/direct-write policy
+rejection and gate-off preservation of unchanged active re-POSTs. Positive admission
+tests must fail while the temporary blanket sibling rejection remains; do not couple
+the gate to a helper's name or remove its shared by-name identity-resolution contract.
+Do not retire the guard by detecting a missing index at runtime.
+The same pre-vendor admission/reservation contract must cover an active, anchored
+brand receiving its first workspace; legacy anchor preservation alone is not
+sufficient before that provisioning operation.
+
+LLMO-8301's acceptance criteria must also soft-delete a pending Slack draft
+between the pre-vendor identity read and the write-time lookup, after the
+controller has deferred provisioning. Reject the stale identity or restart the
+full admission/provisioning flow coherently: never commit an active replacement
+brand whose workspace provisioning was skipped. Assert persisted identity/status/
+workspace and vendor state at the real API/database seam. The current uniqueness
+index is an ownership backstop, not a lifecycle guarantee for this race.
+
+Already-provisioned re-saves continue to accept valid legacy market/prompt inputs
+without creating a market or prompts, with an informational diagnostic and no
+market/project/prompt-generation result. This preserves re-save compatibility
+rather than adding a new `400`/`409`; the market-creation endpoint owns that work.
+
+Serenity `/serenity/activate` has a separate existing partial-success contract:
+its final storage conflict can leave markets live upstream while the brand stays
+pending (`serenityActivationSiteConflict`). That path is **not repaired here** and
+is not covered by the generic DRS/audit pipeline guards. LLMO-8301's coordinated
+API activation follow-up must establish admission/reservation before vendor writes,
+preserve typed rejection reasons and define durable recovery for a race after
+provisioning. This is a canary entry criterion, with adversarial activation/vendor
+seam proof required before enablement; the API and database rollout owners must
+approve the recovery/backout contract.
+
+---
+
 ## GET /v2/orgs/:spaceCatId/brands
 
 Returns all non-deleted brands for the organization, sorted alphabetically by name.
@@ -201,13 +297,88 @@ Returns a single brand. `brandId` must be a UUID (name lookup is not supported f
 
 Creates a brand. Uses `organization_id + name` as the upsert conflict key — posting a brand with an existing name updates it instead.
 
+Only an omitted `status` defaults to `active`. A provided value must be exactly
+`active` or `pending`; other values (including `deleted`, mixed-case strings,
+`null` and empty strings) return `400` before controller organization/storage reads or
+vendor work.
+
+An existing active, provisioned brand is resolved before any create-only Semrush
+provisioning. Its UUID, primary site and sub-workspace are preserved, including
+when shared-primary-site admission is disabled. Re-saving it does not provision a
+new sub-workspace or initial market; use the market API to add markets. First
+anchors, promotions and genuine workspace changes still require admission.
+An active anchored brand without a workspace must pass the existing pre-vendor
+occupancy check using its persisted site/UUID before either provisioning path.
+Its own binding is not a conflict. Another owner returns `409 siteUrlTaken`
+without vendor mutation, even with the rollout flag enabled, until separately
+approved transactional sharing admission replaces that temporary guard.
+Flat re-saves and already-provisioned workspace reuse are unchanged.
+The upstream writer's binding class is non-null, including legacy blank pointers:
+such pointers are preserved rather than repaired or replaced by by-name POST.
+First-workspace provisioning applies only to a null/absent saved binding. Its
+conditional write retains the saved UUID and fails with `brand_stale_write` if
+another request claims a different binding first; it does not retry onto that
+workspace. Provisioning carries its pre-vendor binding snapshot to storage:
+a different allocated/saved workspace or deletion of the provisioned identity
+returns `409 brand_stale_write`, rather than silently discarding the allocated
+workspace. Convergence on the same allocated workspace is accepted under an
+exact binding fence. A different same-name identity retains `brand_name_conflict`.
+The saved anchor determines ownership admission, not the initial market's tracking
+URL: that market's domain and normalized primary URL still come from the request's
+`urls`. A different incoming `baseSiteId` does not re-point an existing anchor.
+No URL-to-anchor alignment is inferred by this preflight.
+An explicit `status: pending` request skips new workspace provisioning, but an
+active brand cannot be demoted through this by-name POST: storage returns
+`409 brand_status_demotion_not_allowed`. Intentional demotion uses the dedicated
+`PATCH /v2/orgs/:spaceCatId/brands/:brandId/status` endpoint.
+Malformed Semrush create inputs return `400` before ownership preflight.
+
+An existing pending Slack-onboarding draft retains `pending` on an omitted or
+`active` status enrichment re-save. Admission, storage and provisioning use that
+same effective status: the request does not promote it or create a workspace,
+market, project or prompt-generation job, even on an unchanged shared anchor.
+Its persisted UUID, primary site, workspace and provenance are retained; the
+response remains `201` with the pending brand. Market/prompt inputs are still
+validated; valid create-only inputs are ignored with an informational diagnostic,
+not saved for later execution. Use authenticated Serenity activation with
+`completeOnboarding: true` for Slack draft provisioning and approval.
+
+Malformed inputs intentionally retain their existing `400` contract before
+identity discovery, even when that discovery would find a preserved Slack draft.
+With omitted or `active` status, a supplied `semrushMarket` requires a primary
+URL; `generatePrompts: true` also requires non-empty `semrushModelIds`. An explicit
+`pending` request skips those provisioning-only URL/model checks but still requires
+valid market/language inputs. Deferred provisioning does not widen accepted input.
+
+A successful explicit `pending` upsert also logs ignored market/prompt inputs. One
+`[llmo-8295] brand upsert skips create-only market provisioning` event identifies
+the reason as `slack_draft_pending`, `already_provisioned`, or `pending_requested`
+for other explicitly pending requests. It is emitted only after `upsertBrand`
+succeeds and uses the persisted brand ID, including on fresh creates. No skip event
+is emitted without such inputs or on a rejected write, including a demotion `409`.
+The storage preservation diagnostic shares the `[llmo-8295]` tag.
+The persisted response `status: pending` is the machine-readable signal that no
+activation happened: `201` confirms the enrichment write, not activation or a
+queued provisioning job. No additional deferred flag is added to the response.
+
+The pre-vendor identity snapshot is not a lock. Concurrent soft deletion can make
+the write-time lookup resolve a fresh identity. A fresh binding still rechecks
+organization and shared-site eligibility, including owners, but those reads and
+the write are not atomic. LLMO-8301 must enforce effective status and owner
+admission in one transactional write before removing `brands_base_site_unique`.
+
+Post-LLMO-8301 follow-up: evaluate whether all lifecycle changes on existing rows
+should move from by-name POST to the dedicated status endpoint. That requires a
+consumer inventory and a separately reviewed compatibility contract; existing
+valid promotion and re-save behavior is not changed by this slice.
+
 **Request body:**
 
 | Field | Required | Description |
 |-------|----------|-------------|
 | `name` | yes | Brand name (unique per org) |
-| `baseSiteId` | no | UUID of the primary site for this brand. Immutable once set. Unique per org (409 if taken). If omitted, status is forced to `pending`. |
-| `status` | no | `active` (default) or `pending`. Forced to `pending` if `baseSiteId` is not provided. |
+| `baseSiteId` | no | UUID of the primary site. An upsert preserves an existing anchor. New shared bindings require the eligibility rule above. If no anchor exists, status is forced to `pending`. |
+| `status` | no | Exactly `active` or `pending`; defaults to `active` only when omitted. A new unanchored brand and an existing pending Slack draft remain `pending`. |
 | `origin` | no | `human` (default) or `ai` |
 | `description` | no | Free-text description |
 | `vertical` | no | Industry vertical |
@@ -230,9 +401,13 @@ Partially updates a brand. Only fields present in the request body are modified.
 
 **Important:** All child arrays (`brandAliases`, `competitors`, `socialAccounts`, `earnedContent`, `urls`) use **full replace semantics** — when a field is present in the request body, all existing entries for that field are deleted and replaced with the submitted list. Omit a field entirely to leave it unchanged.
 
-**Note:** `baseSiteId` is immutable — if the brand already has a `baseSiteId`, any value sent via PATCH is silently ignored. If the brand does not yet have a `baseSiteId`, it can be set via PATCH (subject to uniqueness validation). `baseUrl` is read-only and stripped from PATCH payloads.
+**Note:** An explicit `baseSiteId` PATCH can set or re-point the primary site,
+subject to same-org validation and shared-site eligibility. A pending brand may
+clear its anchor with `baseSiteId: null`. `baseUrl` is read-only and stripped
+from PATCH payloads.
 
-**Request body:** Any subset of the brand fields listed in the POST section above (except `baseSiteId` which is immutable once set, and `baseUrl` which is read-only).
+**Request body:** Any subset of the brand fields listed in the POST section above,
+except read-only `baseUrl`.
 
 **Response:** Updated brand object (`200`), or `404` if not found.
 
@@ -289,7 +464,7 @@ Prompt management endpoints are documented separately. See [Prompts Management A
 | 400 | Missing or invalid `spaceCatId` (not a UUID); missing `brandId` or `name` |
 | 403 | User does not have access to the organization |
 | 404 | Organization not found; brand not found |
-| 409 | `baseSiteId` is already assigned as the primary URL for another brand in this org |
+| 409 | Sharing is disabled (`shared_sites_not_enabled`), eligibility is not met (`shared_site_not_eligible`), or the existing uniqueness index rejects another primary binding |
 | 503 | PostgREST service unavailable (V2 config requires Postgres) |
 | 500 | Unexpected storage error |
 

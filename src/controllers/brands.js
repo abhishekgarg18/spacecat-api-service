@@ -83,6 +83,9 @@ import {
   setBrandAssociatedBrandStatus,
   withoutReviewCandidates,
   getBrandBySite,
+  assertPrimarySiteAvailable,
+  resolveBrandUpsertStatus,
+  isPreservedSlackDraft,
   getBrandCompetitors,
   getBrandAliases,
   readSerenityFlagScopes,
@@ -514,6 +517,12 @@ function BrandsController(ctx, log, env) {
       500,
       { [HEADER_ERROR]: cleanupHeaderValue(rawMessage) },
     );
+  }
+
+  function validateBrandStatus(status) {
+    return status === 'active' || status === 'pending'
+      ? null
+      : badRequest("status must be one of 'active' or 'pending'");
   }
 
   function validateBrandGuidanceFields(brandData = {}) {
@@ -2324,6 +2333,11 @@ function BrandsController(ctx, log, env) {
       if (!hasText(brandData.name)) {
         return badRequest('Brand name is required');
       }
+      const invalidStatus = brandData.status === undefined
+        ? null : validateBrandStatus(brandData.status);
+      if (invalidStatus) {
+        return invalidStatus;
+      }
       const invalidGuidance = validateBrandGuidanceFields(brandData)
         || validateRelatedBrands(brandData.relatedBrands);
       if (invalidGuidance) {
@@ -2396,51 +2410,65 @@ function BrandsController(ctx, log, env) {
         return forbidden('Serenity is not active for this organization');
       }
       const isSemrushMode = serenityActive;
+      let market;
+      let languageCode;
+      let brandDomain = '';
+      let modelIds = [];
       if (isSemrushMode) {
-        let market;
-        let languageCode;
         if (hasSemrushMarket) {
           ({ market, languageCode } = semrushMarket);
           if (!hasText(market) || !hasText(languageCode)) {
             return badRequest('semrushMarket requires market and languageCode');
           }
         } else if (generatePrompts) {
-          // Generating prompts needs a project, which needs a (market, language).
           return badRequest('market and languageCode are required when generatePrompts is true');
         }
-        if (isPendingBrand) {
-          // A pending (draft) brand defers ALL Semrush provisioning — no
-          // sub-workspace, no project. Its markets are added later from the Markets
-          // tab, and pending→active activation is sub-workspace-only (LLMO-6405), so
-          // nothing needs to be stashed at create time. The row lands as 'pending'
-          // because it has no anchor (no site_id, no semrush_sub_workspace_id) — see
-          // upsertBrand's anchor check.
-          //
-          // SITES-49448: brands.pending_semrush_provisioning is being retired — this
-          // was its last create-time writer. The staging blob no longer serves any
-          // activation path, so the draft is saved without one.
-        } else if (hasSemrushMarket) {
-          const brandDomain = brandDomainFromPayload(brandData);
-          if (!brandDomain || !hasText(brandDomain)) {
+        if (!isPendingBrand && hasSemrushMarket) {
+          const candidateDomain = brandDomainFromPayload(brandData);
+          if (!candidateDomain || !hasText(candidateDomain)) {
             return badRequest('A primary URL is required to provision a Semrush brand');
           }
+          brandDomain = candidateDomain;
+          modelIds = Array.isArray(brandData.semrushModelIds)
+            ? brandData.semrushModelIds.filter(hasText)
+            : [];
+          if (generatePrompts && modelIds.length === 0) {
+            return badRequest('semrushModelIds must list at least one AI model to track');
+          }
+        }
+      }
+      const existing = await assertPrimarySiteAvailable({
+        organizationId: spaceCatId,
+        siteId: brandData.baseSiteId,
+        brandName: brandData.name,
+        brandStatus: brandData.status,
+        provisioning: isSemrushMode && !isPendingBrand,
+        postgrestClient,
+        log,
+      });
+      // Match the writer's non-null binding class, including legacy blank pointers.
+      const alreadyProvisioned = existing?.status === 'active'
+        && existing.semrush_sub_workspace_id != null;
+      const deferProvisioning = resolveBrandUpsertStatus(existing, brandData.status) === 'pending';
+      let skipReason = null;
+      if (alreadyProvisioned) {
+        skipReason = 'already_provisioned';
+      } else if (isPreservedSlackDraft(existing, brandData.status)) {
+        skipReason = 'slack_draft_pending';
+      } else if (deferProvisioning) {
+        skipReason = 'pending_requested';
+      }
+      if (isSemrushMode && !alreadyProvisioned) {
+        if (deferProvisioning) {
+          // Pending creates and preserved Slack drafts defer workspace, market and prompt work.
+          // Authenticated activation owns Slack provisioning; no staging blob is written.
+        } else if (hasSemrushMarket) {
           provisionedBrandDomain = brandDomain;
           // The url the initial market's project should TRACK, from the same
           // payload URL `brandDomain` reduces to a host. Null when the payload
           // spells its primary URL in a form the identity rejects; the create
           // handler then falls back to the host identity, as it did before.
           provisionedBrandPrimaryUrl = brandPrimaryUrlFromPayload(brandData);
-          // A prompt-generating project needs at least one AI model (LLM) to
-          // track. The wizard collects them; reject a prompt-generating Semrush
-          // create that omits them. With generatePrompts=false the project is
-          // created empty, so models are optional (it tracks nothing until the
-          // user adds them later).
-          const modelIds = Array.isArray(brandData.semrushModelIds)
-            ? brandData.semrushModelIds.filter(hasText)
-            : [];
-          if (generatePrompts && modelIds.length === 0) {
-            return badRequest('semrushModelIds must list at least one AI model to track');
-          }
           // Brand aliases drive branded/non-branded prompt classification and the
           // project brand_names. Normalize to `{ name, regions }` (accepting both
           // payload shapes: plain strings — region-less — or `{ name, regions }`),
@@ -2460,7 +2488,7 @@ function BrandsController(ctx, log, env) {
             socialAccounts: brandData.socialAccounts,
             earnedContent: brandData.earnedContent,
           };
-          provisionedBrandId = randomUUID();
+          provisionedBrandId = existing?.id || randomUUID();
           const provisioned = await provisionBrandSubworkspace(context, {
             spaceCatId,
             brandId: provisionedBrandId,
@@ -2526,7 +2554,7 @@ function BrandsController(ctx, log, env) {
           // no project is provisioned. Markets are added afterwards from the Markets
           // tab. The brand is anchored by its primary site (baseSiteId, persisted by
           // upsertBrand below) AND by its Semrush sub-workspace.
-          provisionedBrandId = randomUUID();
+          provisionedBrandId = existing?.id || randomUUID();
           const bare = await provisionBrandSubworkspaceBare(context, {
             spaceCatId,
             brandId: provisionedBrandId,
@@ -2569,9 +2597,25 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         updatedBy,
         log,
-        forceBrandId: provisionedBrandId,
-        semrushSubWorkspaceId: provisionedWorkspaceId,
+        ...(alreadyProvisioned ? {} : {
+          forceBrandId: provisionedBrandId,
+          semrushSubWorkspaceId: provisionedWorkspaceId,
+          ...(provisionedWorkspaceId !== null && hasText(provisionedWorkspaceId) ? {
+            expectedSemrushSubWorkspaceId: existing?.semrush_sub_workspace_id ?? null,
+          } : {}),
+        }),
       });
+
+      if (skipReason && (hasSemrushMarket || generatePrompts)) {
+        log.info('[llmo-8295] brand upsert skips create-only market provisioning', {
+          organizationId: spaceCatId,
+          brandId: created.id,
+          reason: skipReason,
+          market,
+          languageCode,
+          generatePrompts,
+        });
+      }
 
       // When a Semrush sub-workspace + initial market were provisioned, write the
       // brand_to_semrush_projects mapping row for it NOW that the brand row exists
@@ -2979,22 +3023,25 @@ function BrandsController(ctx, log, env) {
             .eq('id', updates.baseSiteId)
             .maybeSingle();
           if (targetErr) {
-            throw new Error(`Failed to resolve target site: ${targetErr.message}`);
+            log.error('[llmo-8295] target-site lookup failed', {
+              organizationId: spaceCatId,
+              brandId: brandUuid,
+              siteId: updates.baseSiteId,
+              error: targetErr.message,
+            });
+            throw new Error('Failed to resolve target site', { cause: targetErr });
           }
 
           if (targetSite && targetSite.organization_id === spaceCatId) {
-            // Eligibility (matches the frontend picker's filter, backend is authority):
-            // the target may not already be the primary site of ANOTHER active brand.
-            // Pending brands don't block; the brand's own current site is the no-op above.
-            const owningBrand = await getBrandBySite(
-              spaceCatId,
-              updates.baseSiteId,
+            // LLMO-8301 must remove this guard with the uniqueness-index transition.
+            // Even eligible sharing must not mutate vendors before today's DB rejection.
+            await assertPrimarySiteAvailable({
+              organizationId: spaceCatId,
+              siteId: updates.baseSiteId,
+              brandId: brandUuid,
               postgrestClient,
               log,
-            );
-            if (owningBrand && owningBrand.id !== brandUuid) {
-              return createResponse({ code: 'siteUrlTaken' }, 409);
-            }
+            });
 
             // Active + Semrush sub-workspace brand: the tracked projects follow the new
             // site's URL. Read the mapping rows against the OLD site, propagate to Semrush
@@ -3061,7 +3108,7 @@ function BrandsController(ctx, log, env) {
       }
 
       // serenity-docs#349 hardening: a re-point that was actually eligible (passed
-      // the siteUrlTaken/Semrush gates above and reached updateBrand) must land.
+      // the shared-site admission/Semrush gates above and reached updateBrand) must land.
       // Live e2e testing surfaced a silent-no-op shape where updateBrand/its
       // final re-read reported success (200, no thrown error) yet the returned
       // row still carried the OLD baseSiteId — most consistent with a stale read
@@ -3902,8 +3949,9 @@ function BrandsController(ctx, log, env) {
       if (!hasText(brandId)) {
         return badRequest('Brand ID required');
       }
-      if (status !== 'active' && status !== 'pending') {
-        return badRequest("status must be one of 'active' or 'pending'");
+      const invalidStatus = validateBrandStatus(status);
+      if (invalidStatus) {
+        return invalidStatus;
       }
 
       const organization = await getOrganizationOrNotFound(spaceCatId);
