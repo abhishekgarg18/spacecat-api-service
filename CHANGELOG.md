@@ -1,3 +1,10 @@
+# [1.861.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.860.0...v1.861.0) (2026-10-14)
+
+
+### Features
+
+* **seo:** read-only SEO performance route under serenity/seo/:operation ([#177](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/177)) ([1147f4d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1147f4df2985c14f7300439df8544287022305bb))
+
 # [1.860.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.859.1...v1.860.0) (2026-10-14)
 
 
