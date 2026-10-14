@@ -345,6 +345,7 @@ describe('getRouteHandlers', () => {
     offboardCustomer: () => null,
     queryFiles: () => null,
     patchLlmoDataRow: () => null,
+    addCustomPersona: () => null,
     getLlmoRationale: () => null,
     getBrandClaims: () => null,
     getBrandClaimsWeeks: () => null,
@@ -1391,6 +1392,7 @@ describe('getRouteHandlers', () => {
       'GET /sites/:siteId/llmo/data/:sheetType/:week/:dataSource',
       'PATCH /sites/:siteId/llmo/data/:dataSource/row',
       'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row',
+      'POST /sites/:siteId/llmo/personas',
       'GET /sites/:siteId/llmo/config',
       'PATCH /sites/:siteId/llmo/config',
       'POST /sites/:siteId/llmo/config',
@@ -1941,6 +1943,8 @@ describe('getRouteHandlers', () => {
     expect(dynamicRoutes['PATCH /sites/:siteId/llmo/data/:dataSource/row'].paramNames).to.deep.equal(['siteId', 'dataSource']);
     expect(dynamicRoutes['PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row'].handler).to.equal(mockLlmoController.patchLlmoDataRow);
     expect(dynamicRoutes['PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row'].paramNames).to.deep.equal(['siteId', 'sheetType', 'dataSource']);
+    expect(dynamicRoutes['POST /sites/:siteId/llmo/personas'].handler).to.equal(mockLlmoController.addCustomPersona);
+    expect(dynamicRoutes['POST /sites/:siteId/llmo/personas'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['GET /sites/:siteId/url-store'].handler).to.equal(mockUrlStoreController.listUrls);
     expect(dynamicRoutes['GET /sites/:siteId/url-store'].paramNames).to.deep.equal(['siteId']);
     expect(dynamicRoutes['GET /sites/:siteId/url-store/by-audit/:auditType'].handler).to.equal(mockUrlStoreController.listUrlsByAuditType);

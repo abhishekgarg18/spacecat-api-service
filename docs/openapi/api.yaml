@@ -708,6 +708,8 @@ paths:
     $ref: './llmo-api.yaml#/llmo-data-row-with-datasource'
   /sites/{siteId}/llmo/data/{sheetType}/{dataSource}/row:
     $ref: './llmo-api.yaml#/llmo-data-row-with-type'
+  /sites/{siteId}/llmo/personas:
+    $ref: './llmo-api.yaml#/llmo-personas'
   /sites/{siteId}/llmo/sheet-data/{dataSource}:
     $ref: './llmo-api.yaml#/llmo-sheet-data'
   /sites/{siteId}/llmo/sheet-data/{sheetType}/{dataSource}:

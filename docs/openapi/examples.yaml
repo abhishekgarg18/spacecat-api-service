@@ -1953,6 +1953,30 @@ market-discovery-ai-insights:
     trends: Mention volume grew 36% week over week, concentrated in news and review sites.
     insights: Comfort and reconfigurability are the two attributes reviewers name most often.
     recommendations: Address delivery-time expectations directly in post-purchase messaging.
+CustomPersonaCreate:
+  value:
+    persona: Small-business IT managers
+    description: Runs IT for a 20-200 person company without a dedicated network team; compares managed connectivity and security bundles on price and support response time.
+CustomPersona:
+  value:
+    id: 0b8f2c1e-4d5a-4f3b-9c6e-7a1d2e3f4a5b
+    persona: Small-business IT managers
+    description: Runs IT for a 20-200 person company without a dedicated network team; compares managed connectivity and security bundles on price and support response time.
+    created_at: '2026-10-09T12:00:00.000Z'
+    deleted: ''
+    source: custom
+CustomPersonaDelete:
+  value:
+    persona: Deal-seeking shopper searching discounts financing and promotions
+    deleted: true
+CustomPersonaDeleted:
+  value:
+    id: 5c2e9a7b-1f3d-4e8a-b6c0-9d4f2a1e7b3c
+    persona: Deal-seeking shopper searching discounts financing and promotions
+    description: ''
+    created_at: '2026-10-09T13:00:00.000Z'
+    deleted: '2026-10-09T13:00:00.000Z'
+    source: generated
 
 lean-opportunity-narrative-content:
   summary: Complete content Narrative with a stored zero and an empty card

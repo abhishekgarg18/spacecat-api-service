@@ -4476,6 +4476,62 @@ describe('LlmoController', () => {
     });
   });
 
+  describe('addCustomPersona', () => {
+    const buildController = async (handleImpl, hasAccess = true) => {
+      const handleStub = sinon.stub().callsFake(handleImpl);
+      const Controller = await esmock('../../../src/controllers/llmo/llmo.js', {
+        '../../../src/controllers/llmo/custom-personas.js': {
+          handleAddCustomPersona: handleStub,
+        },
+        '../../../src/support/access-control-util.js': {
+          default: createMockAccessControlUtil(hasAccess),
+        },
+        ...getCommonMocks(),
+      });
+      return { subjectController: Controller(mockContext), handleStub };
+    };
+
+    it('delegates to handleAddCustomPersona with the validated site and llmo config', async () => {
+      const { subjectController, handleStub } = await buildController(
+        async () => new Response(JSON.stringify({ id: 'p1' }), { status: 201 }),
+      );
+      const result = await subjectController.addCustomPersona({
+        ...mockContext,
+        params: { siteId: TEST_SITE_ID },
+        data: { persona: 'IT managers' },
+      });
+      expect(result.status).to.equal(201);
+      expect(handleStub).to.have.been.calledOnce;
+      const [, site, siteLlmoConfig] = handleStub.firstCall.args;
+      expect(site).to.equal(mockSite);
+      expect(siteLlmoConfig).to.have.property('dataFolder');
+    });
+
+    it('returns 403 without writing when the user lacks access', async () => {
+      const { subjectController, handleStub } = await buildController(async () => null, false);
+      const result = await subjectController.addCustomPersona({
+        ...mockContext,
+        params: { siteId: TEST_SITE_ID },
+        data: { persona: 'IT managers' },
+      });
+      expect(result.status).to.equal(403);
+      expect(handleStub).not.to.have.been.called;
+    });
+
+    it('returns 500 when the handler throws', async () => {
+      const { subjectController } = await buildController(async () => {
+        throw new Error('boom');
+      });
+      const result = await subjectController.addCustomPersona({
+        ...mockContext,
+        params: { siteId: TEST_SITE_ID },
+        data: { persona: 'IT managers' },
+      });
+      expect(result.status).to.equal(500);
+      expect(mockLog.error).to.have.been.calledWithMatch(/Error adding custom persona/);
+    });
+  });
+
   describe('getLlmoRationale', () => {
     let rationaleContext;
     let postgrestRows;

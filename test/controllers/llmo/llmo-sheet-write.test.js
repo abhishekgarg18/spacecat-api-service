@@ -19,6 +19,7 @@ import ExcelJS from 'exceljs';
 import {
   patchSheetRow,
   patchSheetRows,
+  appendSheetRow,
   publishToHlx,
   validateSheetRowPatch,
   parseSheetRowPatch,
@@ -827,6 +828,128 @@ describe('llmo-sheet-write', () => {
         expect(e.message).to.match(/updates\[1\]/);
         expect(e.message).to.match(/Nonexistent/);
       }
+    });
+  });
+
+  describe('appendSheetRow', () => {
+    const COLUMNS = ['id', 'persona', 'deleted'];
+    const args = (overrides = {}) => ({
+      sharepointPath: '/sites/elmo-ui-data/customer-x/sr/sr.xlsx',
+      publishPath: 'customer-x/sr/sr.json',
+      sheet: 'shared-Personas',
+      columns: COLUMNS,
+      values: { id: 'p2', persona: 'New', deleted: '' },
+      ...overrides,
+    });
+    const deps = (sharepointClient) => ({
+      sharepointClient, fetch: sinon.stub().resolves({ ok: true, status: 200 }), adminKey: 'k',
+    });
+    const load = async (buffer) => {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buffer);
+      return wb;
+    };
+
+    it('creates the worksheet with a header row on first use and leaves other sheets alone', async () => {
+      const initialBuffer = await buildWorkbookBuffer({
+        'shared-Semrush': { headers: ['prompt'], rows: [['p']] },
+      });
+      const { sharepointClient, document, uploaded } = buildStubClient({ initialBuffer });
+
+      const result = await appendSheetRow(args(), { env: {}, log }, deps(sharepointClient));
+
+      expect(result).to.deep.equal({
+        sheet: 'shared-Personas', rowNumber: 2, updated: false, row: args().values,
+      });
+      expect(document.uploadRawDocument).to.have.been.calledOnce;
+      const wb = await load(uploaded.buffer);
+      const ws = wb.getWorksheet('shared-Personas');
+      expect(ws.getRow(1).values.slice(1)).to.deep.equal(COLUMNS);
+      expect(ws.getRow(2).getCell(2).value).to.equal('New');
+      expect(wb.getWorksheet('shared-Semrush').getRow(2).getCell(1).value).to.equal('p');
+    });
+
+    it('appends after existing rows and adds missing header columns', async () => {
+      const initialBuffer = await buildWorkbookBuffer({
+        'shared-Personas': { headers: ['id', 'persona'], rows: [['p1', 'Old']] },
+      });
+      const { sharepointClient, uploaded } = buildStubClient({ initialBuffer });
+
+      const result = await appendSheetRow(args(), { env: {}, log }, deps(sharepointClient));
+
+      expect(result.rowNumber).to.equal(3);
+      const ws = (await load(uploaded.buffer)).getWorksheet('shared-Personas');
+      expect(ws.getRow(1).getCell(3).value).to.equal('deleted');
+      expect(ws.getRow(2).getCell(2).value).to.equal('Old');
+      expect(ws.getRow(3).getCell(1).value).to.equal('p2');
+    });
+
+    it('passes existing rows to rejectIf and throws 409 without uploading when rejected', async () => {
+      const initialBuffer = await buildWorkbookBuffer({
+        'shared-Personas': { headers: COLUMNS, rows: [['p1', 'Old', '']] },
+      });
+      const { sharepointClient, document } = buildStubClient({ initialBuffer });
+      const rejectIf = sinon.stub().returns('duplicate');
+
+      await expect(appendSheetRow(args({ rejectIf }), { env: {}, log }, deps(sharepointClient)))
+        .to.be.rejectedWith('duplicate')
+        .and.eventually.have.property('statusCode', 409);
+      expect(rejectIf).to.have.been.calledWith([{ id: 'p1', persona: 'Old', deleted: '' }]);
+      expect(document.uploadRawDocument).not.to.have.been.called;
+    });
+
+    it('updates the first row updateWith returns values for instead of appending', async () => {
+      const initialBuffer = await buildWorkbookBuffer({
+        'shared-Personas': {
+          headers: COLUMNS,
+          rows: [['p1', 'Old', ''], ['p2', 'Mid', ''], ['p3', 'Mid', '']],
+        },
+      });
+      const { sharepointClient, uploaded } = buildStubClient({ initialBuffer });
+      const updateWith = sinon.stub()
+        .callsFake((r) => (r.persona === 'Mid' ? { deleted: 'now' } : null));
+
+      const result = await appendSheetRow(
+        args({ updateWith }),
+        { env: {}, log },
+        deps(sharepointClient),
+      );
+
+      expect(result).to.deep.equal({
+        sheet: 'shared-Personas', rowNumber: 3, updated: true, row: { id: 'p2', persona: 'Mid', deleted: 'now' },
+      });
+      expect(updateWith).to.have.been.calledTwice;
+      const ws = (await load(uploaded.buffer)).getWorksheet('shared-Personas');
+      expect(ws.getRow(3).getCell(3).value).to.equal('now');
+      expect(ws.getRow(4).getCell(3).value).to.equal('');
+      expect(ws.rowCount).to.equal(4);
+    });
+
+    it('appends values when updateWith matches no row', async () => {
+      const initialBuffer = await buildWorkbookBuffer({
+        'shared-Personas': { headers: COLUMNS, rows: [['p1', 'Old', '']] },
+      });
+      const { sharepointClient, uploaded } = buildStubClient({ initialBuffer });
+
+      const result = await appendSheetRow(
+        args({ updateWith: () => null }),
+        { env: {}, log },
+        deps(sharepointClient),
+      );
+
+      expect(result).to.include({ rowNumber: 3, updated: false });
+      const ws = (await load(uploaded.buffer)).getWorksheet('shared-Personas');
+      expect(ws.getRow(3).getCell(1).value).to.equal('p2');
+    });
+
+    it('throws 404 when the workbook does not exist', async () => {
+      const { sharepointClient } = buildStubClient({
+        initialBuffer: await buildWorkbookBuffer({}),
+        exists: false,
+      });
+      await expect(appendSheetRow(args(), { env: {}, log }, deps(sharepointClient)))
+        .to.be.rejectedWith(/Workbook not found/)
+        .and.eventually.have.property('statusCode', 404);
     });
   });
 });

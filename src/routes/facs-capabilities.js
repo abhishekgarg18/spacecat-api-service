@@ -713,6 +713,8 @@ const routeFacsCapabilities = {
       // LLMO sheet-data row patches
       'PATCH /sites/:siteId/llmo/data/:dataSource/row': 'llmo/can_configure',
       'PATCH /sites/:siteId/llmo/data/:sheetType/:dataSource/row': 'llmo/can_configure',
+      // Customer-defined synthetic personas (appends to the SR workbook)
+      'POST /sites/:siteId/llmo/personas': 'llmo/can_configure',
       // POSTs that S2S confirms are :write (not body-based queries).
       'POST /llmo/agentic-traffic/global': 'llmo/can_configure',
       'POST /sites/:siteId/traffic/predominant-type': 'llmo/can_configure',

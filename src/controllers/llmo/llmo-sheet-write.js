@@ -368,6 +368,124 @@ export const patchSheetRows = async (
   return { results };
 };
 
+const readRowsAsObjects = (worksheet, headerMap) => {
+  const rows = [];
+  worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber === 1) {
+      return;
+    }
+    const obj = {};
+    headerMap.forEach((colNumber, column) => {
+      obj[column] = cellValueAsString(row.getCell(colNumber).value);
+    });
+    rows.push(obj);
+  });
+  return rows;
+};
+
+/**
+ * Appends one row to a worksheet of the XLSX backing an LLMO data file, then uploads
+ * the workbook and republishes its JSON projection. Unlike patchSheetRows, the target
+ * worksheet is created (with `columns` as its header row) when it does not exist yet,
+ * and any of `columns` missing from an existing header are appended.
+ *
+ * `rejectIf(existingRows)` runs against the rows as downloaded (header-keyed string
+ * dicts); returning a message aborts with a 409 and nothing is written.
+ *
+ * `updateWith(row)`, when given, runs per existing row (same header-keyed dict); the
+ * first one it returns values for is updated with them instead of appending `values`.
+ *
+ * Concurrency: same last-writer-wins read–modify–write as patchSheetRows, so concurrent
+ * writes to one workbook can clobber each other and `rejectIf` is not atomic. Acceptable
+ * for low-frequency, user-initiated appends.
+ *
+ * @returns {Promise<{ sheet: string, rowNumber: number, updated: boolean, row: object }>}
+ *   `row` is the stored row: `values`, or the updated row merged with its updates.
+ * @throws {Error} with `.statusCode` 404 (workbook missing) or 409 (rejected).
+ */
+export const appendSheetRow = async (
+  {
+    sharepointPath, publishPath, sheet, columns, values, rejectIf, updateWith,
+  },
+  { env, log },
+  deps = {},
+) => {
+  const sharepointClient = deps.sharepointClient
+    ?? await createSharePointClient(env);
+
+  const document = sharepointClient.getDocument(sharepointPath);
+  if (!await document.exists()) {
+    const err = new Error(`Workbook not found at ${sharepointPath}`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const buffer = await document.getDocumentContent();
+  const workbook = new (deps.ExcelJS?.Workbook ?? ExcelJS.Workbook)();
+  await workbook.xlsx.load(buffer);
+
+  const worksheet = workbook.getWorksheet(sheet) ?? workbook.addWorksheet(sheet);
+  const headerMap = buildHeaderMap(worksheet);
+  const missingCols = columns.filter((c) => !headerMap.has(c));
+  if (missingCols.length > 0) {
+    const headerRow = worksheet.getRow(1);
+    let nextCol = headerMap.size > 0 ? Math.max(...headerMap.values()) : 0;
+    missingCols.forEach((column) => {
+      nextCol += 1;
+      headerRow.getCell(nextCol).value = column;
+      headerMap.set(column, nextCol);
+    });
+    headerRow.commit();
+  }
+
+  const rejection = rejectIf?.(readRowsAsObjects(worksheet, headerMap));
+  if (rejection) {
+    const err = new Error(rejection);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  let rowNumber = 0;
+  let written = values;
+  let stored = values;
+  if (updateWith) {
+    worksheet.eachRow({ includeEmpty: false }, (r, n) => {
+      if (rowNumber || n === 1) {
+        return;
+      }
+      const existing = {};
+      headerMap.forEach((colNumber, column) => {
+        existing[column] = cellValueAsString(r.getCell(colNumber).value);
+      });
+      const updates = updateWith(existing);
+      if (updates) {
+        rowNumber = n;
+        written = updates;
+        stored = { ...existing, ...updates };
+      }
+    });
+  }
+  const isUpdate = rowNumber > 0;
+  if (!isUpdate) {
+    rowNumber = Math.max(worksheet.rowCount, 1) + 1;
+  }
+  const row = worksheet.getRow(rowNumber);
+  Object.entries(written).forEach(([column, value]) => {
+    row.getCell(headerMap.get(column)).value = value;
+  });
+  row.commit();
+
+  log.info(`LLMO_SHEET_WRITE: ${isUpdate ? 'updating' : 'appending'} row ${rowNumber} in "${sheet}" in ${sharepointPath}`);
+  const outputBuffer = await workbook.xlsx.writeBuffer();
+  await document.uploadRawDocument(Buffer.from(outputBuffer));
+
+  await publishToHlx(publishPath, log, deps);
+
+  return {
+    sheet, rowNumber, updated: isUpdate, row: stored,
+  };
+};
+
 /**
  * Back-compat single-row wrapper. Returns `{ rowNumber, updated }` matching the
  * shape callers depended on before batch support landed.

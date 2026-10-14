@@ -110,6 +110,7 @@ import {
 } from './brand-claims.js';
 import { handleProductFeedback } from './product-feedback.js';
 import { handlePromptStrategyFeedback } from './prompt-strategy-feedback.js';
+import { handleAddCustomPersona } from './custom-personas.js';
 import {
   handleOverviewRecommendationDismissals,
   handleOverviewRecommendationFeedback,
@@ -1495,6 +1496,21 @@ function LlmoController(ctx) {
     }
   };
 
+  const addCustomPersona = async (context) => {
+    const { log } = context;
+    const { siteId } = context.params;
+    try {
+      const siteValidation = await getSiteAndValidateLlmo(context);
+      if (siteValidation.status) {
+        return siteValidation;
+      }
+      return await handleAddCustomPersona(context, siteValidation.site, siteValidation.llmoConfig);
+    } catch (error) {
+      log.error(`Error adding custom persona for site ${siteId}: ${error.message}`);
+      return internalServerError('Failed to add persona');
+    }
+  };
+
   // Handles requests to the LLMO rationale endpoint
   const getLlmoRationale = async (context) => {
     const { log } = context;
@@ -2574,6 +2590,7 @@ function LlmoController(ctx) {
     offboardCustomer,
     queryFiles,
     patchLlmoDataRow,
+    addCustomPersona,
     getLlmoRationale,
     getBrandClaims,
     getBrandClaimsWeeks,

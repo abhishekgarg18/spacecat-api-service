@@ -5706,6 +5706,92 @@ LlmoSheetRowResult:
       additionalProperties:
         type: string
 
+CustomPersonaCreate:
+  description: Adds a customer-defined persona, or deletes a persona when `deleted` is true.
+  oneOf:
+    - $ref: '#/CustomPersonaAdd'
+    - $ref: '#/CustomPersonaDelete'
+CustomPersonaAdd:
+  type: object
+  additionalProperties: false
+  required:
+    - persona
+  properties:
+    persona:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: "^[\\p{L}\\p{M}\\p{N} &+/'’(),.:?!%#–—-]+$"
+      description: |
+        Persona name: a single line, trimmed and with whitespace collapsed to single spaces
+        before the `pattern` check and storing. Must be unique among non-deleted personas of
+        the site (case-insensitive).
+    description:
+      type: string
+      maxLength: 1000
+      description: Optional free-text description of who the persona is and what they look for.
+    deleted:
+      type: boolean
+      enum: [false]
+      default: false
+CustomPersonaDelete:
+  type: object
+  additionalProperties: false
+  required:
+    - persona
+    - deleted
+  properties:
+    persona:
+      type: string
+      minLength: 1
+      maxLength: 500
+      description: |
+        Name of the persona to delete, stored trimmed. No character pattern applies, since
+        generated persona names are not customer-written.
+    description:
+      type: string
+      description: Ignored.
+    deleted:
+      type: boolean
+      enum: [true]
+      description: |
+        A customer-defined persona of this name is soft-deleted. Otherwise the name is a
+        generated persona and this only hides that card: generated names change between
+        pipeline runs, so a similar persona may be generated again.
+CustomPersona:
+  type: object
+  description: |
+    A row of the `shared-Personas` tab of the site's Strategic Recommendations workbook
+    (interim store). Rows are matched by `persona`, compared case-insensitively with
+    whitespace collapsed. `persona` and `description` on `source: custom` rows are
+    customer-authored and untrusted.
+  required:
+    - id
+    - persona
+    - description
+    - created_at
+    - deleted
+  properties:
+    id:
+      type: string
+      format: uuid
+    persona:
+      type: string
+    description:
+      type: string
+    created_at:
+      type: string
+      format: date-time
+      description: ISO 8601 UTC timestamp.
+    deleted:
+      type: string
+      description: Blank for live personas; any non-blank value (written as an ISO 8601 UTC timestamp) means deleted.
+    source:
+      type: string
+      enum: [custom, generated]
+      description: |
+        `custom` for customer-added personas; `generated` for rows that only record the
+        hiding of a pipeline-generated persona. May be empty on rows written before this column existed.
 LlmoSheetRowPatchResult:
   description: |
     Successful sheet-row PATCH response. For a single-update body, the row

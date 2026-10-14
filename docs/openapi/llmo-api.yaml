@@ -713,6 +713,82 @@ llmo-data-row-with-type:
     security:
       - api_key: [ ]
 
+
+llmo-personas:
+  parameters:
+    - $ref: './parameters.yaml#/siteId'
+  post:
+    tags:
+      - llmo
+    summary: Add or delete a synthetic persona
+    description: |
+      Appends a customer-defined persona to the `shared-Personas` worksheet of the
+      site's Strategic Recommendations workbook
+      ({dataFolder}/strategic-recommendations/strategic_recommendations_template.xlsx),
+      creating the worksheet on first use, then republishes the JSON projection.
+      The persona surfaces as the `Personas` sheet of
+      GET /sites/{siteId}/llmo/data/strategic-recommendations/strategic-recommendations-template.json.
+
+      With `"deleted": true` the persona is deleted instead (200): a non-deleted
+      customer-defined persona of that name is soft-deleted in place by setting
+      `deleted` to an ISO timestamp; otherwise the name is taken to be a generated
+      persona (derived from the `Synthetic Personas` sheet) and a row with
+      `source: generated` and `deleted` set is appended to hide it. This only hides
+      that card: generated names change between pipeline runs, so a similar persona
+      may be generated again. Prompts already generated for the persona are not touched.
+
+      Adds take a single-line name of at most 100 characters matching the
+      `CustomPersonaAdd` pattern; deletes take a name of at most 500 characters.
+
+      After either write, a notification is posted to the persona-requests Slack
+      channel so prompt generation can be adjusted manually. The notification
+      is best-effort and never fails the request.
+    operationId: addCustomPersona
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/CustomPersonaCreate'
+          examples:
+            customPersona:
+              $ref: './examples.yaml#/CustomPersonaCreate'
+            deletePersona:
+              $ref: './examples.yaml#/CustomPersonaDelete'
+    responses:
+      '200':
+        description: Persona deleted (deleted=true) and republished
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/CustomPersona'
+            examples:
+              deletedPersona:
+                $ref: './examples.yaml#/CustomPersonaDeleted'
+      '201':
+        description: Persona stored and republished
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/CustomPersona'
+            examples:
+              customPersona:
+                $ref: './examples.yaml#/CustomPersona'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        description: Site not found, or the site has no Strategic Recommendations workbook yet
+      '409':
+        description: A non-deleted persona with the same name (case- and whitespace-insensitive) already exists
+      '500':
+        $ref: './responses.yaml#/500'
+    security:
+      - api_key: [ ]
+
 llmo-data-with-type-and-week:
   parameters:
     - $ref: './parameters.yaml#/siteId'
