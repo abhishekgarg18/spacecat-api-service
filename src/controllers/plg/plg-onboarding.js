@@ -45,6 +45,7 @@ import {
   updateCodeConfig,
 } from '../../support/utils.js';
 import { detectAuthWall } from '../../support/detect-auth-wall.js';
+import { updateRumConfig } from '../../support/rum-config-service.js';
 import { loadProfileConfig, postSlackMessage } from '../../utils/slack/base.js';
 import { triggerBrandProfileAgent } from '../../support/brand-profile-trigger.js';
 import { ASO_PRODUCT_CODE, STATUSES, REVIEW_DECISIONS } from './plg-onboarding/constants.js';
@@ -91,6 +92,7 @@ function injectFlowDeps(context) {
     deriveProjectName,
     findDeliveryType,
     resolveWwwUrl,
+    updateRumConfig,
     updateCodeConfig,
     queueDeliveryConfigWriter,
     loadProfileConfig,

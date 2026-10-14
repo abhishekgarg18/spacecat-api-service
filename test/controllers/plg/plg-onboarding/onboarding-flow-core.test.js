@@ -438,6 +438,13 @@ describe('PlgOnboardingController (onboarding-flow-core)', function describePlgO
       expect(mockDataAccess.Site.findByBaseURL).to.have.been.calledWith(TEST_BASE_URL);
       expect(detectBotBlockerStub).to.have.been.calledWith({ baseUrl: TEST_BASE_URL });
       expect(findDeliveryTypeStub).to.have.been.calledWith(TEST_BASE_URL);
+      // The live RUM domain-key check goes through the injected updateRumConfig. The real
+      // one calls bundles.aem.page, which a unit test must never reach.
+      expect(updateRumConfigStub).to.have.been.calledOnceWith(
+        sinon.match.object,
+        context,
+        { save: false },
+      );
       expect(mockDataAccess.Site.create).to.have.been.called;
       expect(enableImportsStub).to.have.been.called;
       expect(enableAuditsStub).to.have.been.called;

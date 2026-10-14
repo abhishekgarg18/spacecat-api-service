@@ -13,7 +13,6 @@
 import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
 import { hasText } from '@adobe/spacecat-shared-utils';
 import { cleanupPlgSiteSuggestionsAndFixes } from '../plg-onboarding-cleanup.js';
-import { updateRumConfig } from '../../../support/rum-config-service.js';
 import { sanitizeUrlForReason } from '../../../support/url-safety.js';
 import { hasActiveSuggestions } from './displacement.js';
 import {
@@ -494,6 +493,7 @@ export async function performAsoPlgOnboarding({
     triggerAudits,
     findDeliveryType,
     resolveWwwUrl,
+    updateRumConfig,
     updateCodeConfig,
     queueDeliveryConfigWriter,
     loadProfileConfig,
