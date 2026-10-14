@@ -379,6 +379,8 @@ const routeRequiredCapabilities = {
   // access enforced in the controller (listOrgModels / listOrgLanguages).
   'GET /v2/orgs/:spaceCatId/serenity/models': 'organization:read',
   'GET /v2/orgs/:spaceCatId/serenity/languages': 'organization:read',
+  // Org-wide prompt total across brands (getOrgPromptUsage): read-only, org access in controller.
+  'GET /v2/orgs/:spaceCatId/serenity/prompt-usage': 'organization:read',
   // Elements/brand-presence routes - all are :brandId-scoped, so S2S consumers need
   // brand:read (matching the entity:action convention), scoped in the controller
   // (authorizeOrgAccess) to the consumer's own registered IMS org, not readAll.

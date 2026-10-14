@@ -13999,11 +13999,11 @@ SerenityMarket:
       type: integer
       minimum: 0
       description: |
-        Number of prompts configured on this market's upstream project
-        (Semrush `settings.ai.prompts_count`). Additive, sub-workspace mode
-        only; absent in flat mode and when the upstream project reports no
-        count. Draft-faithful — a pre-publish (draft) market's count reflects
-        its drafted prompts.
+        Metered prompt count of this market's upstream project (Semrush
+        `settings.ai.prompts_count`): configured prompts × enabled AI models.
+        Additive, sub-workspace mode only; absent in flat mode and when the
+        upstream project reports no count. Draft-faithful — a pre-publish
+        (draft) market's count reflects its drafted prompts.
     modelsCount:
       type: integer
       minimum: 0
@@ -14011,9 +14011,10 @@ SerenityMarket:
         Number of AI models enabled on this market's upstream project
         (Semrush `settings.ai.models_stats.models_count`). Additive,
         sub-workspace mode only; absent in flat mode and when the upstream
-        project reports no usable value. Metered prompt usage for a market is
-        promptsCount × modelsCount (per Semrush's allocation formula); the
-        product is deliberately left to consumers.
+        project reports no usable value. It is the divisor of the metered
+        `promptsCount`: the market's library size (configured prompts) is
+        round(promptsCount / modelsCount). Do not multiply `promptsCount` by it
+        — it is already metered.
     siteId:
       description: |
         The SpaceCat Site UUID this market is bound to (LLMO-6405 Phase 2) — the
@@ -14494,6 +14495,28 @@ SerenityLanguageListResponse:
     items:
       type: array
       items: { $ref: '#/SerenityLanguage' }
+
+SerenityOrgPromptUsage:
+  type: object
+  required: [totalPrompts, brands]
+  properties:
+    totalPrompts:
+      type: integer
+      minimum: 0
+      description: Sum of every counted brand's prompt-library size.
+    brands:
+      type: array
+      items:
+        type: object
+        required: [brandId, prompts]
+        properties:
+          brandId:
+            type: string
+            format: uuid
+          prompts:
+            type: [integer, 'null']
+            minimum: 0
+            description: Brand's prompt-library size; null when the brand could not be counted.
 
 BrandClaimsFeedbackRequest:
   oneOf:

@@ -90,8 +90,8 @@ function nonNegativeIntOf(raw) {
 }
 
 /**
- * The project's configured prompt count (`settings.ai.prompts_count`), or null
- * when upstream reports no usable count.
+ * The project's METERED prompt count (`settings.ai.prompts_count` = configured
+ * prompts × enabled models), or null when upstream reports no usable count.
  */
 export function promptsCountOf(project) {
   return nonNegativeIntOf(project?.settings?.ai?.prompts_count);
@@ -100,9 +100,8 @@ export function promptsCountOf(project) {
 /**
  * The number of AI models enabled on the project
  * (`settings.ai.models_stats.models_count`), or null when upstream reports no
- * usable value. Semrush meters prompt allocation per project as
- * prompts × enabled models, so this is the second factor of a market's real
- * (metered) usage — the product is deliberately left to consumers.
+ * usable value. The divisor that converts the metered `promptsCount` back to
+ * library size (see `librarySizeOf`).
  */
 export function modelsCountOf(project) {
   return nonNegativeIntOf(project?.settings?.ai?.models_stats?.models_count);
@@ -155,13 +154,14 @@ function orderKey(project) {
  * elmo client binds, plus the additive `status`/`semrushProjectId` fields.
  * `createdAt`/`updatedAt` come from the project's own timestamps (also the key
  * used by the duplicate-race oldest-wins read, design §7).
- * `promptsCount` is the project's configured prompt count
- * (`settings.ai.prompts_count`), draft-faithful on this v1 read view (draft and
- * live converge at rest because every ABV prompt write publishes); surfaced for
- * the UI's cross-market usage summary and omitted when upstream reports no
- * usable count. `modelsCount` (enabled AI models) is its metered-usage
- * companion — a market's real allocation usage is promptsCount × modelsCount —
- * with the same omit-when-unusable contract. `domain` and `primaryUrl` are both
+ * `promptsCount` is the project's metered prompt count
+ * (`settings.ai.prompts_count`, prompts × enabled models), draft-faithful on
+ * this v1 read view (draft and live converge at rest because every ABV prompt
+ * write publishes); surfaced for the UI's cross-market usage summary and
+ * omitted when upstream reports no
+ * usable count. `modelsCount` (enabled AI models) is its divisor — a market's
+ * library size is promptsCount / modelsCount (`librarySizeOf`) — with the same
+ * omit-when-unusable contract. `domain` and `primaryUrl` are both
  * carried because they answer different questions: the registrable domain the
  * project is filed under, and the url it actually analyses.
  */
@@ -191,6 +191,27 @@ export function projectToSlice(project, brandId) {
     ...(promptsCount === null ? {} : { promptsCount }),
     ...(modelsCount === null ? {} : { modelsCount }),
   };
+}
+
+/**
+ * A market's prompt-LIBRARY size (rows the customer configured), derived from
+ * the metered `promptsCount` (prompts × enabled models): `promptsCount /
+ * modelsCount`, rounded. Null when the metered count is not convertible
+ * (missing count, or a non-zero count with no usable `modelsCount`) — never the
+ * raw metered number, which would mix units in a sum. Mirrors the elmo
+ * Prompt Library usage summary so its per-brand and all-brands totals agree.
+ * @param {{ promptsCount?: number, modelsCount?: number }} slice
+ * @returns {number | null}
+ */
+export function librarySizeOf(slice) {
+  const { promptsCount, modelsCount } = slice;
+  if (promptsCount === 0) {
+    return 0;
+  }
+  if (promptsCount === undefined || !modelsCount) {
+    return null;
+  }
+  return Math.round(promptsCount / modelsCount);
 }
 
 /**

@@ -218,6 +218,8 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-org-models'
   /v2/orgs/{spaceCatId}/serenity/languages:
     $ref: './serenity-api.yaml#/v2-serenity-org-languages'
+  /v2/orgs/{spaceCatId}/serenity/prompt-usage:
+    $ref: './serenity-api.yaml#/v2-serenity-org-prompt-usage'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/activate:
     $ref: './serenity-api.yaml#/v2-serenity-activate'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/deactivate:

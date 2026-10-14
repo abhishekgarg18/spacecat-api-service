@@ -375,6 +375,8 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings': elementsController.listPromptRankings,
     // Brand-independent Semrush language catalog (add-brand wizard language picker).
     'GET /v2/orgs/:spaceCatId/serenity/languages': serenityController.listOrgLanguages,
+    // Org-wide configured prompt total across all active brands (Prompt Library usage).
+    'GET /v2/orgs/:spaceCatId/serenity/prompt-usage': serenityController.getOrgPromptUsage,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/activate': serenityController.activate,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate': serenityController.deactivate,
     'POST /v2/orgs/:spaceCatId/semrush-onboarding': onboardingController.triggerOnboarding,

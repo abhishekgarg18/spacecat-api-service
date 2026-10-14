@@ -102,6 +102,7 @@ import {
   handleFinalizePrompts,
   handleFinalizePromptsSubworkspace,
 } from '../support/serenity/handlers/prompts-finalize.js';
+import { getOrgPromptUsage as handleGetOrgPromptUsage } from '../support/serenity/handlers/prompt-usage.js';
 import {
   handleCreateTag,
   handleCreateTagSubworkspace,
@@ -140,6 +141,11 @@ import { brandNeedles, classifyBrandedTag } from '../support/serenity/branded-cl
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import {
+  listViewableResourceIds,
+  resolveSubjectGroupIds,
+} from '../support/state-access-mapping-utils.js';
+import { isFacsRebacResource } from '../routes/facs-capabilities.js';
+import {
   isServicePrincipal,
   normalizeRemovalReason,
   normalizeRemovalDetail,
@@ -154,6 +160,7 @@ import {
   updateBrand,
   getBrandBaseSiteId,
   getBrandIdentity,
+  listBrands,
   persistSemrushBrandBinding,
   SLACK_ONBOARDING_CREATED_BY,
 } from '../support/brands-storage.js';
@@ -2296,6 +2303,78 @@ function SerenityController(context, log, env) {
     }
   };
 
+  /**
+   * GET /v2/orgs/:spaceCatId/serenity/prompt-usage — the customer's configured
+   * prompt total across ALL active, serenity-enabled brands (Prompt Library
+   * "All brands total").
+   * Org-level auth on purpose: the total is the customer's allocation usage, so
+   * it is not narrowed by per-brand access (the per-brand rows are).
+   */
+  const getOrgPromptUsage = async (ctx) => {
+    try {
+      const imsToken = await resolveSemrushImsToken(ctx);
+      const spaceCatId = ctx?.params?.spaceCatId;
+      if (!isValidUUID(spaceCatId)) {
+        return createResponse(
+          { error: 'invalidRequest', message: 'spaceCatId must be a UUID' },
+          400,
+        );
+      }
+      const Organization = ctx?.dataAccess?.Organization;
+      const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
+      if (!Organization || typeof Organization.findById !== 'function' || !postgrestClient?.from) {
+        return internalServerError('Organization data-access not available');
+      }
+      const organization = await Organization.findById(spaceCatId);
+      if (!organization) {
+        return notFound(`Organization not found: ${spaceCatId}`);
+      }
+      const accessControl = AccessControlUtil.fromContext(ctx);
+      if (!await accessControl.hasAccess(organization)) {
+        return forbidden('User does not have access to this organization');
+      }
+      const activeBrands = await listBrands(spaceCatId, postgrestClient, { status: 'active' });
+      // Count only brands whose serenity rollout flag is on: a flag-off brand may
+      // already have a backfilled sub-workspace, but its Prompt Library is classic.
+      // Sequential on purpose — the first read fills the per-org flag cache, so
+      // the rest resolve in memory instead of N concurrent cache misses.
+      // failClosed: an unreadable flag must surface as an error, not as every
+      // brand "off" — that would report a believable 0 total.
+      const brands = [];
+      for (const brand of activeBrands) {
+        // eslint-disable-next-line no-await-in-loop
+        if (await isSerenityActiveForBrand(ctx, spaceCatId, brand.id, log, { failClosed: true })) {
+          brands.push(brand);
+        }
+      }
+      const transport = buildTransport(ctx, imsToken);
+      const result = await handleGetOrgPromptUsage(transport, brands, log);
+      // ReBAC collection filter (same guard as GET /v2/orgs/:spaceCatId/brands):
+      // a resource-scoped LLMO caller keeps the org-wide totalPrompts but only
+      // sees per-brand rows for brands it may view.
+      const facs = ctx.attributes?.facs;
+      const hasFacsCapability = facs?.enabled
+        && ctx.attributes?.authInfo?.hasFacsPermission?.(`${facs.product.toLowerCase()}/can_view`);
+      if (facs?.enabled && !hasFacsCapability && isFacsRebacResource(facs.product, 'brand')) {
+        const viewable = await listViewableResourceIds(postgrestClient, {
+          imsOrgId: organization.getImsOrgId(),
+          product: facs.product,
+          resourceType: 'brand',
+          subjectId: facs.subjectId,
+          subjectGroupIds: resolveSubjectGroupIds(ctx),
+        });
+        return createResponse({
+          ...result,
+          brands: result.brands.filter((row) => viewable.has(row.brandId)),
+        }, 200);
+      }
+      return createResponse(result, 200);
+    } catch (e) {
+      // Org-level route: no authorize()/workspace resolution here.
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+
   const updateModels = async (ctx) => {
     let auth;
     try {
@@ -3328,6 +3407,7 @@ function SerenityController(context, log, env) {
     listModels,
     listOrgModels,
     listOrgLanguages,
+    getOrgPromptUsage,
     updateModels,
     activate,
     deactivate,

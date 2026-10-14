@@ -2056,6 +2056,46 @@ v2-serenity-org-languages:
         description: Organization not found.
       '500': { $ref: './responses.yaml#/500' }
 
+v2-serenity-org-prompt-usage:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags: [serenity]
+    summary: Get the org's configured prompt total across all active brands
+    description: |
+      Sums the configured prompt-library size of every active, serenity-enabled
+      brand in the organization (Prompt Library "All brands total"); brands
+      whose serenity rollout flag is off are not listed. Each sub-workspace
+      brand's markets are listed upstream (bounded fan-out) and each market's
+      metered `promptsCount` is converted to library size
+      (`round(promptsCount / modelsCount)`, markets without a convertible count
+      skipped). A brand reports `prompts: null` when it cannot be counted —
+      flat mode, no convertible market count, or its upstream listing failed —
+      and contributes nothing to `totalPrompts`. Fails only when every
+      sub-workspace brand's listing fails. Org access is enforced (not
+      narrowed by per-brand access); IMS authentication is required.
+    operationId: getSerenityOrgPromptUsage
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: Prompt usage retrieved.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityOrgPromptUsage' }
+      '400': { $ref: './responses.yaml#/400' }
+      '403':
+        description: Caller lacks access to the organization.
+      '404':
+        description: Organization not found.
+      '500': { $ref: './responses.yaml#/500' }
+
 v2-serenity-url-inspector-filter-dimensions:
   parameters:
     - name: spaceCatId

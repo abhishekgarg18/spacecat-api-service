@@ -565,6 +565,15 @@ const FIXTURES = {
       items: [{ id: 'lang-en', name: 'English', code: 'en' }],
     },
   },
+  getSerenityOrgPromptUsage: {
+    expectedStatus: 200,
+    controllerMethod: 'getOrgPromptUsage',
+    handlerName: 'getOrgPromptUsage',
+    handlerResult: {
+      totalPrompts: 64,
+      brands: [{ brandId: BRAND, prompts: 64 }, { brandId: SITE, prompts: null }],
+    },
+  },
   // Unlike the rest of this file's fixtures, this operation is served by
   // ElementsController (src/controllers/elements.js), not SerenityController —
   // it wraps the Semrush Brands/Markets/Topics elements directly rather than
@@ -1845,6 +1854,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         decommissionBrandWorkspace: sinon.stub(),
         listGlobalModelCatalog: sinon.stub(),
         listLanguageCatalog: sinon.stub(),
+        getOrgPromptUsage: sinon.stub(),
       };
       // Most serenity ops route through a handler stub; a few (e.g.
       // getSerenityPromptsJobStatus) read a data-access model directly and pin
@@ -1956,6 +1966,9 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
             handleUpdatePromptSubworkspace: sinon.stub(),
             handleBulkDeletePromptsSubworkspace: sinon.stub(),
           },
+          '../../src/support/serenity/handlers/prompt-usage.js': {
+            getOrgPromptUsage: handlerStubs.getOrgPromptUsage,
+          },
           '../../src/support/serenity/handlers/prompts-finalize.js': {
             handleFinalizePrompts: handlerStubs.handleFinalizePrompts,
             handleFinalizePromptsSubworkspace: sinon.stub(),
@@ -1988,6 +2001,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
             }),
             getBrandCompetitors: () => Promise.resolve([]),
             updateBrand: () => Promise.resolve({ getId: () => 'brand-x' }),
+            listBrands: () => Promise.resolve([]),
           },
           // activate's all-or-nothing flip REQUIRES the brand_sites mirror to
           // succeed; stub it to a site id so the documented 200 (full success)

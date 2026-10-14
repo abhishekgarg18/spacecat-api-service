@@ -157,6 +157,24 @@ export default function serenityTests(
       expect(res.body).to.be.an('object');
       expect(res.body.items).to.be.an('array').that.is.not.empty;
     });
+
+    // Org-level prompt total: lists every active, serenity-enabled brand's markets on
+    // the mock and sums library size. Seeded market counts vary by suite order, so
+    // assert the contract (total = sum of counted brands), not a fixed number.
+    it('GET /serenity/prompt-usage returns the org total across active brands', async () => {
+      const res = await getHttpClient().admin.get(`/v2/orgs/${ORG_1_ID}/serenity/prompt-usage`);
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      expect(res.body.totalPrompts).to.be.a('number').that.is.at.least(0);
+      expect(res.body.brands).to.be.an('array');
+      expect(res.body.brands.map((b) => b.brandId)).to.include(BRAND_1_ID);
+      const counted = res.body.brands.reduce((sum, b) => sum + (b.prompts ?? 0), 0);
+      expect(res.body.totalPrompts).to.equal(counted);
+    });
+
+    it('GET /serenity/prompt-usage returns 403 without organization access', async () => {
+      const res = await getHttpClient().user.get(`/v2/orgs/${ORG_3_ID}/serenity/prompt-usage`);
+      expect(res.status).to.equal(403);
+    });
   });
 
   describe('Serenity API — relaxed auth reaches the handler', () => {

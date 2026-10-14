@@ -168,6 +168,7 @@ describe('SerenityController', () => {
     handleUpdateModels: sinon.stub(),
     listGlobalModelCatalog: sinon.stub(),
     listLanguageCatalog: sinon.stub(),
+    getOrgPromptUsage: sinon.stub(),
     handleListMarketsSubworkspace: sinon.stub(),
     handleGetMarketSubworkspace: sinon.stub(),
     handleCreateMarketSubworkspace: sinon.stub(),
@@ -215,6 +216,8 @@ describe('SerenityController', () => {
   let resolveSiteIdentityStub;
   let unlinkMarketSiteIfOrphanedStub;
   let getBrandBaseSiteIdStub;
+  let listBrandsStub;
+  let listViewableResourceIdsStub;
   let exchangePromiseTokenStub;
   let exchangePromiseTokenResponseStub;
   let linkSiteToLiveRowsStub;
@@ -267,6 +270,8 @@ describe('SerenityController', () => {
     resolveSiteIdentityStub = sinon.stub().resolves({ domain: 'resolved.example.com', primaryUrl: 'resolved.example.com' });
     unlinkMarketSiteIfOrphanedStub = sinon.stub().resolves(true);
     getBrandBaseSiteIdStub = sinon.stub().resolves(null);
+    listBrandsStub = sinon.stub().resolves([]);
+    listViewableResourceIdsStub = sinon.stub().resolves(new Set());
     exchangePromiseTokenStub = sinon.stub().resolves('exchanged-ims-token');
     exchangePromiseTokenResponseStub = sinon.stub().resolves({
       access_token: 'bulk-tags-ims-token',
@@ -360,6 +365,9 @@ describe('SerenityController', () => {
         handleUpdatePromptSubworkspace: handlers.handleUpdatePromptSubworkspace,
         handleBulkDeletePromptsSubworkspace: handlers.handleBulkDeletePromptsSubworkspace,
       },
+      '../../src/support/serenity/handlers/prompt-usage.js': {
+        getOrgPromptUsage: handlers.getOrgPromptUsage,
+      },
       '../../src/support/serenity/handlers/prompts-finalize.js': {
         handleFinalizePrompts: handlers.handleFinalizePrompts,
         handleFinalizePromptsSubworkspace: handlers.handleFinalizePromptsSubworkspace,
@@ -387,6 +395,9 @@ describe('SerenityController', () => {
         isTagMultiDimensionActiveForBrand: isTagMultiDimensionActiveStub,
       },
       '../../src/support/access-control-util.js': MockAccessControlUtil,
+      '../../src/support/state-access-mapping-utils.js': {
+        listViewableResourceIds: listViewableResourceIdsStub,
+      },
       '../../src/support/prompts-storage.js': {
         // isServicePrincipal is NOT mocked -- the real predicate's fail-safe
         // shape (isS2SConsumer()/isS2SAdmin() absent -> false, falls through
@@ -402,6 +413,7 @@ describe('SerenityController', () => {
         getBrandCompetitors: getBrandCompetitorsStub,
         updateBrand: updateBrandStub,
         getBrandBaseSiteId: getBrandBaseSiteIdStub,
+        listBrands: listBrandsStub,
       },
       '../../src/support/serenity/site-linkage.js': {
         ensureMarketSite: ensureMarketSiteStub,
@@ -1969,6 +1981,138 @@ describe('SerenityController', () => {
       handlers.listLanguageCatalog.rejects(new MockTransportError(502, 'gw.internal boom'));
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listOrgLanguages(fakeContext());
+      expect(response.status).to.equal(502);
+    });
+
+    it('getOrgPromptUsage sums active brands via the handler (org-level, no brand)', async () => {
+      const brands = [{ id: BRAND, semrushSubWorkspaceId: 'ws-sub' }];
+      listBrandsStub.resolves(brands);
+      handlers.getOrgPromptUsage.resolves({
+        totalPrompts: 42, brands: [{ brandId: BRAND, prompts: 42 }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getOrgPromptUsage(fakeContext());
+      expect(response.status).to.equal(200);
+      const body = await readBody(response);
+      expect(body.totalPrompts).to.equal(42);
+      expect(listBrandsStub).to.have.been.calledOnceWith(ORG, sinon.match.any, { status: 'active' });
+      expect(handlers.getOrgPromptUsage.firstCall.args[1]).to.deep.equal(brands);
+    });
+
+    it('getOrgPromptUsage skips brands whose serenity flag is off', async () => {
+      const offBrand = { id: '22222222-2222-4222-8222-222222222222', semrushSubWorkspaceId: 'ws-off' };
+      const onBrand = { id: BRAND, semrushSubWorkspaceId: 'ws-sub' };
+      listBrandsStub.resolves([offBrand, onBrand]);
+      isSerenityActiveStub.callsFake(async (_ctx, _org, brandUuid) => brandUuid === BRAND);
+      handlers.getOrgPromptUsage.resolves({ totalPrompts: 0, brands: [] });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getOrgPromptUsage(fakeContext());
+      expect(response.status).to.equal(200);
+      expect(handlers.getOrgPromptUsage.firstCall.args[1]).to.deep.equal([onBrand]);
+    });
+
+    it('getOrgPromptUsage fails (not a 0 total) when the serenity flag cannot be read', async () => {
+      listBrandsStub.resolves([{ id: BRAND, semrushSubWorkspaceId: 'ws-sub' }]);
+      isSerenityActiveStub.rejects(new Error('could not read the flag'));
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getOrgPromptUsage(fakeContext());
+      expect(isSerenityActiveStub.firstCall.args[4]).to.deep.equal({ failClosed: true });
+      expect(response.status).to.equal(500);
+      expect(handlers.getOrgPromptUsage).to.not.have.been.called;
+    });
+
+    it('getOrgPromptUsage keeps the org-wide total but filters rows for a resource-scoped caller', async () => {
+      const otherBrand = '22222222-2222-4222-8222-222222222222';
+      listBrandsStub.resolves([
+        { id: BRAND, semrushSubWorkspaceId: 'ws-sub' },
+        { id: otherBrand, semrushSubWorkspaceId: 'ws-other' },
+      ]);
+      handlers.getOrgPromptUsage.resolves({
+        totalPrompts: 30,
+        brands: [{ brandId: BRAND, prompts: 10 }, { brandId: otherBrand, prompts: 20 }],
+      });
+      listViewableResourceIdsStub.resolves(new Set([BRAND]));
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext();
+      ctx.dataAccess.Organization.findById = sinon.stub().resolves({
+        getId: () => ORG, getImsOrgId: () => 'ims-org@AdobeOrg',
+      });
+      ctx.attributes = {
+        authInfo: { getType: () => 'ims', hasFacsPermission: () => false },
+        facs: { enabled: true, product: 'LLMO', subjectId: 'user-1' },
+      };
+      const response = await controller.getOrgPromptUsage(ctx);
+      expect(response.status).to.equal(200);
+      const body = await readBody(response);
+      expect(body).to.deep.equal({ totalPrompts: 30, brands: [{ brandId: BRAND, prompts: 10 }] });
+      expect(listViewableResourceIdsStub).to.have.been.calledOnceWith(sinon.match.any, sinon.match({
+        imsOrgId: 'ims-org@AdobeOrg', product: 'LLMO', resourceType: 'brand', subjectId: 'user-1',
+      }));
+    });
+
+    it('getOrgPromptUsage returns every brand row for an org-wide FACS viewer', async () => {
+      handlers.getOrgPromptUsage.resolves({
+        totalPrompts: 10, brands: [{ brandId: BRAND, prompts: 10 }],
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext();
+      ctx.attributes = {
+        authInfo: { getType: () => 'ims', hasFacsPermission: (cap) => cap === 'llmo/can_view' },
+        facs: { enabled: true, product: 'LLMO', subjectId: 'user-1' },
+      };
+      const response = await controller.getOrgPromptUsage(ctx);
+      const body = await readBody(response);
+      expect(body.brands).to.have.length(1);
+      expect(listViewableResourceIdsStub).to.not.have.been.called;
+    });
+
+    it('getOrgPromptUsage 400s when spaceCatId is not a UUID', async () => {
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getOrgPromptUsage(fakeContext({ params: { spaceCatId: 'nope' } }));
+      expect(response.status).to.equal(400);
+      expect(handlers.getOrgPromptUsage).to.not.have.been.called;
+    });
+
+    it('getOrgPromptUsage 403s when the user has no access to the org', async () => {
+      accessControlHasAccessStub.resolves(false);
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getOrgPromptUsage(fakeContext());
+      expect(response.status).to.equal(403);
+      expect(listBrandsStub).to.not.have.been.called;
+      expect(handlers.getOrgPromptUsage).to.not.have.been.called;
+    });
+
+    it('getOrgPromptUsage 404s when the organization is not found', async () => {
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext();
+      ctx.dataAccess.Organization.findById = sinon.stub().resolves(null);
+      const response = await controller.getOrgPromptUsage(ctx);
+      expect(response.status).to.equal(404);
+      expect(handlers.getOrgPromptUsage).to.not.have.been.called;
+    });
+
+    it('getOrgPromptUsage 500s when Organization data-access is unavailable', async () => {
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext();
+      ctx.dataAccess.Organization = undefined;
+      const response = await controller.getOrgPromptUsage(ctx);
+      expect(response.status).to.equal(500);
+      expect(handlers.getOrgPromptUsage).to.not.have.been.called;
+    });
+
+    it('getOrgPromptUsage 500s when the PostgREST client is unavailable', async () => {
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const ctx = fakeContext();
+      ctx.dataAccess.services = undefined;
+      const response = await controller.getOrgPromptUsage(ctx);
+      expect(response.status).to.equal(500);
+      expect(listBrandsStub).to.not.have.been.called;
+    });
+
+    it('getOrgPromptUsage routes an upstream failure through mapError', async () => {
+      handlers.getOrgPromptUsage.rejects(new MockTransportError(502, 'gw.internal boom'));
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.getOrgPromptUsage(fakeContext());
       expect(response.status).to.equal(502);
     });
 

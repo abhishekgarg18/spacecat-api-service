@@ -19,6 +19,7 @@ import {
   mapPublishStatus,
   projectToSlice,
   listMarkets,
+  librarySizeOf,
   resolveProject,
   buildSliceProjectMap,
   sliceKey,
@@ -194,6 +195,25 @@ describe('subworkspace-projects', () => {
       expect(s.createdAt).to.equal(null);
       expect(s.updatedAt).to.equal('2026-06-05T00:00:00Z');
       expect(s.status).to.equal('live');
+    });
+  });
+
+  describe('librarySizeOf', () => {
+    it('divides the metered count by enabled models, rounded', () => {
+      expect(librarySizeOf({ promptsCount: 320, modelsCount: 5 })).to.equal(64);
+      expect(librarySizeOf({ promptsCount: 10, modelsCount: 3 })).to.equal(3);
+    });
+
+    it('returns 0 for a zero count even without models', () => {
+      expect(librarySizeOf({ promptsCount: 0 })).to.equal(0);
+      expect(librarySizeOf({ promptsCount: 0, modelsCount: 0 })).to.equal(0);
+    });
+
+    it('returns null when the count is absent or not convertible', () => {
+      expect(librarySizeOf({})).to.equal(null);
+      expect(librarySizeOf({ modelsCount: 4 })).to.equal(null);
+      expect(librarySizeOf({ promptsCount: 8 })).to.equal(null);
+      expect(librarySizeOf({ promptsCount: 8, modelsCount: 0 })).to.equal(null);
     });
   });
 
