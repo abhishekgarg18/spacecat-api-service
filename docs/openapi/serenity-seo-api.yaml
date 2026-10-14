@@ -1,0 +1,421 @@
+# ── Serenity SEO API ──
+# Slim, read-only surface over Semrush SEO Enterprise (organic search performance:
+# rankings, landing pages, traffic potential, portfolio), served as one route with an
+# allowlist of eight operations:
+#
+#   GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/seo/{operation}
+#
+# SpaceCat owns authorization, the org -> SEO workspace resolution, project / target /
+# domain / tag / segment validation, the element ids and the request grammar, the parallel
+# fan-out and a light normalization. The caller owns everything presentational (sorting,
+# paging, row filtering by intent or URL fragment, charts). No arbitrary element id or raw
+# Semrush filter is ever accepted. The workspace id, internal hosts and upstream bodies are
+# never exposed; error messages are fixed strings per `code`.
+#
+# These operations are deliberately NOT tagged `serenity`: that tag is enumerated by
+# test/openapi-contract/serenity-api.test.js, which requires a fixture per operation and is
+# specific to the AI-visibility surface.
+
+v2-serenity-seo-operation:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: |
+        Brand ID (UUID). The brand must belong to the organization and not be deleted. It
+        supplies the brand domains (`baseUrl` plus its active `urls[]`) that flag the matching
+        projects (`matchesBrand`) and, when the workspace is shared with other brands, bound
+        which projects can be read (see **Project selection**).
+      schema: { type: string, format: uuid }
+    - name: operation
+      in: path
+      required: true
+      description: |
+        The SEO operation. Anything outside this list answers 404 `unknownOperation`.
+
+        | Operation | Answers | Blocks |
+        |---|---|---|
+        | `filters` | Which projects, targets, competitors, tags and segments exist? | `projects`, `benchmarks`, `tags`, `segments`, `serpFeatures`, `intents` |
+        | `portfolio` | Across the workspace, which projects and markets are up or down? | `snapshot` or `trend` |
+        | `trends` | How are Share of Voice, average position and traffic trending against competitors? | `series`, `periodDeltas`, `shareOfVoiceStartEnd`, `averagePositionStartEnd`, `trafficDaily` |
+        | `keyword-summary` | How many keywords rank, how did they move, how is the position mix changing? | `rankingKeywords`, `movement`, `positionSpreadHistory`, `intentTrafficHistory`, `intentByPosition` |
+        | `keyword-rankings` | Which keywords does the domain rank for (and a competitor, with `compareDomain`)? | `rows`, `compareRows` |
+        | `landing-page-summary` | How many URLs rank and how did the URL position mix move? | `rankingUrls`, `averageUrlPosition`, `urlRankDistribution`, `movement` |
+        | `landing-pages` | Which pages gained or lost organic traffic? | `rows` |
+        | `traffic-potential` | How much more traffic would better rankings bring, by keyword or tag? | `keywordRows` or `tagRows`, `searchVolume`, `averagePosition` |
+      schema:
+        type: string
+        enum:
+          - filters
+          - portfolio
+          - trends
+          - keyword-summary
+          - keyword-rankings
+          - landing-page-summary
+          - landing-pages
+          - traffic-potential
+  get:
+    tags: [serenity-seo]
+    summary: Read one SEO (organic search) operation for a brand
+    description: |
+      Runs one allowlisted, read-only SEO operation against the organization's Semrush SEO
+      workspace and answers one envelope `{ operation, scope, blocks, partial, errors }`.
+
+      **Authorization.** The route capability is `brand:read` (what an S2S consumer needs) and
+      the FACS capability is `llmo/can_view`. The caller then needs access to the organization
+      (the same organization check as the other Elements reads under `/serenity/`: brand
+      presence, source, product and sentiment analysis), and `brandId` must belong to it. A
+      failed access check is answered with a code: 403 `orgAccessDenied`, 404
+      `organizationNotFound` (and 404 `brandNotFound` for the brand). Semrush then authorizes per
+      user on every call: the element and metadata calls carry the caller's own IMS token (the
+      exchanged promise token, sent as `x-promise-token`, optionally with `x-promise-audience:
+      semrush`), never an admin key. The Serenity (AI-visibility) activation state is NOT
+      consulted.
+
+      **In a workspace shared with other brands, the server-side narrowing is the only brand
+      boundary.** Semrush's per-user check is not one: the caller's own Semrush identity can see
+      every project of a shared workspace, whichever brand it belongs to. What keeps one brand's
+      caller from another brand's projects is the project selection below, done by this service
+      (see **Project selection**), so a response is only ever as narrow as that selection.
+
+      **Workspace.** The SEO workspace is resolved server side and never returned, in this
+      order: the brand's own sub-workspace, then a per-organization override, then the
+      organization's workspace. A brand sub-workspace that is the organization's own workspace is
+      a misconfiguration and is read as the organization's (shared) workspace, never as the
+      brand's own. The override is a temporary entry that applies only while the organization has
+      no workspace of its own. An organization with no SEO workspace answers 404
+      `seoNotAvailable` before any upstream call.
+
+      **Project selection (the project boundary).** A project is selectable when it has data
+      (published, with at least one target and one keyword). When the workspace is the brand's
+      own sub-workspace every such project is selectable. When the workspace is shared with
+      other brands (the override or the organization's workspace) only the selectable projects
+      of the brand's own domains are: the project's domain, `www.` stripped and lowercased,
+      equals one of the brand's hosts (`baseUrl` plus its active `urls[]`, `matchesBrand: true`).
+      The match is an exact host match, not a suffix match: a project on a subdomain (for
+      example `blog.example.com`, for a brand whose host is `example.com`) is not the brand's.
+      On a shared workspace such a project is hidden, which fails closed (it is not listed, not
+      defaulted and not readable: `projectId` answers 404 `projectNotAllowed`), unless that
+      subdomain is itself an active brand URL (`baseUrl` or an active `urls[]` entry); on the
+      brand's own sub-workspace it is listed with `matchesBrand: false`.
+      Every success envelope says which it is with `scope.projectsLimitedToBrand` (`true` when
+      the projects are limited to the brand's own). `projectId` is optional on every operation
+      that takes a project: when omitted, the default project is the FIRST selectable project in
+      upstream order (the order of the Semrush UI, favorites first; never re-sorted) and the
+      response echoes `scope.projectDefaulted: true`. A `projectId` that is not a selectable
+      project answers 404 `projectNotAllowed` (a 404, not a 403: a 403 makes the MCP transport
+      evict valid session tokens). A workspace with no selectable project at all answers 404
+      `seoNotAvailable`, on every operation. `portfolio` is workspace-wide by default, over the
+      selectable projects only (the rows of any other project are dropped, and on a shared
+      workspace the trend is requested per selectable project, also when no `projectId` is
+      given), and takes `projectId` only as a narrowing. `filters` lists
+      the selectable projects, each flagged with `matchesBrand`, `isFavorite` and `isDefault`,
+      with its `defaultTarget` and `targetsCount`; only the addressed project (the requested
+      one, else the default) carries the full `targets[]` (the others have `targets: null`), so
+      the operation makes a single targets call however many projects the workspace has. Without
+      a `projectId`, `filters` is the workspace overview: it makes no element call, and
+      `benchmarks`, `tags` and `segments` (which belong to one project) are `null`; name a
+      project to get them. If the workspace has more projects than the project list walks
+      (1000), `scope.projectsTruncated` is `true` and the list is incomplete.
+
+      **Target, domain, tags, segment.** `targetId` defaults to the project's default target and
+      must belong to the project (400 `targetNotInProject`). `domain` defaults to the project
+      domain and must be the project domain or one of the target's benchmarks (400
+      `unknownDomain`; a `www.` spelling is not equivalent). `compareDomain` follows the same
+      rule. Every `tags` value must be a tag of the project and target (400 `unknownTag`) and
+      `segmentId` a segment of the project (400 `unknownSegment`).
+
+      **Dates.** `startDate` and `endDate` (`YYYY-MM-DD`, UTC) are required where the operation
+      takes dates: `startDate <= endDate`, `endDate` not in the future, at most 366 inclusive
+      days. The data source snaps to the days it has data for; where a response reveals the
+      snapped days they are echoed as `scope.effectiveStartDate` / `scope.effectiveEndDate`,
+      otherwise they are `null`.
+
+      **Array parameters** (`metrics`, `serpFeatures`, `intents`, `tags`) are REPEATED keys
+      (`tags=a&tags=b`), never comma-separated: tag text is free text. Up to 50 values, each up
+      to 256 characters; unknown parameters are ignored. A parameter an operation does not take
+      is not read, so `scope` echoes only what was applied. Parameters the operation does not
+      support are ignored, except `intents` on `trends` and on the row tables
+      (`keyword-rankings`, `landing-pages`, `traffic-potential`) and `urlContains` on
+      `landing-pages`, which answer 400 so a filter is never silently dropped: filter the rows
+      on the client.
+
+      **Partial results.** Each operation fans out to several upstream calls in parallel. A
+      failed leg leaves its block `null`, sets `partial: true` and adds an `errors[]` entry
+      `{ block, code, status, message }` (`status` is the upstream HTTP status; `null` when the
+      data source gave no answer at all - a timeout, a size guard, a network failure, reported
+      as `upstreamTimeout` / `upstreamError`; 500 for `internalServerError`, a fault of this
+      service rather than of the data source, whichever block it hit). An error is classified by
+      what it is, not by where it was raised. On `portfolio` `view=trend` the legend-to-target
+      lookup is its own block `trend.targetIds`: its failure leaves the series in place with a
+      `null` `targetId` and one `errors[]` entry instead of failing every series. On a workspace
+      shared with other brands, with no `projectId`, `portfolio` `view=trend` requests each
+      metric's lines once per selectable project (the Dashboard lines carry no project id, so a
+      workspace-wide answer cannot be attributed to a brand), for at most the first 10
+      selectable projects in upstream order; when more are selectable the response carries one
+      `errors[]` entry `{ block: trend.projects, code: projectsCapped, status: null }` (so
+      `partial: true`, with every block present): pass `projectId` to read the others. A failed
+      call of any of those projects fails that metric's block. The row tables (`keyword-rankings.rows`,
+      `landing-pages.rows`, `traffic-potential.keywordRows` / `tagRows`) are REQUIRED blocks:
+      their failure fails the whole request with that block's HTTP error (a 500
+      `internalServerError` when it is a fault of this service). For every other composite the
+      request fails only when every leg fails, with the first leg's error.
+
+      **Limits.** The whole request has a 22 s budget (the clock starts when the handler
+      starts); each upstream call gets `min(20 s, remaining)` and is never retried (a 429
+      included, which maps to `upstreamError`). Size limits all answer 413: `tooManyKeywords`
+      when a keyword table (`keyword-rankings`, `traffic-potential` by keyword) is over its
+      size guard, `tooManyRows` when the `landing-pages` table or a `traffic-potential` tag
+      table is (narrow both with a tag, segment, domain or URL filter), and `responseTooLarge`
+      when the serialized envelope is over 5 MiB on any operation. The `responseTooLarge`
+      message names only what the operation accepts: a shorter date range, a coarser
+      `granularity` or fewer `metrics` on `trends`; a shorter date range, fewer `metrics` or a
+      `projectId` on `portfolio`; tags, a `segmentId` or `serpFeatures` (and dropping
+      `compareDomain`, or using `urlEquals`) on the row tables. Every upstream response body is
+      size-bounded. Rows are returned unpaginated and unsorted by the
+      data source; the response sorts them deterministically (by keyword, URL or tag).
+
+      **Parameters per operation.**
+
+      | Parameter | filters | portfolio | trends | keyword-summary | keyword-rankings | landing-page-summary | landing-pages | traffic-potential |
+      |---|---|---|---|---|---|---|---|---|
+      | `projectId` | optional | optional narrowing | optional | optional | optional | optional | optional | optional |
+      | `targetId` | optional | | optional | optional | optional | optional | optional | optional |
+      | `startDate`, `endDate` | | required | required | required | required | required | required | required |
+      | `domain` | | | optional | optional | optional | optional | optional | optional |
+      | `compareDomain` | | | | | optional | | | |
+      | `granularity` | | | optional | | | | | |
+      | `metrics` | | optional | optional | | | | | |
+      | `view` | | optional | | | | | | |
+      | `groupBy` | | | | | | | | optional |
+      | `serpFeatures` | | | optional | optional | optional | optional | optional | optional |
+      | `tags` | | | optional | optional | optional | optional | optional | optional |
+      | `segmentId` | | | optional | optional | optional | optional | optional | optional |
+      | `intents` | | | rejected | optional | rejected | optional | rejected | rejected |
+      | `urlEquals` | | | | | | optional | optional | |
+      | `urlContains` | | | | | | optional | rejected | |
+    operationId: getSerenitySeoOperation
+    security:
+      - session_token: []
+    parameters:
+      - name: x-product
+        in: header
+        required: false
+        description: |
+          Product the caller is acting as. ReBAC-governed customer requests send `LLMO`;
+          headerless admin and internal callers are unchanged.
+        schema: { type: string, enum: [LLMO] }
+      - name: x-promise-token
+        in: header
+        required: false
+        description: |
+          The caller's IMS promise token. It is exchanged server side for the IMS access token
+          that authorizes every Semrush call as the user. A non-IMS caller without it answers
+          401 `promiseTokenRequired`.
+        schema: { type: string }
+      - name: x-promise-audience
+        in: header
+        required: false
+        description: Promise-pair selector; only `semrush` is accepted (any other value answers 400).
+        schema: { type: string, enum: [semrush] }
+      - name: projectId
+        in: query
+        required: false
+        description: |
+          Semrush project UUID. Must be a selectable project (see **Project selection**: 404
+          `projectNotAllowed` otherwise, also for a live project of a workspace shared with
+          other brands whose domain is not the brand's). Defaults to the first selectable project
+          in upstream order (`scope.projectDefaulted: true`); on `portfolio` it narrows instead.
+        schema: { type: string, format: uuid }
+      - name: targetId
+        in: query
+        required: false
+        description: |
+          Target (engine, device, location, language) UUID within the project. Defaults to the
+          project's default target. 400 `targetNotInProject` when it does not belong to the
+          project. Not taken by `portfolio`.
+        schema: { type: string, format: uuid }
+      - name: domain
+        in: query
+        required: false
+        description: |
+          The analysed domain: the project domain or one of the target's benchmarks
+          (case-insensitive, no scheme, no trailing slash). Defaults to the project domain.
+          400 `unknownDomain` otherwise.
+        schema: { type: string, maxLength: 256 }
+      - name: compareDomain
+        in: query
+        required: false
+        description: |
+          `keyword-rankings` only. A second domain (same rule as `domain`) whose end position
+          and URL are returned as `blocks.compareRows`, joined to `rows` on `keyword` by the
+          caller.
+        schema: { type: string, maxLength: 256 }
+      - name: startDate
+        in: query
+        required: false
+        description: Window start (`YYYY-MM-DD`, UTC). Required except on `filters`. At most 366 inclusive days with `endDate`.
+        schema: { type: string, format: date }
+      - name: endDate
+        in: query
+        required: false
+        description: Window end (`YYYY-MM-DD`, UTC), not in the future. Required except on `filters`. `portfolio` snapshots read it only.
+        schema: { type: string, format: date }
+      - name: granularity
+        in: query
+        required: false
+        description: |
+          `trends` only: bucket of the series. The value is echoed in `scope.granularity`.
+          Weekly and monthly points are bucket starts; an extra daily traffic series is returned
+          as `blocks.trafficDaily` because bucketed values are means, not the snapped day.
+        schema: { type: string, enum: [date, week, month], default: week }
+      - name: metrics
+        in: query
+        required: false
+        style: form
+        explode: true
+        description: 'Repeated. `trends` and `portfolio`: the metrics to return. Defaults to all three.'
+        schema:
+          type: array
+          maxItems: 50
+          items: { type: string, enum: [shareOfVoice, traffic, averagePosition] }
+      - name: view
+        in: query
+        required: false
+        description: |
+          `portfolio` only. `snapshot`: one row per (project, target) with the current value and
+          the period deltas, restricted to selectable projects. `trend`: the daily series per
+          target (zero-filled days dropped; `scope.granularity` is `date`).
+        schema: { type: string, enum: [snapshot, trend], default: snapshot }
+      - name: groupBy
+        in: query
+        required: false
+        description: '`traffic-potential` only: `keyword` (default) or `tag`.'
+        schema: { type: string, enum: [keyword, tag], default: keyword }
+      - name: serpFeatures
+        in: query
+        required: false
+        style: form
+        explode: true
+        description: Repeated. SERP-feature selector (`AIO` AI Overview, `GEO` Local pack, `HOT` Hotels); omitted means no selector is sent.
+        schema:
+          type: array
+          maxItems: 50
+          items: { type: string, enum: [AIO, GEO, HOT] }
+      - name: intents
+        in: query
+        required: false
+        style: form
+        explode: true
+        description: |
+          Repeated. Search-intent filter, taken by `keyword-summary` and `landing-page-summary`
+          only (numerics and bars). On `trends` (which has no intent filter) and on the row
+          tables it answers 400 `invalidRequest` (`field: intents`); on the row tables filter
+          the `intents` column on the client.
+        schema:
+          type: array
+          maxItems: 50
+          items: { type: string, enum: [informational, navigational, commercial, transactional] }
+      - name: tags
+        in: query
+        required: false
+        style: form
+        explode: true
+        description: |
+          Repeated, free-text tags. Each must be a tag of the project and target (see
+          `filters.blocks.tags`), otherwise 400 `unknownTag`. Echoed sorted in `scope.tags`.
+        schema:
+          type: array
+          maxItems: 50
+          items: { type: string, maxLength: 256 }
+      - name: segmentId
+        in: query
+        required: false
+        description: Segment UUID of the project (see `filters.blocks.segments`). 400 `unknownSegment` otherwise.
+        schema: { type: string, format: uuid }
+      - name: urlEquals
+        in: query
+        required: false
+        description: '`landing-page-summary` and `landing-pages`: exact URL filter. Cannot be combined with `urlContains`.'
+        schema: { type: string, maxLength: 2048 }
+      - name: urlContains
+        in: query
+        required: false
+        description: |
+          `landing-page-summary` only: URL fragment filter (the cheap form on numerics and
+          bars). On `landing-pages` it answers 400 `invalidRequest`: filter the rows on the client.
+        schema: { type: string, maxLength: 2048 }
+    responses:
+      '200':
+        description: |
+          The operation envelope. `partial: true` means at least one non-required block is
+          `null`, or incomplete (`projectsCapped`), and `errors[]` says why.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoOperationResponse' }
+      '400':
+        description: |
+          Invalid request. `code` is `invalidRequest` (with `field`), `targetNotInProject`,
+          `unknownDomain`, `unknownTag` or `unknownSegment`. Also returned for an
+          `x-promise-audience` header carrying an unknown audience (`field: x-promise-audience`)
+          or a `brandId` that is not a UUID (`field: brandId`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '401':
+        description: No usable IMS identity for the Semrush calls (`code` `promiseTokenRequired` or `authenticationRequired`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '403':
+        description: |
+          `orgAccessDenied` (the caller has no access to the organization) or `seoAccessDenied`
+          (Semrush answered 401/403 for the caller's token, a real authorization failure).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '404':
+        description: |
+          `unknownOperation`, `organizationNotFound`, `brandNotFound` (also a deleted brand),
+          `projectNotAllowed` (the `projectId` is not a selectable project: another brand's
+          project of a shared workspace is not), `seoNotAvailable` (no SEO workspace for the
+          organization, no selectable project on any operation, or a project with no live
+          target when none was requested), `seoProductNotEnabled` (the workspace has no SEO
+          product) or `noDataInWindow`.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '413':
+        description: |
+          `tooManyKeywords` (a keyword table is too large) or `tooManyRows` (the landing-pages
+          table or a tag table is too large): narrow with a tag, segment, domain or URL filter.
+          `responseTooLarge`: the whole response is over 5 MiB, on any operation; use a shorter
+          date range, a coarser granularity or fewer metrics.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '500':
+        description: '`internalServerError`: a fault of this service (a bug, never an upstream failure), whether or not it happened while an upstream leg was running. Not retryable.'
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '502':
+        description: '`upstreamError`: the data source failed, answered with a status this surface does not map (a 429 included), answered a shape it does not know, or could not be reached at all (a network failure), wherever in the request that happened. Retryable.'
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '503':
+        description: '`configurationError`: the PostgREST client, the Semrush origin or the token exchange is not configured for this deployment (always 503, never 500). A configuration fault, not an outage: do not retry.'
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
+      '504':
+        description: '`upstreamTimeout`: the data source did not answer within the request budget.'
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SeoErrorResponse' }

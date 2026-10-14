@@ -117,6 +117,63 @@ describe('createElementsTransport', () => {
     });
   });
 
+  describe('product option', () => {
+    const S2S_BASE_URL = 'https://api.semrush.com';
+    const S2S_ENV = { SEO_API_BASE_URL: S2S_BASE_URL, SEMRUSH_ADMIN_ELEMENT_API_KEY: 'k' };
+    const urlFor = (product) => `${BASE_URL}/enterprise/pages/api/v3/workspaces/${WORKSPACE_ID}`
+      + `/products/${product}/elements/${ELEMENT_ID}/data`;
+
+    it('defaults to the ai product, so every existing caller is unchanged', async () => {
+      fetchStub.resolves(makeResponse(200, {}));
+      await createElementsTransport({ env: ENV, imsToken: IMS_TOKEN })
+        .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+      expect(fetchStub.firstCall.args[0]).to.equal(urlFor('ai'));
+      fetchStub.resetHistory();
+      await createElementsTransport({ env: ENV, imsToken: IMS_TOKEN, product: undefined })
+        .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+      expect(fetchStub.firstCall.args[0]).to.equal(urlFor('ai'));
+    });
+
+    it('puts the product in the Mode A path segment', async () => {
+      fetchStub.resolves(makeResponse(200, {}));
+      await createElementsTransport({ env: ENV, imsToken: IMS_TOKEN, product: 'seo' })
+        .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+      expect(fetchStub.firstCall.args[0]).to.equal(urlFor('seo'));
+    });
+
+    it('keeps everything else about a seo call the same: bearer, bare payload, verb', async () => {
+      fetchStub.resolves(makeResponse(200, {}));
+      const payload = { project_id: 'p' };
+      await createElementsTransport({ env: ENV, imsToken: IMS_TOKEN, product: 'seo' })
+        .fetchElement(WORKSPACE_ID, ELEMENT_ID, payload);
+      const [, init] = fetchStub.firstCall.args;
+      expect(init.method).to.equal('POST');
+      expect(init.headers.Authorization).to.equal(`Bearer ${IMS_TOKEN}`);
+      expect(JSON.parse(init.body)).to.deep.equal(payload);
+    });
+
+    it('url-encodes the product like every other segment', async () => {
+      fetchStub.resolves(makeResponse(200, {}));
+      await createElementsTransport({ env: ENV, imsToken: IMS_TOKEN, product: 'a/b' })
+        .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+      expect(fetchStub.firstCall.args[0]).to.include('/products/a%2Fb/elements/');
+    });
+
+    it('also applies to the S2S path, so a seo transport can never call the ai product by accident', async () => {
+      fetchStub.resolves(makeResponse(200, {}));
+      await createElementsTransport({ env: S2S_ENV, isS2SConsumer: true, product: 'seo' })
+        .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+      expect(fetchStub.firstCall.args[0]).to.equal(
+        `${S2S_BASE_URL}/apis/v4-raw/external-api/v1/workspaces/${WORKSPACE_ID}`
+        + `/products/seo/elements/${ELEMENT_ID}`,
+      );
+      fetchStub.resetHistory();
+      await createElementsTransport({ env: S2S_ENV, isS2SConsumer: true })
+        .fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
+      expect(fetchStub.firstCall.args[0]).to.include('/products/ai/elements/');
+    });
+  });
+
   describe('fetchElement', () => {
     it('makes a POST request', async () => {
       fetchStub.resolves(makeResponse(200, { blocks: { value: [] } }));

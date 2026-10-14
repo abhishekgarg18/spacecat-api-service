@@ -1,0 +1,194 @@
+/*
+ * Copyright 2026 Adobe. All rights reserved.
+ * This file is licensed to you under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License. You may obtain a copy
+ * of the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR REPRESENTATIONS
+ * OF ANY KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+import { createResponse } from '@adobe/spacecat-shared-http-utils';
+import { isValidUUID } from '@adobe/spacecat-shared-utils';
+
+import { authorizeOrgAccess } from '../support/org-access.js';
+import { getBrandById } from '../support/brands-storage.js';
+import { resolveSemrushImsToken } from '../support/utils.js';
+import { ElementsTransportError } from '../support/elements/errors.js';
+import { logUpstreamError } from '../support/serenity/upstream-log.js';
+import { brandHosts } from '../support/seo/domain-utils.js';
+import {
+  SeoError, errorBody, invalidRequest, orgAccessError, responseTooLargeError, toSeoError,
+} from '../support/seo/errors.js';
+import { parseSeoQuery } from '../support/seo/query.js';
+import { buildEnvelopeScope, resolveScope } from '../support/seo/scope-resolver.js';
+import { createSeoSession } from '../support/seo/session.js';
+import { resolveSeoWorkspace } from '../support/seo/workspace-resolver.js';
+import { SEO_OPERATIONS } from '../support/seo/operations/index.js';
+import {
+  MAX_ENVELOPE_BYTES, PROJECTS_MAX_PAGES, TRUNCATION_WARNED_MAX_WORKSPACES,
+} from '../support/seo/constants.js';
+
+/**
+ * Workspaces whose truncated project list has been warned about in this process (the workspace
+ * id is only a key here, never logged). A workspace that stays over the page cap would otherwise
+ * log on every request; the set is bounded, the oldest entry making room for a new one.
+ */
+const warnedTruncations = new Set();
+
+/**
+ * @param {string} workspaceId
+ * @returns {boolean} true the first time this process sees the workspace's list truncated.
+ */
+function firstTruncationOf(workspaceId) {
+  if (warnedTruncations.has(workspaceId)) {
+    return false;
+  }
+  if (warnedTruncations.size >= TRUNCATION_WARNED_MAX_WORKSPACES) {
+    warnedTruncations.delete(warnedTruncations.values().next().value);
+  }
+  warnedTruncations.add(workspaceId);
+  return true;
+}
+
+/**
+ * SEO (organic search) read surface:
+ *
+ *   GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation
+ *
+ * One slim, read-only route over Semrush SEO Enterprise elements, with an allowlist of eight
+ * operations (see `support/seo/operations/`). SpaceCat owns authorisation, the org-to-workspace
+ * resolution, project/target/domain/tag/segment validation, the element ids and request grammar,
+ * the parallel fan-out and light normalisation; the caller owns everything presentational.
+ * No arbitrary element id or raw Semrush filter is ever accepted from a caller.
+ *
+ * Deliberately NOT reused from the AI (Serenity) surfaces: `isSerenityActiveForBrand`,
+ * `resolveBrandWorkspace` and the brand's Semrush project ownership - the SEO workspace comes
+ * from `resolveSeoWorkspace` (the brand's own sub-workspace, an org override, the org's
+ * workspace), and projects are selected within that workspace: every project with data when the
+ * workspace is the brand's own, only the projects of the brand's domains when it is shared (see
+ * `support/seo/project-scope.js`).
+ *
+ * Authorisation: the caller must have access to the organization (`authorizeOrgAccess`), and the
+ * brand must belong to it. Semrush then authorises per user on every call, because the element
+ * and metadata calls carry the user's own IMS token (the exchanged promise token), never an
+ * admin key.
+ *
+ * @param {object} context - Request context (only used to build the factory).
+ * @param {object} log - Logger.
+ * @param {object} env - Environment variables.
+ */
+export default function SeoController(context, log, env) {
+  /**
+   * Maps an error onto the contract's `{ code, message, field? }` response, logging server-side
+   * what the client must not see.
+   */
+  function errorResponse(e, reqCtx) {
+    const error = toSeoError(e);
+    // An error already logged by the leg runner (with its upstream detail) is not logged again.
+    if (!error.logged) {
+      if (e instanceof ElementsTransportError) {
+        logUpstreamError(log, 'SEO upstream error', e, reqCtx);
+      } else if (!(e instanceof SeoError) && error.status >= 500) {
+        log.error(`SEO controller error ${JSON.stringify({ ...reqCtx, status: error.status, code: error.code })}`, e);
+      } else if (error.status >= 500) {
+        const detail = error.detail ? { detail: error.detail } : {};
+        log.error(`SEO request failed ${JSON.stringify({
+          ...reqCtx, status: error.status, code: error.code, ...detail,
+        })}`);
+      }
+    }
+    return createResponse(errorBody(error), error.status);
+  }
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation
+   * @param {object} ctx - Request context.
+   * @returns {Promise<Response>}
+   */
+  const getSeoOperation = async (ctx) => {
+    const startedAt = Date.now();
+    const { spaceCatId, brandId, operation } = ctx?.params ?? {};
+    const reqCtx = {
+      spaceCatId, brandId, operation, requestId: ctx?.invocation?.id || 'unknown',
+    };
+    try {
+      // First, so a caller without access to the organization learns nothing else about the
+      // route (a 403, never a 404 that tells an operation name is, or is not, served).
+      const access = await authorizeOrgAccess(ctx, { routeLabel: 'seo-route' });
+      if (access.error) {
+        // The pre-flight's bodies are code-less `{ message }`; answer them with a code.
+        throw orgAccessError(access.error.status);
+      }
+      if (typeof operation !== 'string' || !Object.hasOwn(SEO_OPERATIONS, operation)) {
+        throw new SeoError(404, 'unknownOperation');
+      }
+      const { spec, run } = SEO_OPERATIONS[operation];
+      if (!isValidUUID(brandId)) {
+        throw invalidRequest('brandId', 'brandId must be a UUID');
+      }
+      const postgrestClient = ctx?.dataAccess?.services?.postgrestClient;
+      if (!postgrestClient?.from) {
+        throw new SeoError(503, 'configurationError');
+      }
+      const brand = await getBrandById(spaceCatId, brandId, postgrestClient);
+      if (!brand || brand.status === 'deleted') {
+        throw new SeoError(404, 'brandNotFound');
+      }
+
+      // No SEO workspace for the org: a typed, cheap state, before any upstream call.
+      const workspace = resolveSeoWorkspace(spaceCatId, brand, access.organization, { log });
+      if (!workspace) {
+        throw new SeoError(404, 'seoNotAvailable');
+      }
+
+      const query = parseSeoQuery(ctx?.request?.url ?? 'https://seo.invalid/', spec);
+
+      const imsToken = await resolveSemrushImsToken(ctx, log, 'seo');
+      const session = createSeoSession({
+        env, imsToken, workspaceId: workspace.workspaceId, startedAt,
+      });
+      // A workspace the brand does not own (the org's, or an override) is shared with other
+      // brands: only the projects of the brand's own domains are selectable.
+      const resolved = await resolveScope({
+        session, hosts: brandHosts(brand), query, spec, limitToBrand: workspace.source !== 'brand',
+      });
+      if (resolved.projectsTruncated && firstTruncationOf(workspace.workspaceId)) {
+        log.warn(`SEO project list truncated ${JSON.stringify({
+          ...reqCtx, event: 'seo-projects-truncated', pageLimit: PROJECTS_MAX_PAGES,
+        })}`);
+      }
+      const {
+        blocks, errors, effective, granularity,
+      } = await run({
+        session, query, resolved, log, reqCtx,
+      });
+
+      const json = JSON.stringify({
+        operation,
+        scope: buildEnvelopeScope({
+          query, resolved, granularity, effective,
+        }),
+        blocks,
+        partial: errors.length > 0,
+        errors,
+      });
+      // The Lambda response limit is 6 MB; fail with a typed error rather than a gateway 502.
+      // The table size guards (tooManyKeywords / tooManyRows) are the legs' own; this one is
+      // about the whole response, whatever the operation. Serialised once, here, and sent as is.
+      if (Buffer.byteLength(json) > MAX_ENVELOPE_BYTES) {
+        throw responseTooLargeError(operation);
+      }
+      return new Response(json, {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
+    } catch (e) {
+      return errorResponse(e, reqCtx);
+    }
+  };
+
+  return { getSeoOperation };
+}

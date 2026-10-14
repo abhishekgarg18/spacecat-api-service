@@ -707,6 +707,10 @@ describe('getRouteHandlers', () => {
     intake: sinon.stub(),
   };
 
+  const mockSeoController = {
+    getSeoOperation: sinon.stub(),
+  };
+
   const mockOpportunityViewController = {};
 
   beforeEach(() => {
@@ -788,6 +792,7 @@ describe('getRouteHandlers', () => {
       mockOaeValidationController,
       mockLaunchDarklyController,
       mockAbvOnboardingController,
+      mockSeoController,
     );
 
     expect(staticRoutes).to.have.all.keys(
@@ -1122,6 +1127,7 @@ describe('getRouteHandlers', () => {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/prompt-details',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/dashboard',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/sentiment-changes',
@@ -1592,6 +1598,12 @@ describe('getRouteHandlers', () => {
         .to.equal(mockElementsController[`getSerenityProductAnalysis${endpoint}`]);
       expect(dynamicRoutes[path].paramNames).to.deep.equal(['spaceCatId', 'brandId']);
     }
+
+    const seoPath = 'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation';
+    expect(dynamicRoutes[seoPath].handler).to.equal(mockSeoController.getSeoOperation);
+    expect(dynamicRoutes[seoPath].paramNames).to.deep.equal(['spaceCatId', 'brandId', 'operation']);
+    expect(routeRequiredCapabilities[seoPath]).to.equal('brand:read');
+    expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[seoPath]).to.equal('llmo/can_view');
 
     const feedPath = '/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/responses';
     expect(dynamicRoutes[`GET ${feedPath}`].handler).to.equal(mockElementsController.listResponseFeed);

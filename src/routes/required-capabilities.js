@@ -421,6 +421,9 @@ const routeRequiredCapabilities = {
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/prompt-details': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'brand:read',
+  // SEO (organic search) read surface: one route, eight operations. Same brand:read pattern as
+  // the sibling Source Analysis routes above.
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation': 'brand:read',
   // Sentiment Analysis (LLMO-7837) - same brand:read pattern as the sibling
   // Source Analysis routes above.
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters': 'brand:read',

@@ -981,6 +981,8 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/citations': 'llmo/can_view',
       // eslint-disable-next-line max-len
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/source-analysis/performance': 'llmo/can_view',
+      // SEO (organic search) read surface - same llmo/can_view gate as Source Analysis above.
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation': 'llmo/can_view',
       // Sentiment Analysis (LLMO-7837) - same llmo/can_view gate as the sibling
       // Source Analysis routes above.
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/filters': 'llmo/can_view',
@@ -1454,6 +1456,9 @@ const routeFacsCapabilities = {
     // target / language / semrush prompt id / aio tag id), not SpaceCat
     // resources. The enclosing :brandId is the FACS resource for these routes.
     'semrushPromptId', 'geoTargetId', 'languageCode', 'tagId',
+    // SEO read surface operation selector (filters, portfolio, trends, ...) - a route verb
+    // from a fixed allowlist, not an entity. The enclosing :brandId is the FACS resource.
+    'operation',
     // gads guidance-CSV download selector (one of the four `*_ref` keys) — a
     // label naming which stored CSV to presign, not a FACS resource.
     'refKey',

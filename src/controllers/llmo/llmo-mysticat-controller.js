@@ -95,7 +95,7 @@ function LlmoMysticatController(ctx) {
     const granted = await hasLlmoOrganizationAccess(organization);
     const isS2SConsumer = AccessControlUtil.isS2SConsumer(context);
     if (isS2SConsumer) {
-      // Audit trail for S2S reads (mirrors elements.js's authorizeOrgAccess): every
+      // Audit trail for S2S reads (mirrors support/org-access.js's authorizeOrgAccess): every
       // successful or denied Layer 2 pass by an S2S consumer is logged with clientId,
       // consumerId, the org, and requestId - there is no other observation point for
       // this route family, since getOrgAndValidateAccess is the sole org-access gate.

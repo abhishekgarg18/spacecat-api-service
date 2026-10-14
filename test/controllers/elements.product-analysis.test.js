@@ -95,14 +95,20 @@ describe('ElementsController Product Analysis S06', function suite() {
         BrandSemrushProject: { allByBrandId: sandbox.stub().resolves([project()]) },
       },
     };
+    const accessControlUtil = {
+      default: { fromContext: () => ({ hasAccess: access }), isS2SConsumer: (context) => context.attributes.authInfo.isS2SConsumer() },
+    };
+    // The org pre-flight lives in support/org-access.js: it needs the same access-control mock.
+    const orgAccess = await esmock('../../src/support/org-access.js', {
+      '../../src/support/access-control-util.js': accessControlUtil,
+    });
     const ElementsController = (await esmock('../../src/controllers/elements.js', {
+      '../../src/support/org-access.js': orgAccess,
       '../../src/support/elements/elements-transport.js': { createElementsTransport: createTransport },
       '../../src/support/brands-storage.js': { getBrandIdentity: identity },
       '../../src/support/serenity/workspace-resolver.js': { resolveBrandWorkspace: workspace },
       '../../src/support/serenity/serenity-active.js': { isSerenityActiveForBrand: active },
-      '../../src/support/access-control-util.js': {
-        default: { fromContext: () => ({ hasAccess: access }), isS2SConsumer: (context) => context.attributes.authInfo.isS2SConsumer() },
-      },
+      '../../src/support/access-control-util.js': accessControlUtil,
       '../../src/support/utils.js': { resolveSemrushImsToken: token },
     })).default;
     controller = ElementsController(ctx, ctx.log, { SEMRUSH_ADMIN_ELEMENT_API_KEY: 'test' });

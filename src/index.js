@@ -124,6 +124,7 @@ import AgenticCategoriesController from './controllers/agentic-categories.js';
 import AgenticPageTypesController from './controllers/agentic-page-types.js';
 import SerenityController from './controllers/serenity.js';
 import ElementsController from './controllers/elements.js';
+import SeoController from './controllers/seo.js';
 import ProxyController from './controllers/proxy.js';
 import MarketDiscoveryController from './controllers/market-discovery.js';
 import OnboardingController from './controllers/onboarding.js';
@@ -315,6 +316,7 @@ async function run(request, context) {
     const agenticPageTypesController = AgenticPageTypesController();
     const serenityController = SerenityController(context, log, context.env);
     const elementsController = ElementsController(context, log, context.env);
+    const seoController = SeoController(context, log, context.env);
     const proxyController = ProxyController();
     const marketDiscoveryController = MarketDiscoveryController(context, log, context.env);
     const taskManagementController = TaskManagementController(context);
@@ -395,6 +397,7 @@ async function run(request, context) {
       oaeValidationController,
       launchDarklyController,
       abvOnboardingController,
+      seoController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);

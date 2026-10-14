@@ -109,6 +109,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} oaeValidationController - The OAE validation controller.
  * @param {Object} launchDarklyController - Admin-only LaunchDarkly flags summary controller.
  * @param {Object} abvOnboardingController - The ABV FREE_TRIAL fact-intake controller.
+ * @param {Object} seoController - SEO (organic search) read controller (Semrush SEO elements).
  * @return {{staticRoutes: {}, dynamicRoutes: {}}} - An object with static and dynamic routes.
  */
 export default function getRouteHandlers(
@@ -184,6 +185,7 @@ export default function getRouteHandlers(
   oaeValidationController,
   launchDarklyController,
   abvOnboardingController,
+  seoController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
@@ -367,6 +369,12 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses': elementsController.getTotalResponses,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings': elementsController.listPromptRankings,
+    // SEO (organic search) read surface: ONE route with an allowlist of eight operations
+    // (filters, portfolio, trends, keyword-summary, keyword-rankings, landing-page-summary,
+    // landing-pages, traffic-potential), answered by seoController. The handler returns the
+    // typed `unknownOperation` 404 itself for anything else.
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation': seoController.getSeoOperation,
     // Brand-independent Semrush language catalog (add-brand wizard language picker).
     'GET /v2/orgs/:spaceCatId/serenity/languages': serenityController.listOrgLanguages,
     // Org-wide configured prompt total across all active brands (Prompt Library usage).

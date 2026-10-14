@@ -24636,3 +24636,528 @@ LeanOpportunityIndexRow:
         `null` means unknown (the count failed, with warning `suggestions-count-unavailable`),
         never zero. Rows of `llm-error-pages-404`, `-403` and `-5xx` with a count of zero are
         not listed.
+
+# ── Serenity SEO (organic search) read surface ──
+# GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/seo/{operation}
+# See serenity-seo-api.yaml. The workspace id, internal hosts and upstream bodies are never
+# part of any of these shapes.
+
+SeoErrorResponse:
+  type: object
+  description: |
+    Error body of the SEO surface: a stable machine-readable `code`, a FIXED client-safe
+    `message` per code (never the upstream text; a few validation messages echo a sanitized,
+    length-bounded caller value) and, for a request-parameter failure, the offending `field`.
+  required: [code, message]
+  properties:
+    code:
+      type: string
+      description: |
+        `invalidRequest`, `targetNotInProject`, `unknownDomain`, `unknownTag`, `unknownSegment`
+        (400); `projectNotAllowed`, `seoNotAvailable`, `seoProductNotEnabled`, `noDataInWindow`,
+        `unknownOperation`, `brandNotFound`, `organizationNotFound` (404); `orgAccessDenied`,
+        `seoAccessDenied` (403); `promiseTokenRequired`, `authenticationRequired` (401);
+        `tooManyKeywords`, `tooManyRows`, `responseTooLarge` (413); `upstreamError` (502);
+        `upstreamTimeout` (504); `configurationError` (503); `internalServerError` (500).
+    message: { type: string }
+    field:
+      type: string
+      description: The offending request parameter (validation failures only).
+
+SeoLegError:
+  type: object
+  description: |
+    One entry of a partial result: a failed leg (its block is `null`), or a `projectsCapped` note
+    (every block is present, the trend is incomplete).
+  required: [block, code, status, message]
+  properties:
+    block:
+      type: string
+      description: The block that failed (for example `series.traffic` or `compareRows`).
+    code:
+      type: string
+      description: |
+        One of the `SeoErrorResponse` codes (`upstreamError`, `upstreamTimeout`, `seoAccessDenied`,
+        `tooManyKeywords`, ...), or `projectsCapped`: a note, not a failure, on `portfolio`
+        `view=trend` (block `trend.projects`, `status` `null`) saying the trend covers only the
+        first 10 selectable projects of the brand; pass `projectId` to read the others.
+    status:
+      type: [integer, 'null']
+      description: |
+        HTTP status the upstream answered with; 500 for an `internalServerError` (a fault of
+        this service, not an upstream answer); `null` when the data source gave no answer at all
+        (timeout, size guard, network failure).
+    message: { type: string }
+
+SeoScope:
+  type: object
+  description: |
+    The effective scope that was applied (only the parameters the operation takes are
+    populated; the rest are `null` or empty). `effectiveStartDate` / `effectiveEndDate` are the
+    days the data source snapped to, where the response reveals them, otherwise `null`.
+  required:
+    - projectId
+    - projectTitle
+    - projectDomain
+    - projectDefaulted
+    - projectsLimitedToBrand
+    - targetId
+    - target
+    - domain
+    - compareDomain
+    - startDate
+    - endDate
+    - effectiveStartDate
+    - effectiveEndDate
+    - granularity
+    - serpFeatures
+    - intents
+    - tags
+    - segmentId
+    - urlEquals
+    - urlContains
+  properties:
+    projectId: { type: [string, 'null'], format: uuid }
+    projectTitle: { type: [string, 'null'] }
+    projectDomain: { type: [string, 'null'] }
+    projectDefaulted:
+      type: boolean
+      description: '`true` when no `projectId` was supplied and the first selectable project was used.'
+    projectsLimitedToBrand:
+      type: boolean
+      description: |
+        `true` when the workspace is shared with other brands (the organization's workspace or
+        an override) and only the projects of the brand's own domains are selectable; `false`
+        when the workspace is the brand's own and every project with data is. Present on every
+        success envelope; the workspace id and where it came from are never exposed.
+    projectsTruncated:
+      type: boolean
+      description: Present (`true`) only when the workspace has more projects than the project list walks, so the list of selectable projects is incomplete.
+    targetId: { type: [string, 'null'], format: uuid }
+    target:
+      type: [object, 'null']
+      properties:
+        engine: { type: [string, 'null'] }
+        device: { type: [string, 'null'] }
+        location: { type: [string, 'null'] }
+        language: { type: [string, 'null'] }
+        database: { type: [string, 'null'] }
+    domain: { type: [string, 'null'] }
+    compareDomain: { type: [string, 'null'] }
+    startDate: { type: [string, 'null'], format: date }
+    endDate: { type: [string, 'null'], format: date }
+    effectiveStartDate: { type: [string, 'null'], format: date }
+    effectiveEndDate: { type: [string, 'null'], format: date }
+    granularity: { type: [string, 'null'], enum: [date, week, month, null] }
+    serpFeatures:
+      type: array
+      items: { type: string, enum: [AIO, GEO, HOT] }
+    intents:
+      type: array
+      items: { type: string, enum: [informational, navigational, commercial, transactional] }
+    tags:
+      type: array
+      description: Sorted.
+      items: { type: string }
+    segmentId: { type: [string, 'null'], format: uuid }
+    urlEquals: { type: [string, 'null'] }
+    urlContains: { type: [string, 'null'] }
+
+SeoStartEnd:
+  type: object
+  description: Start and end value of a metric over the window.
+  properties:
+    start: { type: [number, 'null'] }
+    end: { type: [number, 'null'] }
+
+SeoDatedValue:
+  type: object
+  required: [date, value]
+  properties:
+    date: { type: string, format: date }
+    value: { type: [number, 'null'] }
+
+SeoTargetDescriptor:
+  type: object
+  description: Engine, device, location, language and database of a target.
+  properties:
+    engine: { type: [string, 'null'] }
+    device: { type: [string, 'null'] }
+    location: { type: [string, 'null'] }
+    language: { type: [string, 'null'] }
+    database: { type: [string, 'null'] }
+
+SeoFiltersBlocks:
+  type: object
+  description: Blocks of `filters`. `benchmarks`, `tags` and `segments` describe the project and target the caller NAMED; they are `null` when no `projectId` was given (the workspace overview, which makes no element call).
+  properties:
+    projects:
+      type: [array, 'null']
+      description: |
+        Every selectable project (the brand's own projects when the workspace is shared with other brands), in upstream order (favorites first). Each carries its
+        `defaultTarget` and `targetsCount` from the project list; only the addressed project
+        (the requested one, else the default) carries the full `targets[]`, the others `null`.
+      items:
+        type: object
+        properties:
+          projectId: { type: string, format: uuid }
+          title: { type: [string, 'null'] }
+          domain: { type: [string, 'null'] }
+          keywordsCount: { type: [integer, 'null'] }
+          matchesBrand:
+            type: boolean
+            description: The project domain is one of the brand's domains.
+          isFavorite: { type: boolean }
+          isDefault:
+            type: boolean
+            description: True for the first selectable project (the default).
+          targetsCount: { type: integer }
+          defaultTarget:
+            description: The project's default target (from the project list); `null` when the list item carries none.
+            anyOf:
+              - type: 'null'
+              - allOf:
+                  - $ref: '#/SeoTargetDescriptor'
+                  - type: object
+                    properties:
+                      targetId: { type: string, format: uuid }
+          targets:
+            description: The full target list of the addressed project; `null` for every other project.
+            type: [array, 'null']
+            items:
+              allOf:
+                - $ref: '#/SeoTargetDescriptor'
+                - type: object
+                  properties:
+                    targetId: { type: string, format: uuid }
+                    keywordsCount: { type: [integer, 'null'] }
+                    benchmarksCount: { type: [integer, 'null'] }
+                    isDefault: { type: boolean }
+    benchmarks:
+      type: [array, 'null']
+      items:
+        type: object
+        properties:
+          domain: { type: string }
+    tags:
+      type: [array, 'null']
+      items:
+        type: object
+        properties:
+          tag: { type: string }
+          keywordCount: { type: [integer, 'null'] }
+    segments:
+      type: [array, 'null']
+      items:
+        type: object
+        properties:
+          segmentId: { type: string, format: uuid }
+          name: { type: [string, 'null'] }
+    serpFeatures:
+      type: array
+      description: Static list of the SERP-feature codes.
+      items:
+        type: object
+        properties:
+          code: { type: string, enum: [AIO, GEO, HOT] }
+          label: { type: string }
+    intents:
+      type: array
+      items: { type: string }
+
+SeoPortfolioSnapshotRow:
+  type: object
+  description: One (project, target) row of a Dashboard "All Targets" table. A positive Average Position delta means the ranking improved.
+  properties:
+    projectId: { type: [string, 'null'] }
+    projectTitle: { type: [string, 'null'] }
+    domain: { type: [string, 'null'] }
+    targetId: { type: [string, 'null'], description: 'Null for a target with no data row.' }
+    target: { type: [string, 'null'], description: 'Raw `device__engine__location__language` string.' }
+    current: { type: [number, 'null'] }
+    d3: { type: [number, 'null'] }
+    d14: { type: [number, 'null'] }
+    d30: { type: [number, 'null'] }
+    d60: { type: [number, 'null'], description: 'Not present for shareOfVoice.' }
+    d90: { type: [number, 'null'], description: 'Not present for shareOfVoice.' }
+    d180: { type: [number, 'null'], description: 'Not present for shareOfVoice.' }
+    d365: { type: [number, 'null'], description: 'Not present for shareOfVoice.' }
+
+SeoPortfolioTrendPoint:
+  type: object
+  properties:
+    targetId: { type: [string, 'null'], description: 'Null when the series legend matches no target (or several).' }
+    label: { type: string }
+    date: { type: string, format: date }
+    value: { type: [number, 'null'] }
+
+SeoPortfolioBlocks:
+  type: object
+  description: Blocks of `portfolio`. `snapshot` is set for `view=snapshot`, `trend` for `view=trend`; the other is `null`.
+  properties:
+    snapshot:
+      type: [object, 'null']
+      properties:
+        shareOfVoice: { type: [array, 'null'], items: { $ref: '#/SeoPortfolioSnapshotRow' } }
+        traffic: { type: [array, 'null'], items: { $ref: '#/SeoPortfolioSnapshotRow' } }
+        averagePosition: { type: [array, 'null'], items: { $ref: '#/SeoPortfolioSnapshotRow' } }
+    trend:
+      type: [object, 'null']
+      properties:
+        shareOfVoice: { type: [array, 'null'], items: { $ref: '#/SeoPortfolioTrendPoint' } }
+        traffic: { type: [array, 'null'], items: { $ref: '#/SeoPortfolioTrendPoint' } }
+        averagePosition: { type: [array, 'null'], items: { $ref: '#/SeoPortfolioTrendPoint' } }
+
+SeoTrendsBlocks:
+  type: object
+  description: Blocks of `trends`.
+  properties:
+    series:
+      type: object
+      description: One series per domain (the analysed domain plus the target's benchmarks); a metric that was not requested or whose leg failed is `null`. `date` is the bucket start.
+      properties:
+        shareOfVoice: { type: [array, 'null'], items: { $ref: '#/SeoDomainSeriesPoint' } }
+        averagePosition: { type: [array, 'null'], items: { $ref: '#/SeoDomainSeriesPoint' } }
+        traffic: { type: [array, 'null'], items: { $ref: '#/SeoDomainSeriesPoint' } }
+    periodDeltas:
+      type: [array, 'null']
+      description: One row per requested metric with relative period deltas. A positive Average Position delta means the ranking improved.
+      items:
+        type: object
+        properties:
+          metric: { type: string, enum: [averagePosition, shareOfVoice, traffic] }
+          current: { type: [number, 'null'] }
+          d3: { type: [number, 'null'] }
+          d14: { type: [number, 'null'] }
+          d30: { type: [number, 'null'] }
+          d60: { type: [number, 'null'] }
+          d90: { type: [number, 'null'] }
+          d180: { type: [number, 'null'] }
+          d365: { type: [number, 'null'] }
+    shareOfVoiceStartEnd:
+      anyOf: [{ $ref: '#/SeoStartEnd' }, { type: 'null' }]
+    averagePositionStartEnd:
+      anyOf: [{ $ref: '#/SeoStartEnd' }, { type: 'null' }]
+    trafficDaily:
+      type: [array, 'null']
+      description: The analysed domain's daily traffic; present when traffic is requested and `granularity` is not `date`.
+      items: { $ref: '#/SeoDatedValue' }
+
+SeoDomainSeriesPoint:
+  type: object
+  properties:
+    domain: { type: string }
+    date: { type: string, format: date }
+    value: { type: [number, 'null'] }
+
+SeoKeywordSummaryBlocks:
+  type: object
+  description: Blocks of `keyword-summary`.
+  properties:
+    rankingKeywords:
+      anyOf: [{ $ref: '#/SeoStartEnd' }, { type: 'null' }]
+    movement:
+      type: [object, 'null']
+      properties:
+        counts: { $ref: '#/SeoWinnerLoserNeutral' }
+        trafficChange: { $ref: '#/SeoWinnerLoserNeutral' }
+    positionSpreadHistory:
+      type: [array, 'null']
+      description: Daily keyword counts per position bucket (`1-3`, `4-6`, `7-10`, `11-20`, `21+`).
+      items:
+        type: object
+        properties:
+          date: { type: string, format: date }
+          bucket: { type: string }
+          value: { type: [number, 'null'] }
+    intentTrafficHistory:
+      type: [array, 'null']
+      description: Daily SUM OF TRAFFIC per search intent (not a keyword count).
+      items:
+        type: object
+        properties:
+          date: { type: string, format: date }
+          intent: { type: string }
+          value: { type: [number, 'null'] }
+    intentByPosition:
+      type: [array, 'null']
+      description: End-date keyword counts per position bucket and intent.
+      items:
+        type: object
+        properties:
+          bucket: { type: string }
+          intent: { type: string }
+          value: { type: [number, 'null'] }
+
+SeoWinnerLoserNeutral:
+  type: object
+  properties:
+    winner: { type: [number, 'null'] }
+    loser: { type: [number, 'null'] }
+    neutral: { type: [number, 'null'] }
+
+SeoKeywordRankingsBlocks:
+  type: object
+  description: |
+    Blocks of `keyword-rankings`. `rows` is REQUIRED (its failure fails the request) and holds
+    the whole table unpaginated, sorted by keyword. Position sentinels (+/-101) and nulls pass
+    through from the data source. `compareRows` is present only with `compareDomain`.
+  properties:
+    rows:
+      type: array
+      items:
+        type: object
+        properties:
+          keyword: { type: [string, 'null'] }
+          positionStart: { type: [number, 'null'] }
+          positionEnd: { type: [number, 'null'] }
+          positionDiff: { type: [number, 'null'] }
+          urlBefore: { type: [string, 'null'] }
+          urlAfter: { type: [string, 'null'] }
+          urlChange: { type: [boolean, string, 'null'] }
+          traffic: { type: [number, 'null'] }
+          trafficDiff: { type: [number, 'null'] }
+          searchVolume: { type: [number, 'null'] }
+          intents: { type: [array, string, 'null'], items: { type: string } }
+          serpFeatures: { type: [array, string, 'null'], items: { type: string } }
+          tags: { type: [array, string, 'null'], items: { type: string } }
+          preferredUrlEndStatus: { type: [string, 'null'] }
+    compareRows:
+      type: [array, 'null']
+      description: The competitor's end position and URL per keyword, to be joined to `rows` on `keyword`.
+      items:
+        type: object
+        properties:
+          keyword: { type: [string, 'null'] }
+          positionEnd: { type: [number, 'null'] }
+          urlAfter: { type: [string, 'null'] }
+
+SeoLandingPageSummaryBlocks:
+  type: object
+  description: Blocks of `landing-page-summary`.
+  properties:
+    rankingUrls:
+      anyOf: [{ $ref: '#/SeoStartEnd' }, { type: 'null' }]
+    averageUrlPosition:
+      anyOf: [{ $ref: '#/SeoStartEnd' }, { type: 'null' }]
+    urlRankDistribution:
+      type: [array, 'null']
+      items:
+        type: object
+        properties:
+          bucket: { type: string }
+          value: { type: [number, 'null'] }
+    movement:
+      type: [object, 'null']
+      properties:
+        winners: { type: [number, 'null'] }
+        losers: { type: [number, 'null'] }
+        total: { type: [number, 'null'] }
+
+SeoLandingPagesBlocks:
+  type: object
+  description: Blocks of `landing-pages`. `rows` is REQUIRED; sorted by URL.
+  properties:
+    rows:
+      type: array
+      items:
+        type: object
+        properties:
+          url: { type: [string, 'null'] }
+          keywordCount: { type: [number, 'null'] }
+          positionStart: { type: [number, 'null'] }
+          positionEnd: { type: [number, 'null'] }
+          positionDiff: { type: [number, 'null'] }
+          traffic: { type: [number, 'null'] }
+          trafficDiff: { type: [number, 'null'] }
+          seoValue: { type: [number, 'null'] }
+          cpc: { type: [number, 'null'] }
+          searchVolume: { type: [number, 'null'] }
+
+SeoTrafficPotentialBlocks:
+  type: object
+  description: |
+    Blocks of `traffic-potential`. `keywordRows` (`groupBy=keyword`) or `tagRows`
+    (`groupBy=tag`) is REQUIRED; the other is `null`. Traffic and gains are per 30 days. Tags
+    overlap (a keyword counts in every tag it carries), so tag rows do not sum to totals.
+    `searchVolume` and `averagePosition` carry the RAW start value: the data source narrows only
+    the end value under a filter, so callers null the start values when a filter is set.
+  properties:
+    keywordRows:
+      type: [array, 'null']
+      items:
+        type: object
+        properties:
+          keyword: { type: [string, 'null'] }
+          positionStart: { type: [number, 'null'] }
+          positionEnd: { type: [number, 'null'] }
+          positionDiff: { type: [number, 'null'] }
+          searchVolume: { type: [number, 'null'] }
+          cpc: { type: [number, 'null'] }
+          traffic: { type: [number, 'null'] }
+          deltaRank1: { type: [number, 'null'] }
+          deltaRank2: { type: [number, 'null'] }
+          deltaRank3: { type: [number, 'null'] }
+          deltaRank4: { type: [number, 'null'] }
+          deltaRank5: { type: [number, 'null'] }
+    tagRows:
+      type: [array, 'null']
+      items:
+        type: object
+        properties:
+          tag: { type: string }
+          keywordCount: { type: [number, 'null'] }
+          averagePositionEnd: { type: [number, 'null'] }
+          shareOfVoiceEnd: { type: [number, 'null'] }
+          cpc: { type: [number, 'null'] }
+          traffic: { type: [number, 'null'] }
+          searchVolume: { type: [number, 'null'] }
+          deltaRank1: { type: [number, 'null'] }
+          deltaRank2: { type: [number, 'null'] }
+          deltaRank3: { type: [number, 'null'] }
+          deltaRank4: { type: [number, 'null'] }
+          deltaRank5: { type: [number, 'null'] }
+          valueRank1: { type: [number, 'null'] }
+          valueRank2: { type: [number, 'null'] }
+          valueRank3: { type: [number, 'null'] }
+    searchVolume:
+      anyOf: [{ $ref: '#/SeoStartEnd' }, { type: 'null' }]
+    averagePosition:
+      anyOf: [{ $ref: '#/SeoStartEnd' }, { type: 'null' }]
+
+SeoOperationResponse:
+  type: object
+  description: |
+    Envelope of every SEO operation. `blocks` has the shape of the addressed operation (see
+    `operation`); a block whose upstream leg failed is `null` and listed in `errors`.
+  required: [operation, scope, blocks, partial, errors]
+  properties:
+    operation:
+      type: string
+      enum:
+        - filters
+        - portfolio
+        - trends
+        - keyword-summary
+        - keyword-rankings
+        - landing-page-summary
+        - landing-pages
+        - traffic-potential
+    scope: { $ref: '#/SeoScope' }
+    blocks:
+      description: Operation-specific blocks.
+      anyOf:
+        - $ref: '#/SeoFiltersBlocks'
+        - $ref: '#/SeoPortfolioBlocks'
+        - $ref: '#/SeoTrendsBlocks'
+        - $ref: '#/SeoKeywordSummaryBlocks'
+        - $ref: '#/SeoKeywordRankingsBlocks'
+        - $ref: '#/SeoLandingPageSummaryBlocks'
+        - $ref: '#/SeoLandingPagesBlocks'
+        - $ref: '#/SeoTrafficPotentialBlocks'
+    partial:
+      type: boolean
+      description: '`true` when at least one non-required block is `null`; `errors` says why.'
+    errors:
+      type: array
+      items: { $ref: '#/SeoLegError' }

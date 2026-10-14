@@ -289,7 +289,13 @@ describe('ElementsController', () => {
       },
     };
 
+    // The org pre-flight lives in support/org-access.js: it needs the same access-control mock.
+    const orgAccess = await esmock('../../src/support/org-access.js', {
+      '../../src/support/access-control-util.js': MockAccessControlUtil,
+    });
+
     ElementsController = (await esmock('../../src/controllers/elements.js', {
+      '../../src/support/org-access.js': orgAccess,
       '../../src/support/elements/elements-transport.js': {
         createElementsTransport: createElementsTransportStub,
       },

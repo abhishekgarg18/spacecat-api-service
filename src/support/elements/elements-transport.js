@@ -31,6 +31,9 @@ const S2S_ELEMENTS_API_PATH = '/apis/v4-raw/external-api/v1/workspaces';
 // timeout ceiling.
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+// Every existing caller targets the AI product; the SEO surface passes `product: 'seo'`.
+const DEFAULT_PRODUCT = 'ai';
+
 // Retry defaults match the shared Project Engine client (same Semrush gateway contract).
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_BASE_DELAY_MS = 200;
@@ -114,7 +117,18 @@ function buildS2SHeaders(apiKey) {
   };
 }
 
-async function readBoundedText(response, maxResponseBytes, requestInfo) {
+/**
+ * Reads a response body as text, bounded to `maxResponseBytes` (a non-positive or absent limit
+ * reads it unbounded). Throws a 502 {@link ElementsTransportError} naming `source` when the
+ * body is over the limit. Exported for the other Semrush clients that share the guard.
+ *
+ * @param {Response} response
+ * @param {number} [maxResponseBytes]
+ * @param {() => object} requestInfo - builds the request descriptor of the thrown error.
+ * @param {string} [source] - how the upstream is named in the error message.
+ * @returns {Promise<string>}
+ */
+export async function readBoundedText(response, maxResponseBytes, requestInfo, source = 'Elements API') {
   const limit = Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0
     ? maxResponseBytes
     : undefined;
@@ -127,7 +141,7 @@ async function readBoundedText(response, maxResponseBytes, requestInfo) {
     }
     throw new ElementsTransportError(
       502,
-      `Elements API response exceeds configured ${limit}-byte limit`,
+      `${source} response exceeds configured ${limit}-byte limit`,
       undefined,
       requestInfo(),
     );
@@ -153,7 +167,7 @@ async function readBoundedText(response, maxResponseBytes, requestInfo) {
         }
         throw new ElementsTransportError(
           502,
-          `Elements API response exceeds configured ${limit}-byte limit`,
+          `${source} response exceeds configured ${limit}-byte limit`,
           undefined,
           requestInfo(),
         );
@@ -173,7 +187,7 @@ async function readBoundedText(response, maxResponseBytes, requestInfo) {
   if (limit && new TextEncoder().encode(text).byteLength > limit) {
     throw new ElementsTransportError(
       502,
-      `Elements API response exceeds configured ${limit}-byte limit`,
+      `${source} response exceeds configured ${limit}-byte limit`,
       undefined,
       requestInfo(),
     );
@@ -394,6 +408,10 @@ async function request(url, headers, body, {
  *   Required unless `isS2SConsumer` is true.
  * @param {boolean} [args.isS2SConsumer] - Use the S2S/Apikey call shape instead of the IMS
  *   bearer shape (default false).
+ * @param {string} [args.product] - Semrush product segment of the element path
+ *   (`products/{product}`). Element ids are scoped to a workspace AND a product, so a call for a
+ *   product's elements must name that product: `'ai'` (default, every existing caller) or
+ *   `'seo'` for the SEO surface.
  * @param {number} [args.maxRetries] - Retries after the first attempt on a 429 (default 2;
  *   <=0 ⇒ single attempt). Defaults match the shared Project Engine client.
  * @param {number} [args.retryBaseDelayMs] - Base delay for the jittered backoff (default 200).
@@ -414,6 +432,7 @@ export function createElementsTransport({
   env,
   imsToken,
   isS2SConsumer = false,
+  product = DEFAULT_PRODUCT,
   maxRetries = DEFAULT_MAX_RETRIES,
   retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
 }) {
@@ -421,8 +440,9 @@ export function createElementsTransport({
 
   return {
     /**
-     * Regular: POST {ELEMENTS_API_PATH}/{workspaceId}/products/ai/elements/{elementId}/data
-     * S2S: POST {S2S_ELEMENTS_API_PATH}/{workspaceId}/products/ai/elements/{elementId}
+     * Regular: POST {ELEMENTS_API_PATH}/{workspaceId}/products/{product}/elements/{elementId}/data
+     * S2S: POST {S2S_ELEMENTS_API_PATH}/{workspaceId}/products/{product}/elements/{elementId}
+     * (`product` defaults to `ai`).
      *
      * @param {string} workspaceId
      * @param {string} elementId
@@ -440,8 +460,8 @@ export function createElementsTransport({
      */
     async fetchElement(workspaceId, elementId, payload, callOpts = {}) {
       const url = isS2SConsumer
-        ? `${root}${S2S_ELEMENTS_API_PATH}/${enc(workspaceId)}/products/ai/elements/${enc(elementId)}`
-        : `${root}${ELEMENTS_API_PATH}/${enc(workspaceId)}/products/ai/elements/${enc(elementId)}/data`;
+        ? `${root}${S2S_ELEMENTS_API_PATH}/${enc(workspaceId)}/products/${enc(product)}/elements/${enc(elementId)}`
+        : `${root}${ELEMENTS_API_PATH}/${enc(workspaceId)}/products/${enc(product)}/elements/${enc(elementId)}/data`;
       const headers = isS2SConsumer
         ? buildS2SHeaders(env?.SEMRUSH_ADMIN_ELEMENT_API_KEY)
         : buildHeaders(imsToken);

@@ -12,7 +12,7 @@
 
 import { createHash } from 'node:crypto';
 import {
-  badRequest, createResponse, forbidden, internalServerError, notFound, ok,
+  badRequest, createResponse, forbidden, notFound, ok,
 } from '@adobe/spacecat-shared-http-utils';
 import { hasText, isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
@@ -44,6 +44,7 @@ import { logUpstreamError } from '../support/serenity/upstream-log.js';
 import { cachedOk } from '../support/cached-response.js';
 import { ResponseFeedDto } from '../dto/response-feed.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { authorizeOrgAccess } from '../support/org-access.js';
 import { ErrorWithStatusCode, resolveSemrushImsToken } from '../support/utils.js';
 import { X_PROMISE_TOKEN_HEADER, PROMISE_TOKEN_REQUIRED_ERROR_CODE } from '../utils/constants.js';
 import { isYmdDate } from '../utils/date-utils.js';
@@ -678,52 +679,6 @@ function requireImsBearer(ctx) {
  * @param {object} env - Environment variables.
  */
 /**
- * Resolves the organization and verifies the caller has access to it.
- * Shared pre-flight for the org- and brand-scoped authorizers.
- * Returns `{ organization }` on success or `{ error: Response }` on failure.
- */
-async function authorizeOrgAccess(ctx) {
-  const spaceCatId = ctx?.params?.spaceCatId;
-  const Organization = ctx?.dataAccess?.Organization;
-  if (!Organization || typeof Organization.findById !== 'function') {
-    return { error: internalServerError('Organization data-access not available') };
-  }
-  const organization = await Organization.findById(spaceCatId);
-  if (!organization) {
-    return { error: notFound(`Organization not found: ${spaceCatId}`) };
-  }
-  const accessControl = AccessControlUtil.fromContext(ctx);
-  const log = ctx?.log;
-  const requestId = ctx?.invocation?.id || 'unknown';
-  const route = `${ctx?.pathInfo?.method || 'GET'} ${ctx?.pathInfo?.suffix || 'elements-route'}`;
-  const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
-
-  // Unchanged from the existing S2S auth flow: hasAccess() already handles admins
-  // (hasAdminReadAccess()) and org membership via the JWT's own `tenants` claim - the SAME
-  // check used for human session tokens. An S2S consumer issued a per-request,
-  // customer-scoped token (its `tenants` claim naming the org) passes through here exactly
-  // like a regular user; Layer 1 (required-capabilities.js) already gated entry to the route
-  // on brand:read. Nothing new is added to the authorization decision itself here - this
-  // only adds an audit-log observation around the existing, unmodified check.
-  const granted = await accessControl.hasAccess(organization);
-  if (isS2SConsumer) {
-    const clientId = ctx?.s2sConsumer?.getClientId?.() || 'n/a';
-    const consumerId = ctx?.s2sConsumer?.getId?.() || 'n/a';
-    if (granted) {
-      // Audit trail for S2S reads (READALL_CAPABILITY_DESIGN.md): log clientId, consumerId,
-      // the org granted, and requestId on every successful S2S pass.
-      log?.info(`[s2s] ${route} granted clientId=${clientId} consumerId=${consumerId} organizationId=${spaceCatId} requestId=${requestId}`);
-    } else {
-      log?.info(`[acl] Denied ${route} - reason=no-org-access clientId=${clientId} consumerId=${consumerId} requestId=${requestId}`);
-    }
-  }
-  if (!granted) {
-    return { error: forbidden('User does not have access to this organization') };
-  }
-  return { organization };
-}
-
-/**
  * Validates org + brand access and resolves the Semrush workspace ID for
  * `:brandId`. `workspaceId` is the brand's Semrush sub-workspace ID, falling
  * back to the org's parent workspace when the brand hasn't been provisioned
@@ -737,7 +692,7 @@ async function authorizeOrgAccess(ctx) {
 async function authorizeOrg(ctx) {
   const spaceCatId = ctx?.params?.spaceCatId;
   const brandIdParam = ctx?.params?.brandId;
-  const access = await authorizeOrgAccess(ctx);
+  const access = await authorizeOrgAccess(ctx, { routeLabel: 'elements-route' });
   if (access.error) {
     return access;
   }
@@ -793,7 +748,7 @@ async function authorizeBrandSubWorkspace(ctx, log) {
   if (!isValidUUID(brandId)) {
     return { error: createResponse({ error: 'invalidRequest', message: 'brandId must be a UUID' }, 400) };
   }
-  const access = await authorizeOrgAccess(ctx);
+  const access = await authorizeOrgAccess(ctx, { routeLabel: 'elements-route' });
   if (access.error) {
     return access;
   }

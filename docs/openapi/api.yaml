@@ -90,6 +90,10 @@ tags:
     description: |
       Market Discovery — brand-scoped reads of a brand's mention corpus
       (mentions, daily metrics, anomalies, AI summary and insights).
+  - name: serenity-seo
+    description: |
+      Serenity SEO — read-only organic-search performance (rankings, landing pages, traffic
+      potential, portfolio) for a brand, over Semrush SEO Enterprise.
 
 paths:
   /audits/latest/{auditType}:
@@ -226,6 +230,8 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-org-languages'
   /v2/orgs/{spaceCatId}/serenity/prompt-usage:
     $ref: './serenity-api.yaml#/v2-serenity-org-prompt-usage'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/seo/{operation}:
+    $ref: './serenity-seo-api.yaml#/v2-serenity-seo-operation'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/activate:
     $ref: './serenity-api.yaml#/v2-serenity-activate'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/deactivate:
