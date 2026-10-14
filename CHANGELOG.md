@@ -1,3 +1,18 @@
+# [1.860.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.859.1...v1.860.0) (2026-10-14)
+
+
+### Bug Fixes
+
+* **brands:** preserve configuration regions across Semrush provisioning ([#169](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/169)) ([ab4b787](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ab4b7873c0b082e2c6c0242bd869da5cb05f3ed8)), closes [Hi#level](https://github.com/Hi/issues/level)
+
+
+### Features
+
+* **brands:** add complete site-brand discovery ([#151](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/151)) ([235202c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/235202c65bde0eadd81fb9bc62ca542d4e1999d1)), closes [Hi#level](https://github.com/Hi/issues/level) [throu#API](https://github.com/throu/issues/API)
+* **brands:** brand-scoped Markdown documents stored in S3 | LLMO-8409 ([#171](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/171)) ([438453e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/438453e90f5c42eace45d61b1aad5d2123e9c50d))
+* **llmo:** customer-defined synthetic personas endpoint | LLMO-8310 ([#136](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/136)) ([13cd6ab](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/13cd6abfb401d6306d9a43de9205f5bd694be276)), closes [#llmo-persona-requests](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/llmo-persona-requests)
+* **serenity:** org-wide prompt total across brands | LLMO-7896 ([#162](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/162)) ([7c1691e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/7c1691efce4cb59a652aca1d4a18c169c7f2bb69))
+
 ## [1.859.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.859.0...v1.859.1) (2026-10-14)
 
 
