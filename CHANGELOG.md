@@ -1,3 +1,10 @@
+## [1.861.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.0...v1.861.1) (2026-10-14)
+
+
+### Bug Fixes
+
+* **seo:** answer within 22 s of request arrival; per-project portfolio snapshot in shared workspaces ([#181](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/181)) ([068dc10](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/068dc10c0d9458b79f585cb80d91f3f9ec24b8e3)), closes [#177](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/177)
+
 # [1.861.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.860.0...v1.861.0) (2026-10-14)
 
 
