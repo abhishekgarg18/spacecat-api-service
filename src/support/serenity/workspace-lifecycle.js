@@ -426,8 +426,8 @@ export async function deleteAllProjects(transport, workspaceId, parentWorkspaceI
  *   an ADOPTED workspace is tearing down a workspace it does not own. Titles are bare brand
  *   names, so an adopted workspace can belong to a same-named sibling brand whose own
  *   provisioning is still in flight and has not yet persisted its claim.
- * @param {function} [options.persistBinding] - persists the pointer and empty parent
- *   configuration regions together for an existing API brand. Initial provisioning
+ * @param {function} [options.persistBinding] - persists the pointer without changing
+ *   configuration regions for an existing API brand. Initial provisioning
  *   omits it because its in-memory brand stub only captures the future binding.
  * @returns {Promise<string>} the subworkspace id.
  */
@@ -573,7 +573,7 @@ export async function ensureSubworkspace(
   if (typeof persistBinding === 'function') {
     await persistBinding(brand, workspaceId);
   } else {
-    log.error('serenity binding: SERENITY_BINDING_WRITER_MISSING — pointer-only model save cannot normalize parent regions', {
+    log.error('serenity binding: SERENITY_BINDING_WRITER_MISSING — using model save for the workspace pointer', {
       brandId: brand.getId(),
       semrushWorkspaceId: workspaceId,
     });

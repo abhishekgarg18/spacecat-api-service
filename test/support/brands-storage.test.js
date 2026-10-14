@@ -2935,7 +2935,7 @@ describe('brands-storage', () => {
     });
   });
 
-  describe('Semrush-bound configuration regions', () => {
+  describe('Configuration regions independent of Semrush provisioning', () => {
     const configuration = () => ({
       name: 'TestBrand',
       region: ['US'],
@@ -2945,27 +2945,27 @@ describe('brands-storage', () => {
       socialAccounts: [{ url: 'https://social.example/brand', regions: ['US'] }],
       earnedContent: [{ name: 'News', url: 'https://news.example/brand', regions: ['US'] }],
     });
-    const historicalRow = (binding = 'workspace', status = 'pending') => makeBrandRow({
+    const historicalRow = (binding = 'workspace', status = 'pending', regions = ['US']) => makeBrandRow({
       semrush_sub_workspace_id: binding,
       status,
-      regions: ['US'],
-      brand_aliases: [{ alias: 'Alias', regions: ['US'] }],
+      regions,
+      brand_aliases: [{ alias: 'Alias', regions }],
       competitors: [{
-        name: 'Rival', url: 'https://rival.example', regions: ['US'],
+        name: 'Rival', url: 'https://rival.example', regions,
       }],
       brand_associated_brands: [{
-        name: 'Related', url: 'https://related.example', regions: ['US'],
+        name: 'Related', url: 'https://related.example', regions,
       }],
-      brand_social_accounts: [{ url: 'https://social.example/brand', regions: ['US'] }],
+      brand_social_accounts: [{ url: 'https://social.example/brand', regions }],
       brand_earned_sources: [{
-        name: 'News', url: 'https://news.example/brand', regions: ['US'],
+        name: 'News', url: 'https://news.example/brand', regions,
       }],
     });
     const keys = ['brandAliases', 'competitors', 'relatedBrands', 'socialAccounts', 'earnedContent'];
-    const expectEmptyRegions = (result) => {
-      expect(result.region).to.deep.equal([]);
+    const expectStoredRegions = (result) => {
+      expect(result.region).to.deep.equal(['US']);
       keys.forEach((key) => result[key].forEach((entry) => {
-        expect(entry.regions, key).to.deep.equal([]);
+        expect(entry.regions, key).to.deep.equal(['US']);
       }));
     };
 
@@ -2975,7 +2975,7 @@ describe('brands-storage', () => {
         name: 'Rival', url: 'https://rival.example', regions: ['US'], status: 'active',
       }],
     ]) {
-      it(`masks ${table} regions using the child-read binding after activation`, async () => {
+      it(`preserves ${table} regions after activation`, async () => {
         const client = createCapturingClient({
           brands: { data: { semrush_sub_workspace_id: null }, error: null },
           [table]: {
@@ -2984,17 +2984,17 @@ describe('brands-storage', () => {
           },
         });
         const entries = await getter(BRAND_ID, client);
-        expect(entries[0].regions).to.deep.equal([]);
+        expect(entries[0].regions).to.deep.equal(['US']);
         expect(client.from.getCalls().map((call) => call.args[0])).to.deep.equal([table]);
       });
     }
 
     for (const [label, binding, regions] of [
       ['SQL NULL', null, ['US']],
-      ['literal null text', 'null', []],
-      ['empty text', '', []],
+      ['literal null text', 'null', ['US']],
+      ['empty text', '', ['US']],
     ]) {
-      it(`preserves ${label} on the JSON wire and applies its exact binding class`, async () => {
+      it(`preserves ${label} on the JSON wire without changing configuration regions`, async () => {
         const client = createCapturingClient({
           brands: { data: historicalRow(binding), error: null },
         });
@@ -3009,18 +3009,18 @@ describe('brands-storage', () => {
     }
 
     for (const status of ['active', 'pending', 'deleted']) {
-      it(`normalizes historical ${status} bound-brand reads without writing`, async () => {
+      it(`preserves historical ${status} bound-brand reads without writing`, async () => {
         const client = createCapturingClient({
           brands: { data: historicalRow('workspace', status), error: null },
         });
-        expectEmptyRegions(await getBrandById(ORG_ID, BRAND_ID, client));
+        expectStoredRegions(await getBrandById(ORG_ID, BRAND_ID, client));
         expect(client.capturedCalls.update).to.deep.equal([]);
       });
     }
 
     for (const existingBinding of [null, 'persisted-workspace', '']) {
-      it(`normalizes supplied upsert configuration using ${existingBinding === null ? 'fresh' : 'persisted'} binding`, async () => {
-        const existing = existingBinding === null ? null : historicalRow(existingBinding);
+      it(`preserves supplied upsert configuration with ${existingBinding === null ? 'fresh' : 'persisted'} binding`, async () => {
+        const existing = existingBinding === null ? null : historicalRow(existingBinding, 'pending', ['DE']);
         const binding = existingBinding ?? 'fresh-workspace';
         const client = createCapturingClient({
           brands: [
@@ -3036,7 +3036,7 @@ describe('brands-storage', () => {
           semrushSubWorkspaceId: 'fresh-workspace',
           postgrestClient: client,
         });
-        expectEmptyRegions(result);
+        expectStoredRegions(result);
         const parentWrites = existing
           ? client.capturedCalls.update : client.capturedCalls.insert;
         const parent = parentWrites.find((call) => call.table === 'brands').row;
@@ -3050,13 +3050,77 @@ describe('brands-storage', () => {
           expect(parent.id).to.equal(BRAND_ID);
           expect(parent).to.include({ semrush_sub_workspace_id: binding });
         }
-        expect(parent.regions).to.deep.equal([]);
+        expect(parent.regions).to.deep.equal(['US']);
         expect(client.capturedCalls.upsert.filter((call) => call.table !== 'brands')).to.have.length(5);
         client.capturedCalls.upsert.filter((call) => call.table !== 'brands').forEach((call) => {
-          call.row.forEach((row) => expect(row.regions, call.table).to.deep.equal([]));
+          call.row.forEach((row) => expect(row.regions, call.table).to.deep.equal(['US']));
         });
       });
     }
+
+    for (const binding of [null, 'workspace']) {
+      for (const operation of ['upsert', 'patch']) {
+        it(`honors explicit market-agnostic ${operation} scopes with binding ${binding}`, async () => {
+          const input = configuration();
+          input.region = [];
+          keys.forEach((key) => {
+            input[key] = input[key].map((entry) => ({ ...entry, regions: [] }));
+          });
+          const writer = historicalRow(binding);
+          writer.regions = [];
+          const client = createCapturingClient({
+            brands: [
+              { data: historicalRow(binding), error: null },
+              { data: writer, error: null },
+            ],
+          });
+          const result = operation === 'upsert'
+            ? await upsertBrand({
+              organizationId: ORG_ID,
+              brand: { ...input, status: 'pending' },
+              postgrestClient: client,
+            })
+            : await updateBrand({
+              organizationId: ORG_ID,
+              brandId: BRAND_ID,
+              updates: input,
+              postgrestClient: client,
+            });
+          expect(result.region).to.deep.equal([]);
+          keys.forEach((key) => {
+            expect(result[key][0].regions, key).to.deep.equal([]);
+          });
+          expect(client.capturedCalls.update[0].row.regions).to.deep.equal([]);
+          client.capturedCalls.upsert.forEach((call) => {
+            call.row.forEach((row) => expect(row.regions, call.table).to.deep.equal([]));
+          });
+          expect(client.capturedCalls.select.filter((call) => call.table === 'brands'))
+            .to.have.length(operation === 'upsert' ? 2 : 3);
+        });
+      }
+    }
+
+    it('preserves scopes on bound list and site reads without consulting rollout flags', async () => {
+      const client = createCapturingClient({
+        brands: { data: [historicalRow('workspace', 'active')], error: null, count: 1 },
+      });
+      const listed = await listBrands(ORG_ID, client);
+      expectStoredRegions(listed[0]);
+      expectStoredRegions(await getBrandBySite(ORG_ID, PRODUCT_SITE_ID, client));
+      expect(client.from.getCalls().map((call) => call.args[0]))
+        .to.deep.equal(['brands', 'brands']);
+    });
+
+    it('does not reconstruct previously cleared scopes on read', async () => {
+      const row = historicalRow();
+      row.regions = [];
+      row.brand_aliases[0].regions = [];
+      const client = createCapturingClient({ brands: { data: row, error: null } });
+      const result = await getBrandById(ORG_ID, BRAND_ID, client);
+      expect(result.region).to.deep.equal([]);
+      expect(result.brandAliases[0].regions).to.deep.equal([]);
+      expect(client.capturedCalls.update).to.deep.equal([]);
+    });
 
     it('rejects fresh provisioning onto an existing named brand before any write', async () => {
       const client = createCapturingClient({
@@ -3175,7 +3239,7 @@ describe('brands-storage', () => {
           brand: { ...configuration(), status: 'pending' },
           postgrestClient: client,
         });
-        const regions = writerBinding == null ? ['US'] : [];
+        const regions = ['US'];
         expect(result.semrushSubWorkspaceId).to.equal(writerBinding);
         expect(result.region).to.deep.equal(regions);
         client.capturedCalls.upsert.forEach((call) => {
@@ -3233,8 +3297,8 @@ describe('brands-storage', () => {
       });
       expect(result.semrushSubWorkspaceId).to.equal('workspace');
       expect(result.updatedAt).to.equal(writer.updated_at);
-      expect(result.region).to.deep.equal([]);
-      expect(result.brandAliases).to.deep.equal([{ name: 'Writer alias', regions: [] }]);
+      expect(result.region).to.deep.equal(['US']);
+      expect(result.brandAliases).to.deep.equal([{ name: 'Writer alias', regions: ['US'] }]);
       expect(result.urls).to.deep.include({
         value: 'https://discovery.example',
         onboarded: false,
@@ -3384,10 +3448,10 @@ describe('brands-storage', () => {
           postgrestClient: client,
         });
         expect(result).to.not.equal(null);
-        expectEmptyRegions(result);
+        expectStoredRegions(result);
         expect(result.description).to.equal('Metadata only');
         expect(result.updatedAt).to.equal(writer.updated_at);
-        expect(client.capturedCalls.update.at(-1).row.regions).to.deep.equal([]);
+        expect(client.capturedCalls.update.at(-1).row).not.to.have.property('regions');
         expect(client.capturedCalls.not).to.deep.include({
           table: 'brands', column: 'semrush_sub_workspace_id', operator: 'is', value: null,
         });
@@ -3420,7 +3484,7 @@ describe('brands-storage', () => {
       expect(client.capturedCalls.delete).to.deep.equal([]);
     });
 
-    it('normalizes PATCH customer rows and retained discoveries using the writer binding', async () => {
+    it('preserves PATCH customer rows and retained discoveries from the writer snapshot', async () => {
       const writer = historicalRow();
       writer.competitors.push({
         name: 'Approved',
@@ -3431,7 +3495,7 @@ describe('brands-storage', () => {
       });
       const client = createCapturingClient({
         brands: [
-          { data: historicalRow(null), error: null },
+          { data: historicalRow(null, 'pending', ['DE']), error: null },
           { data: { ...writer, updated_at: '2026-10-12T10:00:00Z' }, error: null },
           { data: historicalRow(null), error: null },
         ],
@@ -3442,15 +3506,51 @@ describe('brands-storage', () => {
         updates: configuration(),
         postgrestClient: client,
       });
-      expectEmptyRegions(result);
+      expect(result.region).to.deep.equal(['US']);
+      expect(client.capturedCalls.update.find((call) => call.table === 'brands').row.regions)
+        .to.deep.equal(['US']);
+      keys.filter((key) => key !== 'competitors').forEach((key) => {
+        expect(result[key][0].regions, key).to.deep.equal(['US']);
+      });
+      expect(result.competitors.map((entry) => entry.regions)).to.deep.equal([['US'], ['DE']]);
       expect(result.updatedAt).to.equal('2026-10-12T10:00:00Z');
       expect(result.competitors.map((entry) => entry.name)).to.deep.equal(['Rival', 'Approved']);
       client.capturedCalls.upsert.forEach((call) => {
-        call.row.forEach((row) => expect(row.regions).to.deep.equal([]));
+        call.row.forEach((row) => expect(row.regions).to.deep.equal(['US']));
       });
       expect(client.capturedCalls.eq).to.deep.include({
         table: 'competitors', col: 'source', val: 'customer',
       });
+      expect(client.capturedCalls.select.filter((call) => call.table === 'brands')).to.have.length(3);
+    });
+
+    it('merges child-only replica reads while retaining authoritative PATCH fields', async () => {
+      const writer = historicalRow();
+      writer.competitors[0].regions = ['DE'];
+      const replica = historicalRow(null);
+      replica.competitors = [];
+      replica.regions = ['CA'];
+      replica.updated_at = '2026-01-01T00:00:00Z';
+      const client = createCapturingClient({
+        brands: [
+          { data: historicalRow(), error: null },
+          { data: writer, error: null },
+          { data: replica, error: null },
+        ],
+      });
+      const result = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { brandAliases: [{ name: 'New Alias', regions: ['GB'] }] },
+        postgrestClient: client,
+      });
+      expect(result.brandAliases).to.deep.equal([{ name: 'New Alias', regions: ['GB'] }]);
+      expect(result.region).to.deep.equal(['US']);
+      expect(result.competitors).to.deep.equal([]);
+      expect(result.socialAccounts[0].regions).to.deep.equal(['US']);
+      expect(result.semrushSubWorkspaceId).to.equal('workspace');
+      expect(result.updatedAt).to.equal(writer.updated_at);
+      expect(client.capturedCalls.select.filter((call) => call.table === 'brands')).to.have.length(3);
     });
 
     for (const value of [undefined, null]) {
@@ -3467,7 +3567,7 @@ describe('brands-storage', () => {
         const result = await upsertBrand({
           organizationId: ORG_ID, brand, postgrestClient: client,
         });
-        expectEmptyRegions(result);
+        expectStoredRegions(result);
         keys.forEach((key) => expect(result[key], key).to.have.length(1));
         expect(client.capturedCalls.upsert).to.deep.equal([]);
         expect(client.capturedCalls.delete).to.deep.equal([]);
@@ -3487,11 +3587,11 @@ describe('brands-storage', () => {
         const result = await updateBrand({
           organizationId: ORG_ID, brandId: BRAND_ID, updates, postgrestClient: client,
         });
-        expectEmptyRegions(result);
+        expectStoredRegions(result);
         keys.forEach((key) => expect(result[key], key).to.have.length(1));
         expect(client.capturedCalls.upsert).to.deep.equal([]);
         expect(client.capturedCalls.delete).to.deep.equal([]);
-        expect(client.capturedCalls.update[0].row.regions).to.deep.equal([]);
+        expect(client.capturedCalls.update[0].row).not.to.have.property('regions');
       });
     }
 
@@ -3545,7 +3645,7 @@ describe('brands-storage', () => {
       });
     }
 
-    it('normalizes specialized bound alias, competitor and URL-source reads', async () => {
+    it('preserves specialized bound alias, competitor and URL-source reads', async () => {
       const client = createCapturingClient({
         brands: { data: historicalRow(''), error: null },
         brand_aliases: {
@@ -3567,7 +3667,7 @@ describe('brands-storage', () => {
       const collections = [aliases, competitors, sources.socialAccounts, sources.earnedContent];
       collections.forEach((collection) => {
         expect(collection).to.have.length(1);
-        expect(collection[0].regions).to.deep.equal([]);
+        expect(collection[0].regions).to.deep.equal(['US']);
       });
       expect(sources).to.have.all.keys('urls', 'socialAccounts', 'earnedContent');
       expect(client.capturedCalls.update).to.deep.equal([]);
@@ -3578,7 +3678,7 @@ describe('brands-storage', () => {
       ['competitors', setBrandCompetitorStatus, 'Rival'],
       ['brand_associated_brands', setBrandAssociatedBrandStatus, 'Related'],
     ]) {
-      it(`reconciles only the reviewed ${table} row when activation wins before its write`, async () => {
+      it(`preserves reviewed ${table} geography when activation wins before its write`, async () => {
         let binding = null;
         let activated = false;
         const writes = [];
@@ -3631,11 +3731,10 @@ describe('brands-storage', () => {
         };
         const result = await setter(BRAND_ID, key, 'active', client, 'reviewer');
         expect(model.setSemrushSubWorkspaceId).to.have.been.calledOnceWith('workspace');
-        expect(candidate.regions).to.deep.equal([]);
-        expect(result.regions).to.deep.equal([]);
+        expect(candidate.regions).to.deep.equal(['US']);
+        expect(result.regions).to.deep.equal(['US']);
         expect(writes.filter((write) => write.table === table)).to.deep.equal([
           { table, row: { status: 'active', updated_by: 'reviewer' } },
-          { table, row: { regions: [] } },
         ]);
         candidateQueries.forEach((query) => {
           expect(query.eq).to.have.been.calledWithExactly('brand_id', BRAND_ID);
@@ -3648,65 +3747,51 @@ describe('brands-storage', () => {
         });
       });
 
-      it(`normalizes only the reviewed ${table} row and its response`, async () => {
+      it(`changes only review status for the bound ${table} row`, async () => {
         const candidate = {
           name: key, url: key, regions: ['US'], source: 'discovered', status: 'active',
         };
         const client = createCapturingClient({
-          [table]: [
-            {
-              data: { ...candidate, brand: { semrush_sub_workspace_id: 'workspace' } },
-              error: null,
-            },
-            { data: { ...candidate, regions: [] }, error: null },
-          ],
+          [table]: { data: candidate, error: null },
         });
         const result = await setter(BRAND_ID, key, 'active', client, 'reviewer');
-        expect(result.regions).to.deep.equal([]);
+        expect(result.regions).to.deep.equal(['US']);
         expect(client.capturedCalls.update).to.deep.equal([
           { table, row: { status: 'active', updated_by: 'reviewer' } },
-          { table, row: { regions: [] } },
         ]);
         expect(client.capturedCalls.eq).to.deep.include({ table, col: 'brand_id', val: BRAND_ID });
         expect(client.capturedCalls.neq).to.deep.equal([
-          { table, col: 'source', val: 'customer' },
           { table, col: 'source', val: 'customer' },
         ]);
       });
     }
 
-    it('fails closed if the review writer omits its parent binding', async () => {
+    it('reviews without needing the parent binding', async () => {
       const client = createCapturingClient({
         competitors: { data: { name: 'Rival', regions: ['US'] }, error: null },
       });
-      await expect(setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer'))
-        .to.be.rejectedWith('Failed to read writer binding for competitor review');
+      const result = await setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer');
+      expect(result.regions).to.deep.equal(['US']);
+      expect(client.capturedCalls.update).to.have.length(1);
     });
 
-    it('surfaces a reviewed-row region reconciliation failure', async () => {
+    it('does not issue a region reconciliation write for a reviewed bound row', async () => {
       const client = createCapturingClient({
-        competitors: [
-          {
-            data: {
-              name: 'Rival', regions: ['US'], brand: { semrush_sub_workspace_id: '' },
-            },
-            error: null,
-          },
-          { data: null, error: { message: 'writer unavailable' } },
-        ],
+        competitors: { data: { name: 'Rival', regions: ['US'] }, error: null },
       });
-      await expect(setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer'))
-        .to.be.rejectedWith('Failed to normalize competitor review regions: writer unavailable');
+      const result = await setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer');
+      expect(result.regions).to.deep.equal(['US']);
+      expect(client.capturedCalls.update).to.have.length(1);
     });
 
-    it('persists activation binding and parent regions in one writer operation', async () => {
+    it('persists activation binding without overwriting parent regions', async () => {
       const client = createCapturingClient({
         brands: { data: { semrush_sub_workspace_id: 'workspace' }, error: null },
       });
       const brand = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
       await persistSemrushBrandBinding(brand, 'workspace', client);
       expect(client.capturedCalls.update).to.deep.equal([{
-        table: 'brands', row: { semrush_sub_workspace_id: 'workspace', regions: [] },
+        table: 'brands', row: { semrush_sub_workspace_id: 'workspace' },
       }]);
       expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWith('workspace');
     });
@@ -3848,7 +3933,7 @@ describe('brands-storage', () => {
       expect(client.capturedCalls.eq.filter((call) => call.col === 'site_id')).to.be.empty;
     });
 
-    it('persists a first workspace with normalized regions under the saved identity', async () => {
+    it('persists a first workspace with supplied regions under the saved identity', async () => {
       const client = createCapturingClient({
         brands: [
           {
@@ -3862,7 +3947,7 @@ describe('brands-storage', () => {
           },
           {
             data: makeBrandRow({
-              semrush_sub_workspace_id: 'first-workspace', regions: [],
+              semrush_sub_workspace_id: 'first-workspace', regions: ['US'],
             }),
             error: null,
           },
@@ -3883,7 +3968,7 @@ describe('brands-storage', () => {
       expect(client.capturedCalls.eq).to.deep.include({
         table: 'brands', col: 'id', val: BRAND_ID,
       });
-      expect(writes[0].row.regions).to.deep.equal([]);
+      expect(writes[0].row.regions).to.deep.equal(['US']);
       expect(client.capturedCalls.is).to.deep.include({
         table: 'brands', col: 'semrush_sub_workspace_id', val: null,
       });
@@ -3891,7 +3976,7 @@ describe('brands-storage', () => {
         table: 'brands', col: 'status', val: 'active',
       });
       expect(result.semrushSubWorkspaceId).to.equal('first-workspace');
-      expect(result.brandAliases[0].regions).to.deep.equal([]);
+      expect(result.brandAliases[0].regions).to.deep.equal(['US']);
     });
 
     it('never retries a first workspace against a concurrently claimed binding', async () => {
@@ -4045,7 +4130,7 @@ describe('brands-storage', () => {
             {
               data: makeBrandRow({
                 status: 'pending',
-                regions: binding == null ? ['US'] : [],
+                regions: ['US'],
                 semrush_sub_workspace_id: binding,
               }),
               error: null,
@@ -4066,11 +4151,11 @@ describe('brands-storage', () => {
         const { row } = client.capturedCalls.update.find((call) => call.table === 'brands');
         expect(row.status).to.equal('pending');
         expect(row).not.to.have.property('created_by');
-        expect(row.regions).to.deep.equal(binding == null ? ['US'] : []);
+        expect(row.regions).to.deep.equal(['US']);
         expect(result.status).to.equal('pending');
-        expect(result.region).to.deep.equal(binding == null ? ['US'] : []);
+        expect(result.region).to.deep.equal(['US']);
         expect(result.brandAliases).to.deep.equal([
-          { name: 'Slack alias', regions: binding == null ? ['US'] : [] },
+          { name: 'Slack alias', regions: ['US'] },
         ]);
         expect(preservationLog.info).to.have.been.calledWith(
           '[llmo-8295] Preserving pending Slack onboarding draft during enrichment',

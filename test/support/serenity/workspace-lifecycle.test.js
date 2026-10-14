@@ -98,7 +98,7 @@ describe('workspace-lifecycle', () => {
   });
 
   describe('ensureSubworkspace', () => {
-    it('logs when pointer-only persistence cannot normalize parent regions', async () => {
+    it('logs when the binding writer is missing and saves only the workspace pointer', async () => {
       const brand = makeBrand();
       const localLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
       await ensureSubworkspace(makeTransport(), brand, PARENT_WS, localLog, NOOP_TIMING);

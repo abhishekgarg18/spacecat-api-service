@@ -3878,7 +3878,7 @@ describe('SerenityController', () => {
         expect(response.status).to.equal(200);
         expect(ensureSubworkspaceStub).to.have.been.calledOnce;
         expect(query.update).to.have.been.calledOnceWithExactly({
-          semrush_sub_workspace_id: SUBWS, regions: [],
+          semrush_sub_workspace_id: SUBWS,
         });
         expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
         expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);
@@ -3936,7 +3936,7 @@ describe('SerenityController', () => {
         expect(ensureSubworkspaceStub).to.have.been.calledOnce;
         expect(ensureSubworkspaceStub.firstCall.args[6].createReadiness).to.equal(undefined);
         expect(query.update).to.have.been.calledOnceWithExactly({
-          semrush_sub_workspace_id: SUBWS, regions: [],
+          semrush_sub_workspace_id: SUBWS,
         });
         expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
         expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);

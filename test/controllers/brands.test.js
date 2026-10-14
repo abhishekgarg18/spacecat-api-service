@@ -15368,7 +15368,42 @@ describe('Brands Controller — region removal consistency guard (LLMO-5645)', (
   });
 
   for (const binding of ['workspace', '']) {
-    it(`bypasses the prompt guard for a non-null binding ${JSON.stringify(binding)}`, async () => {
+    it(`guards a scoped region removal for binding ${JSON.stringify(binding)}`, async () => {
+      const { Mocked, findStub, updateStub } = await mountController({
+        binding, blocking: { de: 1 },
+      });
+      const ctx = buildContext();
+      const controller = Mocked(ctx, loggerStub, mockEnv);
+      const response = await controller.updateBrandForOrg({
+        ...ctx,
+        params: { spaceCatId: ORG_ID, brandId: BRAND_UUID },
+        data: { region: ['US'] },
+      });
+      expect(response.status).to.equal(400);
+      expect(findStub).to.have.been.calledOnce;
+      expect(findStub.firstCall.args[0].newRegions).to.deep.equal(['US']);
+      expect(updateStub).to.not.have.been.called;
+    });
+
+    it(`allows a scoped region addition for binding ${JSON.stringify(binding)}`, async () => {
+      const { Mocked, findStub, updateStub } = await mountController({
+        binding, oldRegion: ['US'],
+      });
+      const ctx = buildContext();
+      const controller = Mocked(ctx, loggerStub, mockEnv);
+      const response = await controller.updateBrandForOrg({
+        ...ctx,
+        params: { spaceCatId: ORG_ID, brandId: BRAND_UUID },
+        data: { region: ['US', 'DE'] },
+      });
+      expect(response.status).to.equal(200);
+      expect(findStub).to.have.been.calledOnce;
+      expect(findStub.firstCall.args[0].oldRegions).to.deep.equal(['US']);
+      expect(findStub.firstCall.args[0].newRegions).to.deep.equal(['US', 'DE']);
+      expect(updateStub).to.have.been.calledOnce;
+    });
+
+    it(`allows explicit empty configuration for binding ${JSON.stringify(binding)}`, async () => {
       const { Mocked, findStub, updateStub } = await mountController({
         binding, blocking: { us: 5 }, oldRegion: ['US'],
       });
@@ -15382,6 +15417,24 @@ describe('Brands Controller — region removal consistency guard (LLMO-5645)', (
       expect(response.status).to.equal(200);
       expect(findStub).to.not.have.been.called;
       expect(updateStub).to.have.been.calledOnce;
+    });
+  }
+
+  for (const region of [null, [''], ['  ']]) {
+    it(`does not treat ${JSON.stringify(region)} as explicit bound clearing`, async () => {
+      const { Mocked, findStub, updateStub } = await mountController({
+        binding: 'workspace', blocking: { us: 1 }, oldRegion: ['US'],
+      });
+      const ctx = buildContext();
+      const controller = Mocked(ctx, loggerStub, mockEnv);
+      const response = await controller.updateBrandForOrg({
+        ...ctx,
+        params: { spaceCatId: ORG_ID, brandId: BRAND_UUID },
+        data: { region },
+      });
+      expect(response.status).to.equal(400);
+      expect(findStub).to.have.been.calledOnce;
+      expect(updateStub).to.not.have.been.called;
     });
   }
 

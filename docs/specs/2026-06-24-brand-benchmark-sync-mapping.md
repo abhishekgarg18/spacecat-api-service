@@ -44,14 +44,19 @@ Notes:
    is unchanged but whose aliases changed needs a PUT — competitor sync is
    currently create+targeted-delete only).
 
-2. **Configuration regions — market-agnostic for bound brands.** A non-null
-   `brands.semrush_sub_workspace_id` binding makes brand, alias, competitor,
-   social, earned and associated-brand configuration regions meaningless,
-   independently of status and rollout flags. Supplied regions are stored as
-   empty arrays; reads expose empty arrays before historical backfill. Every
-   applicable configuration entry reaches every project, subject to existing
-   URL, identity and vendor constraints. Project geography and prompt regions
-   remain authoritative and unchanged. Unbound Brandalf retains its region behavior.
+2. **Configuration regions — independent of provisioning.** Brand, alias,
+   competitor, social, earned and associated-brand regions retain their supplied
+   and stored scopes, including for provisioned classic brands. Storage does not
+   infer a UI mode from `brands.semrush_sub_workspace_id`, status or rollout flags.
+   Market-agnostic UI saves explicitly supply empty region arrays. The Semrush
+   propagation mappers independently send every applicable configuration entry
+   to every project, subject to existing URL, identity and vendor constraints;
+   they do not erase stored scopes. Project geography and prompt regions remain
+   authoritative and unchanged. Previously cleared scopes are not reconstructed.
+   PATCH protects prompt-used countries on every nonempty parent-region edit,
+   regardless of binding, and on unbound empty-array edits. A bound brand's
+   explicit `region: []` clears configuration scopes for a market-agnostic save
+   without changing prompt or project geography. Omitted `region` skips this guard.
 
 3. **Competitor identity → `brand_name` — FIX (re-key).** A Semrush project holds
    several benchmarks on one domain, told apart by `brand_name`; upstream rejects a
@@ -94,7 +99,7 @@ Notes:
   - `mapDbBrandToV2`: add `aliases: c.aliases || []` to the competitor shape (1).
   - `getBrandCompetitors`: select + return `aliases` (1) — feeds the create-market
     path in `serenity.js`.
-  - `getBrandAliases`: return `{name, regions}`, empty regions for bound brands (2).
+  - `getBrandAliases`: return `{name, regions}`, preserving stored regions (2).
 - `src/support/serenity/competitor-benchmarks.js`
   - `collectCompetitorBenchmarks`: include `brand_aliases` in output + create body (1).
   - `syncCompetitorBenchmarksForProject`: detect alias drift on an existing

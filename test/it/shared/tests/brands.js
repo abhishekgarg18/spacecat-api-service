@@ -31,10 +31,10 @@ import {
  *   `brandContext(brandId, { status })`.
  */
 export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
-  describe('Brands v2 Semrush-bound configuration regions', () => {
+  describe('Brands v2 configuration regions independent of provisioning', () => {
     before(() => resetData());
 
-    it('normalizes bound GET/PATCH and touched review rows without clearing omitted discoveries', async function boundConfiguration() {
+    it('preserves bound GET/PATCH and review scopes without clearing omitted discoveries', async function boundConfiguration() {
       if (!fixtures.boundConfiguration) {
         this.skip();
       }
@@ -51,8 +51,8 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const base = `/v2/orgs/${ORG_1_ID}/brands/${brandId}`;
       const read = await http.admin.get(base);
       expect(read.status).to.equal(200);
-      expect(read.body.region).to.deep.equal([]);
-      expect(read.body.brandAliases[0].regions).to.deep.equal([]);
+      expect(read.body.region).to.deep.equal(['US']);
+      expect(read.body.brandAliases[0].regions).to.deep.equal(['US']);
       expect((await readStored()).brand_aliases[0].regions).to.deep.equal(['US']);
 
       const patched = await http.admin.patch(base, {
@@ -66,14 +66,14 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       });
       expect(patched.status).to.equal(200);
       const stored = await readStored();
-      expect(stored.regions).to.deep.equal([]);
+      expect(stored.regions).to.deep.equal(['US']);
       for (const table of [
         'brand_aliases', 'brand_associated_brands', 'brand_social_accounts', 'brand_earned_sources',
       ]) {
         expect(stored[table]).to.have.length(1);
-        expect(stored[table][0].regions, table).to.deep.equal([]);
+        expect(stored[table][0].regions, table).to.deep.equal(['US']);
       }
-      expect(stored.competitors.find((row) => row.name === 'Rival').regions).to.deep.equal([]);
+      expect(stored.competitors.find((row) => row.name === 'Rival').regions).to.deep.equal(['US']);
       const discoveries = stored.competitors.filter((row) => row.source === 'discovered');
       expect(discoveries).to.have.length(2);
       discoveries.forEach((row) => expect(row.regions).to.deep.equal(['US']));
@@ -89,16 +89,16 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       });
       expect(upserted.status).to.equal(201);
       expect(upserted.body.semrushSubWorkspaceId).to.equal(metadata.body.semrushSubWorkspaceId);
-      expect(upserted.body.region).to.deep.equal([]);
+      expect(upserted.body.region).to.deep.equal(['GB']);
       expect(upserted.body.brandAliases).to.have.length(1);
-      expect((await readStored()).regions).to.deep.equal([]);
+      expect((await readStored()).regions).to.deep.equal(['GB']);
       const review = await http.admin.patch(`${base}/competitors/status`, {
         name: 'Accepted discovery', status: 'active',
       });
       expect(review.status).to.equal(200);
       const reviewed = await readStored();
       expect(reviewed.competitors.find((row) => row.name === 'Accepted discovery').regions)
-        .to.deep.equal([]);
+        .to.deep.equal(['US']);
       expect(reviewed.competitors.find((row) => row.name === 'Rejected discovery').regions)
         .to.deep.equal(['US']);
       const stale = await http.admin.patch(base, {
@@ -106,6 +106,27 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       });
       expect(stale.status).to.equal(409);
       expect((await readStored()).brand_aliases).to.have.length(1);
+
+      const marketAgnostic = await http.admin.patch(base, {
+        region: [],
+        brandAliases: [{ name: 'US alias', regions: [] }],
+        competitors: [{ name: 'Rival', url: 'https://rival.example', regions: [] }],
+        relatedBrands: [{ name: 'Associated', url: 'https://associated.example', regions: [] }],
+        socialAccounts: [{ url: 'https://social.example/brand', regions: [] }],
+        earnedContent: [{ name: 'News', url: 'https://news.example/brand', regions: [] }],
+      });
+      expect(marketAgnostic.status).to.equal(200);
+      const marketAgnosticStored = await readStored();
+      expect(marketAgnosticStored.regions).to.deep.equal([]);
+      for (const table of [
+        'brand_aliases', 'brand_associated_brands', 'brand_social_accounts', 'brand_earned_sources',
+      ]) {
+        expect(marketAgnosticStored[table][0].regions, table).to.deep.equal([]);
+      }
+      expect(marketAgnosticStored.competitors.find((row) => row.name === 'Rival').regions)
+        .to.deep.equal([]);
+      marketAgnosticStored.competitors.filter((row) => row.source === 'discovered')
+        .forEach((row) => expect(row.regions).to.deep.equal(['US']));
     });
   });
 

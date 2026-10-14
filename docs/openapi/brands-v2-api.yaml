@@ -44,9 +44,9 @@ v2-brands-for-org:
       Visibility uses the first 100 normalized groups and first 500 grants per
       subject scope, so 200 can contain a partial visible set at those bounds.
 
-      For every brand with a non-null Semrush sub-workspace binding, `region`
-      and child configuration `regions` are empty arrays, including historical
-      rows that still contain region values. Prompt regions are unaffected.
+      Brand `region` and child configuration `regions` retain supplied and stored
+      scopes regardless of Semrush binding, status or rollout. Market-agnostic
+      callers explicitly send empty arrays; prompt and project geography is unchanged.
     operationId: listBrandsForOrgV2
     security:
       - session_token: []
@@ -107,8 +107,8 @@ v2-brands-for-org:
 
       Supplied nested arrays replace customer configuration. Omitted or null
       child collections are preserved; discovered and rejected rows retain
-      their review lifecycle. For Semrush-bound brands, supplied brand and child
-      configuration regions are accepted but stored as empty arrays.
+      their review lifecycle. Supplied brand and child configuration scopes are
+      preserved regardless of Semrush binding; explicit empty arrays remain empty.
 
       An active anchored brand without a workspace uses its persisted UUID and
       primary site for the pre-vendor occupancy check before first provisioning.

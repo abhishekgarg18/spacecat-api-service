@@ -167,7 +167,7 @@ describe('Brand configuration writer predicates', () => {
     expect(kept.semrushSubWorkspaceId).to.equal(before.semrushSubWorkspaceId);
   });
 
-  it('normalizes by-name upsert from the real writer despite an unbound replica snapshot', async () => {
+  it('preserves by-name upsert scopes despite an unbound replica snapshot', async () => {
     const writes = [];
     const lagging = client((url, options) => {
       const query = new URL(url);
@@ -192,19 +192,19 @@ describe('Brand configuration writer predicates', () => {
       postgrestClient: lagging,
     });
     expect(writes).to.deep.equal(['is.null', 'not.is.null']);
-    expect(saved.region).to.deep.equal([]);
-    expect(saved.brandAliases).to.deep.equal([{ name: 'US-tagged writer alias', regions: [] }]);
+    expect(saved.region).to.deep.equal(['US']);
+    expect(saved.brandAliases).to.deep.equal([{ name: 'US-tagged writer alias', regions: ['US'] }]);
     expect(saved.semrushSubWorkspaceId).to.equal(winner.semrushSubWorkspaceId);
     const kept = await getBrandById(ORG_1_ID, winner.id, client());
     expect(kept.updatedAt).to.equal(saved.updatedAt);
-    expect(kept.region).to.deep.equal([]);
+    expect(kept.region).to.deep.equal(['US']);
     expect(kept.brandAliases).to.deep.equal(saved.brandAliases);
   });
 
   for (const [table, getter] of [
     ['brand_aliases', getBrandAliases], ['competitors', getBrandCompetitors],
   ]) {
-    it(`reads ${table} and its activation binding in one real snapshot`, async () => {
+    it(`preserves ${table} regions when activation occurs during its read`, async () => {
       const brand = await upsertBrand({
         organizationId: ORG_1_ID,
         forceBrandId: randomUUID(),
@@ -235,11 +235,11 @@ describe('Brand configuration writer predicates', () => {
         }
         return fetch(url, options);
       });
-      expect((await getter(brand.id, activating))[0].regions).to.deep.equal([]);
+      expect((await getter(brand.id, activating))[0].regions).to.deep.equal(['US']);
       expect(reads).to.deep.equal([table]);
       const saved = await getBrandById(ORG_1_ID, brand.id, client());
       expect(saved.semrushSubWorkspaceId).to.equal(`snapshot-${table}`);
-      expect(saved.region).to.deep.equal([]);
+      expect(saved.region).to.deep.equal(['US']);
     });
   }
 });

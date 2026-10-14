@@ -46,29 +46,14 @@ const CONFIGURATION_COLLECTIONS = [
   'brandAliases', 'competitors', 'relatedBrands', 'socialAccounts', 'earnedContent',
 ];
 
-function normalizeConfigurationRegions(configuration, binding) {
-  if (binding == null) {
-    return configuration;
-  }
-  const normalized = { ...configuration, region: [] };
-  CONFIGURATION_COLLECTIONS.forEach((key) => {
-    if (Array.isArray(configuration[key])) {
-      normalized[key] = configuration[key].map((entry) => (
-        typeof entry === 'string' ? { name: entry, regions: [] } : { ...entry, regions: [] }
-      ));
-    }
-  });
-  return normalized;
-}
-
 /**
- * The shared Brand model has no regions setter. Persist both fields on the
- * same writer request, then refresh its pointer for subsequent status saves.
+ * Persist the Semrush pointer without changing customer configuration geography,
+ * then refresh the shared Brand model for subsequent status saves.
  */
 export async function persistSemrushBrandBinding(brand, workspaceId, postgrestClient) {
   const { data, error } = await postgrestClient
     .from('brands')
-    .update({ semrush_sub_workspace_id: workspaceId, regions: [] })
+    .update({ semrush_sub_workspace_id: workspaceId })
     .eq('id', brand.getId())
     .select('semrush_sub_workspace_id')
     .single();
@@ -471,7 +456,7 @@ const mapAssociatedBrandsToV2 = (rows, includeCandidates = false) => (rows || []
  */
 function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
   const { urls, siteIds } = mapBrandUrlsToV2(row.brand_urls, row.brand_sites, includeCandidates);
-  return normalizeConfigurationRegions({
+  return {
     id: row.id,
     name: row.name,
     baseSiteId: row.base_site?.id || row.site_id || null,
@@ -515,7 +500,7 @@ function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
     createdBy: row.created_by,
     updatedAt: row.updated_at,
     updatedBy: row.updated_by,
-  }, row.semrush_sub_workspace_id);
+  };
 }
 
 /**
@@ -1115,7 +1100,6 @@ async function setReviewCandidateStatus({
   if (!postgrestClient?.from || !hasText(brandId) || !hasText(key)) {
     return null;
   }
-  const hasRegions = columns.split(',').some((column) => column.trim() === 'regions');
   const write = (patch, projection) => postgrestClient
     .from(table)
     .update(patch)
@@ -1125,28 +1109,11 @@ async function setReviewCandidateStatus({
     .in('status', REVIEWABLE_STATUSES)
     .select(projection)
     .maybeSingle();
-  // The embedded parent is read on this PATCH's writer snapshot, not a replica
-  // pre-read that can precede activation. Only the reviewed candidate is reconciled.
-  const projection = hasRegions
-    ? `${columns}, brand:brands(semrush_sub_workspace_id)` : columns;
-  const { data, error } = await write({ status, updated_by: updatedBy }, projection);
+  const { data, error } = await write({ status, updated_by: updatedBy }, columns);
   if (error) {
     throw new Error(`Failed to set ${label} status: ${error.message}`);
   }
-  if (!data || !hasRegions) {
-    return data;
-  }
-  if (!data.brand || !Object.hasOwn(data.brand, 'semrush_sub_workspace_id')) {
-    throw new Error(`Failed to read writer binding for ${label} review`);
-  }
-  if (data.brand.semrush_sub_workspace_id == null || data.regions?.length === 0) {
-    return data;
-  }
-  const { data: normalized, error: normalizeError } = await write({ regions: [] }, columns);
-  if (normalizeError) {
-    throw new Error(`Failed to normalize ${label} review regions: ${normalizeError.message}`);
-  }
-  return normalized;
+  return data;
 }
 
 /**
@@ -1651,8 +1618,8 @@ export async function getBrandBaseSiteId(organizationId, brandId, postgrestClien
  * Reads a brand's aliases (the `brand_aliases` rows) — the extra names the brand
  * is known by, beyond its display name — each with its `regions`. Returned as
  * `{ name, regions }[]` (empty when the brand has none), the shape the Semrush
- * create/sync path applies to every market. Bound brands return empty configuration
- * regions; unbound Brandalf retains its region values. Rows with a blank alias
+ * create/sync path applies to every market independently of stored configuration
+ * regions. Rows with a blank alias
  * are skipped; de-duplicated by name (case-insensitive, first-seen wins).
  *
  * @param {string} brandId - Brand UUID.
@@ -1665,7 +1632,7 @@ export async function getBrandAliases(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('brand_aliases')
-    .select('alias, regions, brand:brands(semrush_sub_workspace_id)')
+    .select('alias, regions')
     .eq('brand_id', brandId);
   if (error) {
     throw new Error(`Failed to get brand aliases: ${error.message}`);
@@ -1686,7 +1653,7 @@ export async function getBrandAliases(brandId, postgrestClient) {
     seen.add(key);
     out.push({
       name,
-      regions: row.brand?.semrush_sub_workspace_id != null ? [] : row.regions || [],
+      regions: row.regions || [],
     });
   }
   return out;
@@ -1698,7 +1665,7 @@ export async function getBrandAliases(brandId, postgrestClient) {
  * Returned in the same V2 shape the create payload carries, so the same
  * `collectBrandUrlEntries` helper handles both the create body and a persisted
  * brand. `urls` carry no region (they apply to every market); social/earned
- * carry empty `regions` for bound brands. Empty arrays when the brand has none.
+ * retain their stored `regions`. Empty arrays when the brand has none.
  *
  * @param {string} brandId - Brand UUID.
  * @param {object} postgrestClient - PostgREST client.
@@ -1711,7 +1678,7 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('brands')
-    .select('semrush_sub_workspace_id, brand_urls(url, status), brand_social_accounts(url, regions, status), brand_earned_sources(url, regions)')
+    .select('brand_urls(url, status), brand_social_accounts(url, regions, status), brand_earned_sources(url, regions)')
     .eq('id', brandId)
     .maybeSingle();
   if (error) {
@@ -1720,14 +1687,14 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
   if (!data) {
     return empty;
   }
-  const sources = normalizeConfigurationRegions({
+  const sources = {
     urls: (data.brand_urls || []).filter(isActiveEntry).map((u) => ({ value: u.url })),
     socialAccounts: (data.brand_social_accounts || [])
       .filter(isActiveEntry)
       .map((s) => ({ url: s.url, regions: s.regions || [] })),
     earnedContent: (data.brand_earned_sources || [])
       .map((e) => ({ url: e.url, regions: e.regions || [] })),
-  }, data.semrush_sub_workspace_id);
+  };
   return {
     urls: sources.urls,
     socialAccounts: sources.socialAccounts,
@@ -1740,8 +1707,7 @@ export async function getBrandUrlSources(brandId, postgrestClient) {
  * brand's Semrush projects as benchmarks. Returns `{ name, url, aliases, regions }`
  * per competitor: the benchmark is domain-keyed (from `url`) but also carries the
  * competitor's `brand_name` (from `name`) and `brand_aliases` (from `aliases`), and
- * bound-brand `regions` are empty and do not filter markets. Empty array when the brand has
- * none.
+ * stored `regions` are preserved. Empty array when the brand has none.
  *
  * Only `status='active'` competitors are returned (LLMO-7617): a 'pending' row is an
  * unreviewed discovery and an 'ignored' row was rejected by the customer, and neither
@@ -1757,7 +1723,7 @@ export async function getBrandCompetitors(brandId, postgrestClient) {
   }
   const { data, error } = await postgrestClient
     .from('competitors')
-    .select('name, url, aliases, regions, status, brand:brands(semrush_sub_workspace_id)')
+    .select('name, url, aliases, regions, status')
     .eq('brand_id', brandId);
   if (error) {
     throw new Error(`Failed to get brand competitors: ${error.message}`);
@@ -1768,7 +1734,7 @@ export async function getBrandCompetitors(brandId, postgrestClient) {
       name: c.name,
       url: c.url,
       aliases: c.aliases || [],
-      regions: c.brand?.semrush_sub_workspace_id != null ? [] : c.regions || [],
+      regions: c.regions || [],
     }));
 }
 
@@ -2308,7 +2274,7 @@ export async function upsertBrand({
     throw new Error('PostgREST client is required');
   }
   const configuration = withoutReviewCandidates(rawBrand);
-  let brand = configuration;
+  const brand = configuration;
   if (!hasText(brand?.name)) {
     throw new Error('Brand name is required');
   }
@@ -2349,7 +2315,6 @@ export async function upsertBrand({
     binding = persisted.semrush_sub_workspace_id;
   }
   const changingWorkspace = binding == null && hasText(semrushSubWorkspaceId);
-  brand = normalizeConfigurationRegions(brand, changingWorkspace ? semrushSubWorkspaceId : binding);
   const regions = sanitizeRegions(brand.region);
 
   // An active brand must be anchored by a SpaceCat base site (chk_active_brand_has_site_id,
@@ -2522,9 +2487,7 @@ export async function upsertBrand({
   const target = existing || (resurrecting ? persisted : null);
   const writeExisting = (bound) => {
     let query = postgrestClient.from('brands')
-      .update({
-        ...row, regions: bound || changingWorkspace ? [] : sanitizeRegions(configuration.region),
-      })
+      .update(row)
       .eq('organization_id', organizationId).eq('id', target.id)
       .eq('name', brand.name)
       .eq('status', target.status);
@@ -2574,7 +2537,6 @@ export async function upsertBrand({
   }
 
   const brandId = upserted.id;
-  brand = normalizeConfigurationRegions(configuration, upserted.semrush_sub_workspace_id);
   const keys = CONFIGURATION_COLLECTIONS;
   const synced = await Promise.all([
     syncAliases(brandId, organizationId, brand.brandAliases, postgrestClient, updatedBy),
@@ -2621,7 +2583,7 @@ export async function upsertBrand({
           && !syncedSites.has(entry.site_id)),
     ]));
   }
-  return normalizeConfigurationRegions(result, upserted.semrush_sub_workspace_id);
+  return result;
 }
 
 /**
@@ -2647,7 +2609,7 @@ export async function updateBrand({
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
   }
-  let updates = withoutReviewCandidates(rawUpdates);
+  const updates = withoutReviewCandidates(rawUpdates);
 
   const patch = { updated_by: updatedBy };
 
@@ -2866,7 +2828,7 @@ export async function updateBrand({
   const writeParent = (bound) => {
     let query = postgrestClient
       .from('brands')
-      .update(bound ? { ...patch, regions: [] } : patch)
+      .update(patch)
       .eq('organization_id', organizationId)
       .eq('id', brandId);
     if (updates.expectedUpdatedAt !== undefined) {
@@ -2933,7 +2895,6 @@ export async function updateBrand({
     }
     return null;
   }
-  updates = normalizeConfigurationRegions(updates, data.semrush_sub_workspace_id);
 
   // Nullable collections skip themselves when omitted or explicitly null
   // (LLMO-6591), so call them unconditionally and let each helper decide
@@ -3019,11 +2980,11 @@ export async function updateBrand({
     urls: freshRow.urls,
     siteIds: freshRow.siteIds,
   } : {};
-  return normalizeConfigurationRegions({
+  return {
     ...writerRow,
     ...replicaCollections,
     ...authoritativeCollections,
-  }, data.semrush_sub_workspace_id);
+  };
 }
 
 /**

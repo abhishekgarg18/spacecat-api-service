@@ -8338,8 +8338,8 @@ V2BrandUrl:
 V2BrandSocialAccount:
   type: object
   description: >-
-    Social account configuration. For a Semrush-bound brand, supplied regions
-    are ignored and stored and returned as an empty array.
+    Social account configuration. Supplied and stored regions are preserved
+    independently of Semrush provisioning; explicit empty arrays remain empty.
   properties:
     url:
       type: string
@@ -8384,8 +8384,8 @@ V2BrandSocialAccount:
 V2BrandEarnedContent:
   type: object
   description: >-
-    Earned source configuration. For a Semrush-bound brand, supplied regions
-    are ignored and stored and returned as an empty array.
+    Earned source configuration. Supplied and stored regions are preserved
+    independently of Semrush provisioning; explicit empty arrays remain empty.
   properties:
     name:
       type: string
@@ -8406,7 +8406,7 @@ V2BrandAlias:
   type: object
   description: >-
     Alias configuration. Every valid alias participates in every Semrush project.
-    For a Semrush-bound brand, regions are ignored and stored and returned as an empty array.
+    Supplied and stored regions are preserved independently of Semrush provisioning.
   properties:
     name:
       type: string
@@ -8423,8 +8423,8 @@ V2BrandCompetitor:
   type: object
   description: >-
     Competitor configuration. Every applicable competitor participates in every
-    Semrush project, subject to identity and vendor constraints. For a Semrush-bound
-    brand, regions are ignored and stored and returned as an empty array.
+    Semrush project, subject to identity and vendor constraints. Supplied and stored
+    regions are preserved independently of Semrush provisioning.
   properties:
     name:
       type: string
@@ -8487,8 +8487,8 @@ V2BrandAssociatedBrand:
     Sub-brand / brand associated with the company (LLMO-7617 "Associated
     Brands" — e.g. Lovesac's own "Sactionals" product line), distinct from
     V2BrandCompetitor (rival brands to benchmark against) though the shape and
-    provenance/review lifecycle are identical. For a Semrush-bound brand, supplied
-    regions are ignored and stored and returned as an empty array.
+    provenance/review lifecycle are identical. Supplied and stored regions are
+    preserved independently of Semrush provisioning.
   properties:
     name:
       type: string
@@ -8615,11 +8615,12 @@ V2PendingSemrushProvisioning:
 V2Brand:
   type: object
   description: >-
-    A brand managed via the v2 PostgREST-backed API. A non-null Semrush
-    sub-workspace binding makes configuration market-agnostic, independently
-    of status or rollout flags: brand region and child regions are returned as
-    empty arrays and supplied configuration regions are ignored on writes.
-    Unbound Brandalf configuration and prompt regions retain their existing behavior.
+    A brand managed via the v2 PostgREST-backed API. Brand region and child
+    configuration regions retain their supplied and stored scopes regardless
+    of Semrush provisioning, status or rollout flags. Provisioned classic
+    brands retain their configuration geography. Market-agnostic callers
+    explicitly write empty region arrays; storage does not infer the UI mode
+    from a workspace binding. Semrush market geography and prompt regions are independent.
   properties:
     semrushSubWorkspaceId:
       type:
@@ -8627,8 +8628,8 @@ V2Brand:
         - 'null'
       readOnly: true
       description: >-
-        Persisted Semrush sub-workspace binding. Every non-null value makes
-        brand configuration market-agnostic; null denotes unbound Brandalf.
+        Persisted Semrush sub-workspace binding. Provisioning this pointer
+        does not change brand or child configuration regions or determine the UI mode.
     id:
       type: string
       format: uuid
@@ -8697,8 +8698,9 @@ V2Brand:
       items:
         type: string
       description: >-
-        ISO-3166 country codes for unbound Brandalf brands. Always empty for
-        Semrush-bound brands; Semrush projects define their markets.
+        ISO-3166 configuration country codes, preserved independently of Semrush
+        binding. Market-agnostic callers explicitly supply an empty array.
+        Semrush project and prompt geography are independent.
     urls:
       type: array
       items:
@@ -8834,8 +8836,8 @@ V2BrandInput:
   type: object
   description: >-
     Request body for creating a brand. Upserts on conflict (organization_id, name).
-    When the existing or newly provisioned brand has a non-null Semrush binding,
-    supplied configuration region values are accepted but persisted as empty arrays.
+    Supplied configuration regions are preserved regardless of Semrush binding.
+    Market-agnostic callers explicitly supply empty arrays.
   required:
     - name
   properties:
@@ -8994,10 +8996,13 @@ V2BrandContextPrefillResult:
 V2BrandUpdateInput:
   type: object
   description: >-
-    Request body for updating a brand. All fields are optional. For a brand with
-    a non-null Semrush binding, region and supplied child regions are persisted
-    as empty arrays. Omitted or null child collections remain untouched; prompt
-    and project geography are unaffected.
+    Request body for updating a brand. All fields are optional. Supplied parent
+    and child configuration regions are preserved regardless of Semrush binding.
+    Omitted or null child collections remain untouched. Nonempty parent region
+    PATCHes cannot remove countries still used by non-deleted, non-expired prompts.
+    An explicit empty parent array on a bound brand clears configuration scopes
+    without changing prompt or project geography; unbound empty-array edits retain
+    the prompt-region removal guard.
   properties:
     name:
       type: string

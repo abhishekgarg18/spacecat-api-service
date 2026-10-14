@@ -3068,20 +3068,23 @@ function BrandsController(ctx, log, env) {
         return serenityUiFlagPromise;
       };
 
-      // LLMO-5645: a region must not be removed from a brand while prompts still
-      // use it — DRS schedules off each prompt's `regions`, so dropping a brand
-      // region would orphan those prompts on a market the brand no longer
-      // covers. Reject the change and have the operator relocate the prompts
-      // first (consistency guard, enforced before the brand is mutated).
+      // LLMO-5645: protect prompt-used countries during scoped configuration
+      // PATCHes. DRS schedules off each prompt's own regions; this check does
+      // not rewrite prompt/project geography or constrain POST/by-name writes.
       //
       // Best-effort, NOT transactional: there is a TOCTOU window between this
       // check and the update below — a prompt created in the removed region in
       // between could slip past. Acceptable given how infrequent brand-region
-      // edits are, and the next edit re-checks; a prompt added later still can't
-      // be scheduled for a region the brand lacks.
+      // edits are, and the next scoped PATCH re-checks.
       if (updates.region !== undefined) {
         const before = await getBrandById(spaceCatId, brandUuid, postgrestClient);
-        const blocking = before?.semrushSubWorkspaceId != null
+        // Bound callers explicitly clear configuration scopes for market-agnostic
+        // saves; only a literal [] requests this exception, not values sanitized
+        // to empty during storage. Project and prompt geography remain independent. Scoped edits
+        // must still protect prompt-used regions, regardless of provisioning.
+        const clearsBoundConfiguration = before?.semrushSubWorkspaceId != null
+          && Array.isArray(updates.region) && updates.region.length === 0;
+        const blocking = clearsBoundConfiguration
           ? {}
           : await findPromptsBlockingRegionRemoval({
             organizationId: spaceCatId,
