@@ -46,6 +46,14 @@
         "major"
       ],
       "enabled": false
+    },
+    {
+      // patches/esmock+2.7.4.patch only applies to this exact version. Drop this
+      // rule together with the patch once esmock fixes its module lookup upstream.
+      "matchPackageNames": [
+        "esmock"
+      ],
+      "allowedVersions": "2.7.4"
     }
   ]
 }
