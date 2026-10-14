@@ -1,3 +1,10 @@
+## [1.859.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.859.0...v1.859.1) (2026-10-14)
+
+
+### Bug Fixes
+
+* **brands:** guard shared primary-site writes (LLMO-8295) ([#137](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/137)) ([1e821f1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1e821f185dd4902b41af60d373599b15a69cdd5e)), closes [Hi#level](https://github.com/Hi/issues/level) [hi#confidence](https://github.com/hi/issues/confidence)
+
 # [1.859.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.858.0...v1.859.0) (2026-10-13)
 
 
