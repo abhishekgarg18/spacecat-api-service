@@ -15,7 +15,7 @@ import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
 import { ElementsTransportError } from '../elements/errors.js';
 import { SeoNetworkError } from './network-error.js';
-import { PORTFOLIO_TREND_MAX_PROJECTS } from './constants.js';
+import { PORTFOLIO_MAX_PROJECTS } from './constants.js';
 
 export { SeoNetworkError };
 
@@ -28,6 +28,16 @@ export { SeoNetworkError };
  * through {@link safeError}. The raw error (with the scrubbed upstream body) is logged
  * server-side with `serenity/upstream-log.js`.
  */
+
+/**
+ * The fixed `projectsCapped` message of a `portfolio` view: the result covers only the first
+ * {@link PORTFOLIO_MAX_PROJECTS} selectable projects of a shared workspace.
+ * @param {'snapshot'|'trend'} view
+ * @returns {string}
+ */
+export function projectsCappedMessage(view) {
+  return `The ${view} covers only the first ${PORTFOLIO_MAX_PROJECTS} projects of the brand; pass projectId to read the others`;
+}
 
 /** Fixed, client-safe message per error code. */
 export const SEO_ERROR_MESSAGES = Object.freeze({
@@ -52,7 +62,7 @@ export const SEO_ERROR_MESSAGES = Object.freeze({
   tooManyKeywords: 'The result is too large; narrow it with a tag, segment or domain filter',
   tooManyRows: 'The result has too many rows; narrow it with a tag, segment, domain or URL filter',
   responseTooLarge: 'The response is too large; narrow the request',
-  projectsCapped: `The trend covers only the first ${PORTFOLIO_TREND_MAX_PROJECTS} projects of the brand; pass projectId to read the others`,
+  projectsCapped: projectsCappedMessage('trend'),
   internalServerError: 'Internal server error',
 });
 

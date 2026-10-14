@@ -14,19 +14,18 @@ import { createElementsTransport } from '../elements/elements-transport.js';
 import { createSeoMetadataClient } from './metadata-client.js';
 import { SeoError, asUpstreamFailure } from './errors.js';
 import { SEO_CONTAINER_ELEMENT_IDS } from './element-ids.js';
-import {
-  ELEMENT_MAX_RESPONSE_BYTES, HANDLER_BUDGET_MS, LEG_TIMEOUT_MS, SEO_PRODUCT,
-} from './constants.js';
+import { createTimeBudget } from './time-budget.js';
+import { ELEMENT_MAX_RESPONSE_BYTES, SEO_PRODUCT } from './constants.js';
 
 /**
  * @fileoverview The per-request session of the SEO surface: the two upstream clients (Users API
  * metadata, Semrush Elements) bound to one workspace and one IMS token, sharing one time budget.
  *
- * Time budget: the handler as a whole must answer before the API Gateway ceiling, so every
- * upstream call gets `min(20 s, 22 s - elapsedSinceHandlerStart)` and none is retried - a 429
- * included, which maps to `upstreamError`. A call that would start with no budget left fails as
- * a timeout without touching the network. Legs run in parallel, so the whole operation costs
- * about one leg.
+ * Time budget (`time-budget.js`): the request as a whole must answer before the caller's abort
+ * and the API Gateway ceiling, so every upstream call gets `min(20 s, 22 s - elapsedSinceArrival)`
+ * and none is retried - a 429 included, which maps to `upstreamError`. A call that would start
+ * with less than the floor left fails as a timeout without touching the network. Legs run in
+ * parallel, so the whole operation costs about one leg.
  */
 
 /**
@@ -34,7 +33,9 @@ import {
  * @param {object} args.env
  * @param {string} args.imsToken - IMS user bearer token (exchanged from the promise token).
  * @param {string} args.workspaceId - never exposed in a response.
- * @param {number} [args.startedAt] - handler start (epoch ms), the origin of the time budget.
+ * @param {number} [args.startedAt] - request arrival (epoch ms), the origin of the time budget.
+ * @param {ReturnType<typeof createTimeBudget>} [args.budget] - the request's budget, when the
+ *   caller already runs phases against it (the controller does); built from `startedAt` otherwise.
  * @returns {{
  *   metadata: ReturnType<typeof createSeoMetadataClient>,
  *   elements: { fetch: (elementId: string, payload: object, options?: {
@@ -43,16 +44,9 @@ import {
  * }}
  */
 export function createSeoSession({
-  env, imsToken, workspaceId, startedAt = Date.now(),
+  env, imsToken, workspaceId, startedAt = Date.now(), budget = createTimeBudget({ startedAt }),
 }) {
-  const remainingMs = () => HANDLER_BUDGET_MS - (Date.now() - startedAt);
-  const callBudgetMs = () => {
-    const budget = Math.min(LEG_TIMEOUT_MS, remainingMs());
-    if (budget <= 0) {
-      throw new SeoError(504, 'upstreamTimeout');
-    }
-    return budget;
-  };
+  const { remainingMs, callBudgetMs } = budget;
 
   const transport = createElementsTransport({
     env, imsToken, product: SEO_PRODUCT, maxRetries: 0,

@@ -347,18 +347,31 @@ export default function seoIntegrationTests(getHttpClient, resetData) {
 
       beforeEach(useSharedWorkspace);
 
-      it('serves the snapshot rows of the brand\'s own project only, on every metric', async () => {
-        const bothBrands = () => table([otherRow(), ownRow()]);
+      it('serves the snapshot rows of the brand\'s own project only, requesting each table per project', async () => {
+        // A workspace-wide request would be answered with both brands' rows (the leak); a request
+        // narrowed to a project, with that project's own.
+        const rowsFor = (body) => {
+          if (body.project_id === OWN_PROJECT_ID) {
+            return table([ownRow()]);
+          }
+          if (body.project_id === OTHER_PROJECT_ID) {
+            return table([otherRow()]);
+          }
+          return table([otherRow(), ownRow()]);
+        };
         elements = {
-          [IDS.DASHBOARD_SOV_TABLE]: bothBrands,
-          [IDS.DASHBOARD_TRAFFIC_TABLE]: bothBrands,
-          [IDS.DASHBOARD_POSITION_TABLE]: bothBrands,
+          [IDS.DASHBOARD_SOV_TABLE]: rowsFor,
+          [IDS.DASHBOARD_TRAFFIC_TABLE]: rowsFor,
+          [IDS.DASHBOARD_POSITION_TABLE]: rowsFor,
         };
         const res = await getHttpClient().user.get(seo(ORG_1_ID, BRAND_1_ID, 'portfolio', WINDOW));
         expect(res.status).to.equal(200);
         expect(res.body.scope.projectsLimitedToBrand).to.equal(true);
         expect(res.body.partial).to.equal(false);
-        expect(elementCalls, 'the Dashboard tables were read').to.have.length(3);
+        expect(elementCalls, 'one Dashboard table per metric, for the one selectable project')
+          .to.have.length(3);
+        expect(elementCalls.every((c) => c.body.project_id === OWN_PROJECT_ID))
+          .to.equal(true);
         expect(elementCalls.every((c) => c.workspaceId === SERENITY_ORG_PARENT_WS_ID))
           .to.equal(true);
         ['shareOfVoice', 'traffic', 'averagePosition'].forEach((metric) => {

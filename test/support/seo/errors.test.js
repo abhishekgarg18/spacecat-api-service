@@ -16,7 +16,7 @@ import { expect } from 'chai';
 import { ErrorWithStatusCode } from '../../../src/support/utils.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
 import {
-  SEO_ERROR_MESSAGES, SeoError, SeoNetworkError, asUpstreamFailure, errorBody, invalidRequest, isNetworkFailure, legErrorEntry, orgAccessError, responseTooLargeError, safeError, toSeoError,
+  SEO_ERROR_MESSAGES, SeoError, SeoNetworkError, asUpstreamFailure, errorBody, invalidRequest, isNetworkFailure, legErrorEntry, orgAccessError, projectsCappedMessage, responseTooLargeError, safeError, toSeoError,
 } from '../../../src/support/seo/errors.js';
 
 const transport = (status, body, message = `Elements API POST /x failed: ${status}`) => new ElementsTransportError(status, message, body);
@@ -85,6 +85,11 @@ describe('seo errors', () => {
       });
       expect(SEO_ERROR_MESSAGES).to.not.have.property('invalidProject');
       expect(SEO_ERROR_MESSAGES.projectsCapped).to.equal('The trend covers only the first 10 projects of the brand; pass projectId to read the others');
+    });
+
+    it('words the projectsCapped note for the portfolio view it belongs to', () => {
+      expect(projectsCappedMessage('trend')).to.equal(SEO_ERROR_MESSAGES.projectsCapped);
+      expect(projectsCappedMessage('snapshot')).to.equal('The snapshot covers only the first 10 projects of the brand; pass projectId to read the others');
     });
   });
 

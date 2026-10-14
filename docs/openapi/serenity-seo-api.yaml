@@ -110,10 +110,12 @@ v2-serenity-seo-operation:
       response echoes `scope.projectDefaulted: true`. A `projectId` that is not a selectable
       project answers 404 `projectNotAllowed` (a 404, not a 403: a 403 makes the MCP transport
       evict valid session tokens). A workspace with no selectable project at all answers 404
-      `seoNotAvailable`, on every operation. `portfolio` is workspace-wide by default, over the
-      selectable projects only (the rows of any other project are dropped, and on a shared
-      workspace the trend is requested per selectable project, also when no `projectId` is
-      given), and takes `projectId` only as a narrowing. `filters` lists
+      `seoNotAvailable`, on every operation. `portfolio` covers every selectable project by
+      default and takes `projectId` only as a narrowing. On the brand's own workspace it reads
+      the workspace once and drops the rows of any project that is not selectable; on a shared
+      workspace it never reads the workspace-wide answer: each metric's table (`snapshot`) or
+      lines (`trend`) is requested once per selectable project with that project's id, also when
+      no `projectId` is given, so the brand boundary is what is requested, not what is filtered. `filters` lists
       the selectable projects, each flagged with `matchesBrand`, `isFavorite` and `isDefault`,
       with its `defaultTarget` and `targetsCount`; only the addressed project (the requested
       one, else the default) carries the full `targets[]` (the others have `targets: null`), so
@@ -154,21 +156,28 @@ v2-serenity-seo-operation:
       what it is, not by where it was raised. On `portfolio` `view=trend` the legend-to-target
       lookup is its own block `trend.targetIds`: its failure leaves the series in place with a
       `null` `targetId` and one `errors[]` entry instead of failing every series. On a workspace
-      shared with other brands, with no `projectId`, `portfolio` `view=trend` requests each
-      metric's lines once per selectable project (the Dashboard lines carry no project id, so a
-      workspace-wide answer cannot be attributed to a brand), for at most the first 10
-      selectable projects in upstream order; when more are selectable the response carries one
-      `errors[]` entry `{ block: trend.projects, code: projectsCapped, status: null }` (so
-      `partial: true`, with every block present): pass `projectId` to read the others. A failed
-      call of any of those projects fails that metric's block. The row tables (`keyword-rankings.rows`,
+      shared with other brands, with no `projectId`, `portfolio` requests each metric's table
+      (`view=snapshot`) or lines (`view=trend`) once per selectable project, in parallel, with
+      that project's id (the Dashboard lines carry no project id, so a workspace-wide answer
+      cannot be attributed to a brand, and one project's table is cheaper for the data source
+      than the whole workspace's), for at most the first 10 selectable projects in upstream
+      order; when more are selectable the response carries one `errors[]` entry `{ block:
+      snapshot.projects | trend.projects, code: projectsCapped, status: null }` (so `partial:
+      true`, with every block present): pass `projectId` to read the others. A failed call of
+      any of those projects fails that metric's block. The row tables (`keyword-rankings.rows`,
       `landing-pages.rows`, `traffic-potential.keywordRows` / `tagRows`) are REQUIRED blocks:
       their failure fails the whole request with that block's HTTP error (a 500
       `internalServerError` when it is a fault of this service). For every other composite the
       request fails only when every leg fails, with the first leg's error.
 
-      **Limits.** The whole request has a 22 s budget (the clock starts when the handler
-      starts); each upstream call gets `min(20 s, remaining)` and is never retried (a 429
-      included, which maps to `upstreamError`). Size limits all answer 413: `tooManyKeywords`
+      **Limits.** The whole request has a 22 s budget whose clock starts when the request
+      arrives at the gateway, so a cold start and the authentication wrappers count against it:
+      the brand load, the token exchange, every metadata round and every upstream call get
+      `min(20 s, remaining)` and none is retried (a 429 included, which maps to
+      `upstreamError`). A phase that would start with less than 1.5 s left is not started: the
+      request answers 504 `upstreamTimeout` at once (a null block with an `errors[]` entry for
+      an optional leg, the whole request for a required one), so the caller, which aborts at
+      26 s, always gets the typed answer. Size limits all answer 413: `tooManyKeywords`
       when a keyword table (`keyword-rankings`, `traffic-potential` by keyword) is over its
       size guard, `tooManyRows` when the `landing-pages` table or a `traffic-potential` tag
       table is (narrow both with a tag, segment, domain or URL filter), and `responseTooLarge`
@@ -289,7 +298,8 @@ v2-serenity-seo-operation:
         required: false
         description: |
           `portfolio` only. `snapshot`: one row per (project, target) with the current value and
-          the period deltas, restricted to selectable projects. `trend`: the daily series per
+          the period deltas, restricted to selectable projects (on a shared workspace each
+          project's table is requested separately, at most the first 10 projects). `trend`: the daily series per
           target (zero-filled days dropped; `scope.granularity` is `date`).
         schema: { type: string, enum: [snapshot, trend], default: snapshot }
       - name: groupBy
@@ -415,7 +425,7 @@ v2-serenity-seo-operation:
           application/json:
             schema: { $ref: './schemas.yaml#/SeoErrorResponse' }
       '504':
-        description: '`upstreamTimeout`: the data source did not answer within the request budget.'
+        description: '`upstreamTimeout`: the data source did not answer within the request budget (22 s from the arrival of the request), or too little of it was left to start the next call.'
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SeoErrorResponse' }

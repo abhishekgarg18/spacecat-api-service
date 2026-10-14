@@ -281,6 +281,14 @@ describe('seo operations: portfolio', () => {
       expect(own.result.blocks.snapshot.shareOfVoice.map((r) => r.projectId)).to.have.members([PROJECT_FAVOURITE, PROJECT_BRAND]);
     });
 
+    it('requests the brand\'s own workspace once per metric, workspace-wide, however many projects are selectable', async () => {
+      const { upstream, resolved } = await execute('portfolio', DATES);
+      expect(resolved.selectable.length).to.be.greaterThan(1);
+      expect(resolved.projectsLimitedToBrand).to.equal(false);
+      expect(upstream.elementCalls()).to.have.length(3);
+      upstream.elementCalls().forEach((call) => expect(call.body).to.not.have.property('project_id'));
+    });
+
     it('answers 404 projectNotAllowed for another brand\'s project of a shared workspace', async () => {
       await expect(execute('portfolio', `${DATES}&projectId=${PROJECT_FAVOURITE}`, { limitToBrand: true }))
         .to.be.rejectedWith(SeoError).and.eventually.include({ status: 404, code: 'projectNotAllowed' });
@@ -332,6 +340,218 @@ describe('seo operations: portfolio', () => {
     it('rejects a project that is not selectable with 404 projectNotAllowed', async () => {
       await expect(execute('portfolio', `${DATES}&projectId=10000000-0000-4000-8000-000000000003`))
         .to.be.rejectedWith(SeoError).and.eventually.include({ status: 404, code: 'projectNotAllowed' });
+    });
+  });
+
+  describe('snapshot view on a workspace shared with other brands: the tables are requested per selectable project, never filtered', () => {
+    const FOREIGN_ID = '10000000-0000-4000-8000-0000000000f1';
+    const idOf = (n) => `10000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+    const onBrand = (id, title) => projectItem(id, title, 'example-bank.com');
+    const elsewhere = (id, title) => projectItem(id, title, 'competitor-a.com');
+    const rowOf = (id, title, overrides = {}) => dashboardTableRow({
+      project_id: id, project_name: title, ...overrides,
+    });
+    /** The SOV table answers per `project_id`; a workspace-wide call would get `everything` (the leak). */
+    const answering = (byProject, everything) => (body) => table(
+      body.project_id === undefined ? everything : (byProject[body.project_id] ?? []),
+    );
+    const snapshot = (items, byProject, everything, {
+      query = '', metrics = 'shareOfVoice', upstreamOptions = {}, elements,
+    } = {}) => execute(
+      'portfolio',
+      `${DATES}&metrics=${metrics}${query}`,
+      {
+        limitToBrand: true,
+        upstreamOptions: {
+          projectItems: items,
+          elements: elements ?? { [IDS.DASHBOARD_SOV_TABLE]: answering(byProject, everything) },
+          ...upstreamOptions,
+        },
+      },
+    );
+    const requested = (upstream, id = IDS.DASHBOARD_SOV_TABLE) => upstream.elementCalls()
+      .filter((c) => c.elementId === id).map((c) => c.body.project_id);
+
+    it('requests every metric\'s table once per selectable project with the top-level project_id, and never workspace-wide', async () => {
+      const second = idOf(20);
+      const items = [onBrand(PROJECT_BRAND, 'Acme'), elsewhere(FOREIGN_ID, 'Elsewhere'), onBrand(second, 'Acme Two')];
+      const { result, upstream, resolved } = await execute('portfolio', DATES, { limitToBrand: true, upstreamOptions: { projectItems: items } });
+      expect(resolved.projectsLimitedToBrand).to.equal(true);
+      [IDS.DASHBOARD_SOV_TABLE, IDS.DASHBOARD_TRAFFIC_TABLE, IDS.DASHBOARD_POSITION_TABLE].forEach((id) => {
+        const calls = upstream.elementCalls().filter((c) => c.elementId === id);
+        expect(calls.map((c) => c.body.project_id), id).to.have.members([PROJECT_BRAND, second]);
+        calls.forEach((call) => expect(call.body, id).to.deep.equal({
+          project_id: call.body.project_id,
+          filters: { typed_simple: { end_date: { type: 'date', val: '2026-10-13' } } },
+        }));
+      });
+      expect(upstream.elementCalls()).to.have.length(6);
+      expect(upstream.elementCalls().filter((c) => c.body.project_id === undefined)).to.deep.equal([]);
+      expect(result.errors).to.deep.equal([]);
+    });
+
+    it('never makes a workspace-wide table call, even when another brand\'s rows are all the workspace has', async () => {
+      const { result, upstream } = await snapshot(
+        [onBrand(PROJECT_BRAND, 'Acme')],
+        { [PROJECT_BRAND]: [rowOf(PROJECT_BRAND, 'Acme', { metric_today: 1 })] },
+        [rowOf(PROJECT_BRAND, 'Acme', { metric_today: 1 }), rowOf(FOREIGN_ID, 'Elsewhere', { metric_today: 1000, domain: 'competitor-a.com' })],
+      );
+      expect(requested(upstream)).to.deep.equal([PROJECT_BRAND]);
+      expect(result.blocks.snapshot.shareOfVoice.map((r) => [r.projectId, r.current])).to.deep.equal([[PROJECT_BRAND, 1]]);
+    });
+
+    it('does not request another brand\'s project, whatever its title', async () => {
+      const items = [elsewhere(FOREIGN_ID, 'Acme'), onBrand(PROJECT_BRAND, 'Acme')];
+      const { result, upstream } = await snapshot(
+        items,
+        { [PROJECT_BRAND]: [rowOf(PROJECT_BRAND, 'Acme', { metric_today: 1 })], [FOREIGN_ID]: [rowOf(FOREIGN_ID, 'Acme', { metric_today: 1000 })] },
+        [],
+      );
+      expect(requested(upstream)).to.deep.equal([PROJECT_BRAND]);
+      expect(result.blocks.snapshot.shareOfVoice.map((r) => r.current)).to.deep.equal([1]);
+    });
+
+    it('drops a row that is not of the project its call asked for, so an upstream that ignored project_id cannot widen the answer or duplicate rows', async () => {
+      const second = idOf(20);
+      const items = [onBrand(PROJECT_BRAND, 'Acme'), onBrand(second, 'Acme Two')];
+      const everything = [
+        rowOf(PROJECT_BRAND, 'Acme', { metric_today: 1 }),
+        rowOf(second, 'Acme Two', { metric_today: 2 }),
+        rowOf(FOREIGN_ID, 'Elsewhere', { metric_today: 1000, domain: 'competitor-a.com' }),
+      ];
+      const { result, upstream } = await snapshot(items, {}, [], { elements: { [IDS.DASHBOARD_SOV_TABLE]: table(everything) } });
+      expect(requested(upstream)).to.have.members([PROJECT_BRAND, second]);
+      expect(result.blocks.snapshot.shareOfVoice.map((r) => [r.projectId, r.current])).to.deep.equal([[PROJECT_BRAND, 1], [second, 2]]);
+    });
+
+    it('matches the project of a row whatever the case of its id', async () => {
+      const lettered = '10000000-0000-4000-8000-0000000000ab';
+      const { result } = await snapshot(
+        [onBrand(lettered, 'Acme')],
+        { [lettered]: [rowOf(lettered.toUpperCase(), 'Acme')] },
+        [],
+      );
+      expect(result.blocks.snapshot.shareOfVoice).to.have.length(1);
+    });
+
+    it('merges the rows of several selectable projects in one deterministic order, whatever the order they answer in', async () => {
+      const second = idOf(20);
+      const items = [onBrand(PROJECT_BRAND, 'Zeta'), onBrand(second, 'Alpha')];
+      const byProject = { [PROJECT_BRAND]: [rowOf(PROJECT_BRAND, 'Zeta')], [second]: [rowOf(second, 'Alpha')] };
+      const { result } = await snapshot(items, byProject, []);
+      expect(result.blocks.snapshot.shareOfVoice.map((r) => r.projectTitle)).to.deep.equal(['Alpha', 'Zeta']);
+      const reversed = await snapshot([...items].reverse(), byProject, []);
+      expect(reversed.result.blocks.snapshot.shareOfVoice).to.deep.equal(result.blocks.snapshot.shareOfVoice);
+    });
+
+    it('reads only the projects of a truncated list: a project beyond the page cap is neither requested nor credited', async () => {
+      // pageSize 1 with 21 projects: the walk stops at the 20-page cap with the last one unread.
+      const items = [
+        onBrand(PROJECT_BRAND, 'Acme'),
+        ...Array.from({ length: 19 }, (_, i) => elsewhere(idOf(i + 30), `Filler ${i}`)),
+        onBrand(idOf(70), 'Acme Beyond The Cap'),
+      ];
+      const { result, resolved, upstream } = await snapshot(
+        items,
+        { [PROJECT_BRAND]: [rowOf(PROJECT_BRAND, 'Acme', { metric_today: 1 })], [idOf(70)]: [rowOf(idOf(70), 'Beyond', { metric_today: 77 })] },
+        [],
+        { upstreamOptions: { pageSize: 1 } },
+      );
+      expect(resolved.projectsTruncated).to.equal(true);
+      expect(requested(upstream)).to.deep.equal([PROJECT_BRAND]);
+      expect(result.blocks.snapshot.shareOfVoice.map((r) => r.current)).to.deep.equal([1]);
+    });
+
+    it('narrows to the requested project only, as a single call', async () => {
+      const { result, upstream } = await snapshot(
+        [onBrand(PROJECT_BRAND, 'Acme'), onBrand(idOf(20), 'Acme Two')],
+        { [PROJECT_BRAND]: [rowOf(PROJECT_BRAND, 'Acme', { metric_today: 3 })] },
+        [],
+        { query: `&${BRAND_PROJECT}` },
+      );
+      expect(requested(upstream)).to.deep.equal([PROJECT_BRAND]);
+      expect(result.blocks.snapshot.shareOfVoice.map((r) => r.current)).to.deep.equal([3]);
+      expect(result.errors).to.deep.equal([]);
+    });
+
+    it('answers a project with no rows with an empty block, not an error', async () => {
+      const { result } = await snapshot([onBrand(PROJECT_BRAND, 'Acme')], {}, []);
+      expect(result.blocks.snapshot.shareOfVoice).to.deep.equal([]);
+      expect(result.errors).to.deep.equal([]);
+    });
+
+    describe('the cap on the projects requested', () => {
+      const MANY = Array.from({ length: 12 }, (_, i) => onBrand(idOf(i + 1), `Brand Market ${String(i + 1).padStart(2, '0')}`));
+      const byProject = Object.fromEntries(MANY.map((p) => [p.id, [rowOf(p.id, p.title)]]));
+
+      it('requests the first 10 selectable projects in upstream order and says so with an errors[] entry', async () => {
+        const { result, upstream } = await snapshot(MANY, byProject, []);
+        expect(requested(upstream)).to.have.members(MANY.slice(0, 10).map((p) => p.id));
+        expect(requested(upstream)).to.have.length(10);
+        expect(result.blocks.snapshot.shareOfVoice.map((r) => r.projectTitle)).to.deep.equal(MANY.slice(0, 10).map((p) => p.title));
+        expect(result.errors).to.deep.equal([{
+          block: 'snapshot.projects',
+          code: 'projectsCapped',
+          status: null,
+          message: 'The snapshot covers only the first 10 projects of the brand; pass projectId to read the others',
+        }]);
+      });
+
+      it('caps every metric the same way', async () => {
+        const { upstream } = await snapshot(MANY, {}, [], { metrics: 'shareOfVoice&metrics=traffic&metrics=averagePosition', elements: {} });
+        [IDS.DASHBOARD_SOV_TABLE, IDS.DASHBOARD_TRAFFIC_TABLE, IDS.DASHBOARD_POSITION_TABLE].forEach((id) => {
+          expect(requested(upstream, id), id).to.have.members(MANY.slice(0, 10).map((p) => p.id));
+        });
+        expect(upstream.elementCalls()).to.have.length(30);
+      });
+
+      it('counts only SELECTABLE projects toward the cap (another brand\'s projects, in between, do not use it up)', async () => {
+        const mixed = [elsewhere(FOREIGN_ID, 'Elsewhere'), ...MANY.slice(0, 10)];
+        const { result, upstream } = await snapshot(mixed, byProject, []);
+        expect(requested(upstream)).to.have.length(10);
+        expect(requested(upstream)).to.not.include(FOREIGN_ID);
+        expect(result.errors).to.deep.equal([]);
+      });
+
+      it('adds no entry when the brand has exactly 10 selectable projects', async () => {
+        const { result, upstream } = await snapshot(MANY.slice(0, 10), byProject, []);
+        expect(requested(upstream)).to.have.length(10);
+        expect(result.errors).to.deep.equal([]);
+      });
+
+      it('does not cap a request that names a project', async () => {
+        const { result, upstream } = await snapshot(MANY, byProject, [], { query: `&projectId=${MANY[11].id}` });
+        expect(requested(upstream)).to.deep.equal([MANY[11].id]);
+        expect(result.errors).to.deep.equal([]);
+      });
+
+      it('keeps the note out of the response when every leg failed (the operation fails instead)', async () => {
+        await expect(snapshot(MANY, {}, [], { elements: { [IDS.DASHBOARD_SOV_TABLE]: httpError(500) } }))
+          .to.be.rejectedWith(SeoError).and.eventually.include({ code: 'upstreamError' });
+      });
+    });
+
+    it('fails a metric\'s block when the table of one of its projects cannot be read, never returning a block that silently misses a project', async () => {
+      const second = idOf(20);
+      const items = [onBrand(PROJECT_BRAND, 'Acme'), onBrand(second, 'Acme Two')];
+      const trafficFor = (body) => (body.project_id === second ? httpError(500) : table([rowOf(PROJECT_BRAND, 'Acme')]));
+      const { result, upstream } = await snapshot(items, {}, [], {
+        metrics: 'shareOfVoice&metrics=traffic',
+        elements: {
+          [IDS.DASHBOARD_SOV_TABLE]: answering({ [PROJECT_BRAND]: [rowOf(PROJECT_BRAND, 'Acme')], [second]: [rowOf(second, 'Acme Two')] }, []),
+          [IDS.DASHBOARD_TRAFFIC_TABLE]: trafficFor,
+        },
+      });
+      expect(result.blocks.snapshot.shareOfVoice).to.have.length(2);
+      expect(result.blocks.snapshot.traffic).to.equal(null);
+      expect(result.errors.map((e) => [e.block, e.code, e.status])).to.deep.equal([['snapshot.traffic', 'upstreamError', 500]]);
+      expect(requested(upstream, IDS.DASHBOARD_TRAFFIC_TABLE)).to.have.members([PROJECT_BRAND, second]);
+    });
+
+    it('fails the operation when every metric\'s block failed', async () => {
+      const failing = { [IDS.DASHBOARD_SOV_TABLE]: httpError(502), [IDS.DASHBOARD_TRAFFIC_TABLE]: httpError(502), [IDS.DASHBOARD_POSITION_TABLE]: httpError(502) };
+      await expect(execute('portfolio', DATES, { limitToBrand: true, upstreamOptions: { elements: failing } }))
+        .to.be.rejectedWith(SeoError).and.eventually.include({ code: 'upstreamError' });
     });
   });
 

@@ -25,6 +25,7 @@ import {
 import { parseSeoQuery } from '../support/seo/query.js';
 import { buildEnvelopeScope, resolveScope } from '../support/seo/scope-resolver.js';
 import { createSeoSession } from '../support/seo/session.js';
+import { createTimeBudget, requestArrivalMs } from '../support/seo/time-budget.js';
 import { resolveSeoWorkspace } from '../support/seo/workspace-resolver.js';
 import { SEO_OPERATIONS } from '../support/seo/operations/index.js';
 import {
@@ -71,6 +72,11 @@ function firstTruncationOf(workspaceId) {
  * workspace is the brand's own, only the projects of the brand's domains when it is shared (see
  * `support/seo/project-scope.js`).
  *
+ * Time budget: the whole request answers within 22 s of its ARRIVAL (`support/seo/time-budget.js`):
+ * the clock starts at the gateway's request time, so the wrappers and a cold start are inside it,
+ * and the brand load, the token exchange, the metadata rounds and the legs each get what remains,
+ * or answer 504 `upstreamTimeout` at once when too little is left to start them.
+ *
  * Authorisation: the caller must have access to the organization (`authorizeOrgAccess`), and the
  * brand must belong to it. Semrush then authorises per user on every call, because the element
  * and metadata calls carry the user's own IMS token (the exchanged promise token), never an
@@ -109,10 +115,18 @@ export default function SeoController(context, log, env) {
    * @returns {Promise<Response>}
    */
   const getSeoOperation = async (ctx) => {
-    const startedAt = Date.now();
+    // First thing: the budget runs from the request's arrival, which is before this handler.
+    const handlerStartedAt = Date.now();
+    const startedAt = requestArrivalMs(ctx, handlerStartedAt);
+    const budget = createTimeBudget({ startedAt });
     const { spaceCatId, brandId, operation } = ctx?.params ?? {};
+    const preHandlerMs = handlerStartedAt - startedAt;
     const reqCtx = {
-      spaceCatId, brandId, operation, requestId: ctx?.invocation?.id || 'unknown',
+      spaceCatId,
+      brandId,
+      operation,
+      requestId: ctx?.invocation?.id || 'unknown',
+      ...(preHandlerMs > 0 ? { preHandlerMs } : {}),
     };
     try {
       // First, so a caller without access to the organization learns nothing else about the
@@ -133,7 +147,10 @@ export default function SeoController(context, log, env) {
       if (!postgrestClient?.from) {
         throw new SeoError(503, 'configurationError');
       }
-      const brand = await getBrandById(spaceCatId, brandId, postgrestClient);
+      const brand = await budget.bound(
+        'brand load',
+        () => getBrandById(spaceCatId, brandId, postgrestClient),
+      );
       if (!brand || brand.status === 'deleted') {
         throw new SeoError(404, 'brandNotFound');
       }
@@ -146,9 +163,12 @@ export default function SeoController(context, log, env) {
 
       const query = parseSeoQuery(ctx?.request?.url ?? 'https://seo.invalid/', spec);
 
-      const imsToken = await resolveSemrushImsToken(ctx, log, 'seo');
+      const imsToken = await budget.bound(
+        'promise-token exchange',
+        () => resolveSemrushImsToken(ctx, log, 'seo'),
+      );
       const session = createSeoSession({
-        env, imsToken, workspaceId: workspace.workspaceId, startedAt,
+        env, imsToken, workspaceId: workspace.workspaceId, budget,
       });
       // A workspace the brand does not own (the org's, or an override) is shared with other
       // brands: only the projects of the brand's own domains are selectable.
@@ -160,6 +180,9 @@ export default function SeoController(context, log, env) {
           ...reqCtx, event: 'seo-projects-truncated', pageLimit: PROJECTS_MAX_PAGES,
         })}`);
       }
+      // The legs start together: with less than the floor left none of them could finish, so
+      // answer once instead of failing (and logging) every one of them.
+      budget.assertRemaining();
       const {
         blocks, errors, effective, granularity,
       } = await run({

@@ -827,4 +827,197 @@ describe('SeoController', () => {
       expect(log.error.firstCall.args[1]).to.equal(boom);
     });
   });
+  describe('time budget (22 s from the request\'s arrival)', () => {
+    const hangUntilAborted = (init, onAbort) => new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        onAbort?.();
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      });
+    });
+    const sleep = (ms) => new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+
+    beforeEach(() => {
+      // These tests need the timers too (the budget's own, the calls' aborts).
+      clock.restore();
+      clock = sandbox.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    });
+
+    /** A request that reached the gateway `arrivedAgoMs` before the handler started. */
+    const request = (arrivedAgoMs, options) => {
+      const ctx = fakeContext(options);
+      if (arrivedAgoMs !== null) {
+        ctx.invocation.event = { requestContext: { requestTimeEpoch: NOW - arrivedAgoMs } };
+      }
+      return controller.getSeoOperation(ctx);
+    };
+
+    /** Advances the clock by `ms` and says when, on the fake clock, the request answered. */
+    async function answered(promise, ms) {
+      const started = Date.now();
+      let at = null;
+      const tracked = promise.then((response) => {
+        at = Date.now() - started;
+        return response;
+      });
+      await clock.tickAsync(ms);
+      expect(at, `no answer within ${ms} ms`).to.not.equal(null);
+      return { response: await tracked, at };
+    }
+
+    const timeoutBody = { code: 'upstreamTimeout', message: 'The data source did not answer in time' };
+
+    it('starts the clock at the gateway request time: calls that hang are aborted 22 s after arrival, not after the handler started', async () => {
+      const aborted = [];
+      globalThis.fetch = sandbox.spy((url, init) => hangUntilAborted(init, () => aborted.push(Date.now() - NOW)));
+      const { response, at } = await answered(request(6_000, { operation: 'trends', query: DATES }), 30_000);
+      expect(response.status).to.equal(504);
+      expect(await body(response)).to.deep.equal(timeoutBody);
+      expect(at).to.equal(16_000);
+      expect(aborted).to.deep.equal([16_000]);
+    });
+
+    it('logs how long the request had been in flight before the handler, only when it was', async () => {
+      globalThis.fetch = sandbox.spy((url, init) => hangUntilAborted(init));
+      await answered(request(6_000, { operation: 'trends', query: DATES }), 30_000);
+      expect(log.error.firstCall.args[0]).to.include('"preHandlerMs":6000');
+      log.error.resetHistory();
+      await answered(request(null, { operation: 'trends', query: DATES }), 30_000);
+      expect(log.error.firstCall.args[0]).to.not.include('preHandlerMs');
+    });
+
+    it('leaves the legs only the remainder after a slow exchange and slow metadata rounds, and answers a typed timeout by 22 s', async () => {
+      resolveSemrushImsToken.callsFake(async () => {
+        await sleep(5_000);
+        return IMS_TOKEN;
+      });
+      const aborted = [];
+      const elementCalls = [];
+      globalThis.fetch = sandbox.spy(async (url, init) => {
+        if (init.method === 'POST') {
+          elementCalls.push(Date.now() - NOW);
+          return hangUntilAborted(init, () => aborted.push(Date.now() - NOW));
+        }
+        await sleep(3_000);
+        return upstream.fetch(url, init);
+      });
+      const promise = request(null, { operation: 'trends', query: DATES });
+      let at = null;
+      promise.then(() => {
+        at = Date.now() - NOW;
+      });
+      await clock.tickAsync(21_999);
+      expect(at, 'still waiting for the legs at 21.999 s').to.equal(null);
+      await clock.tickAsync(1);
+      const response = await promise;
+      expect(at).to.equal(22_000);
+      expect(response.status).to.equal(504);
+      expect(await body(response)).to.deep.equal(timeoutBody);
+      // projects round (3 s) + targets round (3 s) after the 5 s exchange: the legs start at 11 s
+      // and are aborted with the 11 s that remain, all of them at 22 s - never with a fresh 20 s.
+      expect(new Set(elementCalls)).to.deep.equal(new Set([11_000]));
+      expect(elementCalls.length).to.be.greaterThan(0);
+      expect(aborted).to.have.length(elementCalls.length);
+      expect(new Set(aborted)).to.deep.equal(new Set([22_000]));
+    });
+
+    it('aborts a metadata call with what remains: a slow exchange leaves the projects GET its remainder, and the request answers a typed timeout at 22 s', async () => {
+      resolveSemrushImsToken.callsFake(async () => {
+        await sleep(3_000);
+        return IMS_TOKEN;
+      });
+      const aborted = [];
+      globalThis.fetch = sandbox.spy((url, init) => hangUntilAborted(init, () => aborted.push(Date.now() - NOW)));
+      const { response, at } = await answered(request(null, { operation: 'trends', query: DATES }), 30_000);
+      expect(at).to.equal(22_000);
+      expect(aborted).to.deep.equal([22_000]);
+      expect(response.status).to.equal(504);
+      expect(await body(response)).to.deep.equal(timeoutBody);
+    });
+
+    it('answers a typed timeout when the promise-token exchange does not answer, within what remains of the budget', async () => {
+      resolveSemrushImsToken.callsFake(() => new Promise(() => {}));
+      const { response, at } = await answered(request(4_000, { operation: 'trends', query: DATES }), 30_000);
+      expect(at).to.equal(18_000);
+      expect(response.status).to.equal(504);
+      expect(await body(response)).to.deep.equal(timeoutBody);
+      expect(upstream.fetch).to.not.have.been.called;
+      expect(log.error).to.have.been.calledOnce;
+      expect(log.error.firstCall.args[0]).to.include('promise-token exchange did not finish within the 18000ms left of the request budget');
+    });
+
+    it('caps the exchange at 20 s of a fresh budget', async () => {
+      resolveSemrushImsToken.callsFake(() => new Promise(() => {}));
+      const { response, at } = await answered(request(null, { operation: 'trends', query: DATES }), 30_000);
+      expect(at).to.equal(20_000);
+      expect(response.status).to.equal(504);
+    });
+
+    it('answers a typed timeout when the brand load does not answer', async () => {
+      getBrandById.callsFake(() => new Promise(() => {}));
+      const { response, at } = await answered(request(null), 30_000);
+      expect(at).to.equal(20_000);
+      expect(response.status).to.equal(504);
+      expect(await body(response)).to.deep.equal(timeoutBody);
+      expect(resolveSemrushImsToken).to.not.have.been.called;
+      expect(log.error.firstCall.args[0]).to.include('brand load did not finish');
+    });
+
+    it('answers a typed timeout at once, touching nothing, when the wrappers and a cold start left less than the floor', async () => {
+      const { response, at } = await answered(request(21_000, { operation: 'trends', query: DATES }), 0);
+      expect(at).to.equal(0);
+      expect(response.status).to.equal(504);
+      expect(await body(response)).to.deep.equal(timeoutBody);
+      expect(authorizeOrgAccess).to.have.been.calledOnce;
+      expect(getBrandById).to.not.have.been.called;
+      expect(resolveSemrushImsToken).to.not.have.been.called;
+      expect(upstream.fetch).to.not.have.been.called;
+    });
+
+    it('answers a typed timeout at once for a request that is already older than the whole budget', async () => {
+      const { response, at } = await answered(request(120_000, { operation: 'trends', query: DATES }), 0);
+      expect(at).to.equal(0);
+      expect(response.status).to.equal(504);
+      expect(upstream.fetch).to.not.have.been.called;
+    });
+
+    it('still answers an unauthorised caller 403 first, whatever is left of the budget', async () => {
+      authorizeOrgAccess.resolves({ error: forbidden('User does not have access to this organization') });
+      const { response } = await answered(request(21_900, { operation: 'trends', query: DATES }), 0);
+      expect(response.status).to.equal(403);
+    });
+
+    it('does not start the legs when the exchange and the metadata rounds left less than the floor, and answers once', async () => {
+      // arrival 2 s before the handler + a 18.6 s exchange: 1.4 s remain.
+      resolveSemrushImsToken.callsFake(async () => {
+        await sleep(18_600);
+        return IMS_TOKEN;
+      });
+      const { response, at } = await answered(request(2_000, { operation: 'trends', query: DATES }), 30_000);
+      expect(at).to.equal(18_600);
+      expect(response.status).to.equal(504);
+      expect(await body(response)).to.deep.equal(timeoutBody);
+      expect(upstream.fetch).to.not.have.been.called;
+      expect(log.error).to.have.been.calledOnce;
+    });
+
+    it('starts the phases with exactly the floor left: the 1.5 s boundary answers normally', async () => {
+      resolveSemrushImsToken.callsFake(async () => {
+        await sleep(18_500);
+        return IMS_TOKEN;
+      });
+      const { response } = await answered(request(2_000, { operation: 'trends', query: DATES }), 30_000);
+      expect(response.status).to.equal(200);
+      expect((await body(response)).partial).to.equal(false);
+    });
+
+    it('grants no extra time for a gateway clock in front of ours', async () => {
+      const ctx = fakeContext({ operation: 'trends', query: DATES });
+      ctx.invocation.event = { requestContext: { requestTimeEpoch: NOW + 60_000 } };
+      const { response } = await answered(controller.getSeoOperation(ctx), 0);
+      expect(response.status).to.equal(200);
+      expect(log.error).to.not.have.been.called;
+    });
+  });
 });

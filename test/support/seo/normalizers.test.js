@@ -14,7 +14,7 @@
 
 import { expect } from 'chai';
 import {
-  blocksOf, dateOf, keywordRowDates, normalizeBucket, normalizeCompareRows,
+  blocksOf, dateOf, keywordRowDates, mergeDashboardRows, normalizeBucket, normalizeCompareRows,
   normalizeDailyForDomain, normalizeDashboardRows, normalizeDashboardTrends,
   normalizeDomainSeries, normalizeIntent, normalizeIntentByPosition,
   normalizeIntentTrafficHistory, normalizeKeywordMovement, normalizeKeywordRows,
@@ -503,6 +503,24 @@ describe('seo normalizers', () => {
         [null, 'p0', rows[4].target, rows[4].target_id],
       ]);
       expect(normalizeDashboardRows(table([...rows].reverse()), 'traffic')).to.deep.equal(expected);
+    });
+
+    it('merges the rows of several calls in the same deterministic order, whatever order the calls come in', () => {
+      const a = normalizeDashboardRows(table([
+        dashboardTableRow({ project_name: 'Zeta', project_id: 'p3' }),
+        dashboardTableRow({ project_name: 'Alpha', project_id: 'p1', target: 'y' }),
+      ]), 'traffic');
+      const b = normalizeDashboardRows(table([
+        dashboardTableRow({ project_name: 'Alpha', project_id: 'p1', target: 'x' }),
+        dashboardTableRow({ project_name: null, project_id: 'p0' }),
+      ]), 'traffic');
+      const merged = mergeDashboardRows([a, b]);
+      expect(merged.map((r) => [r.projectTitle, r.projectId, r.target])).to.deep.equal([
+        ['Alpha', 'p1', 'x'], ['Alpha', 'p1', 'y'], ['Zeta', 'p3', a[1].target], [null, 'p0', b[1].target],
+      ]);
+      expect(mergeDashboardRows([b, a])).to.deep.equal(merged);
+      expect(mergeDashboardRows([])).to.deep.equal([]);
+      expect(a).to.have.length(2);
     });
 
     it('maps an empty target id and null metrics to null', () => {

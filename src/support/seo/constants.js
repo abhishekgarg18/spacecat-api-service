@@ -20,19 +20,30 @@ export const SEO_PRODUCT = 'seo';
 
 /**
  * Time budget. The route runs behind an API Gateway integration with a ~29 s ceiling and the
- * ABV caller aborts after 26 s. The handler budget is 22 s and its clock starts when the
- * handler starts, so the 4 s between it and the caller's 26 s abort is the only headroom for
- * what happens outside the clock: the auth wrappers and a cold start before it, serialising and
- * sending the response after it. The promise-token exchange runs inside the handler, so it
- * comes out of the 22 s. Every upstream call (metadata GET or element POST) gets
- * `min(LEG_TIMEOUT_MS, HANDLER_BUDGET_MS - elapsedSinceHandlerStart)` and is never retried (a
- * 429 included); a call that would start with nothing left fails as a timeout without touching
- * the network. The scope resolution runs in sequential rounds and the legs in parallel, and
- * each call is capped by what remains of the 22 s when it starts, never by a fresh 20 s, so a
- * leg can never outlive the handler budget.
+ * ABV caller aborts after 26 s, so the whole request has to answer, typed, before that: the
+ * budget is 22 s and its clock starts when the request ARRIVES at the gateway (the Lambda event's
+ * request time; see `time-budget.js`), not when the handler starts, so a cold start and the
+ * auth/data-access wrappers come out of the 22 s too. What remains between 22 s and the caller's
+ * 26 s abort is the headroom for serialising and sending the response.
+ *
+ * Every phase draws on the same clock: the brand load, the promise-token exchange, each metadata
+ * GET and each element POST gets `min(LEG_TIMEOUT_MS, HANDLER_BUDGET_MS - elapsedSinceArrival)`
+ * and none is retried (a 429 included). A phase that would start with less than
+ * `MIN_CALL_BUDGET_MS` left fails as a typed `upstreamTimeout` without touching the network (an
+ * optional leg becomes a null block with an `errors[]` entry, a required one fails the request).
+ * The scope resolution runs in sequential rounds and the legs in parallel, and each call is
+ * capped by what remains when it starts, never by a fresh 20 s, so nothing can outlive the
+ * budget.
  */
 export const LEG_TIMEOUT_MS = 20_000;
 export const HANDLER_BUDGET_MS = 22_000;
+
+/**
+ * The smallest remaining budget worth starting a phase with: a call that would get less than
+ * this (a warm Semrush call takes about half a second) is not started, and answers
+ * `upstreamTimeout` at once instead of racing the caller's abort.
+ */
+export const MIN_CALL_BUDGET_MS = 1_500;
 
 /** Upper bound on one unpaginated table response body (decompressed). */
 export const TABLE_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -69,11 +80,12 @@ export const METRICS = Object.freeze(['shareOfVoice', 'traffic', 'averagePositio
 export const PORTFOLIO_VIEWS = Object.freeze(['snapshot', 'trend']);
 
 /**
- * `portfolio` `view=trend` on a workspace shared with other brands and no `projectId`: the
- * Dashboard lines are requested once per selectable project (they cannot be attributed to a
- * project from a workspace-wide answer), for at most this many projects, in upstream order.
+ * `portfolio` on a workspace shared with other brands and no `projectId`: each metric's
+ * Dashboard element (the snapshot tables, the trend lines) is requested once per selectable
+ * project, so the project is decided by what is requested and never by filtering a
+ * workspace-wide answer, for at most this many projects, in upstream order.
  */
-export const PORTFOLIO_TREND_MAX_PROJECTS = 10;
+export const PORTFOLIO_MAX_PROJECTS = 10;
 export const TRAFFIC_POTENTIAL_GROUPINGS = Object.freeze(['keyword', 'tag']);
 
 /** Position-bucket order of the spread charts (`20+` is normalised to `21+`). */

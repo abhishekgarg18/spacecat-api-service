@@ -27,7 +27,7 @@ import { loadBundledSpec, operationsForTag } from './_lib/openapi-loader.js';
 import { SEO_ELEMENT_IDS } from '../../src/support/seo/element-ids.js';
 import {
   BRAND_ID, ENV, IMS_TOKEN, ORG_ID, PROJECT_EMPTY, PROJECT_FAVOURITE, TARGET_FOREIGN, WORKSPACE_ID,
-  createFakeUpstream, keywordRow, makeBrand, projectItem, table,
+  createFakeUpstream, dashboardTableRow, keywordRow, makeBrand, projectItem, table,
 } from '../support/seo/seo-fixtures.js';
 
 // The org's own workspace: a brand's sub-workspace that equals it is a misconfiguration, served as shared.
@@ -269,6 +269,38 @@ describe('OpenAPI contract - /serenity/seo/{operation}', function specSuite() {
       code: 'projectsCapped',
       status: null,
       message: 'The trend covers only the first 10 projects of the brand; pass projectId to read the others',
+    }]);
+    const validate = makeAjv().compile(op.responseSchema(200));
+    expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+  });
+
+  it('a real capped portfolio snapshot response (a shared workspace with more than 10 selectable projects) still conforms, with one table call per project and the projectsCapped note', async () => {
+    access = { organization: { getSemrushWorkspaceId: () => WORKSPACE_ID } };
+    brandLookup = async () => makeBrand();
+    const projectItems = Array.from({ length: 12 }, (_, i) => projectItem(
+      `10000000-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`,
+      `Brand Market ${i}`,
+      'example-bank.com',
+    ));
+    const upstream = createFakeUpstream({
+      projectItems,
+      elements: {
+        [SEO_ELEMENT_IDS.DASHBOARD_SOV_TABLE]: (requestBody) => table([dashboardTableRow({ project_id: requestBody.project_id })]),
+      },
+    });
+    globalThis.fetch = upstream.fetch;
+    const response = await call('portfolio', `${DATES}&metrics=shareOfVoice`);
+    expect(response.status).to.equal(200);
+    const body = JSON.parse(await response.text());
+    const tableCalls = upstream.elementCalls().filter((c) => c.elementId === SEO_ELEMENT_IDS.DASHBOARD_SOV_TABLE);
+    expect(tableCalls.map((c) => c.body.project_id)).to.have.members(projectItems.slice(0, 10).map((p) => p.id));
+    expect(body.partial).to.equal(true);
+    expect(body.blocks.snapshot.shareOfVoice).to.have.length(10);
+    expect(body.errors).to.deep.equal([{
+      block: 'snapshot.projects',
+      code: 'projectsCapped',
+      status: null,
+      message: 'The snapshot covers only the first 10 projects of the brand; pass projectId to read the others',
     }]);
     const validate = makeAjv().compile(op.responseSchema(200));
     expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);

@@ -16,6 +16,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import { createSeoSession } from '../../../src/support/seo/session.js';
+import { createTimeBudget } from '../../../src/support/seo/time-budget.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
 import { SeoError, SeoNetworkError, toSeoError } from '../../../src/support/seo/errors.js';
 import { SEO_CONTAINER_ELEMENT_IDS, SEO_ELEMENT_IDS as IDS } from '../../../src/support/seo/element-ids.js';
@@ -96,6 +97,32 @@ describe('seo session', () => {
       .and.eventually.include({ status: 504, code: 'upstreamTimeout' });
     await expect(s.metadata.listProjects()).to.be.rejectedWith(SeoError);
     expect(globalThis.fetch.called).to.equal(false);
+  });
+
+  it('fails a call that would start with less than the 1.5 s floor left, and starts one with exactly the floor', async () => {
+    const upstream = createFakeUpstream();
+    globalThis.fetch = upstream.fetch;
+    const timers = sandbox.spy(globalThis, 'setTimeout');
+    const clock = sandbox.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+    await expect(session({ startedAt: 1_000_000 - 20_501 }).elements.fetch(IDS.SOV_START_END, {}))
+      .to.be.rejectedWith(SeoError).and.eventually.include({ status: 504, code: 'upstreamTimeout' });
+    expect(upstream.fetch.called).to.equal(false);
+    await session({ startedAt: 1_000_000 - 20_500 }).elements.fetch(IDS.SOV_START_END, {});
+    expect(timers.calledWith(sinon.match.func, 1500)).to.equal(true);
+    clock.restore();
+  });
+
+  it('runs on the budget it is given: its metadata and element calls draw on the same clock', async () => {
+    globalThis.fetch = createFakeUpstream().fetch;
+    const timers = sandbox.spy(globalThis, 'setTimeout');
+    const clock = sandbox.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+    const budget = createTimeBudget({ startedAt: 1_000_000 - 7_000 });
+    const s = session({ budget });
+    expect(s.remainingMs()).to.equal(15_000);
+    await s.metadata.listProjects();
+    await s.elements.fetch(IDS.SOV_START_END, {});
+    expect(timers.getCalls().filter((c) => c.args[1] === 15_000)).to.have.length(2);
+    clock.restore();
   });
 
   it('does NOT retry a 429: one attempt, then upstream status 429', async () => {

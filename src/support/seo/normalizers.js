@@ -439,6 +439,12 @@ const DASHBOARD_DELTAS = Object.freeze({
   averagePosition: ['d3', 'd14', 'd30', 'd60', 'd90', 'd180', 'd365'],
 });
 
+/** Deterministic order of Dashboard table rows: title, project id, target, target id. */
+const compareDashboardRows = (a, b) => compareStrings(a.projectTitle, b.projectTitle)
+  || compareStrings(a.projectId, b.projectId)
+  || compareStrings(a.target, b.target)
+  || compareStrings(a.targetId, b.targetId);
+
 /**
  * Dashboard "All Targets" table rows of one metric. `target` is the raw
  * `device__engine__location__language` string; an empty `target_id` (a target with no data
@@ -464,10 +470,16 @@ export function normalizeDashboardRows(raw, metric) {
       });
       return out;
     })
-    .sort((a, b) => compareStrings(a.projectTitle, b.projectTitle)
-      || compareStrings(a.projectId, b.projectId)
-      || compareStrings(a.target, b.target)
-      || compareStrings(a.targetId, b.targetId));
+    .sort(compareDashboardRows);
+}
+
+/**
+ * The rows of several {@link normalizeDashboardRows} calls (one per project) as one list, in the
+ * same deterministic order whatever order the calls answered in.
+ * @param {Array<ReturnType<typeof normalizeDashboardRows>>} rowLists
+ */
+export function mergeDashboardRows(rowLists) {
+  return rowLists.flat().sort(compareDashboardRows);
 }
 
 /**

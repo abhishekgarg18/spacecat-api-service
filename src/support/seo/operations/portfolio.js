@@ -10,22 +10,22 @@
  * governing permissions and limitations under the License.
  */
 
-import { SEO_ERROR_MESSAGES } from '../errors.js';
+import { projectsCappedMessage } from '../errors.js';
 import { runLegs } from '../leg-runner.js';
 import {
   buildDashboardLinePayload, buildDashboardTablePayload, buildTargetFilterPayload,
 } from '../request-builders.js';
 import {
-  normalizeDashboardRows, normalizeDashboardTrends, normalizeTargetFilter,
+  mergeDashboardRows, normalizeDashboardRows, normalizeDashboardTrends, normalizeTargetFilter,
 } from '../normalizers.js';
 import { SEO_ELEMENT_IDS } from '../element-ids.js';
-import { PORTFOLIO_TREND_MAX_PROJECTS } from '../constants.js';
+import { PORTFOLIO_MAX_PROJECTS } from '../constants.js';
 import { dateRange } from './common.js';
 
 /**
  * `portfolio`: across the whole workspace (the Dashboard "All Targets" tabs), which projects
- * and markets are up or down? Workspace-wide by default; an optional `projectId` narrows it
- * (top-level `project_id`). No brand filter.
+ * and markets are up or down? Over every selectable project of the workspace by default; an
+ * optional `projectId` narrows it (top-level `project_id`). No default project.
  *
  *  - `view=snapshot`: one row per (project, target) with the current value and the period
  *    deltas, from the three Dashboard tables;
@@ -36,17 +36,21 @@ import { dateRange } from './common.js';
  *
  * The Dashboard lines carry neither a project id nor a target id, so a series can only be
  * attributed to a project by its legend, which is not a reliable key (two projects can share a
- * title, one title can prefix another's). Which series are returned is therefore decided by
- * WHAT IS REQUESTED, never by filtering a workspace-wide answer, wherever the workspace is shared
- * with other brands (`projectsLimitedToBrand`):
- *  - a `projectId` narrows the lines upstream (top-level `project_id`), whatever the workspace;
- *  - a shared workspace with no `projectId` requests the lines once per selectable project (the
- *    brand's own), in parallel, for at most {@link PORTFOLIO_TREND_MAX_PROJECTS} projects in
- *    upstream order; when more are selectable the response says so with a `projectsCapped`
- *    `errors[]` entry and the caller passes `projectId` for the others;
- *  - only a workspace the brand owns is requested workspace-wide, once, and its series of a
- *    project that is not selectable (an empty shell, a draft) are dropped by legend (see
- *    {@link seriesFilter}).
+ * title, one title can prefix another's); the tables do carry a project id per row. Either way,
+ * which projects are returned is decided by WHAT IS REQUESTED, never by filtering a workspace-wide
+ * answer, wherever the workspace is shared with other brands (`projectsLimitedToBrand`), for the
+ * snapshot tables and the trend lines alike (see {@link requestedProjects}):
+ *  - a `projectId` narrows the element upstream (top-level `project_id`), whatever the workspace;
+ *  - a shared workspace with no `projectId` requests each metric's element once per selectable
+ *    project (the brand's own), in parallel, for at most {@link PORTFOLIO_MAX_PROJECTS} projects
+ *    in upstream order; when more are selectable the response says so with a `projectsCapped`
+ *    `errors[]` entry and the caller passes `projectId` for the others. This is also faster cold
+ *    than one workspace-wide table (each call computes one project). A snapshot row that is not
+ *    of the project its call asked for is dropped, so an upstream that ignored `project_id`
+ *    cannot widen the answer;
+ *  - only a workspace the brand owns is requested workspace-wide, once; the rows of a project that
+ *    is not selectable (an empty shell, a draft) are dropped by project id, and its trend series by
+ *    legend (see {@link seriesFilter}), as hygiene and never as an access boundary.
  * A failed call of any project fails that metric's block, so a block never silently misses a
  * project.
  */
@@ -108,16 +112,41 @@ function seriesFilter(projects, selectable) {
   };
 }
 
+/**
+ * The projects whose Dashboard elements are requested, one call per project and metric: the named
+ * project, else every selectable project (capped) of a workspace shared with other brands, else
+ * `null` - one workspace-wide call, only on a workspace the brand owns.
+ *
+ * @param {object} resolved - from `resolveScope`.
+ * @returns {{ projectIds: Array<string|null>, capped: boolean }} `capped`: more projects are
+ *   selectable than {@link PORTFOLIO_MAX_PROJECTS}, and only the first ones are requested.
+ */
+function requestedProjects(resolved) {
+  if (resolved.project) {
+    return { projectIds: [resolved.project.id], capped: false };
+  }
+  if (resolved.projectsLimitedToBrand) {
+    return {
+      projectIds: resolved.selectable.slice(0, PORTFOLIO_MAX_PROJECTS).map((p) => p.id),
+      capped: resolved.selectable.length > PORTFOLIO_MAX_PROJECTS,
+    };
+  }
+  return { projectIds: [null], capped: false };
+}
+
+const sameId = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
 export async function run({
   session, query, resolved, log, reqCtx,
 }) {
   const { elements } = session;
-  const projectId = resolved.project?.id ?? null;
   const isTrend = query.view === 'trend';
   const prefix = isTrend ? 'trend' : 'snapshot';
+  // What is requested decides what is returned (see the file overview): a project is asked for
+  // by id, a shared workspace is never read workspace-wide.
+  const { projectIds, capped } = requestedProjects(resolved);
 
   let legs;
-  let capped = false;
   if (isTrend) {
     // One workspace-wide Target filter call serves every metric's legend map. Its failure is
     // isolated: the series are still returned (their `targetId` null) and the failure is
@@ -126,18 +155,7 @@ export async function run({
       .then((raw) => ({ resolve: labelResolver(normalizeTargetFilter(raw)) }))
       .catch((error) => ({ error, resolve: () => null }));
 
-    // What is requested decides what is returned (see the file overview): a project is asked
-    // for by id, a shared workspace is never read workspace-wide.
-    let projectIds;
     let keepSeries = () => true;
-    if (projectId) {
-      projectIds = [projectId];
-    } else if (resolved.projectsLimitedToBrand) {
-      projectIds = resolved.selectable.slice(0, PORTFOLIO_TREND_MAX_PROJECTS).map((p) => p.id);
-      capped = resolved.selectable.length > PORTFOLIO_TREND_MAX_PROJECTS;
-    } else {
-      projectIds = [null];
-    }
     if (!resolved.projectsLimitedToBrand) {
       // The projects list is memoised (round 1 of the scope resolution already fetched it).
       keepSeries = seriesFilter(await session.metadata.listProjects(), resolved.selectable);
@@ -171,15 +189,20 @@ export async function run({
       },
     });
   } else {
+    // On a shared workspace every call is narrowed to one project, so its rows can only be that
+    // project's; the brand's own workspace is read once and trimmed to its selectable projects.
     const selectableIds = new Set(resolved.selectable.map((p) => String(p.id).toLowerCase()));
+    const keepRow = resolved.projectsLimitedToBrand
+      ? (row, id) => sameId(row.projectId, id)
+      : (row) => selectableIds.has(String(row.projectId).toLowerCase());
     legs = query.metrics.map((metric) => ({
       block: `${prefix}.${metric}`,
-      run: async () => normalizeDashboardRows(
-        await elements.fetch(TABLES[metric], buildDashboardTablePayload({
-          projectId, endDate: query.endDate,
-        })),
-        metric,
-      ).filter((row) => selectableIds.has(String(row.projectId).toLowerCase())),
+      run: async () => mergeDashboardRows(await Promise.all(projectIds.map(async (id) => {
+        const raw = await elements.fetch(TABLES[metric], buildDashboardTablePayload({
+          projectId: id, endDate: query.endDate,
+        }));
+        return normalizeDashboardRows(raw, metric).filter((row) => keepRow(row, id));
+      }))),
     }));
   }
 
@@ -188,7 +211,10 @@ export async function run({
     // A note rather than a failed call: nothing was asked of the upstream for the projects past
     // the cap, so there is no status to report.
     errors.push({
-      block: 'trend.projects', code: 'projectsCapped', status: null, message: SEO_ERROR_MESSAGES.projectsCapped,
+      block: `${prefix}.projects`,
+      code: 'projectsCapped',
+      status: null,
+      message: projectsCappedMessage(query.view),
     });
   }
   const byMetric = Object.fromEntries(

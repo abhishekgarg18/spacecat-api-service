@@ -24668,7 +24668,7 @@ SeoLegError:
   type: object
   description: |
     One entry of a partial result: a failed leg (its block is `null`), or a `projectsCapped` note
-    (every block is present, the trend is incomplete).
+    (every block is present, the snapshot or trend is incomplete).
   required: [block, code, status, message]
   properties:
     block:
@@ -24679,8 +24679,9 @@ SeoLegError:
       description: |
         One of the `SeoErrorResponse` codes (`upstreamError`, `upstreamTimeout`, `seoAccessDenied`,
         `tooManyKeywords`, ...), or `projectsCapped`: a note, not a failure, on `portfolio`
-        `view=trend` (block `trend.projects`, `status` `null`) saying the trend covers only the
-        first 10 selectable projects of the brand; pass `projectId` to read the others.
+        (block `snapshot.projects` or `trend.projects`, `status` `null`) saying the snapshot or
+        trend covers only the first 10 selectable projects of the brand; pass `projectId` to
+        read the others.
     status:
       type: [integer, 'null']
       description: |
