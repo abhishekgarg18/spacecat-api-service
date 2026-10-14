@@ -4404,6 +4404,204 @@ describe('Brands Controller', () => {
     });
   });
 
+  describe('brand documents handlers', () => {
+    const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
+    const PREFIX = `brand_documents/org_${ORGANIZATION_ID}/brand_${BRAND_UUID}/`;
+
+    function Cmd(input) {
+      this.input = input;
+    }
+
+    let send;
+    const s3With = () => ({
+      s3Client: { send },
+      s3Bucket: 'test-bucket',
+      ListObjectsV2Command: Cmd,
+      GetObjectCommand: Cmd,
+      PutObjectCommand: Cmd,
+    });
+
+    const postgrestWithBrand = (brandRow) => ({
+      from: sandbox.stub().callsFake(() => ({
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        maybeSingle: sandbox.stub().resolves({ data: brandRow, error: null }),
+      })),
+    });
+
+    const call = (handler, params, extra = {}) => brandsController[handler]({
+      ...context,
+      params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID, ...params },
+      dataAccess: mockDataAccess,
+      s3: s3With(),
+      env: {},
+      ...extra,
+    });
+
+    beforeEach(() => {
+      send = sandbox.stub();
+      mockDataAccess.services.postgrestClient = postgrestWithBrand({
+        id: BRAND_UUID, name: 'Lovesac', site_id: null, status: 'active',
+      });
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+    });
+
+    it('lists the brand documents from its S3 prefix', async () => {
+      send.resolves({
+        Contents: [
+          { Key: `${PREFIX}goals.md`, LastModified: new Date('2026-10-14T10:00:00Z') },
+          { Key: `${PREFIX}audience.md` },
+        ],
+      });
+
+      const response = await call('listBrandDocumentsForOrg', {});
+
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({
+        documents: [
+          { name: 'goals', updatedAt: '2026-10-14T10:00:00.000Z' },
+          { name: 'audience', updatedAt: null },
+        ],
+      });
+      expect(send.firstCall.args[0].input).to.deep.equal({ Bucket: 'test-bucket', Prefix: PREFIX });
+    });
+
+    it('returns a document with its content and last writer', async () => {
+      send.resolves({
+        Body: { transformToString: sandbox.stub().resolves('# Goals') },
+        LastModified: new Date('2026-10-14T10:00:00Z'),
+        Metadata: { 'updated-by': 'user@AdobeID' },
+      });
+
+      const response = await call('getBrandDocumentForOrg', { name: 'goals' });
+
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({
+        name: 'goals',
+        content: '# Goals',
+        updatedAt: '2026-10-14T10:00:00.000Z',
+        updatedBy: 'user@AdobeID',
+      });
+      expect(send.firstCall.args[0].input.Key).to.equal(`${PREFIX}goals.md`);
+    });
+
+    it('returns 404 when the document has never been written', async () => {
+      send.rejects(Object.assign(new Error('missing'), { name: 'NoSuchKey' }));
+
+      const response = await call('getBrandDocumentForOrg', { name: 'goals' });
+
+      expect(response.status).to.equal(404);
+    });
+
+    it('creates or replaces a document, stamping the caller', async () => {
+      send.resolves({});
+
+      const response = await call('putBrandDocumentForOrg', { name: 'goals' }, {
+        data: { content: '# Goals' },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'admin' }])
+            .withProfile({ is_admin: true, user_id: 'user@AdobeID' })
+            .withAuthenticated(true),
+        },
+      });
+
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body).to.include({ name: 'goals', content: '# Goals', updatedBy: 'user@AdobeID' });
+      expect(send.firstCall.args[0].input).to.deep.equal({
+        Bucket: 'test-bucket',
+        Key: `${PREFIX}goals.md`,
+        Body: '# Goals',
+        ContentType: 'text/markdown; charset=utf-8',
+        Metadata: { 'updated-by': 'user@AdobeID' },
+        ServerSideEncryption: 'AES256',
+      });
+    });
+
+    it('returns 400 when the content is not a string', async () => {
+      const response = await call('putBrandDocumentForOrg', { name: 'goals' }, { data: {} });
+
+      expect(response.status).to.equal(400);
+      expect(send).to.not.have.been.called;
+    });
+
+    it('returns 400 for invalid ids or document names', async () => {
+      const bad = [
+        { spaceCatId: 'not-a-uuid' },
+        { brandId: 'Lovesac' },
+        { name: '../secrets' },
+        { name: 'Goals' },
+      ];
+      for (const params of bad) {
+        // eslint-disable-next-line no-await-in-loop
+        expect((await call('getBrandDocumentForOrg', { name: 'goals', ...params })).status)
+          .to.equal(400);
+      }
+    });
+
+    it('returns 404 when the brand is missing or soft-deleted', async () => {
+      mockDataAccess.services.postgrestClient = postgrestWithBrand(null);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+      expect((await call('listBrandDocumentsForOrg', {})).status).to.equal(404);
+
+      mockDataAccess.services.postgrestClient = postgrestWithBrand({
+        id: BRAND_UUID, name: 'Lovesac (deleted)', status: 'deleted',
+      });
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+      expect((await call('listBrandDocumentsForOrg', {})).status).to.equal(404);
+      expect(send).to.not.have.been.called;
+    });
+
+    it('returns 404 when the organization does not exist', async () => {
+      mockDataAccess.Organization.findById = sinon.stub().resolves(null);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await call('listBrandDocumentsForOrg', {})).status).to.equal(404);
+    });
+
+    it('returns 503 when postgrestClient is unavailable', async () => {
+      mockDataAccess.services.postgrestClient = null;
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      expect((await call('listBrandDocumentsForOrg', {})).status).to.equal(503);
+    });
+
+    it('returns 403 when the user lacks access to the organization', async () => {
+      const unauthorizedController = BrandsController({
+        dataAccess: mockDataAccess,
+        pathInfo: { headers: { 'x-product': 'llmo' } },
+        attributes: {
+          authInfo: new AuthInfo()
+            .withType('jwt')
+            .withScopes([{ name: 'user' }])
+            .withProfile({ is_admin: false })
+            .withAuthenticated(true),
+        },
+      }, loggerStub, mockEnv);
+
+      const response = await unauthorizedController.putBrandDocumentForOrg({
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID, name: 'goals' },
+        dataAccess: mockDataAccess,
+        data: { content: '# Goals' },
+        s3: s3With(),
+      });
+      expect(response.status).to.equal(403);
+      expect(send).to.not.have.been.called;
+    });
+
+    it('returns 500 when S3 fails', async () => {
+      send.rejects(new Error('AccessDenied'));
+
+      expect((await call('listBrandDocumentsForOrg', {})).status).to.equal(500);
+      expect((await call('getBrandDocumentForOrg', { name: 'goals' })).status).to.equal(500);
+      expect((await call('putBrandDocumentForOrg', { name: 'goals' }, {
+        data: { content: '# Goals' },
+      })).status).to.equal(500);
+    });
+  });
+
   describe('review-candidate status handlers (LLMO-7617)', () => {
     const BRAND_UUID = 'a1111111-1111-4111-b111-111111111111';
     const CASES = [

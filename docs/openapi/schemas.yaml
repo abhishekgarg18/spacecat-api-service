@@ -9116,6 +9116,56 @@ BrandMarketsResponse:
       items:
         $ref: '#/BrandMarket'
 
+BrandDocumentSummary:
+  type: object
+  description: One brand-scoped Markdown document, without its content.
+  required:
+    - name
+    - updatedAt
+  properties:
+    name:
+      type: string
+      example: goals
+    updatedAt:
+      type: [string, 'null']
+      format: date-time
+
+BrandDocumentListResponse:
+  type: object
+  description: Response envelope for listing a brand's Markdown documents.
+  required:
+    - documents
+  properties:
+    documents:
+      type: array
+      items:
+        $ref: '#/BrandDocumentSummary'
+
+BrandDocument:
+  type: object
+  description: |
+    A brand-scoped Markdown document (e.g. `goals`, `identity`, `audience`), stored in S3.
+    Separate from `brands.business_goals` and the Brand Context record.
+  required:
+    - name
+    - content
+    - updatedAt
+    - updatedBy
+  properties:
+    name:
+      type: string
+      example: goals
+    content:
+      type: string
+      description: Markdown body
+      example: "# Brand goals\n\n## Grow US share\n- End date: 2027-03-31"
+    updatedAt:
+      type: [string, 'null']
+      format: date-time
+    updatedBy:
+      type: [string, 'null']
+      description: IMS user ID of the last writer
+
 BrandContextResponse:
   type: object
   description: |

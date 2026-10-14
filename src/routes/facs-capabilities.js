@@ -651,6 +651,7 @@ const routeFacsCapabilities = {
       'PATCH /tools/import/jobs/:jobId': 'llmo/can_configure',
       'PATCH /trial-users/email-preferences': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId': 'llmo/can_configure',
+      'PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/associated-brands/status': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/competitors/status': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/socials/status': 'llmo/can_configure',
@@ -914,6 +915,8 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/markets': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/brand-context': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/documents': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/brands/:brandId/documents/:name': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'llmo/can_view',
       // Serenity proxy (Semrush AIO replacement) — reads under brand

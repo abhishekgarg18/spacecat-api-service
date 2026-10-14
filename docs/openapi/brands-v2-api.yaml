@@ -502,6 +502,149 @@ v2-brand-context-for-org:
       '503':
         description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
 
+v2-brand-documents-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+        example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - brands
+      - customer-config
+    summary: List a brand's Markdown documents (v2)
+    description: |
+      Lists the brand-scoped Markdown documents (e.g. `goals`, `identity`, `audience`
+      behind the Brand Management sections), without their content. Documents are
+      stored in S3 under `brand_documents/org_<spaceCatId>/brand_<brandId>/<name>.md`.
+    operationId: listBrandDocumentsForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '200':
+        description: Documents listed successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandDocumentListResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: Organization or brand not found
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
+v2-brand-document-for-org:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+        example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: name
+      in: path
+      required: true
+      description: Document name; stored as `<name>.md`
+      schema:
+        type: string
+        pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+        example: goals
+  get:
+    tags:
+      - brands
+      - customer-config
+    summary: Get one of a brand's Markdown documents (v2)
+    description: Returns the document's Markdown content. 404 when it has never been written.
+    operationId: getBrandDocumentForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '200':
+        description: Document retrieved successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandDocument'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: Organization or brand not found, or the document does not exist
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+  put:
+    tags:
+      - brands
+      - customer-config
+    summary: Create or replace one of a brand's Markdown documents (v2)
+    description: |
+      Creates the document if it does not exist, otherwise replaces it (last write
+      wins). The content is stored as-is; the API does not validate its structure.
+      Maximum size 100 KB.
+    operationId: putBrandDocumentForOrg
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [content]
+            properties:
+              content:
+                type: string
+                description: Markdown body (max 100 KB)
+                example: "# Brand goals\n\n## Grow US share\n- End date: 2027-03-31"
+    responses:
+      '200':
+        description: Document saved successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandDocument'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: User does not have access to this organization
+      '404':
+        description: Organization or brand not found
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+
 v2-brand-for-org-activate:
   parameters:
     - name: spaceCatId

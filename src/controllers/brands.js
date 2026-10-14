@@ -33,7 +33,9 @@ import {
   siteIdentityFromUrlString,
 } from '@adobe/spacecat-shared-utils';
 
-import { ErrorWithStatusCode, getImsUserToken, resolveSemrushImsToken } from '../support/utils.js';
+import {
+  ErrorWithStatusCode, getImsUserToken, resolveCallerImsUserId, resolveSemrushImsToken,
+} from '../support/utils.js';
 import { hostnameFromUrlString } from '../support/url-utils.js';
 import {
   BRAND_GUIDANCE_MAX_LENGTH,
@@ -77,6 +79,7 @@ import {
   setBrandStatus,
   getBrandById,
   getBrandContext,
+  getBrandIdentity,
   setBrandSocialStatus,
   setBrandUrlStatus,
   setBrandCompetitorStatus,
@@ -139,6 +142,12 @@ import {
 import { triggerBrandProfileAgent } from '../support/brand-profile-trigger.js';
 import { createIntentClassifier } from '../support/intent-classifier.js';
 import { emitMetric, resolveEnvironment } from '../support/metrics-emf.js';
+import {
+  isValidDocumentName,
+  listBrandDocuments,
+  getBrandDocument,
+  putBrandDocument,
+} from '../support/brand-documents-storage.js';
 import {
   listCategories,
   createCategory,
@@ -1683,6 +1692,111 @@ function BrandsController(ctx, log, env) {
       return ok(brandContext);
     } catch (error) {
       log.error(`Error getting brand context ${brandId} for organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * Shared guards for the brand-documents routes: valid org + brand UUIDs, org access, and a
+   * live (not soft-deleted) brand in that org. The brand UUID is required because it is part
+   * of the S3 key.
+   * @returns {Promise<Response|null>} an error response, or null when the caller may proceed
+   */
+  async function guardBrandDocuments(context) {
+    const { spaceCatId, brandId, name } = context.params || {};
+    if (!isValidUUID(spaceCatId)) {
+      return badRequest('Organization ID must be a valid UUID');
+    }
+    if (!isValidUUID(brandId)) {
+      return badRequest('Brand ID must be a valid UUID');
+    }
+    if (name !== undefined && !isValidDocumentName(name)) {
+      return badRequest('Document name must match ^[a-z0-9][a-z0-9-]{0,63}$');
+    }
+
+    const organization = await getOrganizationOrNotFound(spaceCatId);
+    if (organization.status) {
+      return organization;
+    }
+    if (!await accessControlUtil.hasAccess(organization)) {
+      return forbidden('User does not have access to this organization');
+    }
+
+    const unavailable = requirePostgrestForV2Config(context);
+    if (unavailable) {
+      return unavailable;
+    }
+
+    const brand = await getBrandIdentity(
+      spaceCatId,
+      brandId,
+      context.dataAccess.services.postgrestClient,
+    );
+    if (!brand || brand.status === 'deleted') {
+      return notFound(`Brand not found: ${brandId}`);
+    }
+    return null;
+  }
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/documents — the brand's Markdown documents
+   * (name + last update), without content.
+   */
+  const listBrandDocumentsForOrg = async (context) => {
+    const { spaceCatId, brandId } = context.params || {};
+    try {
+      const refused = await guardBrandDocuments(context);
+      if (refused) {
+        return refused;
+      }
+      const documents = await listBrandDocuments(context.s3, spaceCatId, brandId);
+      return ok(/** @type {any} */ ({ documents }));
+    } catch (error) {
+      log.error(`Error listing documents for brand ${brandId} in organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * GET /v2/orgs/:spaceCatId/brands/:brandId/documents/:name — one Markdown document;
+   * 404 when it has never been written.
+   */
+  const getBrandDocumentForOrg = async (context) => {
+    const { spaceCatId, brandId, name } = context.params || {};
+    try {
+      const refused = await guardBrandDocuments(context);
+      if (refused) {
+        return refused;
+      }
+      const document = await getBrandDocument(context.s3, spaceCatId, brandId, name);
+      if (!document) {
+        return notFound(`Document not found: ${name}`);
+      }
+      return ok(/** @type {any} */ (document));
+    } catch (error) {
+      log.error(`Error getting document ${name} for brand ${brandId} in organization ${spaceCatId}:`, error);
+      return createErrorResponse(error, reqCtxOf(context));
+    }
+  };
+
+  /**
+   * PUT /v2/orgs/:spaceCatId/brands/:brandId/documents/:name — create-or-replace one
+   * Markdown document. Body: `{ content: string }`.
+   */
+  const putBrandDocumentForOrg = async (context) => {
+    const { spaceCatId, brandId, name } = context.params || {};
+    try {
+      const refused = await guardBrandDocuments(context);
+      if (refused) {
+        return refused;
+      }
+      const document = await putBrandDocument(context.s3, spaceCatId, brandId, name, {
+        content: context.data?.content,
+        updatedBy: resolveCallerImsUserId(context),
+      }, context.env);
+      return ok(/** @type {any} */ (document));
+    } catch (error) {
+      log.error(`Error saving document ${name} for brand ${brandId} in organization ${spaceCatId}:`, error);
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -4016,6 +4130,9 @@ function BrandsController(ctx, log, env) {
     getBrandGuidelinesForSite,
     getBrandForOrg,
     getBrandContextForOrg,
+    listBrandDocumentsForOrg,
+    getBrandDocumentForOrg,
+    putBrandDocumentForOrg,
     setBrandSocialStatusForOrg,
     setBrandUrlStatusForOrg,
     setBrandCompetitorStatusForOrg,
