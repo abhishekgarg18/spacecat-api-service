@@ -227,6 +227,21 @@ describe('prompt-suggestion-schedules support module', () => {
       expect(context.log.error).to.have.been.calledWithMatch(/PostgREST down/);
     });
 
+    it('does not register paying schedules for ambiguous primary identity', async () => {
+      getBrandBySite.rejects(Object.assign(new Error('Multiple active primary brands'), {
+        status: 409, code: 'brand_site_ambiguous',
+      }));
+      const result = await module.ensurePromptSuggestionSchedules({
+        context, drsClient, siteId: SITE_ID, isPaying: true, log: context.log,
+      });
+      expect(result.allSucceeded).to.equal(false);
+      expect(result.results.map((r) => r.error))
+        .to.deep.equal(Array(3).fill('active-primary-brand-lookup-failed'));
+      expect(drsClient.createSchedule).not.to.have.been.called;
+      expect(drsClient.submitJob).not.to.have.been.called;
+      expect(context.log.error).to.have.been.calledWithMatch(/Multiple active primary brands/);
+    });
+
     it('reports missing primary-site infrastructure as failure', async () => {
       context.dataAccess.services.postgrestClient = null;
       const result = await module.ensurePromptSuggestionSchedules({

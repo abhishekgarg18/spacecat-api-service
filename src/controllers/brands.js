@@ -72,6 +72,7 @@ import { canonicalizeSource } from '../support/serenity/prompt-tags.js';
 import { CAP_BRAND_WRITE, CAP_PROMPT_GENERATION_WRITE } from '../routes/capability-constants.js';
 import { assertPermittedSource } from '../support/prompt-sources.js';
 import {
+  BRAND_SITE_AMBIGUOUS_CODE,
   listBrands,
   upsertBrand,
   updateBrand,
@@ -89,6 +90,7 @@ import {
   assertPrimarySiteAvailable,
   resolveBrandUpsertStatus,
   isPreservedSlackDraft,
+  getBrandsBySite,
   getBrandCompetitors,
   getBrandAliases,
   readSerenityFlagScopes,
@@ -96,7 +98,9 @@ import {
   prefillBrandContext,
   withSerenityState,
 } from '../support/brands-storage.js';
+import { createBrandSiteAmbiguityResponse } from '../support/brand-site-ambiguity.js';
 import {
+  FACS_GROUP_LIMIT_EXCEEDED_CODE,
   listViewableResourceIds,
   resolveSubjectGroupIds,
 } from '../support/state-access-mapping-utils.js';
@@ -165,6 +169,51 @@ const HEADER_ERROR = 'x-error';
 const BRAND_GUIDANCE_FIELDS = ['brandContext', 'mentionSentimentGuidance', 'businessGoals'];
 const PROMPT_RECONCILIATION_FLAG = 'PROMPT_GENERATION_RECONCILIATION_ENABLED';
 const PROMPT_RECONCILIATION_MAX_FRACTION = 'PROMPT_GENERATION_MAX_EXPIRE_FRACTION';
+const DIAGNOSTIC_FIELD_MAX_LENGTH = 512;
+const STACK_FRAME_MAX_LENGTH = 2048;
+
+function boundedDiagnostic(value) {
+  // Keep only strings and finite numbers, capped per field; drop all other values.
+  const diagnostic = typeof value === 'number' && Number.isFinite(value)
+    ? String(value)
+    : value;
+  return typeof diagnostic === 'string' ? diagnostic.slice(0, DIAGNOSTIC_FIELD_MAX_LENGTH) : undefined;
+}
+
+function boundedStackDiagnostics(error) {
+  const { stack, message } = error ?? {};
+  if (typeof stack !== 'string' || typeof message !== 'string') {
+    return {};
+  }
+  const name = typeof error?.name === 'string' ? error.name : 'Error';
+  const header = name && message ? `${name}: ${message}` : name || message;
+  if (stack === header) {
+    return {};
+  }
+  // Prefer privacy to frame retention after message enrichment; never guess stale boundaries.
+  if (!stack.startsWith(`${header}\n`)) {
+    return { stackUnavailable: 'header-mismatch' };
+  }
+  const frames = stack.slice(header.length + 1).split('\n')
+    .filter((line) => /^ {4}at /.test(line)).join('\n');
+  return { stack: frames ? frames.slice(0, STACK_FRAME_MAX_LENGTH) : undefined };
+}
+
+function errorDiagnosticFields(error) {
+  const { stack, stackUnavailable } = boundedStackDiagnostics(error);
+  return {
+    kind: error === null ? 'null' : typeof error,
+    error: boundedDiagnostic(error?.message ?? error),
+    status: boundedDiagnostic(error?.status),
+    code: boundedDiagnostic(error?.code),
+    reason: boundedDiagnostic(error?.cause?.reason),
+    detail: boundedDiagnostic(error?.cause?.error?.message ?? error?.cause?.message),
+    providerCode: boundedDiagnostic(error?.cause?.error?.code ?? error?.cause?.code),
+    flagName: boundedDiagnostic(error?.cause?.flagName),
+    stack,
+    stackUnavailable,
+  };
+}
 
 function isPromptGenerationReconciliationEnabled(env) {
   return String(env?.[PROMPT_RECONCILIATION_FLAG] ?? '').trim().toLowerCase() === 'true';
@@ -490,11 +539,11 @@ function BrandsController(ctx, log, env) {
       const message = status === 502 ? 'Upstream request failed' : 'Upstream authorization failed';
       return createResponse({ message }, status, { [HEADER_ERROR]: message });
     }
-    // Not a Semrush transport error: an app-level ErrorWithStatusCode (has `.status`), or a bare
-    // Error whose safe message passes through. `err` is unwrapTransportCause's `unknown` return;
+    // Not a Semrush transport error: an app-level ErrorWithStatusCode (has `.status`), or an
+    // untyped failure. `err` is unwrapTransportCause's `unknown` return;
     // mirror the original any-typed access to `.status`/`.message` on the (unwrapped) error.
     const appErr = /** @type {{ status?: number; message?: string; code?: string }} */ (err);
-    if (appErr.status) {
+    if (appErr?.status) {
       // Every `.code` set anywhere in this controller/storage layer is an
       // intentional, human-readable token meant for exactly this (e.g.
       // `brand_status_demotion_not_allowed`, `brand_stale_write`) — never a raw
@@ -514,17 +563,12 @@ function BrandsController(ctx, log, env) {
         { [HEADER_ERROR]: cleanupHeaderValue(appErr.message || 'Error') },
       );
     }
-    // Same split as the typed-status branch above: internalServerError() would
-    // set the header AND the body from one value, so a non-ASCII character in
-    // a bare Error's message would strip from the body too — operators
-    // debugging a 500 lose it there for no reason (the raw error is still in
-    // the logs regardless). Build the response directly instead so only the
-    // header copy is sanitized.
-    const rawMessage = appErr.message || 'Internal server error';
+    // Untyped dependency failures may contain provider text; keep diagnostics private.
+    const message = 'Internal server error';
     return createResponse(
-      { message: rawMessage },
+      { message },
       500,
-      { [HEADER_ERROR]: cleanupHeaderValue(rawMessage) },
+      { [HEADER_ERROR]: message },
     );
   }
 
@@ -1507,7 +1551,7 @@ function BrandsController(ctx, log, env) {
       const serenityScopes = await readSerenityFlagScopes(spaceCatId, postgrestClient);
       return ok(withSerenityState(brand, serenityScopes));
     } catch (error) {
-      log.error(`Error getting brand ${brandId} for organization ${spaceCatId}:`, error);
+      log.error(`Error getting brand ${brandId} for organization ${spaceCatId}:`, errorDiagnosticFields(error));
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -1866,20 +1910,35 @@ function BrandsController(ctx, log, env) {
   };
 
   /**
-   * Resolves the active brand for a (organization, site) pair.
-   *
-   * Gated by `resolveLlmoOnboardingMode` — returns 404 when the org is in v1
-   * mode (neither brandalf nor brandalf_migration set, or kill-switch
-   * downgrade). When v2 and an active brand row exists with
-   * `brands.site_id === siteId` (the authoritative site mapping per
-   * LLMO-4592), returns the full V2 brand object so callers can pick `id`
-   * (or any other field).
-   *
-   * @returns {Promise<Response>} The active brand, or 404.
+   * Existing org listing keeps bounded visibility reads. Complete mode adds
+   * candidate-scoped paging and explicit group-overflow/completeness failures;
+   * other routes must review compatibility before opting in.
    */
-  const getBrandForOrgSite = async (context) => {
-    const { spaceCatId, siteId } = context.params || {};
+  async function filterViewableBrands(context, organization, brands, options = {}) {
+    const { requireComplete = false } = options;
+    if (brands.length === 0) {
+      return brands;
+    }
+    const facs = context.attributes?.facs;
+    const hasFACSCapability = facs?.enabled
+      && context.attributes?.authInfo?.hasFacsPermission?.(`${facs.product.toLowerCase()}/can_view`);
+    if (facs?.enabled && !hasFACSCapability && isFacsRebacResource(facs.product, 'brand')) {
+      const viewable = await listViewableResourceIds(context.dataAccess.services.postgrestClient, {
+        imsOrgId: organization.getImsOrgId(),
+        product: facs.product,
+        resourceType: 'brand',
+        resourceIds: requireComplete ? brands.map((brand) => brand.id) : undefined,
+        subjectId: facs.subjectId,
+        subjectGroupIds: resolveSubjectGroupIds(context, { requireComplete }),
+        requireComplete,
+      });
+      return brands.filter((brand) => viewable.has(brand.id));
+    }
+    return brands;
+  }
 
+  const readSiteBrands = async (context, plural) => {
+    const { spaceCatId, siteId } = context.params || {};
     try {
       if (!hasText(spaceCatId) || !isValidUUID(spaceCatId)) {
         return badRequest('Organization ID (valid UUID) is required');
@@ -1909,29 +1968,102 @@ function BrandsController(ctx, log, env) {
         return unavailable;
       }
 
-      // resolveLlmoOnboardingMode is side-effect free — safe to call from this
-      // GET endpoint hit by BP refresh and the DRS scheduler.
-      const mode = await resolveLlmoOnboardingMode(spaceCatId, context);
-      if (mode !== LLMO_ONBOARDING_MODE_V2) {
-        return notFound('No v2 brand configured for this organization');
+      if (!plural) {
+        const mode = await resolveLlmoOnboardingMode(spaceCatId, context);
+        if (mode !== LLMO_ONBOARDING_MODE_V2) {
+          return notFound('No v2 brand configured for this organization');
+        }
       }
 
       const { postgrestClient } = context.dataAccess.services;
-      const brand = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
-      if (!brand) {
+      let owners;
+      if (plural) {
+        owners = await getBrandsBySite(spaceCatId, siteId, postgrestClient);
+      } else {
+        let resolved;
+        try {
+          resolved = await getBrandBySite(spaceCatId, siteId, postgrestClient, log);
+        } catch (error) {
+          if (error.status === 409 && error.code === BRAND_SITE_AMBIGUOUS_CODE) {
+            return createBrandSiteAmbiguityResponse();
+          }
+          throw error;
+        }
+        owners = resolved ? [resolved] : [];
+      }
+      const brands = await filterViewableBrands(context, organization, owners, {
+        requireComplete: true,
+      });
+      if (!plural && brands.length === 0) {
         return notFound(`No active brand for site ${siteId}`);
       }
 
-      const serenityScopes = await readSerenityFlagScopes(spaceCatId, postgrestClient);
-      return ok(withSerenityState(brand, serenityScopes));
+      let visible = brands;
+      if (brands.length > 0) {
+        const serenityScopes = await readSerenityFlagScopes(spaceCatId, postgrestClient);
+        visible = brands.map((brand) => withSerenityState(brand, serenityScopes));
+      }
+      return createResponse(plural ? { brands: visible } : visible[0], 200);
     } catch (error) {
-      log.error(
+      const groupLimitExceeded = error.code === FACS_GROUP_LIMIT_EXCEEDED_CODE;
+      const code = groupLimitExceeded ? 'brand_discovery_group_limit_exceeded' : error.code;
+      const { stack, ...diagnostics } = errorDiagnosticFields(error);
+      log[groupLimitExceeded ? 'warn' : 'error'](
         `Error resolving brand for org ${spaceCatId} site ${siteId}:`,
-        error,
+        {
+          ...diagnostics,
+          code: boundedDiagnostic(code),
+          internalCode: boundedDiagnostic(error.code),
+          ...(groupLimitExceeded ? {} : { stack }),
+        },
       );
-      return createErrorResponse(error, reqCtxOf(context));
+      const responseError = groupLimitExceeded
+        ? Object.assign(
+          new ErrorWithStatusCode(
+            'Incomplete FACS group discovery: subject group limit exceeded',
+            500,
+          ),
+          { code },
+        )
+        : new ErrorWithStatusCode('Failed to resolve brand for site', 500);
+      return createErrorResponse(responseError, reqCtxOf(context));
     }
   };
+
+  const getBrandForOrgSite = async (context) => {
+    const response = await readSiteBrands(context, false);
+    // Non-critical usage telemetry must not replace an authoritative identity response.
+    try {
+      const consumer = context.s2sConsumer;
+      const authType = context.attributes?.authInfo?.getType?.();
+      const consumerId = consumer?.getId?.();
+      const clientId = consumer?.getClientId?.();
+      log.info({
+        tag: 'site-brand-discovery',
+        event: 'deprecated-singular-route-used',
+        route: 'GET /v2/orgs/:spaceCatId/sites/:siteId/brand',
+        authType: hasText(authType) ? authType : 'unknown',
+        callerKind: consumer ? 'registered-consumer' : 'unattributed',
+        consumerId: hasText(consumerId) ? consumerId : 'unknown',
+        clientId: hasText(clientId) ? clientId : 'unknown',
+        status: response.status,
+      }, 'Deprecated singular site-brand endpoint used; migrate to explicit site-brand identity');
+    } catch {
+      const warning = {
+        tag: 'site-brand-discovery',
+        event: 'deprecated-singular-route-telemetry-failed',
+      };
+      const message = 'Could not record singular site-brand usage; authoritative response preserved';
+      try {
+        log.warn(warning, message);
+      } catch {
+        // eslint-disable-next-line no-console -- Fallback when the injected logger fails.
+        console.warn(warning, message);
+      }
+    }
+    return response;
+  };
+  const getBrandsForOrgSite = (context) => readSiteBrands(context, true);
 
   const listBrandsForOrg = async (context) => {
     const { spaceCatId } = context.params || {};
@@ -1972,32 +2104,12 @@ function BrandsController(ctx, log, env) {
         brands = rows.map((brand) => withSerenityState(brand, serenityScopes));
       }
 
-      // ReBAC collection filter. When facsWrapper marks this session as
-      // FACS-enrolled and resource-scoped (no org-wide can_view — see
-      // context.attributes.facs), narrow the listed brands to those the caller
-      // may view via a state-layer grant. Absent flag (admin / internal org /
-      // non-ReBAC org / org-wide viewer) => full list.
-      //
-      // Cross-product bypass: only filter when the current product actually
-      // ReBAC-scopes `brand` (LLMO). Under ASO, `brand` is not a ReBAC resource
-      // (ASO scopes `site`), so the state layer holds no per-brand grants and
-      // filtering would wrongly hide every brand — return the full list instead.
-      const facs = context.attributes?.facs;
-      const hasFACSCapability = facs?.enabled
-        && context.attributes?.authInfo?.hasFacsPermission?.(`${facs.product.toLowerCase()}/can_view`);
-      if (facs?.enabled && !hasFACSCapability && isFacsRebacResource(facs.product, 'brand')) {
-        const viewable = await listViewableResourceIds(postgrestClient, {
-          imsOrgId: organization.getImsOrgId(),
-          product: facs.product,
-          resourceType: 'brand',
-          subjectId: facs.subjectId,
-          subjectGroupIds: resolveSubjectGroupIds(context),
-        });
-        return createResponse({ brands: brands.filter((brand) => viewable.has(brand.id)) }, 200);
-      }
-      return createResponse({ brands }, 200);
+      // Preserve this existing listing's bounded visibility contract. Only site
+      // discovery opts into complete reads and their additional failure paths.
+      const visible = await filterViewableBrands(context, organization, brands);
+      return createResponse({ brands: visible }, 200);
     } catch (error) {
-      log.error(`Error listing brands for organization ${spaceCatId}:`, error);
+      log.error(`Error listing brands for organization ${spaceCatId}:`, errorDiagnosticFields(error));
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -2784,10 +2896,10 @@ function BrandsController(ctx, log, env) {
         201,
       );
     } catch (error) {
-      if (error.code === 'brand_status_demotion_not_allowed') {
+      if (error?.code === 'brand_status_demotion_not_allowed') {
         emitBrandDemotionBlocked(context, 'createBrand');
       }
-      log.error(`Error creating brand for organization ${spaceCatId}:`, error);
+      log.error(`Error creating brand for organization ${spaceCatId}:`, errorDiagnosticFields(error));
       // Compensation: a sub-workspace was CREATED upstream but the brand row failed to
       // persist (e.g. a unique-constraint 409 or transient PostgREST error). Nothing
       // references that workspace, so empty its projects (best-effort) rather than leaving
@@ -3426,13 +3538,13 @@ function BrandsController(ctx, log, env) {
 
       return ok({ ...updated, ...(sitePublishPending ? { publishPending: true } : {}) });
     } catch (error) {
-      if (error.code === 'brand_status_demotion_not_allowed') {
+      if (error?.code === 'brand_status_demotion_not_allowed') {
         emitBrandDemotionBlocked(context, 'updateBrand');
       }
-      if (error.code === 'brand_stale_write') {
+      if (error?.code === 'brand_stale_write') {
         emitBrandStaleWriteRejected(context, 'updateBrand');
       }
-      log.error(`Error updating brand ${brandId} for organization ${spaceCatId}:`, error);
+      log.error(`Error updating brand ${brandId} for organization ${spaceCatId}:`, errorDiagnosticFields(error));
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -4120,7 +4232,7 @@ function BrandsController(ctx, log, env) {
       }
       return ok(withSerenityState(updated, serenityScopes));
     } catch (error) {
-      log.error(`Error transitioning status for brand ${brandId} in organization ${spaceCatId}:`, error);
+      log.error(`Error transitioning status for brand ${brandId} in organization ${spaceCatId}:`, errorDiagnosticFields(error));
       return createErrorResponse(error, reqCtxOf(context));
     }
   };
@@ -4139,6 +4251,7 @@ function BrandsController(ctx, log, env) {
     setBrandAssociatedBrandStatusForOrg,
     listBrandMarketsForOrg,
     getBrandForOrgSite,
+    getBrandsForOrgSite,
     listBrandsForOrg,
     listCategoriesForOrg,
     createCategoryForOrg,

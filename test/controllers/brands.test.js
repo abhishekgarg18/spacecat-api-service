@@ -24,6 +24,7 @@ import sinon, { stub } from 'sinon';
 import esmock from 'esmock';
 
 import BrandsController from '../../src/controllers/brands.js';
+import { BRAND_SITE_AMBIGUOUS_MESSAGE } from '../../src/support/brands-storage.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { toPublishPendingError } from '../../src/support/serenity/errors.js';
 import * as promptRemovalFeedback from '../../src/support/prompt-removal-feedback.js';
@@ -135,6 +136,7 @@ describe('Brands Controller', () => {
   let context;
 
   beforeEach(() => {
+    Object.values(loggerStub).forEach((logger) => logger.resetHistory());
     mockDataAccess = {
       Organization: {
         findById: sinon.stub().resolves(organizations[0]),
@@ -4066,6 +4068,144 @@ describe('Brands Controller', () => {
       expect(body.brands[0]).to.have.property('id', 'brandA');
     });
 
+    [
+      {
+        name: 'more than 100 groups', groupCount: 101, brandCount: 2, drift: false,
+      },
+      {
+        name: 'ignored grant counts without extra pages', groupCount: 0, brandCount: 2, drift: true,
+      },
+      {
+        name: '201 brands without candidate chunking', groupCount: 0, brandCount: 201, drift: false,
+      },
+    ].forEach((scenario) => {
+      it(`preserves bounded org-list visibility with ${scenario.name}`, async () => {
+        const groups = Array.from({ length: scenario.groupCount }, (_, i) => String(i + 1));
+        const brands = Array.from({ length: scenario.brandCount }, (_, i) => ({
+          id: `brand${i}`, name: `Brand ${i}`,
+        }));
+        const grantQueries = [];
+        const client = {
+          from: sinon.stub().callsFake((table) => {
+            let subjectType;
+            let offset = 0;
+            const query = {
+              select: sinon.stub().returnsThis(),
+              eq: sinon.stub().callsFake((key, value) => {
+                if (key === 'subject_type') {
+                  subjectType = value;
+                }
+                return query;
+              }),
+              is: sinon.stub().returnsThis(),
+              in: sinon.stub().returnsThis(),
+              order: sinon.stub().returnsThis(),
+              range: sinon.stub().callsFake((start) => {
+                offset = start;
+                return query;
+              }),
+              then: (resolve) => {
+                let count = subjectType === 'org' ? 1 : 0;
+                if (subjectType === 'org' && scenario.drift) {
+                  count = offset === 0 ? 2 : 3;
+                }
+                return resolve({
+                  data: subjectType === 'org' && offset === 0 ? [{
+                    id: 'grant1', resource_id: 'brand0', granted_capabilities: ['llmo/can_view'],
+                  }] : [],
+                  error: null,
+                  count,
+                });
+              },
+            };
+            if (table === 'facs_access_mappings') {
+              grantQueries.push(query);
+            }
+            return query;
+          }),
+        };
+        const Mocked = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/brands-storage.js': {
+            listBrands: sinon.stub().resolves(brands),
+            readSerenityFlagScopes: sinon.stub().resolves({ orgRow: null, brandRows: new Map() }),
+          },
+        });
+        const controller = Mocked(context, loggerStub, mockEnv);
+        const response = await controller.listBrandsForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID },
+          dataAccess: {
+            ...mockDataAccess, services: { ...mockDataAccess.services, postgrestClient: client },
+          },
+          attributes: {
+            ...context.attributes,
+            authInfo: new AuthInfo().withType('jwt').withScopes([{ name: 'admin' }])
+              .withProfile({ is_admin: true, facs_grps: groups }),
+            facs: {
+              enabled: true,
+              product: 'LLMO',
+              subjectId: 'user@AdobeID',
+              subjectGroupIds: groups.slice(0, 100),
+            },
+          },
+        });
+        expect(response.status).to.equal(200);
+        expect(loggerStub.error).to.not.have.been.called;
+        expect((await response.json()).brands.map((brand) => brand.id)).to.deep.equal(['brand0']);
+        expect(grantQueries).to.have.lengthOf(scenario.groupCount ? 3 : 2);
+        grantQueries.forEach((query) => {
+          expect(query.select).to.have.been.calledOnceWithExactly('*');
+          expect(query.in).to.not.have.been.calledWith('resource_id', sinon.match.any);
+          expect(query.range).to.have.been.calledOnceWithExactly(0, 499);
+        });
+        if (scenario.groupCount) {
+          expect(grantQueries[2].in).to.have.been.calledWith('subject_id', groups.slice(0, 100));
+        }
+      });
+    });
+
+    it('logs the request-local bounded visibility failure and returns 500 without brands', async () => {
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        is: sinon.stub().returnsThis(),
+        order: sinon.stub().returnsThis(),
+        range: sinon.stub().returnsThis(),
+        then: (resolve) => resolve({
+          data: null, error: { message: 'Visibility database unavailable' },
+        }),
+      };
+      const Mocked = await esmock('../../src/controllers/brands.js', {
+        '../../src/support/brands-storage.js': {
+          listBrands: sinon.stub().resolves([{ id: 'brand0', name: 'Brand 0' }]),
+          readSerenityFlagScopes: sinon.stub().resolves({ orgRow: null, brandRows: new Map() }),
+        },
+      });
+      const controller = Mocked(context, loggerStub, mockEnv);
+      const before = loggerStub.error.callCount;
+      const response = await controller.listBrandsForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID },
+        dataAccess: {
+          ...mockDataAccess, services: { postgrestClient: { from: () => query } },
+        },
+        attributes: {
+          ...context.attributes,
+          facs: { enabled: true, product: 'LLMO', subjectId: 'user@AdobeID' },
+        },
+      });
+      const message = 'listFacsAccessMappings failed: Visibility database unavailable';
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({ message: 'Internal server error' });
+      expect(response.headers.get('x-error')).to.equal('Internal server error');
+      const calls = loggerStub.error.getCalls().slice(before);
+      expect(calls).to.have.lengthOf(1);
+      expect(calls[0].args[0]).to.equal(`Error listing brands for organization ${ORGANIZATION_ID}:`);
+      expect(calls[0].args[1].error).to.equal(message);
+      expect(query.select).to.have.been.calledWithExactly('*');
+      expect(query.range).to.have.been.calledWithExactly(0, 499);
+    });
+
     it('skips brand filter when JWT carries the federal can_view grant', async () => {
       const listViewableStub = sinon.stub().resolves(new Set(['brandA']));
       const Mocked = await esmock('../../src/controllers/brands.js', {
@@ -5212,6 +5352,137 @@ describe('Brands Controller', () => {
     });
   });
 
+  describe('flag-aware handler failure diagnostics', () => {
+    [
+      'getBrandForOrg',
+      'listBrandsForOrg',
+      'createBrandForOrg',
+      'updateBrandForOrg',
+      'transitionBrandStatusForOrg',
+    ].forEach((method) => {
+      [
+        'query-error', 'database-error', 'non-flag', 'status-less',
+        'thrown-string', 'thrown-object', 'deep-stack', null, undefined,
+      ].forEach((reason) => {
+        it(`${method} explicitly logs bounded ${String(reason)} diagnostics`, async () => {
+          const nullable = reason === null || reason === undefined;
+          const statusLess = ['status-less', 'thrown-string', 'thrown-object'].includes(reason);
+          const flagFailure = reason === 'query-error' || reason === 'database-error';
+          const provider = Object.assign(new Error(`private_provider_${'x'.repeat(1024)}`), {
+            code: 23503,
+          });
+          let message = 'Typed application failure';
+          if (flagFailure) {
+            message = 'Failed to read feature flag';
+          } else if (statusLess) {
+            message = 'private_PostgREST_query=https://provider.invalid/org/secret SELECT brands';
+          }
+          let failure;
+          if (nullable) {
+            failure = reason;
+          } else if (reason === 'thrown-string') {
+            failure = `private_thrown_string_${'s'.repeat(1024)}`;
+          } else if (reason === 'thrown-object') {
+            failure = { privateProvider: 'private_object_detail', query: 'SELECT secret FROM brands' };
+          } else {
+            failure = Object.assign(new Error(message, {
+              ...(flagFailure ? { cause: { reason, error: provider, flagName: 'serenity' } } : {}),
+            }), statusLess ? {} : { status: 503 });
+          }
+          const brandFrame = `    at ${method} (src/controllers/brands.js:1480:7)`;
+          if (reason === 'deep-stack') {
+            const prefix = Array.from({ length: 8 }, (_, i) => `    at driver_${i} (${'d'.repeat(80)}:1:1)`);
+            const suffix = Array.from({ length: 20 }, (_, i) => `    at caller_${i} (${'c'.repeat(80)}:1:1)`);
+            failure.stack = `Error: ${message}\n${[...prefix, brandFrame, ...suffix].join('\n')}`;
+            expect(failure.stack.indexOf(brandFrame)).to.be.greaterThan(512 + message.length);
+          }
+          const originalStack = failure?.stack;
+          const readScopes = sinon.stub().callsFake(async () => {
+            throw failure;
+          });
+          const write = sinon.stub();
+          const brandId = 'a1111111-1111-4111-b111-111111111111';
+          mockDataAccess.services.postgrestClient.from().maybeSingle.resolves({
+            data: { id: brandId }, error: null,
+          });
+          mockDataAccess.services.postgrestClient.from().neq = sinon.stub().returnsThis();
+          const Mocked = await esmock('../../src/controllers/brands.js', {
+            '../../src/support/brands-storage.js': {
+              listBrands: sinon.stub().resolves([{ id: brandId, name: 'Brand' }]),
+              getBrandById: sinon.stub().resolves({ id: brandId, name: 'Brand' }),
+              readSerenityFlagScopes: readScopes,
+              upsertBrand: write,
+              updateBrand: write,
+              setBrandStatus: write,
+            },
+            '../../src/support/serenity/serenity-active.js': {
+              isSerenityActiveForOrg: sinon.stub().resolves(false),
+            },
+          });
+          const controller = Mocked(context, loggerStub, mockEnv);
+          const before = loggerStub.error.callCount;
+          const response = await controller[method]({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID, brandId },
+            data: { name: 'Brand', status: 'pending' },
+            invocation: {},
+            dataAccess: mockDataAccess,
+          });
+          expect(readScopes).to.have.been.calledOnce;
+          expect(write).to.not.have.been.called;
+          const publicMessage = nullable || statusLess ? 'Internal server error' : message;
+          expect(response.status).to.equal(nullable || statusLess ? 500 : 503);
+          expect(await response.json()).to.deep.equal({ message: publicMessage });
+          expect(response.headers.get('x-error')).to.equal(publicMessage);
+          const calls = loggerStub.error.getCalls().slice(before);
+          expect(calls).to.have.lengthOf(1);
+          if (reason === 'deep-stack') {
+            expect(calls[0].args[1].stack).to.have.lengthOf(2048);
+            expect(calls[0].args[1].stack).to.include(brandFrame);
+          }
+          let diagnosticMessage = nullable ? undefined : message;
+          if (reason === 'thrown-object') {
+            diagnosticMessage = undefined;
+            expect(failure).to.deep.equal({
+              privateProvider: 'private_object_detail', query: 'SELECT secret FROM brands',
+            });
+          } else if (reason === 'thrown-string') {
+            diagnosticMessage = failure.slice(0, 512);
+            expect(failure).to.have.lengthOf(1046);
+          }
+          expect(calls[0].args[1]).to.include({
+            kind: failure === null ? 'null' : typeof failure,
+            error: diagnosticMessage,
+            status: nullable || statusLess ? undefined : '503',
+            reason: flagFailure ? reason : undefined,
+            flagName: flagFailure ? 'serenity' : undefined,
+            providerCode: flagFailure ? '23503' : undefined,
+          });
+          expect(calls[0].args[1]).to.have.all.keys([
+            'kind', 'error', 'status', 'code', 'reason', 'detail', 'providerCode', 'flagName',
+            'stack', 'stackUnavailable',
+          ]);
+          if (flagFailure) {
+            expect(calls[0].args[1].detail).to.have.lengthOf(512);
+            expect(calls[0].args[1].detail).to.match(/^private_provider_/);
+            expect(failure.cause.error).to.equal(provider);
+          } else {
+            expect(calls[0].args[1].detail).to.equal(undefined);
+          }
+          expect(calls[0].args[1].stackUnavailable).to.equal(undefined);
+          if (nullable || reason === 'thrown-string' || reason === 'thrown-object') {
+            expect(calls[0].args[1].stack).to.equal(undefined);
+          } else {
+            expect(calls[0].args[1].stack).to.match(/^ {4}at /);
+            expect(calls[0].args[1].stack.length).to.be.at.most(2048);
+            expect(failure.stack).to.equal(originalStack);
+          }
+          expect(provider.message).to.have.lengthOf(1041);
+        });
+      });
+    });
+  });
+
   describe('getBrandForOrgSite', () => {
     const SAMPLE_BRAND = {
       id: 'b1111111-1111-4111-b111-111111111111',
@@ -5228,11 +5499,21 @@ describe('Brands Controller', () => {
       mode,
       brand,
       brandError,
+      brands = [],
+      brandsError,
+      viewable = new Set([SAMPLE_BRAND.id]),
+      visibilityError,
     } = {}) {
       const resolveLlmoOnboardingModeStub = sinon.stub().resolves(mode);
       const getBrandBySiteStub = brandError
         ? sinon.stub().rejects(brandError)
         : sinon.stub().resolves(brand);
+      const getBrandsBySiteStub = brandsError
+        ? sinon.stub().rejects(brandsError)
+        : sinon.stub().resolves(brands);
+      const viewableStub = visibilityError
+        ? sinon.stub().rejects(visibilityError)
+        : sinon.stub().resolves(viewable);
 
       const Mocked = await esmock('../../src/controllers/brands.js', {
         '../../src/support/llmo-onboarding-mode.js': {
@@ -5246,6 +5527,10 @@ describe('Brands Controller', () => {
           deleteBrand: sinon.stub(),
           getBrandById: sinon.stub().resolves(null),
           getBrandBySite: getBrandBySiteStub,
+          getBrandsBySite: getBrandsBySiteStub,
+        },
+        '../../src/support/state-access-mapping-utils.js': {
+          listViewableResourceIds: viewableStub,
         },
       });
 
@@ -5253,8 +5538,700 @@ describe('Brands Controller', () => {
         controller: Mocked(context, loggerStub, mockEnv),
         resolveLlmoOnboardingModeStub,
         getBrandBySiteStub,
+        getBrandsBySiteStub,
+        viewableStub,
       };
     }
+
+    const discoveryContext = (facs = false) => ({
+      ...context,
+      params: { spaceCatId: ORGANIZATION_ID, siteId: SITE_ID },
+      dataAccess: mockDataAccess,
+      attributes: {
+        ...context.attributes,
+        ...(facs ? { facs: { enabled: true, product: 'LLMO', subjectId: 'user@AdobeID' } } : {}),
+      },
+    });
+
+    [
+      { status: 200, options: { mode: 'v2', brand: SAMPLE_BRAND } },
+      { status: 404, options: { mode: 'v2' } },
+      {
+        status: 409,
+        options: {
+          mode: 'v2',
+          brandError: Object.assign(new Error('Explicit brand ID required'), {
+            status: 409, code: 'brand_site_ambiguous',
+          }),
+        },
+      },
+      { status: 500, options: { mode: 'v2', brandError: new Error('Storage unavailable') } },
+    ].forEach(({ status, options }) => {
+      it(`records privacy-safe deprecated caller usage while preserving ${status}`, async () => {
+        const { controller } = await buildController(options);
+        const request = discoveryContext();
+        request.s2sConsumer = {
+          getId: () => 'registered-consumer-id',
+          getClientId: () => 'registered-client-id',
+        };
+        request.attributes.authInfo = {
+          getType: () => 'jwt',
+          getProfile: () => ({
+            email: 'do-not-log@example.test',
+            access_token: 'private-marker',
+            client_secret: 'private-marker',
+          }),
+        };
+        request.data = { unrelatedSecret: 'private-marker' };
+        const before = loggerStub.info.callCount;
+        const response = await controller.getBrandForOrgSite(request);
+        expect(response.status).to.equal(status);
+        const calls = loggerStub.info.getCalls().slice(before).filter(
+          ({ args }) => args[0]?.event === 'deprecated-singular-route-used',
+        );
+        expect(calls).to.have.lengthOf(1);
+        const [call] = calls;
+        expect(call.args[0]).to.deep.equal({
+          tag: 'site-brand-discovery',
+          event: 'deprecated-singular-route-used',
+          route: 'GET /v2/orgs/:spaceCatId/sites/:siteId/brand',
+          authType: 'jwt',
+          callerKind: 'registered-consumer',
+          consumerId: 'registered-consumer-id',
+          clientId: 'registered-client-id',
+          status,
+        });
+        expect(JSON.stringify(call.args)).to.not.include('private-marker')
+          .and.not.include('do-not-log@example.test').and.not.include(SAMPLE_BRAND.id);
+      });
+    });
+
+    it('keeps unattributed singular callers visible without reading user profiles', async () => {
+      const { controller } = await buildController({ mode: 'v2' });
+      const request = discoveryContext();
+      const getProfile = sinon.stub().throws(new Error('Profile must not be read for telemetry'));
+      request.attributes.authInfo = { getType: () => 'ims', getProfile };
+      expect((await controller.getBrandForOrgSite(request)).status).to.equal(404);
+      expect(loggerStub.info).to.have.been.calledWithMatch({
+        event: 'deprecated-singular-route-used',
+        callerKind: 'unattributed',
+        consumerId: 'unknown',
+        clientId: 'unknown',
+        status: 404,
+      });
+      expect(getProfile).to.not.have.been.called;
+    });
+
+    it('warns on telemetry failure without replacing a successful identity response', async () => {
+      const { controller } = await buildController({ mode: 'v2', brand: SAMPLE_BRAND });
+      const originalInfo = loggerStub.info;
+      loggerStub.info = sinon.stub().throws(new Error('Telemetry unavailable'));
+      try {
+        const response = await controller.getBrandForOrgSite(discoveryContext());
+        expect(response.status).to.equal(200);
+        expect((await response.json()).id).to.equal(SAMPLE_BRAND.id);
+        expect(loggerStub.warn).to.have.been.calledWithMatch({
+          event: 'deprecated-singular-route-telemetry-failed',
+        });
+      } finally {
+        loggerStub.info = originalInfo;
+      }
+    });
+
+    it('does not serialize malformed attribution objects into usage telemetry', async () => {
+      const { controller } = await buildController({ mode: 'v2' });
+      const request = discoveryContext();
+      request.attributes.authInfo = { getType: () => ({ access_token: 'private-marker' }) };
+      request.s2sConsumer = {
+        getId: () => ({ secret: 'private-marker' }), getClientId: () => ['private-marker'],
+      };
+      const before = loggerStub.info.callCount;
+      expect((await controller.getBrandForOrgSite(request)).status).to.equal(404);
+      const call = loggerStub.info.getCalls().slice(before).find(
+        ({ args }) => args[0]?.event === 'deprecated-singular-route-used',
+      );
+      expect(call.args[0]).to.include({
+        authType: 'unknown', consumerId: 'unknown', clientId: 'unknown',
+      });
+      expect(JSON.stringify(call.args)).to.not.include('private-marker');
+    });
+
+    it('preserves identity when both logger methods fail and surfaces a safe fallback warning', async () => {
+      const { controller } = await buildController({ mode: 'v2', brand: SAMPLE_BRAND });
+      const originalInfo = loggerStub.info;
+      const originalWarn = loggerStub.warn;
+      const fallback = sinon.stub(console, 'warn');
+      loggerStub.info = sinon.stub().throws(new Error('private-marker'));
+      loggerStub.warn = sinon.stub().throws(new Error('private-marker'));
+      try {
+        const response = await controller.getBrandForOrgSite(discoveryContext());
+        expect(response.status).to.equal(200);
+        expect((await response.json()).id).to.equal(SAMPLE_BRAND.id);
+        expect(fallback).to.have.been.calledOnce;
+        expect(fallback.firstCall.args[0]).to.include({
+          event: 'deprecated-singular-route-telemetry-failed',
+        });
+        expect(JSON.stringify(fallback.firstCall.args)).to.not.include('private-marker');
+      } finally {
+        loggerStub.info = originalInfo;
+        loggerStub.warn = originalWarn;
+        fallback.restore();
+      }
+    });
+
+    it('does not emit deprecated-route telemetry for plural discovery', async () => {
+      const { controller } = await buildController();
+      const before = loggerStub.info.callCount;
+      expect((await controller.getBrandsForOrgSite(discoveryContext())).status).to.equal(200);
+      expect(loggerStub.info.getCalls().slice(before).some(
+        ({ args }) => args[0]?.event === 'deprecated-singular-route-used',
+      )).to.equal(false);
+    });
+
+    it('returns plural empty discovery for a valid site without a v2 mode gate', async () => {
+      const { controller, resolveLlmoOnboardingModeStub } = await buildController({ mode: 'v1' });
+      const response = await controller.getBrandsForOrgSite(discoveryContext());
+      expect(response.status).to.equal(200);
+      expect(await response.json()).to.deep.equal({ brands: [] });
+      expect(resolveLlmoOnboardingModeStub).to.not.have.been.called;
+    });
+
+    it('returns both primary owners with their UUIDs', async () => {
+      const sibling = { ...SAMPLE_BRAND, id: 'a1111111-1111-4111-a111-111111111111', name: 'Sibling' };
+      const { controller } = await buildController({ brands: [sibling, SAMPLE_BRAND] });
+      const response = await controller.getBrandsForOrgSite(discoveryContext());
+      expect(response.status).to.equal(200);
+      expect((await response.json()).brands.map((brand) => brand.id))
+        .to.deep.equal([sibling.id, SAMPLE_BRAND.id]);
+    });
+
+    it('filters plural owners using the existing per-brand visibility set', async () => {
+      const { controller, viewableStub } = await buildController({
+        brands: [SAMPLE_BRAND, { ...SAMPLE_BRAND, id: 'hidden-brand' }],
+      });
+      const response = await controller.getBrandsForOrgSite(discoveryContext(true));
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.brands.map((brand) => brand.id)).to.deep.equal([SAMPLE_BRAND.id]);
+      expect(viewableStub).to.have.been.calledOnce;
+      expect(viewableStub.firstCall.args[1]).to.include({ requireComplete: true });
+      expect(viewableStub.firstCall.args[1].resourceIds).to.deep.equal([SAMPLE_BRAND.id, 'hidden-brand']);
+    });
+
+    ['getBrandsForOrgSite', 'getBrandForOrgSite'].forEach((method) => {
+      [500, 503, 403, 409, 200].forEach((status) => {
+        ['storage', 'visibility'].forEach((source) => {
+          it(`${method} sanitizes unknown thrown ${status} ${source} errors`, async () => {
+            const failure = Object.assign(new Error('private_status_bearing_message'), {
+              status, code: 'private_status_bearing_code',
+            });
+            const visibility = source === 'visibility';
+            const { controller, viewableStub } = await buildController({
+              mode: 'v2',
+              brand: SAMPLE_BRAND,
+              brands: [SAMPLE_BRAND],
+              ...(visibility
+                ? { visibilityError: failure }
+                : { brandError: failure, brandsError: failure }),
+            });
+            const response = await controller[method](discoveryContext(visibility));
+            expect(response.status).to.equal(500);
+            expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+            expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+            expect(failure.message).to.equal('private_status_bearing_message');
+            expect(failure.code).to.equal('private_status_bearing_code');
+            expect(failure.status).to.equal(status);
+            if (visibility) {
+              expect(viewableStub).to.have.been.calledOnce;
+            } else {
+              expect(viewableStub).to.not.have.been.called;
+            }
+          });
+        });
+      });
+
+      ['storage', 'visibility'].forEach((source) => {
+        it(`${method} rejects an ambiguity code with a non-409 ${source} status`, async () => {
+          const failure = Object.assign(new Error('private_mismatched_ambiguity_message'), {
+            status: 503, code: 'brand_site_ambiguous',
+          });
+          const visibility = source === 'visibility';
+          const { controller, viewableStub } = await buildController({
+            mode: 'v2',
+            brand: SAMPLE_BRAND,
+            brands: [SAMPLE_BRAND],
+            ...(visibility
+              ? { visibilityError: failure }
+              : { brandError: failure, brandsError: failure }),
+          });
+          const response = await controller[method](discoveryContext(visibility));
+          expect(response.status).to.equal(500);
+          expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+          expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+          expect(failure.status).to.equal(503);
+          expect(failure.code).to.equal('brand_site_ambiguous');
+          if (visibility) {
+            expect(viewableStub).to.have.been.calledOnce;
+          } else {
+            expect(viewableStub).to.not.have.been.called;
+          }
+        });
+      });
+
+      it(`${method} does not infer ambiguity from a visibility error with matching status and code`, async () => {
+        const failure = Object.assign(new Error('private_visibility_ambiguity_message'), {
+          status: 409, code: 'brand_site_ambiguous',
+        });
+        const { controller, viewableStub } = await buildController({
+          mode: 'v2', brand: SAMPLE_BRAND, brands: [SAMPLE_BRAND], visibilityError: failure,
+        });
+        const response = await controller[method](discoveryContext(true));
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+        expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+        expect(viewableStub).to.have.been.calledOnce;
+        expect(failure.status).to.equal(409);
+        expect(failure.code).to.equal('brand_site_ambiguous');
+      });
+
+      it(`${method} reserves public ambiguity for the singular primary lookup`, async () => {
+        const failure = Object.assign(new Error('private_ambiguity_provider_message'), {
+          status: 409, code: 'brand_site_ambiguous',
+        });
+        const { controller } = await buildController({
+          mode: 'v2', brandError: failure, brandsError: failure,
+        });
+        const response = await controller[method](discoveryContext());
+        const message = BRAND_SITE_AMBIGUOUS_MESSAGE;
+        if (method === 'getBrandForOrgSite') {
+          expect(response.status).to.equal(409);
+          expect(await response.json()).to.deep.equal({ message, code: 'brand_site_ambiguous' });
+          expect(response.headers.get('x-error')).to.equal(message);
+        } else {
+          expect(response.status).to.equal(500);
+          expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+          expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+        }
+        expect(failure.message).to.equal('private_ambiguity_provider_message');
+      });
+
+      it(`${method} keeps unexpected exception messages and stacks out of public errors`, async () => {
+        const failure = new TypeError('Unexpected private_exception_marker discovery failure');
+        failure.stack = `TypeError: ${failure.message}\n    at private_stack_marker`;
+        const { controller } = await buildController({
+          mode: 'v2', brandError: failure, brandsError: failure,
+        });
+        const before = loggerStub.error.callCount;
+        const response = await controller[method](discoveryContext());
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+        expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+        const calls = loggerStub.error.getCalls().slice(before);
+        expect(calls).to.have.lengthOf(1);
+        expect(calls[0].args[1]).to.include({
+          error: failure.message, stack: '    at private_stack_marker',
+        });
+      });
+
+      it(`${method} preserves bounded stack frames after a long multiline message`, async () => {
+        const message = `private_long_message_${'x'.repeat(1024)}\nprivate_continuation_${'x'.repeat(1024)}`;
+        const failure = new Error(message);
+        const originalStack = failure.stack;
+        const frames = originalStack.split('\n').filter((line) => line.startsWith('    at '));
+        const { controller } = await buildController({
+          mode: 'v2', brandError: failure, brandsError: failure,
+        });
+        const before = loggerStub.error.callCount;
+        const response = await controller[method](discoveryContext());
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+        expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+        const calls = loggerStub.error.getCalls().slice(before);
+        expect(calls).to.have.lengthOf(1);
+        const diagnostic = calls[0].args[1];
+        expect(diagnostic.error).to.have.lengthOf(512);
+        expect(diagnostic.stack.length).to.equal(Math.min(frames.join('\n').length, 2048));
+        expect(diagnostic.stack).to.include(frames[0]);
+        expect(diagnostic.stack).to.not.include('private_long_message_');
+        expect(diagnostic.stack).to.not.include('private_continuation_');
+        expect(originalStack).to.include(diagnostic.stack);
+        expect(failure.stack).to.equal(originalStack);
+        expect(failure.message).to.equal(message);
+      });
+
+      it(`${method} excludes forged frame lines embedded in the error message`, async () => {
+        const message = 'private_message\n    at forged_provider_frame\nprivate_continuation';
+        const failure = new Error(message);
+        const originalStack = failure.stack;
+        const { controller } = await buildController({
+          mode: 'v2', brandError: failure, brandsError: failure,
+        });
+        const before = loggerStub.error.callCount;
+        const response = await controller[method](discoveryContext());
+        expect(response.status).to.equal(500);
+        const calls = loggerStub.error.getCalls().slice(before);
+        expect(calls).to.have.lengthOf(1);
+        const diagnostic = calls[0].args[1];
+        expect(diagnostic.error).to.equal(message);
+        expect(diagnostic.stack).to.match(/^ {4}at Context\./);
+        expect(diagnostic.stack).to.not.include('forged_provider_frame');
+        expect(diagnostic.stack).to.not.include('private_continuation');
+        expect(diagnostic.stack.length).to.be.at.most(2048);
+        expect(failure.stack).to.equal(originalStack);
+        expect(failure.message).to.equal(message);
+      });
+
+      it(`${method} omits a stale stack after the multiline error message changes`, async () => {
+        const failure = new Error('original_message\n    at forged_stale_frame\noriginal_continuation');
+        const originalStack = failure.stack;
+        failure.message = 'Replacement message';
+        const { controller } = await buildController({
+          mode: 'v2', brandError: failure, brandsError: failure,
+        });
+        const before = loggerStub.error.callCount;
+        const response = await controller[method](discoveryContext());
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+        const calls = loggerStub.error.getCalls().slice(before);
+        expect(calls).to.have.lengthOf(1);
+        expect(calls[0].args[1]).to.include({
+          error: 'Replacement message', stack: undefined, stackUnavailable: 'header-mismatch',
+        });
+        expect(failure.stack).to.equal(originalStack);
+        expect(failure.message).to.equal('Replacement message');
+      });
+
+      [
+        ['missing', undefined],
+        ['numeric', 17],
+        ['object', {}],
+        ['frameless', 'Error: private_stackless_failure'],
+      ].forEach(([name, stack]) => {
+        it(`${method} omits a ${name} stack without changing the caught error`, async () => {
+          const failure = new Error('private_stackless_failure');
+          failure.stack = stack;
+          const { controller } = await buildController({
+            mode: 'v2', brandError: failure, brandsError: failure,
+          });
+          const firstError = loggerStub.error.callCount;
+          const response = await controller[method](discoveryContext());
+          expect(response.status).to.equal(500);
+          expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+          const calls = loggerStub.error.getCalls().slice(firstError);
+          expect(calls).to.have.lengthOf(1);
+          expect(calls[0].args[1].error).to.equal(failure.message);
+          expect(calls[0].args[1].stack).to.equal(undefined);
+          expect(calls[0].args[1].stackUnavailable).to.equal(undefined);
+          expect(failure.stack).to.equal(stack);
+        });
+      });
+
+      [2047, 2048, 2049].forEach((length) => {
+        it(`${method} enforces the separate frame budget for ${length} characters`, async () => {
+          const failure = new Error('frame budget failure');
+          const framePrefix = '    at driver (';
+          const frames = `${framePrefix}${'x'.repeat(length - framePrefix.length - 1)})`;
+          failure.stack = `Error: ${failure.message}\n${frames}`;
+          const originalStack = failure.stack;
+          const { controller } = await buildController({
+            mode: 'v2', brandError: failure, brandsError: failure,
+          });
+          const before = loggerStub.error.callCount;
+          const response = await controller[method](discoveryContext());
+          expect(response.status).to.equal(500);
+          const calls = loggerStub.error.getCalls().slice(before);
+          expect(calls).to.have.lengthOf(1);
+          expect(calls[0].args[1].stack.length).to.equal(Math.min(length, 2048));
+          expect(calls[0].args[1].stackUnavailable).to.equal(undefined);
+          expect(failure.stack).to.equal(originalStack);
+        });
+      });
+
+      [
+        { label: 'oversized strings', value: 'x'.repeat(513) },
+        { label: 'finite numeric codes', value: 17, normalized: '17' },
+        { label: 'zero numeric codes', value: 0, normalized: '0' },
+        { label: 'negative numeric codes', value: -17, normalized: '-17' },
+        { label: 'fractional numeric codes', value: 1.5, normalized: '1.5' },
+        { label: 'NaN', value: Number.NaN },
+        { label: 'positive infinity', value: Number.POSITIVE_INFINITY },
+        { label: 'negative infinity', value: Number.NEGATIVE_INFINITY },
+        { label: 'non-string objects', value: { private: 'provider_code_marker' } },
+      ].forEach(({ label, value, normalized }) => {
+        it(`${method} bounds scalar diagnostic fields for ${label} without changing the error`, async () => {
+          const provider = { message: value, code: value };
+          const cause = { reason: value, error: provider, flagName: value };
+          const failure = Object.assign(new Error('Discovery failure', { cause }), {
+            message: value, status: value, code: value, stack: 'Error: Discovery failure\n    at private_stack_marker',
+          });
+          const { controller } = await buildController({
+            mode: 'v2', brandError: failure, brandsError: failure,
+          });
+          const before = loggerStub.error.callCount;
+          const response = await controller[method](discoveryContext());
+          expect(response.status).to.equal(500);
+          expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+          expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+          const calls = loggerStub.error.getCalls().slice(before);
+          expect(calls).to.have.lengthOf(1);
+          const diagnostic = calls[0].args[1];
+          ['error', 'status', 'code', 'internalCode', 'reason', 'detail', 'providerCode', 'flagName']
+            .forEach((field) => {
+              if (typeof value === 'string') {
+                expect(diagnostic[field], field).to.have.lengthOf(Math.min(value.length, 512));
+                expect(diagnostic[field], field).to.match(/^x+$/);
+              } else {
+                expect(diagnostic[field], field).to.equal(normalized);
+              }
+            });
+          expect(diagnostic.stack).to.equal(undefined);
+          expect(failure.stack).to.equal('Error: Discovery failure\n    at private_stack_marker');
+          expect(Object.is(failure.message, value)).to.equal(true);
+          expect(Object.is(failure.status, value)).to.equal(true);
+          expect(Object.is(failure.code, value)).to.equal(true);
+          expect(Object.is(provider.message, value)).to.equal(true);
+          expect(Object.is(provider.code, value)).to.equal(true);
+        });
+      });
+
+      [
+        { label: 'plain cause', nested: false, length: 32 },
+        { label: 'nested provider cause', nested: true, length: 32 },
+        { label: '512-character provider cause', nested: true, length: 512 },
+        { label: 'oversized plain cause', nested: false, length: 513 },
+      ].forEach(({ label, nested, length }) => {
+        it(`${method} records bounded ${label} detail and provider code privately`, async () => {
+          const detail = Object.assign(new Error('x'.repeat(length)), { code: 'ECONNRESET' });
+          const cause = nested ? { reason: 'query-error', error: detail } : detail;
+          const failure = Object.assign(new Error('Failed to resolve brand for site', { cause }), {
+            status: 500,
+          });
+          const { controller } = await buildController({
+            mode: 'v2', brandError: failure, brandsError: failure,
+          });
+          const before = loggerStub.error.callCount;
+          const response = await controller[method](discoveryContext());
+          expect(response.status).to.equal(500);
+          expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+          expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+          const calls = loggerStub.error.getCalls().slice(before);
+          expect(calls).to.have.lengthOf(1);
+          expect(calls[0].args[1]).to.include({
+            error: failure.message,
+            providerCode: 'ECONNRESET',
+          });
+          expect(calls[0].args[1].stack).to.have.lengthOf.at.most(2048);
+          expect(calls[0].args[1].stack).to.match(/^ {4}at /);
+          expect(failure.stack).to.include(calls[0].args[1].stack);
+          expect(calls[0].args[1].detail).to.have.lengthOf(Math.min(length, 512));
+          expect(calls[0].args[1].detail).to.match(/^x+$/);
+          expect(detail.message).to.have.lengthOf(length);
+        });
+      });
+
+      it(`${method} maps credential-limit responses without mutating the caught error`, async () => {
+        const message = 'Incomplete FACS group discovery: subject group limit exceeded';
+        const failure = Object.assign(new Error('private_group_limit_provider_message'), {
+          status: 503, code: 'facs_group_limit_exceeded',
+        });
+        const { controller } = await buildController({
+          mode: 'v2', brand: SAMPLE_BRAND, brands: [SAMPLE_BRAND], visibilityError: failure,
+        });
+        const errorsBefore = loggerStub.error.callCount;
+        const before = loggerStub.warn.callCount;
+        const response = await controller[method](discoveryContext(true));
+        expect(failure.code).to.equal('facs_group_limit_exceeded');
+        expect(failure.message).to.equal('private_group_limit_provider_message');
+        expect(failure.status).to.equal(503);
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.deep.equal({
+          message, code: 'brand_discovery_group_limit_exceeded',
+        });
+        expect(response.headers.get('x-error')).to.equal(message);
+        expect(loggerStub.error.callCount).to.equal(errorsBefore);
+        const calls = loggerStub.warn.getCalls().slice(before);
+        expect(calls).to.have.lengthOf(1);
+        expect(calls[0].args[1]).to.include({
+          code: 'brand_discovery_group_limit_exceeded',
+          internalCode: 'facs_group_limit_exceeded',
+        });
+        expect(calls[0].args[1]).to.not.have.property('stack');
+      });
+
+      it(`${method} returns a documented group-limit code without hiding owners`, async () => {
+        const { controller, viewableStub } = await buildController({
+          mode: 'v2', brand: SAMPLE_BRAND, brands: [SAMPLE_BRAND],
+        });
+        const request = discoveryContext(true);
+        request.attributes.authInfo = {
+          hasFacsPermission: () => false,
+          getProfile: () => ({ facs_grps: Array.from({ length: 101 }, (_, i) => String(i + 1)) }),
+        };
+        const before = loggerStub.warn.callCount;
+        const errorsBefore = loggerStub.error.callCount;
+        const response = await controller[method](request);
+        const message = 'Incomplete FACS group discovery: subject group limit exceeded';
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.deep.equal({
+          message, code: 'brand_discovery_group_limit_exceeded',
+        });
+        expect(response.headers.get('x-error')).to.equal(message);
+        expect(viewableStub).to.not.have.been.called;
+        expect(loggerStub.error.callCount).to.equal(errorsBefore);
+        const calls = loggerStub.warn.getCalls().slice(before);
+        expect(calls).to.have.lengthOf(1);
+        expect(calls[0].args[0])
+          .to.equal(`Error resolving brand for org ${ORGANIZATION_ID} site ${SITE_ID}:`);
+        expect(calls[0].args[1]).to.deep.equal({
+          kind: 'object',
+          error: message,
+          status: '500',
+          code: 'brand_discovery_group_limit_exceeded',
+          internalCode: 'facs_group_limit_exceeded',
+          reason: undefined,
+          detail: undefined,
+          providerCode: undefined,
+          flagName: undefined,
+          stackUnavailable: undefined,
+        });
+      });
+
+      [false, true].forEach((rejected) => {
+        it(`${method} sanitizes ${rejected ? 'rejected' : 'returned'} flag-read errors`, async () => {
+          const detail = new Error('private_feature_flag_marker');
+          const query = {
+            select: sinon.stub().returnsThis(),
+            eq: sinon.stub().returnsThis(),
+            then: (resolve) => resolve({ data: null, error: detail }),
+          };
+          mockDataAccess.services.postgrestClient = {
+            from: rejected ? sinon.stub().throws(detail) : sinon.stub().returns(query),
+          };
+          const { controller } = await buildController({
+            mode: 'v2', brand: SAMPLE_BRAND, brands: [SAMPLE_BRAND],
+          });
+          const before = loggerStub.error.callCount;
+          const response = await controller[method](discoveryContext());
+          expect(response.status).to.equal(500);
+          expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+          expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+          const calls = loggerStub.error.getCalls().slice(before);
+          expect(calls).to.have.lengthOf(1);
+          expect(calls[0].args[0])
+            .to.equal(`Error resolving brand for org ${ORGANIZATION_ID} site ${SITE_ID}:`);
+          expect(calls[0].args[1]).to.include({
+            error: 'Failed to read feature flag',
+            code: undefined,
+            reason: rejected ? 'query-error' : 'database-error',
+            detail: detail.message,
+            flagName: 'serenity',
+          });
+          expect(calls[0].args[1].stack).to.match(/^ {4}at readFeatureFlagScopes /);
+          expect(calls[0].args[1].stack).to.have.lengthOf.at.most(2048);
+          expect(calls[0].args[1].stack).to.not.include('Failed to read feature flag');
+        });
+      });
+    });
+
+    it('returns 404 for a unique inaccessible owner', async () => {
+      const { controller } = await buildController({
+        mode: 'v2', brand: SAMPLE_BRAND, viewable: new Set(),
+      });
+      expect((await controller.getBrandForOrgSite(discoveryContext(true))).status).to.equal(404);
+    });
+
+    it('rejects ambiguous singular identity before applying restricted visibility', async () => {
+      const error = Object.assign(new Error('Explicit brand ID required'), {
+        status: 409, code: 'brand_site_ambiguous',
+      });
+      const { controller, viewableStub } = await buildController({ mode: 'v2', brandError: error });
+      const before = loggerStub.error.callCount;
+      const response = await controller.getBrandForOrgSite(discoveryContext(true));
+      expect(response.status).to.equal(409);
+      expect(await response.json()).to.deep.equal({
+        message: BRAND_SITE_AMBIGUOUS_MESSAGE,
+        code: 'brand_site_ambiguous',
+      });
+      expect(viewableStub).to.not.have.been.called;
+      expect(loggerStub.error.callCount).to.equal(before);
+    });
+
+    it('does not expose database details in plural error bodies or headers', async () => {
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        order: sinon.stub().returnsThis(),
+        range: sinon.stub().returnsThis(),
+        then: (resolve) => resolve({
+          error: { message: 'relation private_relation_marker does not exist' },
+        }),
+      };
+      mockDataAccess.services.postgrestClient = { from: () => query };
+      const controller = BrandsController(context, loggerStub, mockEnv);
+      const before = loggerStub.error.callCount;
+      const response = await controller.getBrandsForOrgSite(discoveryContext());
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({ message: 'Failed to resolve brand for site' });
+      expect(response.headers.get('x-error')).to.equal('Failed to resolve brand for site');
+      const calls = loggerStub.error.getCalls().slice(before);
+      expect(calls).to.have.lengthOf(1);
+      expect(calls[0].args[0])
+        .to.equal(`Error resolving brand for org ${ORGANIZATION_ID} site ${SITE_ID}:`);
+      expect(calls[0].args[1]).to.include({
+        error: 'Failed to resolve brand for site',
+        reason: 'database-error',
+        detail: 'relation private_relation_marker does not exist',
+      });
+    });
+
+    for (const [label, options, facs] of [
+      ['database failure', { brandsError: new Error('DB unavailable') }, false],
+      ['truncated discovery', { brandsError: new Error('Incomplete primary-brand discovery') }, false],
+      ['visibility lookup failure', { brands: [SAMPLE_BRAND], visibilityError: new Error('Access unavailable') }, true],
+    ]) {
+      it(`returns an explicit error for plural ${label}`, async () => {
+        const { controller } = await buildController(options);
+        const before = loggerStub.error.callCount;
+        const response = await controller.getBrandsForOrgSite(discoveryContext(facs));
+        expect(response.status).to.equal(500);
+        expect(await response.json()).to.not.have.property('brands');
+        const calls = loggerStub.error.getCalls().slice(before);
+        expect(calls).to.have.lengthOf(1);
+        const failure = options.brandsError ?? options.visibilityError;
+        expect(calls[0].args[0])
+          .to.equal(`Error resolving brand for org ${ORGANIZATION_ID} site ${SITE_ID}:`);
+        expect(calls[0].args[1]).to.include({
+          error: failure.message,
+          code: undefined,
+          reason: undefined,
+          detail: undefined,
+        });
+        expect(calls[0].args[1].stack).to.have.lengthOf.at.most(2048);
+        expect(calls[0].args[1].stack).to.match(/^ {4}at /);
+        expect(failure.stack).to.include(calls[0].args[1].stack);
+      });
+    }
+
+    it('returns 503 instead of empty discovery when storage is unavailable', async () => {
+      mockDataAccess.services.postgrestClient = null;
+      const { controller } = await buildController();
+      expect((await controller.getBrandsForOrgSite(discoveryContext())).status).to.equal(503);
+    });
+
+    it('validates plural identifiers before storage', async () => {
+      const { controller, getBrandsBySiteStub } = await buildController();
+      const request = discoveryContext();
+      request.params.siteId = 'invalid';
+      expect((await controller.getBrandsForOrgSite(request)).status).to.equal(400);
+      expect(getBrandsBySiteStub).to.not.have.been.called;
+    });
+
+    it('rejects a plural cross-organization site before storage', async () => {
+      mockDataAccess.Site.findById.resolves({ getOrganizationId: () => 'other-org' });
+      const { controller, getBrandsBySiteStub } = await buildController();
+      expect((await controller.getBrandsForOrgSite(discoveryContext())).status).to.equal(403);
+      expect(getBrandsBySiteStub).to.not.have.been.called;
+    });
 
     it('returns 200 with the brand when org is v2 and brand resolves', async () => {
       const {
@@ -5813,7 +6790,8 @@ describe('Brands Controller', () => {
 
       expect(response.status).to.equal(500);
       const body = await response.json();
-      expect(body.message).to.match(/Failed to lookup category by name/);
+      expect(body).to.deep.equal({ message: 'Internal server error' });
+      expect(response.headers.get('x-error')).to.equal('Internal server error');
     });
 
     it('returns 409 and logs at warn (not error) when storage raises concurrent-hard-delete 409', async () => {
@@ -8164,8 +9142,8 @@ describe('Brands Controller', () => {
           expect(response.status).to.equal(lookupError ? 500 : 409);
           const body = await response.json();
           if (lookupError) {
-            expect(body.message).to.equal('Failed to verify primary-site organization');
-            expect(response.headers.get('x-error')).to.not.include('private-site-lookup-detail');
+            expect(body.message).to.equal('Internal server error');
+            expect(response.headers.get('x-error')).to.equal('Internal server error');
           } else {
             expect(body.code).to.equal('brand_site_org_mismatch');
             expect(body.message).to.include('brand "New Brand"');
@@ -10073,7 +11051,7 @@ describe('Brands Controller', () => {
         expect(prefillBrandContext).to.have.been.calledOnce;
       });
 
-      it('returns a generic 500 and logs the storage detail with the brand UUID', async () => {
+      it('returns a fixed 500 body and header and logs storage detail with the brand UUID', async () => {
         const { controller } = await buildPrefillController({
           prefillBrandContext: sinon.stub().rejects(
             new Error('Failed to prefill brand context', { cause: { message: 'pg detail' } }),
@@ -10083,7 +11061,8 @@ describe('Brands Controller', () => {
           prefillRequest(customerAuth, { brandContext: DRAFT }),
         );
         expect(response.status).to.equal(500);
-        expect((await response.json()).message).to.equal('Failed to prefill brand context');
+        expect((await response.json()).message).to.equal('Internal server error');
+        expect(response.headers.get('x-error')).to.equal('Internal server error');
         expect(loggerStub.error).to.have.been.calledWithMatch(
           `Error prefilling brand context for brand ${BRAND_UUID} in organization ${ORGANIZATION_ID} (pg detail):`,
         );
@@ -10097,6 +11076,8 @@ describe('Brands Controller', () => {
           prefillRequest(customerAuth, { brandContext: DRAFT }, { brandId: 'Acme Brand' }),
         );
         expect(response.status).to.equal(500);
+        expect((await response.json()).message).to.equal('Internal server error');
+        expect(response.headers.get('x-error')).to.equal('Internal server error');
         expect(loggerStub.error).to.have.been.calledWithMatch(
           `Error prefilling brand context for brand "Acme Brand" in organization ${ORGANIZATION_ID}:`,
         );
@@ -10232,7 +11213,8 @@ describe('Brands Controller', () => {
           ownersError: { message: 'private-db-detail' },
         })));
         expect(response.status).to.equal(500);
-        expect(await response.json()).to.have.property('message', 'Failed to verify shared primary-site owners');
+        expect(await response.json()).to.deep.equal({ message: 'Internal server error' });
+        expect(response.headers.get('x-error')).to.equal('Internal server error');
         expect(loggerStub.error).to.have.been.calledWith(
           '[llmo-8295] primary-site owner lookup failed',
           sinon.match({ organizationId: ORGANIZATION_ID, siteId: NEW_SITE, error: 'private-db-detail' }),
@@ -10256,7 +11238,8 @@ describe('Brands Controller', () => {
           targetError: { message: 'private-target-detail' },
         })));
         expect(response.status).to.equal(500);
-        expect(await response.json()).to.have.property('message', 'Failed to resolve target site');
+        expect(await response.json()).to.deep.equal({ message: 'Internal server error' });
+        expect(response.headers.get('x-error')).to.equal('Internal server error');
         expect(loggerStub.error).to.have.been.calledWith(
           '[llmo-8295] target-site lookup failed',
           sinon.match({ organizationId: ORGANIZATION_ID, error: 'private-target-detail' }),
@@ -10343,6 +11326,28 @@ describe('Brands Controller', () => {
         const body = await response.json();
         expect(body.code).to.equal('siteUrlTaken');
         expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
+        expect(stubs.updateBrand).to.not.have.been.called;
+      });
+
+      it('rejects multiple target owners before vendor propagation or brand writes', async () => {
+        const storage = await import('../../src/support/brands-storage.js');
+        const current = {
+          id: BRAND_UUID, name: 'Acme', status: 'active', baseSiteId: OLD_SITE, semrushSubWorkspaceId: 'ws-9',
+        };
+        const { controller, stubs } = await buildRepointController({
+          current,
+          assertPrimarySiteAvailable: storage.assertPrimarySiteAvailable,
+        });
+        const response = await controller.updateBrandForOrg(repointRequest(sitesPostgrest({
+          primaryOwners: [
+            { id: 'first-owner', semrush_sub_workspace_id: 'first-ws' },
+            { id: 'second-owner', semrush_sub_workspace_id: 'second-ws' },
+          ],
+        })));
+        expect(response.status).to.equal(409);
+        expect((await response.json()).code).to.equal('siteUrlTaken');
+        expect(stubs.propagateSiteUrlToSemrush).to.not.have.been.called;
+        expect(stubs.relinkSiteForRows).to.not.have.been.called;
         expect(stubs.updateBrand).to.not.have.been.called;
       });
 
@@ -11746,15 +12751,12 @@ describe('Brands Controller', () => {
       );
     });
 
-    it('sanitizes only the X-Error header on the untyped-error (500) fallback too, keeping the body raw', async () => {
-      // Same split as the 409 case above, on the OTHER branch of
-      // createErrorResponse: a bare Error with no .status (e.g. the
-      // anchorSiteError DB-failure path) must not have its body message
-      // sanitized just because the header copy needs to be.
+    it('keeps an untyped update storage failure private in both body and X-Error', async () => {
       const err = new Error('DB read failed — connection reset');
       const updateBrandStub = sinon.stub().rejects(err);
 
       const controller = await buildUpdateController({ updateBrand: updateBrandStub });
+      const before = loggerStub.error.callCount;
       const response = await controller.updateBrandForOrg({
         ...context,
         params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
@@ -11765,8 +12767,12 @@ describe('Brands Controller', () => {
 
       expect(response.status).to.equal(500);
       const body = await response.json();
-      expect(body.message).to.equal(err.message); // body keeps the full, unsanitized message
-      expect(response.headers.get('x-error')).to.equal('DB read failed  connection reset');
+      expect(body).to.deep.equal({ message: 'Internal server error' });
+      expect(response.headers.get('x-error')).to.equal('Internal server error');
+      const calls = loggerStub.error.getCalls().slice(before);
+      expect(calls).to.have.lengthOf(1);
+      expect(calls[0].args[1].error).to.equal(err.message);
+      expect(err.message).to.equal('DB read failed — connection reset');
     });
 
     it('succeeds when expectedUpdatedAt matches the persisted row (LLMO-6591)', async () => {

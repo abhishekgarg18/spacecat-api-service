@@ -37,6 +37,13 @@ v2-brands-for-org:
       By default, deleted brands are excluded. Use the `status` query parameter
       to filter by specific status or include deleted brands. Pending review
       candidates are listed only with `include=candidates`.
+      Existing bounded FACS visibility reads remain unchanged: this listing
+      does not opt into site discovery's complete, candidate-scoped grant reads.
+      More than 100 groups and grant-count drift do not introduce new errors;
+      failed database/access lookups remain explicit errors.
+      Visibility uses the first 100 normalized groups and first 500 grants per
+      subject scope, so 200 can contain a partial visible set at those bounds.
+
       For every brand with a non-null Semrush sub-workspace binding, `region`
       and child configuration `regions` are empty arrays, including historical
       rows that still contain region values. Prompt regions are unaffected.
@@ -1244,6 +1251,85 @@ v2-brand-associated-brand-status-for-org:
       '503':
         description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
 
+v2-brands-for-org-site:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: siteId
+      in: path
+      required: true
+      description: Site ID (UUID)
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - brands
+      - customer-config
+    summary: Discover active primary brands for a site
+    description: |
+      Returns all caller-visible active brands whose primary site is the
+      requested site in the requested organization, as V2 brand objects
+      including their UUIDs. Pending, deleted, citation-linked and
+      market-mirror-only relationships do not establish primary ownership.
+      Results are ordered by ascending brand UUID, not name or creation order.
+
+      This endpoint is independent of the organization's onboarding mode:
+      v1-mode organizations can receive persisted active owners or an empty list.
+      The deprecated singular endpoint retains its v2-mode gate.
+
+      Requires organization access and a site belonging to that organization.
+      Only brands the caller can view are returned. Consumers requiring all
+      primary owners must use an identity authorized to view every owner.
+      Empty visible results do not prove that no primary owners exist.
+      Incomplete ownership or visibility reads fail explicitly rather than
+      returning partial results. Restricted sessions exceeding the supported
+      100-group limit receive the documented group-limit error.
+
+      A valid site with no active owners returns 200 with {"brands":[]}.
+      Storage, database, access lookup or completeness failures are explicit
+      errors, never successful empty or partial discovery. This endpoint
+      discovers owners only; per-brand planning belongs to the consumer.
+
+      Shared primary ownership is not currently enabled; multiple-owner behavior
+      requires a separately approved rollout. This API change does not enable it.
+    operationId: getBrandsForOrgSite
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '200':
+        description: Caller-visible active primary owners, possibly empty
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandListResponse'
+      '400':
+        $ref: './responses.yaml#/400'
+      '403':
+        description: Organization access denied or site belongs to another organization
+      '404':
+        description: Organization or site not found
+      '500':
+        description: |
+          Discovery, completeness or access lookup failed. A restricted session
+          exceeding 100 groups receives code brand_discovery_group_limit_exceeded.
+          Retrying unchanged credentials cannot resolve that limit; use an
+          appropriately authorized identity or reduce group membership.
+          Unexpected discovery failures use the fixed message
+          "Failed to resolve brand for site" in the body and x-error header.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandDiscoveryError'
+      '503':
+        description: PostgREST unavailable
+
 v2-brand-for-org-site:
   parameters:
     - name: spaceCatId
@@ -1265,30 +1351,35 @@ v2-brand-for-org-site:
     tags:
       - brands
       - customer-config
-    summary: Resolve the active brand for an (org, site) pair (v2)
+    summary: Resolve the active brand for an (org, site) pair (v2, deprecated)
+    deprecated: true
     description: |
-      Returns the single active brand row that maps to the given site within
-      the given organization. Used by downstream brand-presence pipelines
-      (DRS scheduler, audit-worker geo-brand-presence) to discover the v2
-      `brand_id` to thread onto Job records.
+      Deprecated transition endpoint. Prefer explicit (siteId, brandId) requests
+      with brand-site membership validation. Use the plural /brands endpoint
+      only for deliberate transitional discovery, not implicit fan-out.
+      No removal date is set; migrate all consumers before endpoint removal.
 
-      Gating: returns 404 unless the organization is v2-eligible — meaning
-      `brandalf=true` OR `brandalf_migration=true`. The migration flag
-      surfaces brands during the dual-publish window (BP DB sync is on,
-      v2 brand records exist) so the BP runner can enter the v2 path
-      before brandalf flips fully. Pure-v1 organizations receive 404,
-      which callers interpret as "no v2 brand — fall back to v1 path."
+      Each authenticated call attempts privacy-safe migration usage telemetry.
+      Telemetry excludes tokens, user identities and candidate brands. Its failure
+      does not change the identity response.
 
-      Lookup: `brands.site_id == siteId` AND `status == 'active'` AND
-      `organization_id == orgId`. `brands.site_id` is the authoritative
-      mapping from a brand to its primary site (set during v2 onboarding).
-      `brand_sites` is intentionally not consulted — that join table also
-      stores citation entries, so a `brand_sites` match does not imply a
-      brand IS the brand for that site.
+      Requires organization access and a site belonging to that organization.
+      Returns the unique active primary owner only when the caller can view it
+      and the organization is in v2 onboarding mode. V1-mode organizations,
+      sites without active primary owners and unique owners the caller cannot
+      view return 404. Citation-linked and market-mirror-only relationships do
+      not establish primary ownership.
 
-      LLMO-4592 invariant: ACTIVE brands have a unique `(organization_id,
-      site_id)` pair. If the data violates that invariant, the first row
-      (deterministic by name) is returned and a warning logged.
+      Multiple active primary owners return 409
+      `brand_site_ambiguous`, without candidate metadata; supply an explicit
+      brand UUID or use the plural discovery endpoint for deliberate fan-out.
+      Ambiguity is independent of which owners the caller can view: restricted
+      visibility does not select a unique owner. Failed or incomplete lookup
+      is an error, never inferred uniqueness or a missing brand.
+
+      Restricted sessions exceeding the supported 100-group limit receive the
+      documented group-limit error. Shared primary ownership is not currently
+      enabled; multiple-owner behavior requires a separately approved rollout.
     operationId: getBrandForOrgSite
     security:
       - session_token: []
@@ -1309,8 +1400,24 @@ v2-brand-for-org-site:
       '404':
         description: |
           Organization not found, site not found, organization is not in v2
-          mode, or no active brand for this site.
+          mode, or no visible unique active brand for this site.
+      '409':
+        description: Multiple active primary brands; an explicit brand ID is required
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandSiteAmbiguousError'
       '500':
-        $ref: './responses.yaml#/500'
+        description: |
+          Discovery, completeness or access lookup failed. A restricted session
+          exceeding 100 groups receives code brand_discovery_group_limit_exceeded.
+          Retrying unchanged credentials cannot resolve that limit; use an
+          appropriately authorized identity or reduce group membership.
+          Unexpected discovery failures use the fixed message
+          "Failed to resolve brand for site" in the body and x-error header.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/V2BrandDiscoveryError'
       '503':
         description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)

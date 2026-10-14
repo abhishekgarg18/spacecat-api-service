@@ -323,6 +323,48 @@ describe('ElementsController', () => {
 
   afterEach(() => sinon.restore());
 
+  describe('requested-brand identity failure boundaries', () => {
+    [
+      'listWeeks', 'listOwnedUrls', 'getMarketTrackingTrends', 'getStats',
+      'getUrlInspectorStats', 'getUrlInspectorPromptsCount', 'getCompetitorSummary',
+      'getKpiHeadlines', 'getSourceVisibilityHeadline', 'getTotalResponses', 'listPromptRankings',
+    ].forEach((method) => {
+      [
+        { label: 'ambiguity', message: 'Multiple active primary brands', ambiguity: true },
+        { label: 'unavailable lookup', message: 'Brand storage unavailable' },
+        { label: 'invalid lookup scope', message: 'Organization and site IDs are required' },
+      ].forEach(({ label, message, ambiguity }) => {
+        it(`${method} fails closed on ${label} before Elements work`, async () => {
+          const failure = new Error(message);
+          if (ambiguity) {
+            Object.assign(failure, { status: 409, code: 'brand_site_ambiguous' });
+          }
+          getBrandIdentityStub.rejects(failure);
+          const ctx = fakeContext({
+            url: 'https://api.example.com/elements?siteId=site-of-this-brand&startDate=2026-09-01&endDate=2026-09-02',
+          });
+          const controller = ElementsController(ctx, ctx.log, ENV);
+          const response = await controller[method](ctx);
+          expect(response.status).to.equal(500);
+          expect(getBrandIdentityStub).to.have.been.calledOnce;
+          expect(createElementsServiceStub).to.not.have.been.called;
+          Object.values(serviceStub).forEach((stub) => expect(stub).to.not.have.been.called);
+          expect(ctx.log.error).to.have.been.called;
+        });
+      });
+
+      it(`${method} rejects missing storage before lookup or Elements work`, async () => {
+        const ctx = fakeContext({
+          postgrestClient: null, url: 'https://api.example.com/elements?siteId=site-of-this-brand',
+        });
+        const controller = ElementsController(ctx, ctx.log, ENV);
+        expect((await controller[method](ctx)).status).to.equal(503);
+        expect(getBrandIdentityStub).to.not.have.been.called;
+        expect(createElementsServiceStub).to.not.have.been.called;
+      });
+    });
+  });
+
   // ─── constructor ──────────────────────────────────────────────────────────
 
   describe('requested primary membership across all nine guard paths', () => {

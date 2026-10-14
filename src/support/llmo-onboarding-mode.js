@@ -101,6 +101,7 @@ export async function resolveLlmoOnboardingMode(organizationId, context) {
   } catch (flagError) {
     log.warn(
       `Failed to read brandalf flag for org ${organizationId}: ${flagError.message} — proceeding with default resolution`,
+      { reason: flagError?.cause?.reason, detail: flagError?.cause?.error?.message },
     );
   }
 
@@ -125,6 +126,10 @@ export async function resolveLlmoOnboardingMode(organizationId, context) {
     } catch (migrationFlagError) {
       log.warn(
         `Failed to read brandalf_migration flag for org ${organizationId}: ${migrationFlagError.message} — proceeding with brandalf-only resolution`,
+        {
+          reason: migrationFlagError?.cause?.reason,
+          detail: migrationFlagError?.cause?.error?.message,
+        },
       );
     }
   }

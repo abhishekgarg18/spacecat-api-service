@@ -10,7 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { expect } from 'chai';
+import { expect, use } from 'chai';
+import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 
 import {
@@ -29,6 +30,8 @@ import {
   isValidGroupSubjectId,
   GROUP_SUBJECT_ID_REGEX,
 } from '../../src/support/state-access-mapping-utils.js';
+
+use(chaiAsPromised);
 
 /**
  * Builds a chained PostgREST-style stub for read/write queries. Each
@@ -124,6 +127,20 @@ describe('state-access-mapping-utils helpers', () => {
       expect(resolved).to.have.lengthOf(100);
       expect(resolved[0]).to.equal('1');
       expect(resolved[99]).to.equal('100');
+    });
+
+    it('rejects incomplete group metadata even when the wrapper already capped it', () => {
+      const groups = Array.from({ length: 101 }, (_, i) => String(i + 1));
+      const context = {
+        attributes: {
+          facs: { subjectGroupIds: groups.slice(0, 100) },
+          authInfo: { getProfile: () => ({ facs_grps: groups }) },
+        },
+      };
+      expect(() => resolveSubjectGroupIds(context, { requireComplete: true }))
+        .to.throw('Incomplete FACS group discovery')
+        .with.property('code', 'facs_group_limit_exceeded');
+      expect(resolveSubjectGroupIds(context)).to.have.lengthOf(100);
     });
   });
 
@@ -1021,6 +1038,148 @@ describe('state-access-mapping-utils helpers', () => {
   });
 
   describe('listResourceIdsWithCapability', () => {
+    it('keeps complete-read database details out of the public message', async () => {
+      const detail = { message: 'relation private_relation_marker does not exist' };
+      const client = fakePostgrestClient({ readResult: { data: null, error: detail } });
+      const failure = await expect(listViewableResourceIds(client, {
+        imsOrgId: 'ORG@AdobeOrg', product: 'LLMO', resourceType: 'brand', requireComplete: true,
+      })).to.be.rejected;
+      expect(failure.message).to.equal('Failed to discover FACS grants');
+      expect(failure.cause).to.deep.equal({ reason: 'database-error', error: detail });
+    });
+
+    it('sanitizes rejected complete-read queries', async () => {
+      const detail = new Error('private_relation_marker');
+      const failure = await expect(listViewableResourceIds({
+        from: () => { throw detail; },
+      }, {
+        imsOrgId: 'ORG@AdobeOrg', product: 'LLMO', resourceType: 'brand', requireComplete: true,
+      })).to.be.rejected;
+      expect(failure.message).to.equal('Failed to discover FACS grants');
+      expect(failure.cause).to.deep.equal({ reason: 'query-error', error: detail });
+    });
+
+    it('forwards complete-read and candidate filters through viewable lookup', async () => {
+      const client = fakePostgrestClient({
+        readResult: { data: [], error: null, count: 0 },
+      });
+      await listViewableResourceIds(client, {
+        imsOrgId: 'ORG@AdobeOrg',
+        product: 'LLMO',
+        resourceType: 'brand',
+        resourceIds: ['b1', 'b2'],
+        subjectId: 'u1',
+        subjectGroupIds: ['123'],
+        requireComplete: true,
+      });
+      expect(client.readBuilder.select.withArgs('*', { count: 'exact' }).callCount).to.equal(3);
+      expect(client.readBuilder.in.withArgs('resource_id', ['b1', 'b2']).callCount).to.equal(3);
+      expect(client.readBuilder.order.withArgs('id', { ascending: true }).callCount).to.equal(3);
+    });
+
+    it('reads older grants past row 500 despite a smaller server page cap', async () => {
+      const grants = Array.from({ length: 501 }, (_, i) => ({
+        id: `g${i}`, resource_id: `b${i}`, granted_capabilities: ['llmo/can_view'],
+      }));
+      const client = {
+        from: sinon.stub().callsFake(() => {
+          const builder = fakeQueryBuilder({});
+          builder.then = (resolve, reject) => {
+            const start = builder.range.lastCall.args[0];
+            return Promise.resolve({
+              data: grants.slice(start, start + 200), error: null, count: grants.length,
+            }).then(resolve, reject);
+          };
+          return builder;
+        }),
+      };
+      const ids = await listViewableResourceIds(client, {
+        imsOrgId: 'ORG@AdobeOrg', product: 'LLMO', resourceType: 'brand', requireComplete: true,
+      });
+      expect(ids.size).to.equal(501);
+      expect(ids.has('b500')).to.equal(true);
+      expect(client.from.callCount).to.equal(3);
+    });
+
+    it('chunks large candidate owner sets without dropping the last owner', async () => {
+      const client = fakePostgrestClient({ readResult: { data: [], error: null, count: 0 } });
+      const resourceIds = Array.from({ length: 101 }, (_, i) => `b${i}`);
+      await listViewableResourceIds(client, {
+        imsOrgId: 'ORG@AdobeOrg',
+        product: 'LLMO',
+        resourceType: 'brand',
+        resourceIds,
+        requireComplete: true,
+      });
+      const chunks = client.readBuilder.in.withArgs('resource_id').getCalls().map((c) => c.args[1]);
+      expect(chunks).to.have.lengthOf(2);
+      expect(chunks.flat()).to.deep.equal(resourceIds);
+    });
+
+    [
+      ['missing-count', { data: [], error: null }],
+      ['invalid-data', { data: null, error: null, count: 0 }],
+      ['empty-page', { data: [], error: null, count: 1 }],
+      ['duplicate-id', { data: [{ id: 'g1' }, { id: 'g1' }], error: null, count: 2 }],
+      ['excess-rows', { data: [{ id: 'g1' }], error: null, count: 0 }],
+      ['invalid-id', { data: [{ id: null }], error: null, count: 1 }],
+      ['invalid-count', { data: [], error: null, count: -1 }],
+    ].forEach(([reason, result]) => {
+      it(`rejects complete grant results with ${reason}`, async () => {
+        const client = fakePostgrestClient({ readResult: result });
+        const failure = await expect(listViewableResourceIds(client, {
+          imsOrgId: 'ORG@AdobeOrg', product: 'LLMO', resourceType: 'brand', requireComplete: true,
+        })).to.be.rejected;
+        expect(failure.message).to.equal('Incomplete FACS grant discovery');
+        expect(failure.cause.reason).to.equal(reason);
+      });
+    });
+
+    [
+      { data: [{ id: 'g2' }], error: null, count: 3 },
+      { data: null, error: { message: 'later read failed' } },
+    ].forEach((second) => {
+      const reason = second.error ? 'database-error' : 'count-drift';
+      it(`rejects later-page ${reason} without returning partial grants`, async () => {
+        const client = {
+          from: sinon.stub()
+            .onFirstCall().returns(fakeQueryBuilder({
+              data: [{ id: 'g1', resource_id: 'b1', granted_capabilities: ['llmo/can_view'] }],
+              error: null,
+              count: 2,
+            }))
+            .onSecondCall()
+            .returns(fakeQueryBuilder(second)),
+        };
+        const failure = await expect(listViewableResourceIds(client, {
+          imsOrgId: 'ORG@AdobeOrg', product: 'LLMO', resourceType: 'brand', requireComplete: true,
+        })).to.be.rejected;
+        expect(failure.message).to.equal(
+          second.error ? 'Failed to discover FACS grants' : 'Incomplete FACS grant discovery',
+        );
+        expect(failure.cause.reason).to.equal(reason);
+      });
+    });
+
+    ['brand', 'site'].forEach((resourceType) => {
+      it(`rejects more than 100 groups with a resource-neutral code for ${resourceType}`, async () => {
+        const client = fakePostgrestClient();
+        const failure = await expect(listViewableResourceIds(client, {
+          imsOrgId: 'ORG@AdobeOrg',
+          product: 'LLMO',
+          resourceType,
+          subjectGroupIds: Array.from({ length: 101 }, (_, i) => String(i + 1)),
+          requireComplete: true,
+        })).to.be.rejected;
+        expect(failure).to.include({
+          status: 500,
+          code: 'facs_group_limit_exceeded',
+          message: 'Incomplete FACS group discovery: subject group limit exceeded',
+        });
+        expect(client.fromCalls).to.have.lengthOf(0);
+      });
+    });
+
     it('applies an exact resource filter to every capability subject scope', async () => {
       const client = fakePostgrestClient({ readResult: { data: [], error: null } });
       await listResourceIdsWithCapability(client, {

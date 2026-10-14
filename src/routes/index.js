@@ -14,17 +14,8 @@
  * @import type { FixesController } from "../controllers/fixes.js"
  */
 
-/**
- * Extracts parameter names from a route pattern. For example, for the route pattern
- * /sites/:siteId/audits/:auditType, the parameter names are siteId and auditType.
- * The parameter names are prefixed with a colon (:).
- *
- * @param routePattern - The route pattern.
- * @return {string[]} - An array of parameter names.
- */
-function extractParamNames(routePattern) {
-  return routePattern.split('/').filter((segment) => segment.startsWith(':')).map((param) => param.slice(1));
-}
+import { extractParamNames } from '../utils/route-utils.js';
+import { SITE_BRAND_DISCOVERY_ROUTES } from '../utils/site-brand-discovery-routes.js';
 
 /**
  * Checks if a given route pattern is static. A static route pattern is a route pattern
@@ -391,7 +382,8 @@ export default function getRouteHandlers(
     'DELETE /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': brandsController.deletePromptByBrandAndId,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/delete': brandsController.bulkDeletePromptsByBrand,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/check': brandsController.checkPromptsByBrand,
-    'GET /v2/orgs/:spaceCatId/sites/:siteId/brand': brandsController.getBrandForOrgSite,
+    ...Object.fromEntries(Object.entries(SITE_BRAND_DISCOVERY_ROUTES)
+      .map(([route, method]) => [route, brandsController[method]])),
     'GET /organizations/:organizationId/projects': organizationsController.getProjectsByOrganizationId,
     'GET /organizations/:organizationId/projects/:projectId/sites': organizationsController.getSitesByProjectIdAndOrganizationId,
     'GET /organizations/:organizationId/by-project-name/:projectName/sites': organizationsController.getSitesByProjectNameAndOrganizationId,

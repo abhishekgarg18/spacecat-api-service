@@ -22,6 +22,7 @@ import {
 
 import routeFacsCapabilities, { isFacsRebacResource } from '../../src/routes/facs-capabilities.js';
 import { isOpportunityDerivedCollectionRoute } from '../../src/support/facs-composite-resolvers.js';
+import { SITE_BRAND_DISCOVERY_ROUTES } from '../../src/utils/site-brand-discovery-routes.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(testDir, '..', '..');
@@ -42,18 +43,25 @@ const FORWARD_DECLARED_ROUTES = new Set([]);
 const FORWARD_DECLARED_ROUTE_PARAMS = new Set([]);
 
 /**
- * Reads `src/routes/index.js` and returns the set of every `'METHOD /path'` literal
- * declared as a route key. Implementation mirrors the regex used elsewhere to lock
- * the route surface (e.g. `test/routes/index.test.js`).
+ * Collects route literals and the shared discovery declarations. Router tests
+ * independently pin the shared declarations to registered handlers.
  */
 function loadAllDeclaredRoutes() {
   const source = readFileSync(join(projectRoot, 'src/routes/index.js'), 'utf8');
   const re = /'((?:GET|HEAD|POST|PATCH|PUT|DELETE) \/[^']*)'/g;
-  const out = new Set();
+  const out = new Set(Object.keys(SITE_BRAND_DISCOVERY_ROUTES));
   for (const m of source.matchAll(re)) {
     out.add(m[1]);
   }
   return out;
+}
+
+function loadAllDeclaredRouteParams(discoveryRoutes = SITE_BRAND_DISCOVERY_ROUTES) {
+  const source = [
+    readFileSync(join(projectRoot, 'src/routes/index.js'), 'utf8'),
+    ...Object.keys(discoveryRoutes),
+  ].join('\n');
+  return new Set([...source.matchAll(/:([a-zA-Z_][a-zA-Z0-9_]*)/g)].map((match) => match[1]));
 }
 
 /**
@@ -82,6 +90,14 @@ function loadAllDeclaredRoutes() {
  * product maps. The invariant applies once for the union, not per product.
  */
 describe('routeFacsCapabilities', () => {
+  it('classifies plural primary-brand discovery as LLMO view', () => {
+    const route = 'GET /v2/orgs/:spaceCatId/sites/:siteId/brands';
+    expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
+    expect(routeFacsCapabilities.FACS_NON_RESOURCE_PARAMS).to.include('spaceCatId');
+    expect(routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES.LLMO.brand)
+      .to.include('brandId');
+  });
+
   it('guards product-details with llmo/can_view on the existing brand resource', () => {
     const route = 'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/product-details';
     expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
@@ -510,30 +526,36 @@ describe('routeFacsCapabilities', () => {
   /**
    * Resource Identification — pins the structural contract for
    * `PRODUCTS_FACS_RESOURCE_PARAM_ALIASES` and the exhaustive classification
-   * invariant against every `:param` in `src/routes/index.js` (see
+   * invariant against every `:param` in the router and shared discovery routes (see
    * mac-state-layer.md §"Resource Identification").
    */
   describe('PRODUCTS_FACS_RESOURCE_PARAM_ALIASES', () => {
-    let allRouteParams;
-    before(() => {
-      const source = readFileSync(join(projectRoot, 'src/routes/index.js'), 'utf8');
-      allRouteParams = new Set();
-      // Extract `:param` segments from route patterns.
-      const re = /:([a-zA-Z_][a-zA-Z0-9_]*)/g;
-      for (const m of source.matchAll(re)) {
-        allRouteParams.add(m[1]);
-      }
-      // Include params from forward-declared routes too — they're real
-      // params that will surface in `src/routes/index.js` once H4 lands.
-      FORWARD_DECLARED_ROUTE_PARAMS.forEach((p) => allRouteParams.add(p));
-    });
-
     function unionOfProductAliases() {
       return new Set(
         Object.values(routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES)
           .flatMap((perProductResources) => Object.values(perProductResources).flat()),
       );
     }
+
+    let allRouteParams;
+    before(() => {
+      allRouteParams = loadAllDeclaredRouteParams();
+      // Include params from forward-declared routes too — they're real
+      // params that will surface in `src/routes/index.js` once H4 lands.
+      FORWARD_DECLARED_ROUTE_PARAMS.forEach((p) => allRouteParams.add(p));
+    });
+
+    it('includes new discovery path parameters in the classification gate', () => {
+      const params = loadAllDeclaredRouteParams({
+        ...SITE_BRAND_DISCOVERY_ROUTES,
+        'GET /v2/collections/:unclassifiedCollectionId': 'test-only-handler',
+      });
+      const classified = new Set([
+        ...unionOfProductAliases(), ...routeFacsCapabilities.FACS_NON_RESOURCE_PARAMS,
+      ]);
+      expect([...params].filter((param) => !classified.has(param)))
+        .to.deep.equal(['unclassifiedCollectionId']);
+    });
 
     it('keys are uppercase product codes that exist in PRODUCTS_ROUTES', () => {
       const productKeys = Object.keys(routeFacsCapabilities.PRODUCTS_ROUTES);
@@ -619,7 +641,7 @@ describe('routeFacsCapabilities', () => {
       ).to.deep.equal([]);
     });
 
-    it('every alias claimed by any product corresponds to a real :param in src/routes/index.js', () => {
+    it('every alias claimed by any product corresponds to a real declared route :param', () => {
       const claimedByAnyProduct = unionOfProductAliases();
       const stale = [...claimedByAnyProduct].filter((alias) => !allRouteParams.has(alias));
       expect(
@@ -632,7 +654,7 @@ describe('routeFacsCapabilities', () => {
     // when adding ANY endpoint"): every dynamic :param must be classified so
     // facsWrapper can resolve or correctly ignore the ReBAC resource for a route.
     // A new endpoint cannot merge until its param lands in exactly one bucket.
-    it('every :param in src/routes/index.js is classified (resource OR non-resource)', () => {
+    it('every declared route :param is classified (resource OR non-resource)', () => {
       const claimedByAnyProduct = unionOfProductAliases();
       const nonResource = new Set(routeFacsCapabilities.FACS_NON_RESOURCE_PARAMS);
       const unclassified = [...allRouteParams].filter(

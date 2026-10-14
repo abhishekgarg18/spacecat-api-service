@@ -76,6 +76,11 @@ site:
 
       Single-owner primary URL changes follow the existing Semrush propagation
       path. Semrush market-mirror URLs remain immutable and return 403.
+
+      If the subsequent active-primary brand lookup detects ambiguous identity,
+      the baseURL update returns 409 with code `brand_site_ambiguous`.
+      No site fields are updated, and the response contains no candidate brand
+      identities.
     operationId: patchSite
     security:
       - admin_key: [ ]
@@ -115,18 +120,26 @@ site:
         description: >-
           The primary site is shared (shared_site_url_immutable), the URL is
           already used by another site (siteUrlTaken), or Semrush quota is
-          exceeded (quotaExceeded).
+          exceeded (quotaExceeded). An ambiguous active-primary brand lookup
+          returns brand_site_ambiguous without candidate brand identities.
+        headers:
+          x-error:
+            description: Sanitized message when the ambiguity guard rejects the update.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                message:
-                  type: string
-                  example: Updating the URL of a shared primary site is not allowed
-                code:
-                  type: string
-                  example: shared_site_url_immutable
+              anyOf:
+                - $ref: './schemas.yaml#/V2BrandSiteAmbiguousError'
+                - type: object
+                  properties:
+                    message:
+                      type: string
+                      example: Updating the URL of a shared primary site is not allowed
+                    code:
+                      type: string
+                      example: shared_site_url_immutable
       '500':
         $ref: './responses.yaml#/500'
   delete:

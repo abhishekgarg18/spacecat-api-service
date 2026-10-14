@@ -144,6 +144,17 @@ describe('BrandClaimsCommand', () => {
       expect(slackContext.say.calledWithMatch(/Brand claims \*enabled\* for brand "Acme"/)).to.be.true;
     });
 
+    it('reports ambiguous URL identity without changing flags or site audits', async () => {
+      getBrandBySiteStub.rejects(Object.assign(new Error('Multiple active primary brands'), {
+        status: 409, code: 'brand_site_ambiguous',
+      }));
+      await BrandClaimsCommand(context).execute('enable-brand-claims https://example.com', slackContext);
+      expect(setBrandClaimsEnabledStub).to.not.have.been.called;
+      expect(mockConfiguration.enableHandlerForSite).to.not.have.been.called;
+      expect(mockConfiguration.save).to.not.have.been.called;
+      expect(slackContext.say.calledWithMatch(/Multiple active primary brands/)).to.equal(true);
+    });
+
     it('flips the flag but leaves the audit unchanged when the brand has no primary site', async () => {
       setBrandClaimsEnabledStub.resolves({ id: BRAND_ID, name: 'Acme', site_id: null });
 

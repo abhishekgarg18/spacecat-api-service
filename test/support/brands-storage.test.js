@@ -33,6 +33,7 @@ import {
   getBrandUrlSources,
   getBrandCompetitors,
   getBrandBySite,
+  getBrandsBySite,
   listBrandIdsForSite,
   listSiteIdsForBrands,
   isSemrushMarketMirrorSite,
@@ -1710,23 +1711,147 @@ describe('brands-storage', () => {
     });
   });
 
+  describe('getBrandsBySite', () => {
+    const SITE_ID = PRODUCT_SITE_ID;
+    const SECOND_ID = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
+
+    function pagedClient(pages) {
+      const query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        order: sinon.stub().returnsThis(),
+        range: sinon.stub().returnsThis(),
+        then: (resolve) => resolve(pages.shift()),
+      };
+      return { from: sinon.stub().returns(query), query };
+    }
+
+    it('returns a genuine empty complete result', async () => {
+      const client = pagedClient([{ data: [], count: 0, error: null }]);
+      expect(await getBrandsBySite(ORG_ID, SITE_ID, client)).to.deep.equal([]);
+      expect(client.from).to.have.been.calledOnceWith('brands');
+      expect(client.query.eq.args).to.deep.equal([
+        ['organization_id', ORG_ID], ['status', 'active'], ['site_id', SITE_ID],
+      ]);
+      expect(client.query.select.firstCall.args[1]).to.deep.equal({ count: 'exact' });
+    });
+
+    it('keeps database detail in the cause rather than the public message', async () => {
+      const detail = { message: 'relation private_relation_marker does not exist' };
+      const client = pagedClient([{ error: detail }]);
+      const failure = await expect(getBrandsBySite(ORG_ID, SITE_ID, client)).to.be.rejected;
+      expect(failure.message).to.equal('Failed to resolve brand for site');
+      expect(failure.cause).to.deep.equal({ reason: 'database-error', error: detail });
+    });
+
+    it('sanitizes rejected query errors as well as PostgREST error results', async () => {
+      const detail = new Error('private_relation_marker');
+      const failure = await expect(getBrandsBySite(ORG_ID, SITE_ID, {
+        from: () => { throw detail; },
+      })).to.be.rejected;
+      expect(failure.message).to.equal('Failed to resolve brand for site');
+      expect(failure.cause).to.deep.equal({ reason: 'query-error', error: detail });
+    });
+
+    [
+      ['missing-count', { data: [] }],
+      ['invalid-count', { data: [], count: -1 }],
+      ['invalid-data', { data: null, count: 0 }],
+      ['empty-page', { data: [], count: 1 }],
+      ['excess-rows', { data: [makeBrandRow()], count: 0 }],
+      ['invalid-id', { data: [{ id: null }], count: 1 }],
+    ].forEach(([reason, result]) => {
+      it(`preserves the ${reason} diagnostic without changing the public message`, async () => {
+        const client = pagedClient([result]);
+        const failure = await expect(getBrandsBySite(ORG_ID, SITE_ID, client)).to.be.rejected;
+        expect(failure.message).to.equal('Incomplete primary-brand discovery');
+        expect(failure.cause.reason).to.equal(reason);
+      });
+    });
+
+    it('fetches all owners when the server returns smaller pages than requested', async () => {
+      const client = pagedClient([
+        { data: [makeBrandRow({ site_id: SITE_ID })], count: 2, error: null },
+        { data: [makeBrandRow({ id: SECOND_ID, name: 'Sibling', site_id: SITE_ID })], count: 2, error: null },
+      ]);
+      const brands = await getBrandsBySite(ORG_ID, SITE_ID, client);
+      expect(brands.map((brand) => brand.id)).to.deep.equal([BRAND_ID, SECOND_ID]);
+      expect(brands.every((brand) => brand.baseSiteId === SITE_ID)).to.equal(true);
+      expect(client.query.range.args).to.deep.equal([[0, 999], [1, 1000]]);
+      expect(client.query.order).to.have.been.calledWith('id', { ascending: true });
+    });
+
+    for (const [label, response] of [
+      ['missing count', { data: [] }],
+      ['null rows', { data: null, count: 0 }],
+      ['negative count', { data: [], count: -1 }],
+      ['noninteger count', { data: [], count: 0.5 }],
+      ['truncated empty page', { data: [], count: 1 }],
+      ['too many rows', { data: [makeBrandRow()], count: 0 }],
+      ['missing brand ID', { data: [{ id: null }], count: 1 }],
+    ]) {
+      it(`rejects ${label} rather than returning successful discovery`, async () => {
+        await expect(getBrandsBySite(ORG_ID, SITE_ID, pagedClient([response])))
+          .to.be.rejectedWith('Incomplete primary-brand discovery');
+      });
+    }
+
+    it('rejects a changing total across pages', async () => {
+      const client = pagedClient([
+        { data: [makeBrandRow()], count: 2 },
+        { data: [makeBrandRow({ id: SECOND_ID })], count: 3 },
+      ]);
+      const failure = await expect(getBrandsBySite(ORG_ID, SITE_ID, client)).to.be.rejected;
+      expect(failure.message).to.equal('Incomplete primary-brand discovery');
+      expect(failure.cause.reason).to.equal('count-drift');
+    });
+
+    it('rejects duplicate owners across pages', async () => {
+      const client = pagedClient([
+        { data: [makeBrandRow()], count: 2 },
+        { data: [makeBrandRow()], count: 2 },
+      ]);
+      const failure = await expect(getBrandsBySite(ORG_ID, SITE_ID, client)).to.be.rejected;
+      expect(failure.message).to.equal('Incomplete primary-brand discovery');
+      expect(failure.cause.reason).to.equal('duplicate-id');
+    });
+
+    it('propagates a later-page database failure instead of returning a partial list', async () => {
+      const client = pagedClient([
+        { data: [makeBrandRow()], count: 2 },
+        { error: { message: 'page failed' } },
+      ]);
+      await expect(getBrandsBySite(ORG_ID, SITE_ID, client))
+        .to.be.rejectedWith('Failed to resolve brand for site');
+    });
+
+    it('detects ambiguity even when each server page contains only one owner', async () => {
+      const client = pagedClient([
+        { data: [makeBrandRow({ name: 'Z-last' })], count: 2 },
+        { data: [makeBrandRow({ id: SECOND_ID, name: 'A-first' })], count: 2 },
+      ]);
+      await expect(getBrandBySite(ORG_ID, SITE_ID, client))
+        .to.be.rejected.and.eventually.include({ status: 409, code: 'brand_site_ambiguous' });
+    });
+  });
+
   describe('getBrandBySite', () => {
     const SITE_ID = '33333333-3333-4333-8333-333333333333';
 
-    it('returns null when postgrestClient is missing', async () => {
-      expect(await getBrandBySite(ORG_ID, SITE_ID, null)).to.be.null;
+    it('rejects when postgrestClient is missing', async () => {
+      await expect(getBrandBySite(ORG_ID, SITE_ID, null)).to.be.rejectedWith('Brand storage unavailable');
     });
 
-    it('returns null when postgrestClient has no from method', async () => {
-      expect(await getBrandBySite(ORG_ID, SITE_ID, {})).to.be.null;
+    it('rejects when postgrestClient has no from method', async () => {
+      await expect(getBrandBySite(ORG_ID, SITE_ID, {})).to.be.rejectedWith('Brand storage unavailable');
     });
 
-    it('returns null when organizationId is missing', async () => {
-      expect(await getBrandBySite('', SITE_ID, { from: () => {} })).to.be.null;
+    it('rejects when organizationId is missing', async () => {
+      await expect(getBrandBySite('', SITE_ID, { from: () => {} })).to.be.rejectedWith('Organization and site IDs');
     });
 
-    it('returns null when siteId is missing', async () => {
-      expect(await getBrandBySite(ORG_ID, '', { from: () => {} })).to.be.null;
+    it('rejects when siteId is missing', async () => {
+      await expect(getBrandBySite(ORG_ID, '', { from: () => {} })).to.be.rejectedWith('Organization and site IDs');
     });
 
     it('returns brand from primary site_id match', async () => {
@@ -1734,7 +1859,7 @@ describe('brands-storage', () => {
         site_id: SITE_ID,
         brand_sites: [{ site_id: SITE_ID, paths: [], sites: { base_url: 'https://site.com' } }],
       });
-      const query = createChainableQuery({ data: [dbRow], error: null });
+      const query = createChainableQuery({ data: [dbRow], error: null, count: 1 });
       const postgrestClient = { from: sinon.stub().returns(query) };
 
       const result = await getBrandBySite(ORG_ID, SITE_ID, postgrestClient);
@@ -1744,28 +1869,29 @@ describe('brands-storage', () => {
     it('returns null when no brand has site_id matching the site', async () => {
       // brand_sites is intentionally NOT used as a fallback (it stores
       // citation entries too), so a brand with site_id=NULL never matches.
-      const query = createChainableQuery({ data: [], error: null });
+      const query = createChainableQuery({ data: [], error: null, count: 0 });
       const postgrestClient = { from: sinon.stub().returns(query) };
 
       expect(await getBrandBySite(ORG_ID, SITE_ID, postgrestClient)).to.be.null;
     });
 
-    it('returns the first row deterministically and warns when multiple matches violate LLMO-4592', async () => {
+    it('rejects ambiguity instead of selecting the first owner', async () => {
       const r1 = makeBrandRow({ id: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa', name: 'A-Brand' });
       const r2 = makeBrandRow({ id: 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb', name: 'B-Brand' });
-      const query = createChainableQuery({ data: [r1, r2], error: null });
+      const query = createChainableQuery({ data: [r1, r2], error: null, count: 2 });
       const postgrestClient = { from: sinon.stub().returns(query) };
       const log = { warn: sinon.stub() };
 
-      const result = await getBrandBySite(ORG_ID, SITE_ID, postgrestClient, log);
-      expect(result.id).to.equal('aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa');
+      await expect(getBrandBySite(ORG_ID, SITE_ID, postgrestClient, log))
+        .to.be.rejected.and.eventually.include({ status: 409, code: 'brand_site_ambiguous' });
       expect(log.warn).to.have.been.calledOnce;
-      expect(log.warn.firstCall.args[0]).to.match(/LLMO-4592/);
+      expect(log.warn.firstCall.args[0]).to.include('brand_site_ambiguous');
+      expect(log.warn.firstCall.args[0]).to.not.include(r1.id);
     });
 
     it('logs nothing when log has no warn method (single match)', async () => {
       const dbRow = makeBrandRow({ site_id: SITE_ID });
-      const query = createChainableQuery({ data: [dbRow], error: null });
+      const query = createChainableQuery({ data: [dbRow], error: null, count: 1 });
       const postgrestClient = { from: sinon.stub().returns(query) };
 
       // No log argument at all — must not throw.
@@ -2177,7 +2303,34 @@ describe('brands-storage', () => {
         expect(err.message).to.not.include('private-db-detail');
         expect(log.error).to.have.been.calledOnce;
         expect(log.error.firstCall.args[1]).to.include({ organizationId: ORG_ID, siteId: SITE_ID });
-        expect(log.error.firstCall.args[1].error).to.include('private-db-detail');
+        if (label.endsWith('flag')) {
+          expect(log.error.firstCall.args[1]).to.include({
+            error: 'Failed to read feature flag', detail: 'private-db-detail',
+          });
+        } else {
+          expect(log.error.firstCall.args[1].error).to.include('private-db-detail');
+        }
+      });
+    });
+
+    [
+      ['Serenity', 'feature_flags'],
+      ['rollout', 'rolloutFlags'],
+    ].forEach(([label, table]) => {
+      it(`bounds private ${label} flag diagnostics without changing the public failure`, async () => {
+        const providerMessage = `private-db-detail-${'x'.repeat(1024)}`;
+        const err = await check(policyClient({
+          [table]: { data: null, error: { message: providerMessage } },
+        })).catch((error) => error);
+        expect(err.message).to.match(/^Failed to read shared primary-site/);
+        expect(err.message).to.not.include('private-db-detail');
+        expect(log.error).to.have.been.calledOnce;
+        expect(log.error.firstCall.args[1]).to.include({
+          organizationId: ORG_ID,
+          siteId: SITE_ID,
+          error: 'Failed to read feature flag',
+          detail: providerMessage.slice(0, 512),
+        });
       });
     });
 
@@ -8055,7 +8208,7 @@ describe('brands-storage', () => {
       // The rows live in the same database as the brand read beside them, so an
       // error here is a real fault, not a default-off signal.
       await expect(readSerenityFlagScopes(ORG_ID, flagClient(null, { message: 'boom' })))
-        .to.be.rejectedWith('Failed to read feature flag serenity: boom');
+        .to.be.rejectedWith(/^Failed to read feature flag$/);
     });
 
     it('leaves the brand readers free of the flag query, so internal reads do not pay for it', async () => {

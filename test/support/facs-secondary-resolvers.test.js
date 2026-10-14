@@ -124,6 +124,124 @@ describe('facs-secondary-resolvers', () => {
   });
 
   describe('secondaryResolvers.llmoSiteToBrands', () => {
+    it('derives matcher parameters from the leaf route declaration', async () => {
+      const match = sandbox.stub().returns({ params: { tenantId: 'org-1', primarySiteId: 's1' } });
+      const resolver = await esmock('../../src/support/facs-secondary-resolvers.js', {
+        '../../src/utils/site-brand-discovery-routes.js': {
+          SITE_BRAND_DISCOVERY_ROUTES: {
+            'GET /discovery/:tenantId/:primarySiteId': 'getBrandsForOrgSite',
+          },
+        },
+        '../../src/utils/route-utils.js': { default: match },
+      });
+      context.pathInfo = { method: 'GET', suffix: '/discovery/org-1/s1' };
+      context.attributes = {};
+      expect(await resolver.secondaryResolvers.llmoSiteToBrands(context, {
+        resourceId: 's1', capability: 'llmo/can_view', product: 'LLMO', subjectId: 'u@AdobeID',
+      })).to.equal(true);
+      expect(match.firstCall.args[2].dynamicRoutes['GET /discovery/:tenantId/:primarySiteId'].paramNames)
+        .to.deep.equal(['tenantId', 'primarySiteId']);
+    });
+
+    ['brand', 'brands', 'brands/'].forEach((suffix) => {
+      it(`preserves wrapper metadata while refreshing ${suffix} discovery identity`, async () => {
+        context.pathInfo = { method: 'GET', suffix: `/v2/orgs/org-1/sites/s1/${suffix}` };
+        const auditContext = { requestId: 'wrapper-request' };
+        context.attributes = {
+          facs: {
+            auditContext,
+            enabled: false,
+            product: 'ASO',
+            subjectId: 'previous-subject',
+            subjectGroupIds: ['previous-group'],
+          },
+        };
+        const granted = await mod.secondaryResolvers.llmoSiteToBrands(context, {
+          resourceId: 's1',
+          capability: 'llmo/can_view',
+          product: 'LLMO',
+          subjectId: 'u@AdobeID',
+          subjectGroupIds: ['g1'],
+        });
+        expect(granted).to.equal(true);
+        expect(context.attributes.facs).to.deep.equal({
+          auditContext,
+          enabled: true,
+          product: 'LLMO',
+          subjectId: 'u@AdobeID',
+          subjectGroupIds: ['g1'],
+        });
+        expect(context.attributes.facs.auditContext).to.equal(auditContext);
+        expect(listBrandIdsForSiteStub).to.not.have.been.called;
+        expect(listResourceIdsWithCapabilityStub).to.not.have.been.called;
+      });
+
+      it(`defers ${suffix} discovery to per-brand filtering without inferring identity`, async () => {
+        context.pathInfo = { method: 'GET', suffix: `/v2/orgs/org-1/sites/s1/${suffix}` };
+        context.attributes = {};
+        const granted = await mod.secondaryResolvers.llmoSiteToBrands(context, {
+          resourceId: 's1',
+          capability: 'llmo/can_view',
+          product: 'LLMO',
+          subjectId: 'u@AdobeID',
+          subjectGroupIds: ['g1'],
+        });
+        expect(granted).to.equal(true);
+        expect(context.attributes.facs).to.deep.equal({
+          enabled: true, product: 'LLMO', subjectId: 'u@AdobeID', subjectGroupIds: ['g1'],
+        });
+        expect(listBrandIdsForSiteStub.called).to.equal(false);
+        expect(listResourceIdsWithCapabilityStub.called).to.equal(false);
+        expect(context.log.debug.calledWithMatch({ defer: 'site-brand-discovery' })).to.equal(true);
+        expect(context.log.info.called).to.equal(false);
+      });
+    });
+
+    it('uses the same case-insensitive method normalization as routing', async () => {
+      context.pathInfo = { method: 'get', suffix: '/v2/orgs/org-1/sites/s1/brands' };
+      context.attributes = {};
+      listBrandIdsForSiteStub.resolves(new Set());
+      listResourceIdsWithCapabilityStub.resolves(new Set());
+      expect(await mod.secondaryResolvers.llmoSiteToBrands(context, {
+        resourceId: 's1', capability: 'llmo/can_view', product: 'LLMO', subjectId: 'u@AdobeID',
+      })).to.equal(true);
+      expect(context.attributes.facs).to.include({ enabled: true, product: 'LLMO' });
+      expect(listResourceIdsWithCapabilityStub).to.not.have.been.called;
+    });
+
+    [
+      { product: 'ASO', capability: 'llmo/can_view' },
+      { product: 'LLMO', capability: 'llmo/can_edit' },
+    ].forEach(({ product, capability }) => {
+      it(`does not defer discovery for ${product} ${capability}`, async () => {
+        context.pathInfo = { method: 'GET', suffix: '/v2/orgs/org-1/sites/s1/brands' };
+        context.attributes = {};
+        listBrandIdsForSiteStub.resolves(new Set(['b1']));
+        listResourceIdsWithCapabilityStub.resolves(new Set());
+        expect(await mod.secondaryResolvers.llmoSiteToBrands(context, {
+          resourceId: 's1', product, capability, subjectId: 'u@AdobeID',
+        })).to.equal(false);
+        expect(context.attributes).to.not.have.property('facs');
+      });
+    });
+
+    [
+      { method: 'POST', suffix: '/v2/orgs/org-1/sites/s1/brands' },
+      { method: 'GET', suffix: '/v2/orgs/org-1/sites/s1/brands/extra' },
+      { method: 'GET', suffix: '/sites/s1/audits' },
+    ].forEach((pathInfo) => {
+      it(`does not defer unrelated ${pathInfo.method} ${pathInfo.suffix}`, async () => {
+        context.pathInfo = pathInfo;
+        context.attributes = {};
+        listBrandIdsForSiteStub.resolves(new Set(['b1']));
+        listResourceIdsWithCapabilityStub.resolves(new Set());
+        expect(await mod.secondaryResolvers.llmoSiteToBrands(context, {
+          resourceId: 's1', capability: 'llmo/can_view', product: 'LLMO', subjectId: 'u@AdobeID',
+        })).to.equal(false);
+        expect(context.attributes).to.not.have.property('facs');
+      });
+    });
+
     it('maps resourceId → siteId and delegates to hasCapabilityOnSiteBrands', async () => {
       listBrandIdsForSiteStub.resolves(new Set(['b1']));
       listResourceIdsWithCapabilityStub.resolves(new Set(['b1']));

@@ -1078,9 +1078,11 @@ describe('Entitlements Controller', () => {
         const query = {
           select: sandbox.stub().returnsThis(),
           eq: sandbox.stub().returnsThis(),
-          order: sandbox.stub().resolves({
+          order: sandbox.stub().returnsThis(),
+          range: sandbox.stub().resolves({
             data: [{ id: 'brand-123', status: 'active', site_id: siteId }],
             error: null,
+            count: 1,
           }),
         };
         return {
@@ -1115,9 +1117,18 @@ describe('Entitlements Controller', () => {
           siteEnrollment: mockCreatedSiteEnrollment,
         });
 
-        const result = await entitlementController.createSiteEntitlement(buildContext());
+        const context = buildContext();
+        const result = await entitlementController.createSiteEntitlement(context);
 
         expect(result.status).to.equal(201);
+        const query = context.dataAccess.services.postgrestClient.from.firstCall.returnValue;
+        expect(query.select).to.have.been.calledWithExactly(sinon.match.string, { count: 'exact' });
+        expect(query.eq).to.have.been.calledWithExactly('organization_id', organizationId);
+        expect(query.eq).to.have.been.calledWithExactly('site_id', siteId);
+        expect(query.eq).to.have.been.calledWithExactly('status', 'active');
+        expect(query.order).to.have.been.calledWithExactly('id', { ascending: true });
+        expect(query.range).to.have.been.calledWithExactly(0, 999);
+        expect(context.log.error).to.not.have.been.called;
         // One recurring schedule per prompt-suggestion pipeline.
         expect(fakeDrsClient.createSchedule).to.have.been.calledThrice;
         expect(fakeDrsClient.createSchedule.getCalls().every(
@@ -1146,14 +1157,35 @@ describe('Entitlements Controller', () => {
           siteEnrollment: mockCreatedSiteEnrollment,
         });
         const context = buildContext();
-        context.dataAccess.services.postgrestClient.from('brands').order.resolves({
-          data: [], error: null,
+        context.dataAccess.services.postgrestClient.from('brands').range.resolves({
+          data: [], error: null, count: 0,
         });
         const result = await entitlementController.createSiteEntitlement(context);
         expect(result.status).to.equal(201);
         expect(fakeDrsClient.createSchedule).not.to.have.been.called;
         expect(context.log.info).to.have.been.calledWithMatch(/skipped.*reason=no-active-primary-brand/);
         expect(context.log.info).not.to.have.been.calledWithMatch(/provisioned recurring schedules/);
+        expect(context.log.error).to.not.have.been.called;
+      });
+
+      it('reports incomplete primary discovery without scheduling or failing the entitlement', async () => {
+        mockTierClient.checkValidEntitlement.resolves({ entitlement: buildEntitlement('FREE_TRIAL') });
+        mockTierClient.createEntitlement.resolves({
+          entitlement: buildEntitlement('PAID'),
+          siteEnrollment: mockCreatedSiteEnrollment,
+        });
+        const context = buildContext();
+        context.dataAccess.services.postgrestClient.from('brands').range.resolves({
+          data: [], error: null,
+        });
+        const result = await entitlementController.createSiteEntitlement(context);
+        expect(result.status).to.equal(201);
+        expect(fakeDrsClient.createSchedule).not.to.have.been.called;
+        expect(fakeDrsClient.submitJob).not.to.have.been.called;
+        expect(context.log.error).to.have.been.calledWithExactly(
+          `Failed to resolve active primary brand for prompt suggestions site ${siteId}: Incomplete primary-brand discovery`,
+        );
+        expect(context.log.info).not.to.have.been.calledWithMatch(/skipped|provisioned recurring schedules/);
       });
 
       it('does not fire for a non-LLMO product even on trial→paid', async () => {

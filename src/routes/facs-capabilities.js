@@ -998,6 +998,7 @@ const routeFacsCapabilities = {
       'GET /sites/:siteId/config/scraper': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/categories': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/sites/:siteId/brand': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/sites/:siteId/brands': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/topics': 'llmo/can_view',
       // POST as query / bulk-read (S2S confirms these are :read).
       'POST /organizations/:organizationId/userDetails': 'llmo/can_view',

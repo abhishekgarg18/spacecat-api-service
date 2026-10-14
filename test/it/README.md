@@ -93,7 +93,13 @@ test/it/
 | Opportunity view | `opportunity-view.js`, `opportunity-view-agentic.js` | GET /sites/:siteId/opportunity-views/:opportunityId (narrative families; agentic errors with its server-side selectors) | ~44 |
 | FACS-enforced list reads | `facs-list-reads.js` | The opportunity-, suggestion- and fix-derived reads FACS narrows by opportunity type (`/sites/:siteId/opportunities`, `.../by-status`, `.../top-paid`, `.../fixes`, `.../deployed-opportunities`, `.../edge-deployed-urls`, `POST .../opportunities\|suggestions/by-urls\|by-topics\|by-claims`) and the prerender view's edge-deployment overlay, under enforced FACS | ~26 |
 
-**Total**: ~170+ test cases across 17 test suites.
+The table lists shared test factories; PostgreSQL-only contract suites live in
+`postgres/`, including `site-brand-discovery.test.js`. That suite exercises
+`GET /v2/orgs/:spaceCatId/sites/:siteId/{brand,brands}` through the real middleware
+and database, with zero/one/two primary owners, FACS visibility and S2S discovery.
+Only external LaunchDarkly flag evaluation is stubbed for the restricted-grant
+cases. The shared-site uniqueness fixture is confined to the disposable Docker
+database and restores the captured index definition after each case.
 
 ### What Each Test Validates
 

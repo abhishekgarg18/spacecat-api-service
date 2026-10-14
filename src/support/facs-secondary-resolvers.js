@@ -11,11 +11,19 @@
  */
 
 import { hasText } from '@adobe/spacecat-shared-utils';
+import { SITE_BRAND_DISCOVERY_ROUTES } from '../utils/site-brand-discovery-routes.js';
+import matchPath, { extractParamNames } from '../utils/route-utils.js';
 import { listBrandIdsForSite } from './brands-storage.js';
 import {
   listResourceIdsWithCapability,
   resolveSubjectGroupIds,
 } from './state-access-mapping-utils.js';
+
+const discoveryRoutes = {
+  staticRoutes: {},
+  dynamicRoutes: Object.fromEntries(Object.keys(SITE_BRAND_DISCOVERY_ROUTES)
+    .map((route) => [route, { handler: () => true, paramNames: extractParamNames(route) }])),
+};
 
 /**
  * Cross-resource ReBAC check for site-scoped LLMO routes: does `subjectId` hold
@@ -100,13 +108,38 @@ export async function hasCapabilityOnSiteBrands(context, {
  * Secondary-resource resolver registry passed to `facsWrapper` as
  * `secondaryResolvers`. Each key matches
  * `PRODUCTS_FACS_SECONDARY_RESOURCE.<product>.resolver` in
- * `src/routes/facs-capabilities.js`. Resolvers return `true` to grant, `false`
- * to deny; a thrown error is treated by the wrapper as deny (fail-closed).
+ * `src/routes/facs-capabilities.js`. `true` admits the request; discovery
+ * collections stamp FACS metadata and defer final authorization/filtering to
+ * their controller, rather than granting a site. `false` or a thrown error denies.
  */
 export const secondaryResolvers = {
   llmoSiteToBrands: (context, {
     resourceId, capability, product, subjectId, subjectGroupIds,
-  }) => hasCapabilityOnSiteBrands(context, {
-    siteId: resourceId, product, subjectId, subjectGroupIds, capability,
-  }),
+  }) => {
+    const { method, suffix } = context.pathInfo ?? {};
+    if (product === 'LLMO' && capability === 'llmo/can_view'
+      && hasText(method) && hasText(suffix) && matchPath(method, suffix, discoveryRoutes)) {
+      // Discovery is a brand collection, not a site grant. Defer to the controller's
+      // org/site validation and per-brand filter, even for zero or inaccessible owners.
+      context.attributes.facs = {
+        ...context.attributes.facs,
+        // Fresh authority fields must follow the spread so stale metadata cannot override them.
+        enabled: true,
+        product,
+        subjectId,
+        subjectGroupIds: subjectGroupIds ?? resolveSubjectGroupIds(context),
+      };
+      context.log?.debug?.({
+        tag: 'facs-secondary',
+        defer: 'site-brand-discovery',
+        siteId: resourceId,
+        product,
+        capability,
+      }, 'FACS discovery admission defers authorization to org/site checks and brand filtering');
+      return true;
+    }
+    return hasCapabilityOnSiteBrands(context, {
+      siteId: resourceId, product, subjectId, subjectGroupIds, capability,
+    });
+  },
 };

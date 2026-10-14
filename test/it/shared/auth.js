@@ -138,9 +138,10 @@ export async function createLlmoAdminToken() {
  * solely from a seeded state-layer binding on MANAGED_BRAND_ID. `sub` must match
  * the seeded binding's `subject_id` (BRAND_MANAGER_SUBJECT).
  */
-export async function createBrandManagerToken() {
+export async function createBrandManagerToken({ subjectGroupIds } = {}) {
   return signToken({
     sub: BRAND_MANAGER_SUBJECT,
+    ...(subjectGroupIds ? { facs_grps: subjectGroupIds } : {}),
     email: BRAND_MANAGER_SUBJECT,
     is_admin: false,
     is_llmo_administrator: false,
@@ -314,15 +315,18 @@ export async function createReadOnlyAdminToken() {
  * `Consumer.findByClientIdAndImsOrgId(client_id, org)`, so the seeded Consumer row
  * must use these same identifiers and ACTIVE status for the request to be honored.
  *
- * @param {{ clientId: string, imsOrgId: string }} opts
+ * @param {{ clientId: string, imsOrgId: string, tenantImsOrgId?: string }} opts
  * @returns {Promise<string>}
  */
-export async function createS2SConsumerToken({ clientId, imsOrgId }) {
+export async function createS2SConsumerToken({ clientId, imsOrgId, tenantImsOrgId }) {
   return signToken({
     sub: `s2s:${clientId}`,
     is_s2s_consumer: true,
     client_id: clientId,
     org: imsOrgId,
+    ...(tenantImsOrgId ? {
+      tenants: [{ id: tenantImsOrgId.split('@')[0], subServices: [], entitlement: {} }],
+    } : {}),
   });
 }
 

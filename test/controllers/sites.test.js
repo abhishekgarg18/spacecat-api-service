@@ -28,6 +28,10 @@ import sinon, { stub } from 'sinon';
 
 import SitesController, { resolveOrgDefaultSite } from '../../src/controllers/sites.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
+import {
+  BRAND_SITE_AMBIGUOUS_CODE,
+  BRAND_SITE_AMBIGUOUS_MESSAGE,
+} from '../../src/support/brands-storage.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -1300,6 +1304,91 @@ describe('Sites Controller', () => {
       'message',
       'Could not verify whether this site URL is editable; please retry',
     );
+  });
+
+  it('preserves the URL when primary-brand identity is ambiguous', async () => {
+    const site = sites[0];
+    site.save = sandbox.spy(site.save);
+    getBrandBySiteStub.rejects(Object.assign(new Error('Multiple active primary brands'), {
+      status: 409, code: BRAND_SITE_AMBIGUOUS_CODE,
+    }));
+    const response = await sitesController.updateSite({
+      params: { siteId: SITE_IDS[0] },
+      data: { baseURL: 'https://changed.example.com', deliveryType: 'other' },
+      dataAccess: { services: { postgrestClient: { from: () => {} } } },
+      ...defaultAuthAttributes,
+    });
+    expect(response.status).to.equal(409);
+    expect(await response.json()).to.deep.equal({
+      message: BRAND_SITE_AMBIGUOUS_MESSAGE, code: BRAND_SITE_AMBIGUOUS_CODE,
+    });
+    expect(response.headers.get('x-error'))
+      .to.equal(BRAND_SITE_AMBIGUOUS_MESSAGE);
+    expect(site.save).to.have.not.been.called;
+    expect(propagateSiteUrlToSemrushStub).to.have.not.been.called;
+  });
+
+  it('keeps an unrelated lookup 409 on the existing 500 path without changing the URL', async () => {
+    const site = sites[0];
+    site.save = sandbox.spy(site.save);
+    const failure = Object.assign(new Error('private_unrelated_conflict'), {
+      status: 409, code: 'unrelated_conflict',
+    });
+    getBrandBySiteStub.rejects(failure);
+    const before = loggerStub.error.callCount;
+    const response = await sitesController.updateSite({
+      params: { siteId: SITE_IDS[0] },
+      data: { baseURL: 'https://changed.example.com', deliveryType: 'other' },
+      dataAccess: { services: { postgrestClient: { from: () => {} } } },
+      ...defaultAuthAttributes,
+    });
+    expect(response.status).to.equal(500);
+    expect(await response.json()).to.deep.equal({
+      message: 'Could not verify whether this site URL is editable; please retry',
+    });
+    expect(response.headers.get('x-error')).to.not.include('private_unrelated_conflict');
+    expect(loggerStub.error.getCalls().slice(before).map(({ args }) => args)).to.deep.equal([[
+      'updateSite: failed to resolve Semrush-brand attachment for URL-immutability guard',
+      {
+        siteId: site.getId(), error: failure.message, reason: undefined, detail: undefined,
+      },
+    ]]);
+    expect(site.save).to.not.have.been.called;
+    expect(propagateSiteUrlToSemrushStub).to.not.have.been.called;
+  });
+
+  [
+    { reason: 'count-drift' },
+    { reason: 'database-error', detail: 'private-provider-detail' },
+  ].forEach(({ reason, detail }) => {
+    it(`logs attachment lookup ${reason} diagnostics without changing the URL`, async () => {
+      const site = sites[0];
+      site.save = sandbox.spy(site.save);
+      const failure = new Error('Incomplete primary-brand discovery', {
+        cause: { reason, error: detail ? new Error(detail) : undefined },
+      });
+      getBrandBySiteStub.rejects(failure);
+      const before = loggerStub.error.callCount;
+      const response = await sitesController.updateSite({
+        params: { siteId: SITE_IDS[0] },
+        data: { baseURL: 'https://changed.example.com', deliveryType: 'other' },
+        dataAccess: { services: { postgrestClient: { from: () => {} } } },
+        ...defaultAuthAttributes,
+      });
+      expect(response.status).to.equal(500);
+      expect(await response.json()).to.deep.equal({
+        message: 'Could not verify whether this site URL is editable; please retry',
+      });
+      expect(response.headers.get('x-error')).to.not.include('private-provider-detail');
+      expect(loggerStub.error.getCalls().slice(before).map(({ args }) => args)).to.deep.equal([[
+        'updateSite: failed to resolve Semrush-brand attachment for URL-immutability guard',
+        {
+          siteId: site.getId(), error: failure.message, reason, detail,
+        },
+      ]]);
+      expect(site.save).to.have.not.been.called;
+      expect(propagateSiteUrlToSemrushStub).to.have.not.been.called;
+    });
   });
 
   it('returns bad request when updating a site if id not provided', async () => {

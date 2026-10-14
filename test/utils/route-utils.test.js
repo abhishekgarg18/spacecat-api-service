@@ -12,6 +12,16 @@
 
 import { expect } from 'chai';
 import matchPath, { sanitizePath } from '../../src/utils/route-utils.js';
+import * as routeUtils from '../../src/utils/route-utils.js';
+
+describe('extractParamNames', () => {
+  it('derives ordered parameters from a route declaration', () => {
+    expect(routeUtils.extractParamNames).to.be.a('function');
+    expect(routeUtils.extractParamNames('GET /v2/orgs/:orgId/sites/:primarySiteId/brands'))
+      .to.deep.equal(['orgId', 'primarySiteId']);
+    expect(routeUtils.extractParamNames('GET /health')).to.deep.equal([]);
+  });
+});
 
 describe('matchPath', () => {
   const staticRoutes = {

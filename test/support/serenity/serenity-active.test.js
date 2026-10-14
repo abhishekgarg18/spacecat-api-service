@@ -126,6 +126,23 @@ describe('isSerenityActiveForOrg', () => {
     expect(log.error).to.have.been.calledOnce;
   });
 
+  ['database-error', 'query-error'].forEach((reason) => {
+    it(`logs ${reason} provider detail while keeping failed reads off and uncached`, async () => {
+      const log = fakeLog();
+      readScopesStub.onFirstCall().rejects(new Error('Failed to read feature flag', {
+        cause: { reason, error: new Error('private-provider-detail') },
+      }));
+      readScopesStub.onSecondCall().resolves(scopes({ org: true }));
+      expect(await isSerenityActiveForOrg(fakeCtx(), ORG, log)).to.equal(false);
+      expect(log.error).to.have.been.calledOnceWithExactly(
+        `[serenity] readCachedFlagScopes: failed to read serenity flag for org ${ORG}: Failed to read feature flag`,
+        { reason, detail: 'private-provider-detail' },
+      );
+      expect(await isSerenityActiveForOrg(fakeCtx(), ORG, log)).to.equal(true);
+      expect(readScopesStub).to.have.been.calledTwice;
+    });
+  });
+
   it('does not require a logger', async () => {
     readScopesStub.resolves(scopes({ org: true }));
     expect(await isSerenityActiveForOrg(fakeCtx(), ORG)).to.equal(true);

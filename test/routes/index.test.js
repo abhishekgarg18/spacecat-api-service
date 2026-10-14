@@ -13,7 +13,10 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import getRouteHandlers from '../../src/routes/index.js';
+import routeRequiredCapabilities from '../../src/routes/required-capabilities.js';
+import routeFacsCapabilities from '../../src/routes/facs-capabilities.js';
 import matchPath from '../../src/utils/route-utils.js';
+import { SITE_BRAND_DISCOVERY_ROUTES } from '../../src/utils/site-brand-discovery-routes.js';
 
 describe('getRouteHandlers', () => {
   const mockAuditsController = {
@@ -161,6 +164,8 @@ describe('getRouteHandlers', () => {
   };
 
   const mockBrandsController = {
+    getBrandForOrgSite: sinon.stub(),
+    getBrandsForOrgSite: sinon.stub(),
     getBrandsForOrganization: sinon.stub(),
     getBrandGuidelinesForSite: sinon.stub(),
     listBrandsForOrg: sinon.stub(),
@@ -1128,6 +1133,7 @@ describe('getRouteHandlers', () => {
       'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/deactivate',
       'POST /v2/orgs/:spaceCatId/semrush-onboarding',
       'GET /v2/orgs/:spaceCatId/sites/:siteId/brand',
+      'GET /v2/orgs/:spaceCatId/sites/:siteId/brands',
       'GET /org/:spaceCatId/brands/:brandId/fanout-report',
       'GET /org/:spaceCatId/brands/all/brand-presence/filter-dimensions',
       'GET /org/:spaceCatId/brands/:brandId/brand-presence/filter-dimensions',
@@ -1561,6 +1567,19 @@ describe('getRouteHandlers', () => {
       'GET /organizations/:organizationId/task-management/connections/:connectionId/issue-types',
     ];
     expect(Object.keys(dynamicRoutes)).to.have.members(expectedDynamicRouteKeys);
+    const discovery = dynamicRoutes['GET /v2/orgs/:spaceCatId/sites/:siteId/brands'];
+    expect(discovery.handler).to.equal(mockBrandsController.getBrandsForOrgSite);
+    expect(discovery.paramNames).to.deep.equal(['spaceCatId', 'siteId']);
+    expect(SITE_BRAND_DISCOVERY_ROUTES).to.deep.equal({
+      'GET /v2/orgs/:spaceCatId/sites/:siteId/brand': 'getBrandForOrgSite',
+      'GET /v2/orgs/:spaceCatId/sites/:siteId/brands': 'getBrandsForOrgSite',
+    });
+    Object.entries(SITE_BRAND_DISCOVERY_ROUTES).forEach(([route, method]) => {
+      expect(dynamicRoutes[route].handler).to.equal(mockBrandsController[method]);
+      expect(dynamicRoutes[route].paramNames).to.deep.equal(['spaceCatId', 'siteId']);
+      expect(routeRequiredCapabilities[route]).to.equal('organization:read');
+      expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
+    });
     for (const [endpoint, suffix] of [
       ['Filters', 'filters'], ['Dashboard', 'dashboard'], ['ProductDetails', 'product-details'],
       ['PromptDetails', 'prompt-details'],

@@ -26,6 +26,11 @@ const PATH_REGEX = /^\/[a-zA-Z0-9\-_/.:]+(\/[a-zA-Z0-9\-_/.:])*$/;
 describe('routeRequiredCapabilities', () => {
   const entries = Object.entries(routeRequiredCapabilities);
 
+  it('requires organization read for plural primary-brand discovery', () => {
+    expect(routeRequiredCapabilities['GET /v2/orgs/:spaceCatId/sites/:siteId/brands'])
+      .to.equal('organization:read');
+  });
+
   it('requires brand:read for all four Product Analysis routes', () => {
     ['filters', 'dashboard', 'product-details', 'prompt-details'].forEach((endpoint) => {
       const route = `GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/${endpoint}`;

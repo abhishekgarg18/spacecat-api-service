@@ -13,6 +13,14 @@
 import { hasText } from '@adobe/spacecat-shared-utils';
 
 /**
+ * @param {string} routePattern - Route declaration containing colon-prefixed parameters.
+ * @returns {string[]} Parameter names in path order.
+ */
+export function extractParamNames(routePattern) {
+  return routePattern.split('/').filter((segment) => segment.startsWith(':')).map((param) => param.slice(1));
+}
+
+/**
  * Matches the http method and path to a route handler. Returns null if no match.
  * @param {string} httpMethod - HTTP method
  * @param {string} incomingPath - Incoming path

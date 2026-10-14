@@ -51,6 +51,7 @@ const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 500;
 const MAX_GROUP_SUBJECT_IDS = 100;
 
+export const FACS_GROUP_LIMIT_EXCEEDED_CODE = 'facs_group_limit_exceeded';
 export const GROUP_SUBJECT_ID_REGEX = /^[1-9][0-9]{0,18}$/;
 
 export function isValidGroupSubjectId(value) {
@@ -78,13 +79,26 @@ function sanitizeGroupSubjectIds(values, max = Infinity) {
   return ids;
 }
 
-export function resolveSubjectGroupIds(context) {
+function groupDiscoveryLimitError() {
+  return Object.assign(
+    new Error('Incomplete FACS group discovery: subject group limit exceeded'),
+    { status: 500, code: FACS_GROUP_LIMIT_EXCEEDED_CODE },
+  );
+}
+
+export function resolveSubjectGroupIds(context, { requireComplete = false } = {}) {
   const fromFacs = context?.attributes?.facs?.subjectGroupIds;
+  const fromProfile = (requireComplete || !Array.isArray(fromFacs))
+    ? context?.attributes?.authInfo?.getProfile?.()?.facs_grps : undefined;
+  if (requireComplete && [fromFacs, fromProfile]
+    .some((values) => sanitizeGroupSubjectIds(values).length > MAX_GROUP_SUBJECT_IDS)) {
+    throw groupDiscoveryLimitError();
+  }
   if (Array.isArray(fromFacs)) {
     return sanitizeGroupSubjectIds(fromFacs, MAX_GROUP_SUBJECT_IDS);
   }
   return sanitizeGroupSubjectIds(
-    context?.attributes?.authInfo?.getProfile?.()?.facs_grps,
+    fromProfile,
     MAX_GROUP_SUBJECT_IDS,
   );
 }
@@ -128,7 +142,7 @@ function applySubjectFilter(query, { subjectType, subjectId, subjectIds }) {
 }
 
 function applyResourceFilter(query, {
-  resourceType, resourceId, compositeKeyType1, compositeKeyValue1,
+  resourceType, resourceId, resourceIds, compositeKeyType1, compositeKeyValue1,
 }) {
   let q = query;
   if (resourceType) {
@@ -136,6 +150,9 @@ function applyResourceFilter(query, {
   }
   if (resourceId) {
     q = q.eq('resource_id', resourceId);
+  }
+  if (Array.isArray(resourceIds)) {
+    q = q.in('resource_id', resourceIds);
   }
   // Composite-key qualifier filters (opt-in) — only narrow when supplied, so
   // qualifier-agnostic callers (listResourceIdsWithCapability, the sites/brands
@@ -167,33 +184,89 @@ function applyResourceFilter(query, {
  * @param {string[]} [filters.subjectIds]
  * @param {string} [filters.resourceType]
  * @param {string} [filters.resourceId]
+ * @param {string[]} [filters.resourceIds]    - Internal candidate-resource filter.
+ * @param {boolean} [filters.requireComplete] - Internal complete-read contract.
  * @param {number} [filters.limit=50]          - Default 50; hard cap 500.
  * @returns {Promise<object[]>}
  */
 export async function listFacsAccessMappings(postgrestClient, filters = {}) {
-  const { imsOrgId, product, limit } = filters;
+  const {
+    imsOrgId, product, limit, requireComplete,
+  } = filters;
   if (!imsOrgId) {
     throw new Error('listFacsAccessMappings: imsOrgId is required');
   }
   if (!product) {
     throw new Error('listFacsAccessMappings: product is required');
   }
-  const off = clampOffset(filters.offset);
-  let query = postgrestClient
-    .from('facs_access_mappings')
-    .select('*')
-    .eq('ims_org_id', imsOrgId)
-    .eq('product', product)
-    .is('revoked_at', null)
-    .order('created_at', { ascending: false })
-    .range(off, off + clampLimit(limit) - 1);
-  query = applySubjectFilter(query, filters);
-  query = applyResourceFilter(query, filters);
-  const { data, error } = await query;
-  if (error) {
-    throw new Error(`listFacsAccessMappings failed: ${error.message}`);
-  }
-  return data ?? [];
+  const rows = [];
+  const seen = new Set();
+  let total;
+  do {
+    const off = requireComplete ? rows.length : clampOffset(filters.offset);
+    let result;
+    try {
+      let query = postgrestClient.from('facs_access_mappings');
+      query = requireComplete ? query.select('*', { count: 'exact' }) : query.select('*');
+      query = query.eq('ims_org_id', imsOrgId)
+        .eq('product', product)
+        .is('revoked_at', null)
+        .order('created_at', { ascending: false });
+      if (requireComplete) {
+        query = query.order('id', { ascending: true });
+      }
+      query = query.range(off, off + clampLimit(limit) - 1);
+      query = applySubjectFilter(query, filters);
+      query = applyResourceFilter(query, filters);
+      // eslint-disable-next-line no-await-in-loop
+      result = await query;
+    } catch (error) {
+      if (!requireComplete) {
+        throw error;
+      }
+      throw new Error('Failed to discover FACS grants', { cause: { reason: 'query-error', error } });
+    }
+    const { data, error, count } = requireComplete ? (result ?? {}) : result;
+    if (error) {
+      if (requireComplete) {
+        throw new Error('Failed to discover FACS grants', {
+          cause: { reason: 'database-error', error },
+        });
+      }
+      throw new Error(`listFacsAccessMappings failed: ${error.message}`);
+    }
+    if (!requireComplete) {
+      return data ?? [];
+    }
+    let reason;
+    if (!Array.isArray(data)) {
+      reason = 'invalid-data';
+    } else if (count == null) {
+      reason = 'missing-count';
+    } else if (!Number.isSafeInteger(count) || count < 0) {
+      reason = 'invalid-count';
+    } else if (total !== undefined && count !== total) {
+      reason = 'count-drift';
+    } else if (rows.length + data.length > count) {
+      reason = 'excess-rows';
+    } else if (data.length === 0 && rows.length < count) {
+      reason = 'empty-page';
+    }
+    if (reason) {
+      throw new Error('Incomplete FACS grant discovery', { cause: { reason } });
+    }
+    total = count;
+    for (const row of data) {
+      if (typeof row?.id !== 'string' || !row.id || seen.has(row.id)) {
+        throw new Error('Incomplete FACS grant discovery', {
+          cause: { reason: typeof row?.id === 'string' && row.id ? 'duplicate-id' : 'invalid-id' },
+        });
+      }
+      seen.add(row.id);
+      rows.push(row);
+    }
+  } while (rows.length < total);
+  return rows;
 }
 
 /**
@@ -207,8 +280,9 @@ export async function listFacsAccessMappings(postgrestClient, filters = {}) {
  * Org-scoped grants always apply; the user-scoped read runs only when a
  * `subjectId` is known (a missing subjectId must NOT widen the query — without
  * the `subject_id` filter PostgREST would return every user's bindings). Bounded
- * by `MAX_LIST_LIMIT` per subject scope, mirroring the list endpoints.
- * Pass `resourceId` when authorizing one resource to filter before that limit.
+ * by `MAX_LIST_LIMIT` per subject scope unless `requireComplete` is requested.
+ * Complete reads page every candidate match with verified counts. Candidate sets
+ * are chunked to keep PostgREST URLs bounded. Ordinary list endpoint limits stay unchanged.
  *
  * @param {object} postgrestClient
  * @param {object} args
@@ -216,43 +290,62 @@ export async function listFacsAccessMappings(postgrestClient, filters = {}) {
  * @param {string} args.product       - REQUIRED. Uppercase product code.
  * @param {string} args.resourceType  - REQUIRED. e.g. 'site' | 'brand'.
  * @param {string} [args.resourceId]  - Optional exact resource filter.
+ * @param {string[]} [args.resourceIds] - Optional candidate-resource set.
+ * @param {boolean} [args.requireComplete] - Reject incomplete discovery, page all matches.
  * @param {string} args.capability    - REQUIRED. Fully-qualified `<product>/<cap>`.
  * @param {string} [args.subjectId]   - Caller's canonical user id (JWT sub).
  * @param {string[]} [args.subjectGroupIds] - Caller's IMS group ids.
  * @returns {Promise<Set<string>>} resource_ids on which the caller holds `capability`.
  */
 export async function listResourceIdsWithCapability(postgrestClient, {
-  imsOrgId, product, resourceType, resourceId, subjectId, subjectGroupIds, capability,
+  imsOrgId, product, resourceType, resourceId, resourceIds,
+  subjectId, subjectGroupIds, capability, requireComplete,
 }) {
   const subjectScopes = [{ subjectType: 'org', subjectId: imsOrgId }];
   if (subjectId) {
     subjectScopes.push({ subjectType: 'user', subjectId });
   }
   const groupIds = sanitizeGroupSubjectIds(subjectGroupIds);
+  if (requireComplete && groupIds.length > MAX_GROUP_SUBJECT_IDS) {
+    throw groupDiscoveryLimitError();
+  }
   for (let i = 0; i < groupIds.length; i += MAX_GROUP_SUBJECT_IDS) {
     const subjectIds = groupIds.slice(i, i + MAX_GROUP_SUBJECT_IDS);
     if (subjectIds.length > 0) {
       subjectScopes.push({ subjectType: 'group', subjectIds });
     }
   }
-  const pages = await Promise.all(subjectScopes.map((scope) => listFacsAccessMappings(
-    postgrestClient,
-    {
-      imsOrgId,
-      product,
-      resourceType,
-      resourceId,
-      subjectType: scope.subjectType,
-      subjectId: scope.subjectId,
-      subjectIds: scope.subjectIds,
-      limit: MAX_LIST_LIMIT,
-    },
-  )));
   const ids = new Set();
-  for (const rows of pages) {
-    for (const row of rows) {
-      if ((row.granted_capabilities ?? []).includes(capability)) {
-        ids.add(row.resource_id);
+  const candidateChunks = [];
+  if (Array.isArray(resourceIds)) {
+    for (let i = 0; i < resourceIds.length; i += 100) {
+      candidateChunks.push(resourceIds.slice(i, i + 100));
+    }
+  } else {
+    candidateChunks.push(undefined);
+  }
+  for (const candidates of candidateChunks) {
+    // eslint-disable-next-line no-await-in-loop
+    const pages = await Promise.all(subjectScopes.map((scope) => listFacsAccessMappings(
+      postgrestClient,
+      {
+        imsOrgId,
+        product,
+        resourceType,
+        resourceId,
+        resourceIds: candidates,
+        subjectType: scope.subjectType,
+        subjectId: scope.subjectId,
+        subjectIds: scope.subjectIds,
+        limit: MAX_LIST_LIMIT,
+        requireComplete,
+      },
+    )));
+    for (const rows of pages) {
+      for (const row of rows) {
+        if ((row.granted_capabilities ?? []).includes(capability)) {
+          ids.add(row.resource_id);
+        }
       }
     }
   }
@@ -271,19 +364,23 @@ export async function listResourceIdsWithCapability(postgrestClient, {
  * @param {string} args.imsOrgId      - REQUIRED. Canonical caller org id.
  * @param {string} args.product       - REQUIRED. Uppercase product code.
  * @param {string} args.resourceType  - REQUIRED. e.g. 'site' | 'brand'.
+ * @param {string[]} [args.resourceIds] - Optional candidate-resource set.
+ * @param {boolean} [args.requireComplete] - Reject incomplete discovery, page all matches.
  * @param {string} [args.subjectId]   - Caller's canonical user id (JWT sub).
  * @param {string[]} [args.subjectGroupIds] - Caller's IMS group ids.
  * @returns {Promise<Set<string>>} resource_ids the caller may view.
  */
 export async function listViewableResourceIds(postgrestClient, {
-  imsOrgId, product, resourceType, subjectId, subjectGroupIds,
+  imsOrgId, product, resourceType, resourceIds, subjectId, subjectGroupIds, requireComplete,
 }) {
   return listResourceIdsWithCapability(postgrestClient, {
     imsOrgId,
     product,
     resourceType,
+    resourceIds,
     subjectId,
     subjectGroupIds,
+    requireComplete,
     capability: `${product.toLowerCase()}/can_view`,
   });
 }

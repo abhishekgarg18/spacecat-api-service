@@ -344,7 +344,7 @@ describe('feature-flags-storage', () => {
 
     it('throws on postgrest error', async () => {
       const { client } = makeClient({ data: null, error: { message: 'boom' } });
-      await expect(read(client)).to.be.rejectedWith('Failed to read feature flag brandalf: boom');
+      await expect(read(client)).to.be.rejectedWith(/^Failed to read feature flag$/);
     });
   });
 
@@ -524,14 +524,29 @@ describe('feature-flags-storage', () => {
       })).to.be.rejectedWith('PostgREST client is required for feature flags');
     });
 
-    it('throws on postgrest error, naming the flag', async () => {
-      const chain = makeSelectChain({ data: null, error: { message: 'boom' } });
-      await expect(readFeatureFlagScopes({
+    it('keeps returned PostgREST details in the cause rather than the public message', async () => {
+      const detail = { message: 'private_relation_marker' };
+      const chain = makeSelectChain({ data: null, error: detail });
+      const failure = await expect(readFeatureFlagScopes({
         organizationId: ORG,
         product: 'LLMO',
         flagName: 'serenity',
         postgrestClient: { from: sandbox.stub().returns({ select: chain.select }) },
-      })).to.be.rejectedWith('Failed to read feature flag serenity: boom');
+      })).to.be.rejected;
+      expect(failure.message).to.equal('Failed to read feature flag');
+      expect(failure.cause).to.deep.equal({ reason: 'database-error', error: detail, flagName: 'serenity' });
+    });
+
+    it('keeps rejected PostgREST details in the cause rather than the public message', async () => {
+      const detail = new Error('private_relation_marker');
+      const failure = await expect(readFeatureFlagScopes({
+        organizationId: ORG,
+        product: 'LLMO',
+        flagName: 'serenity',
+        postgrestClient: { from: sandbox.stub().throws(detail) },
+      })).to.be.rejected;
+      expect(failure.message).to.equal('Failed to read feature flag');
+      expect(failure.cause).to.deep.equal({ reason: 'query-error', error: detail, flagName: 'serenity' });
     });
   });
 

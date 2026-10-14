@@ -164,7 +164,10 @@ async function readCachedFlagScopes(ctx, spaceCatId, flagName, log) {
   } catch (e) {
     // Fail safe (off) on a transient read error, and do NOT cache it so a
     // recovered DB takes effect on the very next call rather than after a TTL.
-    log?.error?.(`[serenity] readCachedFlagScopes: failed to read ${flagName} flag for org ${spaceCatId}: ${e?.message}`);
+    log?.error?.(`[serenity] readCachedFlagScopes: failed to read ${flagName} flag for org ${spaceCatId}: ${e?.message}`, {
+      reason: e?.cause?.reason,
+      detail: e?.cause?.error?.message,
+    });
     return null;
   }
 

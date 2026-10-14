@@ -26,6 +26,8 @@ import {
 } from './serenity/serenity-active.js';
 import { sanitizeRegions } from './customer-config-mapper.js';
 
+export const BRAND_SITE_AMBIGUOUS_CODE = 'brand_site_ambiguous';
+export const BRAND_SITE_AMBIGUOUS_MESSAGE = 'Multiple active primary brands; an explicit brand ID is required';
 export const SLACK_ONBOARDING_CREATED_BY = 'llmo-slack-onboarding';
 export const BRAND_BASE_SITE_CONFLICT = 'brand_base_site_conflict';
 export const BRAND_DUPLICATE_ACTIVE_NAME = 'brand_duplicate_active_name';
@@ -835,7 +837,12 @@ export async function assertSharedPrimarySiteEligible({
     });
   } catch (error) {
     log.error('[llmo-8295] shared primary-site rollout lookup failed', {
-      organizationId, siteId, brandId, error: error.message,
+      organizationId,
+      siteId,
+      brandId,
+      error: error.message,
+      detail: typeof error.cause?.error?.message === 'string'
+        ? error.cause.error.message.slice(0, 512) : undefined,
     });
     throw new Error('Failed to read shared primary-site rollout policy', { cause: error });
   }
@@ -861,7 +868,12 @@ export async function assertSharedPrimarySiteEligible({
     ]);
   } catch (error) {
     log.error('[llmo-8295] shared primary-site policy lookup failed', {
-      organizationId, siteId, brandId, error: error.message,
+      organizationId,
+      siteId,
+      brandId,
+      error: error.message,
+      detail: typeof error.cause?.error?.message === 'string'
+        ? error.cause.error.message.slice(0, 512) : undefined,
     });
     throw new Error('Failed to read shared primary-site policy', { cause: error });
   }
@@ -1761,58 +1773,101 @@ export async function getBrandCompetitors(brandId, postgrestClient) {
 }
 
 /**
- * Resolves the single active brand for a given (organization, site) pair.
- *
- * Lookup is `brands.site_id === siteId` AND `status === 'active'` AND
- * `organization_id === organizationId`. `brands.site_id` is the authoritative
- * mapping from a brand to its primary site — set during v2 onboarding. Per
- * LLMO-4592, ACTIVE brands have a unique `(organization_id, site_id)` pair
- * when site_id is set.
- *
- * `brand_sites` is intentionally NOT used here: that join table also stores
- * citation entries (sites the brand mentions), so a `brand_sites` row
- * matching `site_id` does not mean the brand IS the brand for that site.
- * Brands missing `site_id` are not considered v2-onboarded for this site
- * and resolve to null (404 at the endpoint).
- *
- * If the data violates the LLMO-4592 invariant and multiple ACTIVE brands
- * match, the first row (deterministic, ordered by name) is returned and a
- * warning is logged so monitoring can surface the data integrity issue.
+ * Returns all active primary owners, never citation or market-mirror links.
+ * brand_sites is deliberately excluded because it also stores citation rows,
+ * which do not establish primary ownership.
+ * Exact counts and stable pagination prevent an incomplete page from becoming
+ * empty discovery or a falsely unique singular identity.
  *
  * @param {string} organizationId - SpaceCat organization UUID
  * @param {string} siteId - Site UUID
  * @param {object} postgrestClient - PostgREST client
- * @param {object} [log] - Optional logger for the multi-match warning path
- * @returns {Promise<object|null>} Brand in V2 config shape or null
+ * @returns {Promise<object[]>} Complete owners in V2 config shape, UUID ascending
+ * @throws {Error} Missing client/IDs, failed query, or unverifiable/incomplete pages.
+ */
+export async function getBrandsBySite(organizationId, siteId, postgrestClient) {
+  if (typeof postgrestClient?.from !== 'function') {
+    throw new Error('Brand storage unavailable');
+  }
+  if (!hasText(organizationId) || !hasText(siteId)) {
+    throw new Error('Organization and site IDs are required for brand discovery');
+  }
+  const rows = [];
+  const seen = new Set();
+  let total;
+  do {
+    let result;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      result = await postgrestClient
+        .from('brands')
+        .select(BRAND_SELECT, { count: 'exact' })
+        .eq('organization_id', organizationId)
+        .eq('status', 'active')
+        .eq('site_id', siteId)
+        .order('id', { ascending: true })
+        .range(rows.length, rows.length + 999);
+    } catch (error) {
+      throw new Error('Failed to resolve brand for site', { cause: { reason: 'query-error', error } });
+    }
+    const { data, error, count } = result ?? {};
+    if (error) {
+      throw new Error('Failed to resolve brand for site', {
+        cause: { reason: 'database-error', error },
+      });
+    }
+    let reason;
+    if (!Array.isArray(data)) {
+      reason = 'invalid-data';
+    } else if (count == null) {
+      reason = 'missing-count';
+    } else if (!Number.isSafeInteger(count) || count < 0) {
+      reason = 'invalid-count';
+    } else if (total !== undefined && count !== total) {
+      reason = 'count-drift';
+    } else if (rows.length + data.length > count) {
+      reason = 'excess-rows';
+    } else if (data.length === 0 && rows.length < count) {
+      reason = 'empty-page';
+    }
+    if (reason) {
+      throw new Error('Incomplete primary-brand discovery', { cause: { reason } });
+    }
+    total = count;
+    for (const row of data) {
+      if (!hasText(row?.id) || seen.has(row.id)) {
+        throw new Error('Incomplete primary-brand discovery', {
+          cause: { reason: hasText(row?.id) ? 'duplicate-id' : 'invalid-id' },
+        });
+      }
+      seen.add(row.id);
+      rows.push(row);
+    }
+  } while (rows.length < total);
+  return rows.map(mapDbBrandToV2);
+}
+
+/**
+ * Returns the unique active primary owner from a complete, org-scoped lookup.
+ * Citation/linked-site matches are excluded and visibility does not select a winner.
+ * @param {string} organizationId - SpaceCat organization UUID
+ * @param {string} siteId - Site UUID
+ * @param {object} postgrestClient - PostgREST client
+ * @param {{ warn?: (message: string) => void }} [log] - Logger for the single ambiguity warning
+ * @returns {Promise<object|null>} Unique V2 brand, or null when absent
+ * @throws {Error} Lookup/completeness failure, or status 409/code brand_site_ambiguous
+ *   when multiple active primary owners exist.
  */
 export async function getBrandBySite(organizationId, siteId, postgrestClient, log) {
-  if (!postgrestClient?.from || !hasText(organizationId) || !hasText(siteId)) {
-    return null;
+  const brands = await getBrandsBySite(organizationId, siteId, postgrestClient);
+  if (brands.length > 1) {
+    log?.warn?.(`${BRAND_SITE_AMBIGUOUS_CODE} for organization ${organizationId} site ${siteId}`);
+    throw Object.assign(new Error(BRAND_SITE_AMBIGUOUS_MESSAGE), {
+      status: 409,
+      code: BRAND_SITE_AMBIGUOUS_CODE,
+    });
   }
-
-  const { data, error } = await postgrestClient
-    .from('brands')
-    .select(BRAND_SELECT)
-    .eq('organization_id', organizationId)
-    .eq('status', 'active')
-    .eq('site_id', siteId)
-    .order('name', { ascending: true });
-
-  if (error) {
-    throw new Error(`Failed to resolve brand for site: ${error.message}`);
-  }
-
-  if (!data || data.length === 0) {
-    return null;
-  }
-
-  if (data.length > 1) {
-    log?.warn?.(
-      `Multiple active brands for org ${organizationId} site ${siteId} `
-      + `(LLMO-4592 invariant violation): picking ${data[0].id} deterministically`,
-    );
-  }
-  return mapDbBrandToV2(data[0]);
+  return brands[0] ?? null;
 }
 
 /**

@@ -9003,6 +9003,40 @@ V2BrandUpdateInput:
         the request is rejected with a 409 (code `brand_stale_write`) instead
         of overwriting the newer write. Omit to skip this check.
 
+V2BrandDiscoveryError:
+  type: object
+  additionalProperties: false
+  required:
+    - message
+  properties:
+    message:
+      type: string
+    code:
+      type: string
+      description: >-
+        Optional machine-readable code. Known code
+        brand_discovery_group_limit_exceeded identifies unsupported credential
+        group scope. Additional codes may be introduced; callers must handle
+        unknown codes using the HTTP status and message.
+      example: brand_discovery_group_limit_exceeded
+
+V2BrandSiteAmbiguousError:
+  type: object
+  description: >-
+    Multiple active primary brands; an explicit brand ID is required.
+    Contains no candidate metadata.
+  additionalProperties: false
+  required:
+    - message
+    - code
+  properties:
+    message:
+      type: string
+    code:
+      type: string
+      enum:
+        - brand_site_ambiguous
+
 V2BrandListResponse:
   type: object
   description: Response envelope for listing brands

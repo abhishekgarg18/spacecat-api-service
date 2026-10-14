@@ -64,8 +64,12 @@ import {
   resolveProductCode,
 } from '../support/tier-provisioning.js';
 import {
-  getBrandBySite, isSemrushMarketMirrorSite, listPrimarySiteOwners,
+  BRAND_SITE_AMBIGUOUS_CODE,
+  getBrandBySite,
+  isSemrushMarketMirrorSite,
+  listPrimarySiteOwners,
 } from '../support/brands-storage.js';
+import { createBrandSiteAmbiguityResponse } from '../support/brand-site-ambiguity.js';
 import { normalizeHostCase } from '../support/url-utils.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
 import { propagateSiteUrlToSemrush } from '../support/serenity/site-url-propagation.js';
@@ -1306,9 +1310,14 @@ function SitesController(ctx, log, env) {
             postgrestClient,
           );
         } catch (lookupError) {
+          if (lookupError.status === 409 && lookupError.code === BRAND_SITE_AMBIGUOUS_CODE) {
+            return createBrandSiteAmbiguityResponse();
+          }
           log.error('updateSite: failed to resolve Semrush-brand attachment for URL-immutability guard', {
             siteId: site.getId(),
             error: lookupError?.message,
+            reason: lookupError?.cause?.reason,
+            detail: lookupError?.cause?.error?.message,
           });
           return internalServerError('Could not verify whether this site URL is editable; please retry');
         }

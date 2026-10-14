@@ -269,6 +269,15 @@ approve the recovery/backout contract.
 
 Returns all non-deleted brands for the organization, sorted alphabetically by name.
 
+The existing organization listing retains its bounded FACS visibility reads
+(first 100 normalized groups and the first 500 grants per subject scope).
+It can return `200` with a partial visible set when those bounds are exceeded.
+It does not opt into the complete, candidate-scoped visibility contract used by
+site discovery. Group overflow and grant-count changes therefore do not introduce
+new listing errors or sequential candidate-page work. Database lookup failures
+remain explicit errors. Complete organization-wide visibility is a separate
+compatibility change, not part of this discovery slice.
+
 **Query parameters:**
 
 | Parameter | Type | Description |
@@ -448,6 +457,90 @@ Soft-deletes a brand by setting `status = 'deleted'`. The brand remains in the d
 `brandId` accepts either a UUID or the brand's exact name (case-insensitive).
 
 **Response:** `204 No Content` on success, `404` if not found.
+
+---
+
+## Primary-site brand discovery
+
+`GET /v2/orgs/{spaceCatId}/sites/{siteId}/brands` returns
+`{"brands": [...]}` containing the caller-visible active primary owners as V2
+brand objects, including UUIDs. Ownership uses `brands.site_id` within the
+organization, not citation, linked-site or market-mirror relationships. A valid
+site with no active owners returns `200 {"brands":[]}`. Storage, access and
+incomplete-result failures are errors, never empty discovery.
+Results are ordered by ascending brand UUID, not name or creation order, so
+pagination and sibling identity do not depend on naming or insertion order.
+Plural discovery intentionally does not apply the v2 onboarding-mode gate:
+v1-mode organizations can receive persisted active owners or an empty list.
+This does not change the deprecated singular route's gate.
+Visibility queries are narrowed to discovered candidates and fully paged with
+verified counts. Restricted sessions requiring group-grant filtering with more
+than 100 valid groups fail explicitly rather than silently dropping later groups.
+That failure retains HTTP `500` for compatibility and includes
+`code: brand_discovery_group_limit_exceeded`. It is a credential-scope limit,
+not a transient outage: retrying unchanged credentials will not help. Use an
+appropriately authorized service identity or organization-wide viewer, or
+reduce the session's group membership before retrying.
+Both plural and singular discovery use these complete visibility reads; a
+restricted singular caller can therefore receive an explicit failure where the
+previous bounded lookup returned a partial visibility decision.
+
+The deprecated singular `.../brand` route retains its v2-mode gate and returns one
+visible owner or `404`. Multiple owners return logged `409 brand_site_ambiguous`
+without candidate metadata. Cardinality is evaluated before visibility filtering,
+so a restricted grant cannot select one owner from an ambiguous site.
+This deliberately reveals only the existence of multiple active primary owners
+to a caller authorized for the organization who passes site checks, including
+a caller with no brand grants. It does not reveal candidate names, IDs or counts.
+Human API/auth signoff on that tradeoff is required before merge; evaluating
+cardinality after visibility would violate the approved identity contract.
+That review must also cover the broader admission/status distinction: zero-grant
+organization members can reach controller responses such as plural `200` with an
+empty visible list or singular `404`, instead of secondary admission's `403`,
+and the organization/site `403`/`404` distinction. Empty plural visibility does
+not prove that no primary owners exist.
+
+**Schema dependency:** `brands_base_site_unique` currently prevents a second
+active primary owner for the same organization/site. Plural and singular-409
+behavior prepare the read contract for a separately approved shared-owner schema
+migration; this PR does not remove that index, change primary-binding writes,
+backfill data or enable sharing. Multi-owner through-API fixtures drop and restore
+the index only in the disposable integration database, not a deployed environment.
+
+**Authorization proposal:** the existing platform secondary-resource ADR requires
+any-related-brand admission for resolved site resources; it does not already
+permit admit-and-defer for these discovery collections. The
+[local implementation proposal](../decisions/011-site-brand-discovery-collection-authorization.md)
+pins the two GET handlers and their controller checks. Human architecture/auth
+approval is required before merge; this note is not approval of a platform ADR
+exception and does not change the authoritative architecture repository.
+
+**Track A is preferred:** pass a definitive `(siteId, brandId)` to brand-scoped
+APIs and validate brand-site membership. A brand can have multiple sites, so
+primary-owner discovery is not a substitute for membership validation. `/brands`
+is transitional discovery; it does not enable automatic site-wide fan-out
+(Track B). All consumers must migrate away from singular site-based identity.
+
+Consumers deliberately fanning out must use the plural route with an authorized
+service identity that can discover every relevant sibling. Planning and fan-out
+belong in Mystique, not this API. This does not enable sharing or replace the
+separate eligibility, Elements, URL-protection and scheduling rollout slices.
+
+S2S consumers need `organization:read` and a tenant-scoped session token naming
+the target customer's IMS organization through `POST /auth/s2s/login`. The
+consumer's own `org` claim alone does not grant customer access. See the
+[S2S access guide](../s2s/SEMRUSH_SERENITY_ACCESS_GUIDE.md) for the session flow.
+
+Singular controller invocations emit `deprecated-singular-route-used` with
+response status, auth type and registered consumer ID/client ID where available.
+Tokens, headers, profiles, user identities and candidate brands are not logged.
+Unattributed callers remain an explicit bucket. Telemetry failures emit
+`deprecated-singular-route-telemetry-failed` and do not replace the API response.
+There is no removal date or Sunset header. Remove the route only after all
+consumers migrate, usage is zero for an agreed observation window, telemetry is
+healthy and human review authorizes removal. Also check gateway/auth logs for
+requests rejected before the controller; zero controller events alone is not
+proof of zero legacy traffic.
 
 ---
 

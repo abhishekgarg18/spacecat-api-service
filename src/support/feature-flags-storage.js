@@ -60,7 +60,7 @@ const isOrgRow = (row) => (row.brand_id ?? null) === null;
  *
  * The single place this query is built. Callers differ only in how they report a
  * failure, so the raw `{ data, error }` is handed back rather than thrown on
- * here: the read path names the flag in its message, the write path does not.
+ * here. Read failures use a fixed public message with private diagnostic causes.
  *
  * @param {object} params
  * @param {string} params.organizationId
@@ -108,15 +108,26 @@ export async function readFeatureFlagScopes({
   flagName,
   postgrestClient,
 }) {
-  const { data, error } = await fetchFeatureFlagRows({
-    organizationId,
-    product,
-    flagName,
-    postgrestClient,
-  });
+  // Keep missing-client errors distinct from query failures; the helper also guards write callers.
+  if (!postgrestClient?.from) {
+    throw new Error('PostgREST client is required for feature flags');
+  }
+
+  let result;
+  try {
+    result = await fetchFeatureFlagRows({
+      organizationId,
+      product,
+      flagName,
+      postgrestClient,
+    });
+  } catch (error) {
+    throw new Error('Failed to read feature flag', { cause: { reason: 'query-error', error, flagName } });
+  }
+  const { data, error } = result;
 
   if (error) {
-    throw new Error(`Failed to read feature flag ${flagName}: ${error.message}`);
+    throw new Error('Failed to read feature flag', { cause: { reason: 'database-error', error, flagName } });
   }
 
   const rows = data ?? [];

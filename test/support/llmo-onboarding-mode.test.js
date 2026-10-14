@@ -131,7 +131,7 @@ describe('llmo-onboarding-mode', () => {
       };
 
       await expect(readBrandalfFlagOverride('org-1', postgrestClient))
-        .to.be.rejectedWith('Failed to read feature flag brandalf: boom');
+        .to.be.rejectedWith(/^Failed to read feature flag$/);
     });
   });
 
@@ -199,11 +199,19 @@ describe('llmo-onboarding-mode', () => {
         expect(ctx.dataAccess.Site.allByOrganizationId).to.not.have.been.called;
       });
 
-      it('falls through to default resolution when the brandalf flag read fails', async () => {
-        const ctx = makeContext({ brandalfValue: 'throw' });
-        const mode = await resolveLlmoOnboardingMode('org-1', ctx);
-        expect(mode).to.equal('v2');
-        expect(ctx.log.warn).to.have.been.calledWithMatch(/Failed to read brandalf flag/);
+      [false, true].forEach((rejected) => {
+        it(`logs ${rejected ? 'query' : 'database'} failures while defaulting to v2`, async () => {
+          const ctx = makeContext({ brandalfValue: 'throw' });
+          if (rejected) {
+            ctx.dataAccess.services.postgrestClient.from.throws(new Error('boom'));
+          }
+          const mode = await resolveLlmoOnboardingMode('org-1', ctx);
+          expect(mode).to.equal('v2');
+          expect(ctx.log.warn).to.have.been.calledWithMatch(/Failed to read brandalf flag/, {
+            reason: rejected ? 'query-error' : 'database-error', detail: 'boom',
+          });
+          expect(ctx.log.error).to.not.have.been.called;
+        });
       });
     });
 
@@ -345,27 +353,36 @@ describe('llmo-onboarding-mode', () => {
         expect(mode).to.equal('v2');
       });
 
-      it('warns and falls through when brandalf_migration read throws', async () => {
-        const flagNameEq = sinon.stub();
-        // First call: brandalf read finds no row
-        flagNameEq.onFirstCall().resolves({ data: [], error: null });
-        // Second call: brandalf_migration read returns a DB error
-        flagNameEq.onSecondCall().resolves({ data: null, error: { message: 'boom' } });
-        const productEq = sinon.stub().returns({ eq: flagNameEq });
-        const orgEq = sinon.stub().returns({ eq: productEq });
-        const select = sinon.stub().returns({ eq: orgEq });
-        const ctx = {
-          env: {},
-          log: { warn: sinon.stub(), error: sinon.stub(), info: sinon.stub() },
-          dataAccess: {
-            Site: { allByOrganizationId: sinon.stub().resolves([]) },
-            services: { postgrestClient: { from: sinon.stub().returns({ select }) } },
-          },
-        };
-        const mode = await resolveLlmoOnboardingMode('org-1', ctx);
-        // Defaults to v2 via the no-kill-switch fallthrough.
-        expect(mode).to.equal('v2');
-        expect(ctx.log.warn).to.have.been.calledWithMatch(/Failed to read brandalf_migration flag/);
+      [false, true].forEach((rejected) => {
+        it(`warns and falls through on a brandalf_migration ${rejected ? 'query' : 'database'} failure`, async () => {
+          const flagNameEq = sinon.stub();
+          // First call: brandalf read finds no row
+          flagNameEq.onFirstCall().resolves({ data: [], error: null });
+          if (rejected) {
+            flagNameEq.onSecondCall().rejects(new Error('boom'));
+          } else {
+            flagNameEq.onSecondCall().resolves({ data: null, error: { message: 'boom' } });
+          }
+          const productEq = sinon.stub().returns({ eq: flagNameEq });
+          const orgEq = sinon.stub().returns({ eq: productEq });
+          const select = sinon.stub().returns({ eq: orgEq });
+          const ctx = {
+            env: {},
+            log: { warn: sinon.stub(), error: sinon.stub(), info: sinon.stub() },
+            dataAccess: {
+              Site: { allByOrganizationId: sinon.stub().resolves([]) },
+              services: { postgrestClient: { from: sinon.stub().returns({ select }) } },
+            },
+          };
+          const mode = await resolveLlmoOnboardingMode('org-1', ctx);
+          // Defaults to v2 via the no-kill-switch fallthrough.
+          expect(mode).to.equal('v2');
+          expect(ctx.log.warn).to.have.been.calledOnce;
+          expect(ctx.log.warn).to.have.been.calledWithMatch(/Failed to read brandalf_migration flag/, {
+            reason: rejected ? 'query-error' : 'database-error', detail: 'boom',
+          });
+          expect(ctx.log.error).to.not.have.been.called;
+        });
       });
     });
   });
