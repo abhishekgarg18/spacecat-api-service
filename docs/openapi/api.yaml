@@ -86,6 +86,14 @@ tags:
       Hybrid permission model — state-layer access mappings + capability views.
   - name: semrush-onboarding
     description: Semrush onboarding notification operations
+  - name: custom-dashboards
+    description: >-
+      ABV custom dashboards (v1 prototype) — governed analytics query plus
+      dashboard/tile CRUD. Dashboards persist as JSON objects in S3 (see
+      s3-dashboard-store.js) and the analytics query returns deterministic
+      fixture data; see llmo-dashboards.js / llmo-analytics.js for why and how
+      this swaps to a real data source later without changing the API
+      contract.
   - name: market-discovery
     description: |
       Market Discovery — brand-scoped reads of a brand's mention corpus
@@ -298,6 +306,22 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-source-analysis-citations'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/source-analysis/performance:
     $ref: './serenity-api.yaml#/v2-serenity-source-analysis-performance'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/analytics/metadata:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboards-analytics-metadata'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/analytics/query:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboards-analytics-query'
+  /v2/orgs/{spaceCatId}/dashboards:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboards-list'
+  /v2/orgs/{spaceCatId}/dashboards/{dashboardId}:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboard'
+  /v2/orgs/{spaceCatId}/dashboards/{dashboardId}/duplicate:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboard-duplicate'
+  /v2/orgs/{spaceCatId}/dashboards/{dashboardId}/star:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboard-star'
+  /v2/orgs/{spaceCatId}/dashboards/{dashboardId}/tiles:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboard-tiles'
+  /v2/orgs/{spaceCatId}/dashboards/{dashboardId}/tiles/{tileId}:
+    $ref: './custom-dashboards-api.yaml#/v2-custom-dashboard-tile'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/filters:
     $ref: './serenity-api.yaml#/v2-serenity-sentiment-analysis-filters'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/sentiment-analysis/dashboard:
