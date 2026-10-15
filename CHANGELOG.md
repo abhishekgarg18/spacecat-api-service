@@ -1,3 +1,11 @@
+## [1.861.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.3...v1.861.4) (2026-10-15)
+
+
+### Bug Fixes
+
+* **ci:** restore bounded parallel unit tests ([a8bbfa9](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a8bbfa9c780ddabf862a7571f43af6af71fab858))
+* **llmo-cloudflare:** find site zones with the Cloudflare name filter (LLMO-8304) ([#134](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/134)) ([1626e1d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1626e1d8ba56fbfd27dfce67b8ac0e1e346d1de6)), closes [Adobe-AEM-Sites/spacecat-shared#12](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/12) [#172](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/172) [Adobe-AEM-Sites/project-elmo-ui#206](https://github.com/Adobe-AEM-Sites/project-elmo-ui/issues/206)
+
 ## [1.861.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.2...v1.861.3) (2026-10-15)
 
 
