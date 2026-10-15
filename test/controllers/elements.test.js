@@ -37,6 +37,7 @@ const PROJECT_ID_A = '66666666-1111-2222-3333-444444444444';
 const PROJECT_ID_B = '77777777-5555-6666-7777-888888888888';
 const IMS_TOKEN = 'test-ims-token';
 const ENV = { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' };
+let sandbox;
 
 const BRANDS_RESULT = [{ id: 'Adobe', label: 'Adobe', spacecat_brand_id: 'brand-1' }];
 const MARKETS_RESULT = [{ id: 'US', label: 'US-en', semrush_project_id: 'proj-1' }];
@@ -85,10 +86,10 @@ const URL_INSPECTOR_STATS_RESULT = {
 
 function fakeLog() {
   return {
-    info: sinon.stub(),
-    warn: sinon.stub(),
-    error: sinon.stub(),
-    debug: sinon.stub(),
+    info: sandbox.stub(),
+    warn: sandbox.stub(),
+    error: sandbox.stub(),
+    debug: sandbox.stub(),
   };
 }
 
@@ -150,13 +151,13 @@ function fakeContext({
   brandSemrushProjects = [],
   withBrandSemrushProject = false,
   promiseToken = undefined,
-  postgrestClient = { from: sinon.stub() },
+  postgrestClient = { from: sandbox.stub() },
   log = fakeLog(),
   invocationId = 'req-1',
   s2sConsumer = undefined,
 } = {}) {
   const BrandSemrushProject = withBrandSemrushProject
-    ? { allByBrandId: sinon.stub().resolves(brandSemrushProjects) }
+    ? { allByBrandId: sandbox.stub().resolves(brandSemrushProjects) }
     : undefined;
   let suffix;
   try {
@@ -179,7 +180,7 @@ function fakeContext({
       authInfo: { getType: () => authType, isS2SConsumer: () => isS2SConsumer },
     },
     dataAccess: {
-      Organization: { findById: sinon.stub().resolves(org) },
+      Organization: { findById: sandbox.stub().resolves(org) },
       services: { postgrestClient },
       ...(BrandSemrushProject && { BrandSemrushProject }),
     },
@@ -219,54 +220,8 @@ describe('ElementsController', () => {
   let createSerenityTransportStub;
   let ElementsController;
 
-  beforeEach(async () => {
-    resolveBrandWorkspaceStub = sinon.stub().resolves({
-      mode: 'subworkspace', workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-    });
-    // Both authorizers gate on the brand resolving serenity-active; default ON so
-    // the existing cases exercise the surface rather than the gate.
-    isSerenityActiveForBrandStub = sinon.stub().resolves(true);
-    accessControlHasAccessStub = sinon.stub().resolves(true);
-
-    getBrandIdentityStub = sinon.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
-
-    serviceStub = {
-      getUrlInspectorFilterDimensions: sinon.stub().resolves(URL_INSPECTOR_RESULT),
-      getPrompts: sinon.stub().resolves(PROMPTS_RESULT),
-      getWeeks: sinon.stub().resolves(WEEKS_RESULT),
-      getBrandPresenceStats: sinon.stub().resolves(STATS_RESULT),
-      getUrlInspectorStats: sinon.stub().resolves(URL_INSPECTOR_STATS_RESULT),
-      getDomainUrls: sinon.stub().resolves({ urls: [], totalCount: 0 }),
-      getOwnedUrlProjects: sinon.stub().resolves([{ region: 'US', projectId: 'proj-1' }]),
-      getOwnedUrls: sinon.stub().resolves([]),
-      getTopics: sinon.stub().resolves([]),
-      getTopicPrompts: sinon.stub().resolves([]),
-      getMarketTrackingTrends: sinon.stub().resolves({ weeklyTrends: [] }),
-      getCompetitorSummary: sinon.stub().resolves({ competitors: [] }),
-      getSentimentOverview: sinon.stub().resolves({ metric: 'prompts', weeklyTrends: [] }),
-      getKpiHeadlines: sinon.stub().resolves({
-        shareOfVoice: { value: 0, comparisonValue: null },
-        brandVisibility: { value: 0, comparisonValue: null },
-      }),
-      getSourceVisibilityHeadline: sinon.stub().resolves({ value: 0, comparisonValue: null }),
-      getTotalResponses: sinon.stub().resolves({
-        granularity: 'day',
-        trends: [{ period: '2026-09-04', date: '2026-09-04', value: 9639 }],
-        pointsTotal: 1,
-        pointsReturned: 1,
-        truncated: false,
-        total: 9639,
-      }),
-      getPromptRankings: sinon.stub().resolves({
-        rows: [],
-        comparisonStartDate: '2026-08-04',
-        comparisonEndDate: '2026-09-02',
-      }),
-    };
-    createElementsServiceStub = sinon.stub().returns(serviceStub);
-    createElementsTransportStub = sinon.stub().returns({ fetchElement: sinon.stub() });
-    exchangePromiseTokenStub = sinon.stub().resolves('exchanged-ims-token');
-
+  before(async function loadElementsController() {
+    this.timeout(10000);
     MockElementsTransportError = class ElementsTransportError extends Error {
       constructor(status, message, body) {
         super(message);
@@ -276,15 +231,9 @@ describe('ElementsController', () => {
       }
     };
 
-    // Serenity (User Manager) transport used by checkAccess for the resource-allowance probe.
-    getWorkspaceResourcesStub = sinon.stub().resolves({ product_resources: {} });
-    createSerenityTransportStub = sinon.stub().returns({
-      getWorkspaceResources: getWorkspaceResourcesStub,
-    });
-
     const MockAccessControlUtil = {
       default: {
-        fromContext: () => ({ hasAccess: accessControlHasAccessStub }),
+        fromContext: () => ({ hasAccess: (...args) => accessControlHasAccessStub(...args) }),
         isS2SConsumer: (ctx) => ctx?.attributes?.authInfo?.isS2SConsumer?.() ?? false,
       },
     };
@@ -297,25 +246,25 @@ describe('ElementsController', () => {
     ElementsController = (await esmock('../../src/controllers/elements.js', {
       '../../src/support/org-access.js': orgAccess,
       '../../src/support/elements/elements-transport.js': {
-        createElementsTransport: createElementsTransportStub,
+        createElementsTransport: (...args) => createElementsTransportStub(...args),
       },
       '../../src/support/elements/elements-service.js': {
-        createElementsService: createElementsServiceStub,
+        createElementsService: (...args) => createElementsServiceStub(...args),
       },
       '../../src/support/elements/errors.js': {
         ElementsTransportError: MockElementsTransportError,
       },
       '../../src/support/brands-storage.js': {
-        getBrandIdentity: getBrandIdentityStub,
+        getBrandIdentity: (...args) => getBrandIdentityStub(...args),
       },
       '../../src/support/serenity/workspace-resolver.js': {
-        resolveBrandWorkspace: resolveBrandWorkspaceStub,
+        resolveBrandWorkspace: (...args) => resolveBrandWorkspaceStub(...args),
       },
       '../../src/support/serenity/serenity-active.js': {
-        isSerenityActiveForBrand: isSerenityActiveForBrandStub,
+        isSerenityActiveForBrand: (...args) => isSerenityActiveForBrandStub(...args),
       },
       '../../src/support/serenity/rest-transport.js': {
-        createSerenityTransport: createSerenityTransportStub,
+        createSerenityTransport: (...args) => createSerenityTransportStub(...args),
         SerenityTransportError,
       },
       '../../src/support/access-control-util.js': MockAccessControlUtil,
@@ -327,7 +276,63 @@ describe('ElementsController', () => {
     })).default;
   });
 
-  afterEach(() => sinon.restore());
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    resolveBrandWorkspaceStub = sandbox.stub().resolves({
+      mode: 'subworkspace', workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+    });
+    // Both authorizers gate on the brand resolving serenity-active; default ON so
+    // the existing cases exercise the surface rather than the gate.
+    isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
+    accessControlHasAccessStub = sandbox.stub().resolves(true);
+
+    getBrandIdentityStub = sandbox.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+
+    serviceStub = {
+      getUrlInspectorFilterDimensions: sandbox.stub().resolves(URL_INSPECTOR_RESULT),
+      getPrompts: sandbox.stub().resolves(PROMPTS_RESULT),
+      getWeeks: sandbox.stub().resolves(WEEKS_RESULT),
+      getBrandPresenceStats: sandbox.stub().resolves(STATS_RESULT),
+      getUrlInspectorStats: sandbox.stub().resolves(URL_INSPECTOR_STATS_RESULT),
+      getDomainUrls: sandbox.stub().resolves({ urls: [], totalCount: 0 }),
+      getOwnedUrlProjects: sandbox.stub().resolves([{ region: 'US', projectId: 'proj-1' }]),
+      getOwnedUrls: sandbox.stub().resolves([]),
+      getTopics: sandbox.stub().resolves([]),
+      getTopicPrompts: sandbox.stub().resolves([]),
+      getMarketTrackingTrends: sandbox.stub().resolves({ weeklyTrends: [] }),
+      getCompetitorSummary: sandbox.stub().resolves({ competitors: [] }),
+      getSentimentOverview: sandbox.stub().resolves({ metric: 'prompts', weeklyTrends: [] }),
+      getKpiHeadlines: sandbox.stub().resolves({
+        shareOfVoice: { value: 0, comparisonValue: null },
+        brandVisibility: { value: 0, comparisonValue: null },
+      }),
+      getSourceVisibilityHeadline: sandbox.stub().resolves({ value: 0, comparisonValue: null }),
+      getTotalResponses: sandbox.stub().resolves({
+        granularity: 'day',
+        trends: [{ period: '2026-09-04', date: '2026-09-04', value: 9639 }],
+        pointsTotal: 1,
+        pointsReturned: 1,
+        truncated: false,
+        total: 9639,
+      }),
+      getPromptRankings: sandbox.stub().resolves({
+        rows: [],
+        comparisonStartDate: '2026-08-04',
+        comparisonEndDate: '2026-09-02',
+      }),
+    };
+    createElementsServiceStub = sandbox.stub().returns(serviceStub);
+    createElementsTransportStub = sandbox.stub().returns({ fetchElement: sandbox.stub() });
+    exchangePromiseTokenStub = sandbox.stub().resolves('exchanged-ims-token');
+
+    // Serenity (User Manager) transport used by checkAccess for the resource-allowance probe.
+    getWorkspaceResourcesStub = sandbox.stub().resolves({ product_resources: {} });
+    createSerenityTransportStub = sandbox.stub().returns({
+      getWorkspaceResources: getWorkspaceResourcesStub,
+    });
+  });
+
+  afterEach(() => sandbox.restore());
 
   describe('requested-brand identity failure boundaries', () => {
     [
@@ -936,7 +941,7 @@ describe('ElementsController', () => {
     it('passes brandSemrushProjects for the resolved brand', async () => {
       const project = makeBrandSemrushProject();
       const ctx = fakeContext({ withBrandSemrushProject: true, brandSemrushProjects: [project] });
-      ctx.dataAccess.BrandSemrushProject = { allByBrandId: sinon.stub().resolves([project]) };
+      ctx.dataAccess.BrandSemrushProject = { allByBrandId: sandbox.stub().resolves([project]) };
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       await ctrl.listUrlInspectorFilterDimensions(ctx);
       const [, , , projects] = serviceStub.getUrlInspectorFilterDimensions.firstCall.args;
@@ -3312,7 +3317,7 @@ describe('ElementsController', () => {
     });
 
     beforeEach(() => {
-      serviceStub.getResponseFeed = sinon.stub().resolves(FEED_RESULT);
+      serviceStub.getResponseFeed = sandbox.stub().resolves(FEED_RESULT);
     });
 
     it('returns one page with the resolved market slice', async () => {

@@ -23,7 +23,7 @@ const PG = { id: 'pg' };
 const vec = (x) => new Array(1536).fill(x);
 
 describe('lookup-by-topic support', () => {
-  const sandbox = sinon.createSandbox();
+  let sandbox;
   let mod;
   let perTopicSearchStub;
   let lookupByTopicStub;
@@ -35,7 +35,22 @@ describe('lookup-by-topic support', () => {
   let createFromStub;
   let log;
 
-  beforeEach(async () => {
+  before(async () => {
+    mod = await esmock('../../src/support/lookup-by-topic.js', {
+      '@adobe/spacecat-shared-data-access': {
+        lookupOpportunitiesByTopic: (...args) => lookupByTopicStub(...args),
+        lookupSuggestionsByTopic: (...args) => suggestionTopicSearchStub(...args),
+        lookupSuggestionsByClaim: (...args) => suggestionClaimSearchStub(...args),
+        embedQueries: (...args) => embedQueriesStub(...args),
+      },
+      '@adobe/spacecat-shared-gpt-client': {
+        AzureEmbeddingClient: { createFrom: (...args) => createFromStub(...args) },
+      },
+    });
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
     // Per-topic fakes behind the batched helpers: call i answers the i-th distinct topic.
     perTopicSearchStub = sandbox.stub().resolves([]);
     lookupByTopicStub = sandbox.stub().callsFake((pg, { vectors, ...params }) => Promise.all(
@@ -58,17 +73,6 @@ describe('lookup-by-topic support', () => {
     log = {
       info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
     };
-    mod = await esmock('../../src/support/lookup-by-topic.js', {
-      '@adobe/spacecat-shared-data-access': {
-        lookupOpportunitiesByTopic: lookupByTopicStub,
-        lookupSuggestionsByTopic: suggestionTopicSearchStub,
-        lookupSuggestionsByClaim: suggestionClaimSearchStub,
-        embedQueries: embedQueriesStub,
-      },
-      '@adobe/spacecat-shared-gpt-client': {
-        AzureEmbeddingClient: { createFrom: createFromStub },
-      },
-    });
   });
 
   afterEach(() => {

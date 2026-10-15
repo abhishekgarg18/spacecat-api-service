@@ -12,12 +12,19 @@
 
 import { defineConfig, globalIgnores } from '@eslint/config-helpers'
 import {recommended, source, test} from '@adobe/eslint-config-helix';
+import noEsmockInBeforeEach from './test/eslint-rules/no-esmock-in-before-each.js';
+import {
+  ESMOCK_BEFORE_EACH_LEGACY_BASELINE,
+  ESMOCK_FRESH_MODULE_ALLOWLIST,
+} from './test/eslint-rules/esmock-before-each-baseline.js';
+
+const ESMOCK_GUARD_SEVERITY = process.env.ESMOCK_GUARD_STRICT === 'true' ? 'error' : 'warn';
 
 // A sinon fake created at module scope lands on sinon's default sandbox and
 // outlives every test in the file. Any other spec calling `sinon.restore()`
 // drops it from that sandbox's collection, after which `sinon.reset()` no
 // longer clears it and call history accumulates across tests — a failure that
-// surfaces only in serial runs, never under `mocha --parallel` (issue 2932).
+// surfaces in serial runs such as the current `npm test` command (issue 2932).
 const FAKE_FACTORY = '/^(stub|spy|fake|mock|createStubInstance|useFakeTimers)$/';
 // Both call shapes the repo uses: `sinon.stub()` and, via
 // `import sinon, { stub } from 'sinon'`, a bare `stub()`.
@@ -67,6 +74,14 @@ export default defineConfig([
   {
     ...test,
     files: [...test.files],
+    plugins: {
+      ...test.plugins,
+      local: {
+        rules: {
+          'no-esmock-in-before-each': noEsmockInBeforeEach,
+        },
+      },
+    },
     rules: {
       'no-console': 'off',
       'func-names': 'off',
@@ -80,6 +95,13 @@ export default defineConfig([
           message: SINON_SHARED_FAKE_MESSAGE,
         },
       ],
+      // Transitional rollout: normal lint warns so stale feature branches cannot make main
+      // red. The PR merge-lint job sets ESMOCK_GUARD_STRICT=true. See follow-up issue #76.
+      'local/no-esmock-in-before-each': [ESMOCK_GUARD_SEVERITY, {
+        legacyBaseline: ESMOCK_BEFORE_EACH_LEGACY_BASELINE,
+        freshModuleAllowlist: ESMOCK_FRESH_MODULE_ALLOWLIST,
+        rootDir: import.meta.dirname,
+      }],
     },
   },
 ]);

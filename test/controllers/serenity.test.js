@@ -153,47 +153,48 @@ async function readBody(response) {
 }
 
 describe('SerenityController', () => {
-  const handlers = {
-    handleListPrompts: sinon.stub(),
-    handleCreatePrompts: sinon.stub(),
-    handleUpdatePrompt: sinon.stub(),
-    handleBulkDeletePrompts: sinon.stub(),
-    handleListMarkets: sinon.stub(),
-    handleGetMarket: sinon.stub(),
-    handleCreateMarket: sinon.stub(),
-    handleDeleteMarket: sinon.stub(),
-    handleListTags: sinon.stub(),
-    handleSearchTags: sinon.stub(),
-    handleListModels: sinon.stub(),
-    handleUpdateModels: sinon.stub(),
-    listGlobalModelCatalog: sinon.stub(),
-    listLanguageCatalog: sinon.stub(),
-    getOrgPromptUsage: sinon.stub(),
-    handleListMarketsSubworkspace: sinon.stub(),
-    handleGetMarketSubworkspace: sinon.stub(),
-    handleCreateMarketSubworkspace: sinon.stub(),
-    handleDeleteMarketSubworkspace: sinon.stub(),
-    handleListTagsSubworkspace: sinon.stub(),
-    handleSearchTagsSubworkspace: sinon.stub(),
-    handleListModelsSubworkspace: sinon.stub(),
-    handleUpdateModelsSubworkspace: sinon.stub(),
-    handleListPromptsSubworkspace: sinon.stub(),
-    handleCreatePromptsSubworkspace: sinon.stub(),
-    handleUpdatePromptSubworkspace: sinon.stub(),
-    handleBulkDeletePromptsSubworkspace: sinon.stub(),
-    handleFinalizePrompts: sinon.stub(),
-    handleFinalizePromptsSubworkspace: sinon.stub(),
-    handleCreateTag: sinon.stub(),
-    handleCreateTagSubworkspace: sinon.stub(),
-    handleUpdateTag: sinon.stub(),
-    handleUpdateTagSubworkspace: sinon.stub(),
-    handleDeleteTag: sinon.stub(),
-    handleDeleteTagSubworkspace: sinon.stub(),
-    handleTagImpact: sinon.stub(),
-    handleTagImpactSubworkspace: sinon.stub(),
-    handleBulkTags: sinon.stub(),
-    handleBulkTagsSubworkspace: sinon.stub(),
-  };
+  const handlerNames = [
+    'handleListPrompts',
+    'handleCreatePrompts',
+    'handleUpdatePrompt',
+    'handleBulkDeletePrompts',
+    'handleListMarkets',
+    'handleGetMarket',
+    'handleCreateMarket',
+    'handleDeleteMarket',
+    'handleListTags',
+    'handleSearchTags',
+    'handleListModels',
+    'handleUpdateModels',
+    'listGlobalModelCatalog',
+    'listLanguageCatalog',
+    'getOrgPromptUsage',
+    'handleListMarketsSubworkspace',
+    'handleGetMarketSubworkspace',
+    'handleCreateMarketSubworkspace',
+    'handleDeleteMarketSubworkspace',
+    'handleListTagsSubworkspace',
+    'handleSearchTagsSubworkspace',
+    'handleListModelsSubworkspace',
+    'handleUpdateModelsSubworkspace',
+    'handleListPromptsSubworkspace',
+    'handleCreatePromptsSubworkspace',
+    'handleUpdatePromptSubworkspace',
+    'handleBulkDeletePromptsSubworkspace',
+    'handleFinalizePrompts',
+    'handleFinalizePromptsSubworkspace',
+    'handleCreateTag',
+    'handleCreateTagSubworkspace',
+    'handleUpdateTag',
+    'handleUpdateTagSubworkspace',
+    'handleDeleteTag',
+    'handleDeleteTagSubworkspace',
+    'handleTagImpact',
+    'handleTagImpactSubworkspace',
+    'handleBulkTags',
+    'handleBulkTagsSubworkspace',
+  ];
+  let handlers;
   let decommissionStub;
   let ensureSubworkspaceStub;
   let clearBrandWorkspaceCacheStub;
@@ -227,12 +228,201 @@ describe('SerenityController', () => {
   let maybeEnqueueMarketGenerationStub;
   let recordRemovalFeedbackStub;
   let readFeatureFlagStub;
-  let MockTransportError;
   let SerenityController;
 
-  beforeEach(async function setupSerenityController() {
+  // esmock captures module exports when it loads the controller. These stable,
+  // non-Sinon delegates let that expensive module load happen once while still
+  // forwarding every call to a fresh stub owned by the current test.
+  const callCurrent = (getStub) => (...args) => getStub()(...args);
+  const handlerDelegates = Object.fromEntries(handlerNames.map((name) => [
+    name,
+    (...args) => handlers[name](...args),
+  ]));
+  const controllerMocks = {
+    '../../src/support/serenity/rest-transport.js': {
+      createSerenityTransport: callCurrent(() => createTransportStub),
+      SerenityTransportError: RealSerenityTransportError,
+    },
+    '../../src/support/serenity/workspace-resolver.js': {
+      resolveWorkspaceId: callCurrent(() => resolveWorkspaceIdStub),
+      resolveBrandWorkspace: callCurrent(() => resolveBrandWorkspaceStub),
+      clearBrandWorkspaceCache: callCurrent(() => clearBrandWorkspaceCacheStub),
+    },
+    '../../src/support/serenity/handlers/prompts.js': {
+      handleListPrompts: handlerDelegates.handleListPrompts,
+      handleCreatePrompts: handlerDelegates.handleCreatePrompts,
+      handleUpdatePrompt: handlerDelegates.handleUpdatePrompt,
+      handleBulkDeletePrompts: handlerDelegates.handleBulkDeletePrompts,
+      assertCreatePromptTagLimits,
+    },
+    '../../src/support/serenity/handlers/markets.js': {
+      handleListMarkets: handlerDelegates.handleListMarkets,
+      handleGetMarket: handlerDelegates.handleGetMarket,
+      handleCreateMarket: handlerDelegates.handleCreateMarket,
+      handleDeleteMarket: handlerDelegates.handleDeleteMarket,
+      handleListTags: handlerDelegates.handleListTags,
+      handleListModels: handlerDelegates.handleListModels,
+      handleUpdateModels: handlerDelegates.handleUpdateModels,
+      listGlobalModelCatalog: handlerDelegates.listGlobalModelCatalog,
+      listLanguageCatalog: handlerDelegates.listLanguageCatalog,
+    },
+    '../../src/support/serenity/handlers/markets-subworkspace.js': {
+      handleListMarketsSubworkspace: handlerDelegates.handleListMarketsSubworkspace,
+      handleGetMarketSubworkspace: handlerDelegates.handleGetMarketSubworkspace,
+      handleCreateMarketSubworkspace: handlerDelegates.handleCreateMarketSubworkspace,
+      handleDeleteMarketSubworkspace: handlerDelegates.handleDeleteMarketSubworkspace,
+      handleListTagsSubworkspace: handlerDelegates.handleListTagsSubworkspace,
+      handleListModelsSubworkspace: handlerDelegates.handleListModelsSubworkspace,
+      handleUpdateModelsSubworkspace: handlerDelegates.handleUpdateModelsSubworkspace,
+    },
+    '../../src/support/serenity/handlers/prompts-subworkspace.js': {
+      handleListPromptsSubworkspace: handlerDelegates.handleListPromptsSubworkspace,
+      handleCreatePromptsSubworkspace: handlerDelegates.handleCreatePromptsSubworkspace,
+      handleUpdatePromptSubworkspace: handlerDelegates.handleUpdatePromptSubworkspace,
+      handleBulkDeletePromptsSubworkspace: handlerDelegates.handleBulkDeletePromptsSubworkspace,
+    },
+    '../../src/support/serenity/handlers/prompts-finalize.js': {
+      handleFinalizePrompts: handlerDelegates.handleFinalizePrompts,
+      handleFinalizePromptsSubworkspace: handlerDelegates.handleFinalizePromptsSubworkspace,
+    },
+    '../../src/support/serenity/handlers/prompt-usage.js': {
+      getOrgPromptUsage: handlerDelegates.getOrgPromptUsage,
+    },
+    '../../src/support/serenity/handlers/tags.js': {
+      handleCreateTag: handlerDelegates.handleCreateTag,
+      handleCreateTagSubworkspace: handlerDelegates.handleCreateTagSubworkspace,
+      handleUpdateTag: handlerDelegates.handleUpdateTag,
+      handleUpdateTagSubworkspace: handlerDelegates.handleUpdateTagSubworkspace,
+      handleDeleteTag: handlerDelegates.handleDeleteTag,
+      handleDeleteTagSubworkspace: handlerDelegates.handleDeleteTagSubworkspace,
+      handleTagImpact: handlerDelegates.handleTagImpact,
+      handleTagImpactSubworkspace: handlerDelegates.handleTagImpactSubworkspace,
+    },
+    '../../src/support/serenity/handlers/tag-search.js': {
+      handleSearchTags: handlerDelegates.handleSearchTags,
+      handleSearchTagsSubworkspace: handlerDelegates.handleSearchTagsSubworkspace,
+    },
+    '../../src/support/serenity/workspace-lifecycle.js': {
+      ensureSubworkspace: callCurrent(() => ensureSubworkspaceStub),
+      decommissionBrandWorkspace: callCurrent(() => decommissionStub),
+    },
+    '../../src/support/serenity/serenity-active.js': {
+      isSerenityActiveForBrand: callCurrent(() => isSerenityActiveStub),
+      isTagMultiDimensionActiveForBrand: callCurrent(() => isTagMultiDimensionActiveStub),
+    },
+    '../../src/support/access-control-util.js': {
+      default: {
+        fromContext: () => ({
+          hasAccess: callCurrent(() => accessControlHasAccessStub),
+          // Default-allow so existing suites exercise their own behaviour;
+          // write-gate tests flip the capability or S2S arm independently.
+          hasAdminAccess: () => false,
+          hasS2SAdminAccess: () => false,
+          authInfo: { isS2SConsumer: callCurrent(() => accessControlIsS2SStub) },
+          hasLlmoAdminCapability: callCurrent(() => accessControlCanWriteStub),
+          llmoForbiddenMessage: (legacy) => legacy,
+          // Exercise the real composition rather than restating its OR-ed arms.
+          canWriteLlmoPrompts: RealAccessControlUtil.prototype.canWriteLlmoPrompts,
+        }),
+      },
+    },
+    '../../src/support/state-access-mapping-utils.js': {
+      listViewableResourceIds: callCurrent(() => listViewableResourceIdsStub),
+    },
+    '../../src/support/prompts-storage.js': {
+      // isServicePrincipal is NOT mocked -- the real predicate's fail-safe
+      // shape (isS2SConsumer()/isS2SAdmin() absent -> false, falls through
+      // to a non-jwt/non-ims authType) is exactly what the fake context's
+      // authInfo ({ getType: () => authType }, no S2S methods) exercises,
+      // so the controller-level assertions cover the real function rather
+      // than a stand-in that could silently drift from it.
+    },
+    '../../src/support/brands-storage.js': {
+      getBrandIdentity: callCurrent(() => getBrandIdentityStub),
+      getBrandAliases: callCurrent(() => getBrandAliasesStub),
+      getBrandUrlSources: callCurrent(() => getBrandUrlSourcesStub),
+      getBrandCompetitors: callCurrent(() => getBrandCompetitorsStub),
+      updateBrand: callCurrent(() => updateBrandStub),
+      getBrandBaseSiteId: callCurrent(() => getBrandBaseSiteIdStub),
+      listBrands: callCurrent(() => listBrandsStub),
+    },
+    '../../src/support/serenity/site-linkage.js': {
+      ensureMarketSite: callCurrent(() => ensureMarketSiteStub),
+      resolveSiteIdentity: callCurrent(() => resolveSiteIdentityStub),
+      unlinkMarketSiteIfOrphaned: callCurrent(() => unlinkMarketSiteIfOrphanedStub),
+    },
+    '../../src/support/utils.js': {
+      resolveSemrushImsToken: makeResolveSemrushImsTokenStub(
+        callCurrent(() => exchangePromiseTokenStub),
+      ),
+      getRawPromiseToken: (ctx) => {
+        const token = ctx?.pathInfo?.headers?.['x-promise-token'];
+        if (!token) {
+          return undefined;
+        }
+        try {
+          return decodeURIComponent(token);
+        } catch {
+          return token;
+        }
+      },
+      resolvePromisePair: (ctx) => {
+        const audience = ctx?.pathInfo?.headers?.['x-promise-audience'];
+        if (!audience) {
+          return undefined;
+        }
+        if (audience.trim().toLowerCase() === 'semrush') {
+          return getSemrushPair();
+        }
+        throw new ErrorWithStatusCode(`Unknown promise audience: ${audience}`, 400);
+      },
+      getSemrushPair,
+      exchangePromiseTokenResponse: callCurrent(() => exchangePromiseTokenResponseStub),
+    },
+    '../../src/support/serenity/mapping-rows.js': {
+      linkSiteToLiveRows: callCurrent(() => linkSiteToLiveRowsStub),
+      linkSiteToRow: callCurrent(() => linkSiteToRowStub),
+      tombstoneAllForBrand: callCurrent(() => tombstoneAllForBrandStub),
+    },
+    '../../src/support/serenity/async-job-runner.js': {
+      createAndEnqueueJob: callCurrent(() => createAndEnqueueJobStub),
+    },
+    '../../src/support/serenity/prompt-import.js': {
+      acceptPromptImport: callCurrent(() => createAndEnqueueJobStub),
+    },
+    '../../src/support/serenity/async-prompt-gen.js': {
+      maybeEnqueueMarketGeneration: callCurrent(() => maybeEnqueueMarketGenerationStub),
+    },
+    '../../src/support/prompt-removal-feedback.js': {
+      recordPromptRemovalFeedback: callCurrent(() => recordRemovalFeedbackStub),
+      PROMPT_REMOVAL_STORES: { SERENITY: 'serenity', POSTGRES: 'postgres' },
+    },
+    '../../src/support/feature-flags-storage.js': {
+      readFeatureFlag: callCurrent(() => readFeatureFlagStub),
+    },
+    '../../src/support/serenity/handlers/classify-prompts-job.js': {
+      CLASSIFY_PROMPTS_JOB_TYPE: 'serenity-classify-prompts',
+    },
+    '../../src/support/serenity/handlers/bulk-tags-job.js': {
+      BULK_TAGS_JOB_TYPE: 'serenity-bulk-tags',
+      BULK_TAGS_PUBLIC_JOB_TYPE: 'bulkTags',
+      handleBulkTags: handlerDelegates.handleBulkTags,
+      handleBulkTagsSubworkspace: handlerDelegates.handleBulkTagsSubworkspace,
+      pageBulkFailures: (result) => result,
+    },
+  };
+  const loadSerenityController = async () => (
+    await esmock('../../src/controllers/serenity.js', controllerMocks)
+  ).default;
+  const MockTransportError = RealSerenityTransportError;
+
+  before(async function loadControllerOnce() {
     this.timeout(10000);
-    Object.values(handlers).forEach((s) => s.reset());
+    SerenityController = await loadSerenityController();
+  });
+
+  beforeEach(() => {
+    handlers = Object.fromEntries(handlerNames.map((name) => [name, sinon.stub()]));
     resolveWorkspaceIdStub = sinon.stub().resolves(WORKSPACE);
     // Default: flat mode — existing assertions (handlers called with
     // WORKSPACE) hold unchanged. Subworkspace-mode tests override this stub.
@@ -299,187 +489,6 @@ describe('SerenityController', () => {
     maybeEnqueueMarketGenerationStub = sinon.stub().resolves(null);
     recordRemovalFeedbackStub = sinon.stub().resolves(false);
     readFeatureFlagStub = sinon.stub().resolves(true);
-    // Alias the REAL SerenityTransportError so instances are recognised by errors.js's
-    // isSemrushTransportError (which mapError now delegates to). Same (status, message, body)
-    // constructor signature the tests already use.
-    MockTransportError = RealSerenityTransportError;
-    const MockAccessControlUtil = {
-      default: {
-        fromContext: () => ({
-          hasAccess: accessControlHasAccessStub,
-          // Default-allow so the existing suites exercise their own behaviour;
-          // the LLMO-8182 suite flips `accessControlCanWriteStub` to assert the
-          // write gate. The non-user arms stay false so the capability arm is the
-          // one under test; `accessControlIsS2SStub` flips the S2S arm.
-          hasAdminAccess: () => false,
-          hasS2SAdminAccess: () => false,
-          authInfo: { isS2SConsumer: () => accessControlIsS2SStub() },
-          hasLlmoAdminCapability: accessControlCanWriteStub,
-          llmoForbiddenMessage: (legacy) => legacy,
-          // Borrow the REAL composition rather than restating it, so this suite
-          // actually covers how the arms are OR-ed together (LLMO-8182).
-          canWriteLlmoPrompts: RealAccessControlUtil.prototype.canWriteLlmoPrompts,
-        }),
-      },
-    };
-    SerenityController = (await esmock('../../src/controllers/serenity.js', {
-      '../../src/support/serenity/rest-transport.js': {
-        createSerenityTransport: createTransportStub,
-        SerenityTransportError: MockTransportError,
-      },
-      '../../src/support/serenity/workspace-resolver.js': {
-        resolveWorkspaceId: resolveWorkspaceIdStub,
-        resolveBrandWorkspace: resolveBrandWorkspaceStub,
-        clearBrandWorkspaceCache: clearBrandWorkspaceCacheStub,
-      },
-      '../../src/support/serenity/handlers/prompts.js': {
-        handleListPrompts: handlers.handleListPrompts,
-        handleCreatePrompts: handlers.handleCreatePrompts,
-        handleUpdatePrompt: handlers.handleUpdatePrompt,
-        handleBulkDeletePrompts: handlers.handleBulkDeletePrompts,
-        assertCreatePromptTagLimits,
-      },
-      '../../src/support/serenity/handlers/markets.js': {
-        handleListMarkets: handlers.handleListMarkets,
-        handleGetMarket: handlers.handleGetMarket,
-        handleCreateMarket: handlers.handleCreateMarket,
-        handleDeleteMarket: handlers.handleDeleteMarket,
-        handleListTags: handlers.handleListTags,
-        handleListModels: handlers.handleListModels,
-        handleUpdateModels: handlers.handleUpdateModels,
-        listGlobalModelCatalog: handlers.listGlobalModelCatalog,
-        listLanguageCatalog: handlers.listLanguageCatalog,
-      },
-      '../../src/support/serenity/handlers/markets-subworkspace.js': {
-        handleListMarketsSubworkspace: handlers.handleListMarketsSubworkspace,
-        handleGetMarketSubworkspace: handlers.handleGetMarketSubworkspace,
-        handleCreateMarketSubworkspace: handlers.handleCreateMarketSubworkspace,
-        handleDeleteMarketSubworkspace: handlers.handleDeleteMarketSubworkspace,
-        handleListTagsSubworkspace: handlers.handleListTagsSubworkspace,
-        handleListModelsSubworkspace: handlers.handleListModelsSubworkspace,
-        handleUpdateModelsSubworkspace: handlers.handleUpdateModelsSubworkspace,
-      },
-      '../../src/support/serenity/handlers/prompts-subworkspace.js': {
-        handleListPromptsSubworkspace: handlers.handleListPromptsSubworkspace,
-        handleCreatePromptsSubworkspace: handlers.handleCreatePromptsSubworkspace,
-        handleUpdatePromptSubworkspace: handlers.handleUpdatePromptSubworkspace,
-        handleBulkDeletePromptsSubworkspace: handlers.handleBulkDeletePromptsSubworkspace,
-      },
-      '../../src/support/serenity/handlers/prompt-usage.js': {
-        getOrgPromptUsage: handlers.getOrgPromptUsage,
-      },
-      '../../src/support/serenity/handlers/prompts-finalize.js': {
-        handleFinalizePrompts: handlers.handleFinalizePrompts,
-        handleFinalizePromptsSubworkspace: handlers.handleFinalizePromptsSubworkspace,
-      },
-      '../../src/support/serenity/handlers/tags.js': {
-        handleCreateTag: handlers.handleCreateTag,
-        handleCreateTagSubworkspace: handlers.handleCreateTagSubworkspace,
-        handleUpdateTag: handlers.handleUpdateTag,
-        handleUpdateTagSubworkspace: handlers.handleUpdateTagSubworkspace,
-        handleDeleteTag: handlers.handleDeleteTag,
-        handleDeleteTagSubworkspace: handlers.handleDeleteTagSubworkspace,
-        handleTagImpact: handlers.handleTagImpact,
-        handleTagImpactSubworkspace: handlers.handleTagImpactSubworkspace,
-      },
-      '../../src/support/serenity/handlers/tag-search.js': {
-        handleSearchTags: handlers.handleSearchTags,
-        handleSearchTagsSubworkspace: handlers.handleSearchTagsSubworkspace,
-      },
-      '../../src/support/serenity/workspace-lifecycle.js': {
-        ensureSubworkspace: ensureSubworkspaceStub,
-        decommissionBrandWorkspace: decommissionStub,
-      },
-      '../../src/support/serenity/serenity-active.js': {
-        isSerenityActiveForBrand: isSerenityActiveStub,
-        isTagMultiDimensionActiveForBrand: isTagMultiDimensionActiveStub,
-      },
-      '../../src/support/access-control-util.js': MockAccessControlUtil,
-      '../../src/support/state-access-mapping-utils.js': {
-        listViewableResourceIds: listViewableResourceIdsStub,
-      },
-      '../../src/support/prompts-storage.js': {
-        // isServicePrincipal is NOT mocked -- the real predicate's fail-safe
-        // shape (isS2SConsumer()/isS2SAdmin() absent -> false, falls through
-        // to a non-jwt/non-ims authType) is exactly what the fake context's
-        // authInfo ({ getType: () => authType }, no S2S methods) exercises,
-        // so the controller-level assertions cover the real function rather
-        // than a stand-in that could silently drift from it.
-      },
-      '../../src/support/brands-storage.js': {
-        getBrandIdentity: getBrandIdentityStub,
-        getBrandAliases: getBrandAliasesStub,
-        getBrandUrlSources: getBrandUrlSourcesStub,
-        getBrandCompetitors: getBrandCompetitorsStub,
-        updateBrand: updateBrandStub,
-        getBrandBaseSiteId: getBrandBaseSiteIdStub,
-        listBrands: listBrandsStub,
-      },
-      '../../src/support/serenity/site-linkage.js': {
-        ensureMarketSite: ensureMarketSiteStub,
-        resolveSiteIdentity: resolveSiteIdentityStub,
-        unlinkMarketSiteIfOrphaned: unlinkMarketSiteIfOrphanedStub,
-      },
-      '../../src/support/utils.js': {
-        resolveSemrushImsToken: makeResolveSemrushImsTokenStub(
-          (...args) => exchangePromiseTokenStub(...args),
-        ),
-        getRawPromiseToken: (ctx) => {
-          const token = ctx?.pathInfo?.headers?.['x-promise-token'];
-          if (!token) {
-            return undefined;
-          }
-          try {
-            return decodeURIComponent(token);
-          } catch {
-            return token;
-          }
-        },
-        resolvePromisePair: (ctx) => {
-          const audience = ctx?.pathInfo?.headers?.['x-promise-audience'];
-          if (!audience) {
-            return undefined;
-          }
-          if (audience.trim().toLowerCase() === 'semrush') {
-            return getSemrushPair();
-          }
-          throw new ErrorWithStatusCode(`Unknown promise audience: ${audience}`, 400);
-        },
-        getSemrushPair,
-        exchangePromiseTokenResponse: exchangePromiseTokenResponseStub,
-      },
-      '../../src/support/serenity/mapping-rows.js': {
-        linkSiteToLiveRows: linkSiteToLiveRowsStub,
-        linkSiteToRow: linkSiteToRowStub,
-        tombstoneAllForBrand: tombstoneAllForBrandStub,
-      },
-      '../../src/support/serenity/async-job-runner.js': {
-        createAndEnqueueJob: createAndEnqueueJobStub,
-      },
-      '../../src/support/serenity/prompt-import.js': {
-        acceptPromptImport: createAndEnqueueJobStub,
-      },
-      '../../src/support/serenity/async-prompt-gen.js': {
-        maybeEnqueueMarketGeneration: maybeEnqueueMarketGenerationStub,
-      },
-      '../../src/support/prompt-removal-feedback.js': {
-        recordPromptRemovalFeedback: recordRemovalFeedbackStub,
-        PROMPT_REMOVAL_STORES: { SERENITY: 'serenity', POSTGRES: 'postgres' },
-      },
-      '../../src/support/feature-flags-storage.js': {
-        readFeatureFlag: readFeatureFlagStub,
-      },
-      '../../src/support/serenity/handlers/classify-prompts-job.js': {
-        CLASSIFY_PROMPTS_JOB_TYPE: 'serenity-classify-prompts',
-      },
-      '../../src/support/serenity/handlers/bulk-tags-job.js': {
-        BULK_TAGS_JOB_TYPE: 'serenity-bulk-tags',
-        BULK_TAGS_PUBLIC_JOB_TYPE: 'bulkTags',
-        handleBulkTags: handlers.handleBulkTags,
-        handleBulkTagsSubworkspace: handlers.handleBulkTagsSubworkspace,
-        pageBulkFailures: (result) => result,
-      },
-    })).default;
   });
 
   afterEach(() => sinon.restore());
@@ -493,23 +502,24 @@ describe('SerenityController', () => {
       expect(() => SerenityController({ env: {} }, null, {})).to.throw('Log required');
     });
 
-    // The warn-once latch is module-scoped, but `beforeEach` re-esmocks
-    // serenity.js fresh for every test, so each test gets its OWN latch — this
-    // test is self-contained, not order-dependent. The two constructions below
-    // share THIS test's module instance (first warns, second is already latched),
-    // and a future test that wants to see the warning gets a fresh module where it
-    // fires again. It reads the flag through the third `env` arg (context has no
-    // `env`), exercising the `context?.env || env` fallback branch — the
-    // context.env side is already covered by every other constructor here.
-    it('warns at most once when SERENITY_ALLOW_NON_IMS_AUTH is enabled', () => {
+    // This is the only assertion that depends on the controller's module-scoped
+    // warn-once latch, so give it a private module instance. The rest of the suite
+    // shares the controller loaded by the root before hook.
+    it('warns at most once when SERENITY_ALLOW_NON_IMS_AUTH is enabled', async function warnOnceTest() {
+      this.timeout(10000);
+      const FreshSerenityController = await loadSerenityController();
       const log = fakeLog();
-      SerenityController({ region: 'x' }, log, { SERENITY_ALLOW_NON_IMS_AUTH: 'true' });
+      FreshSerenityController(
+        { region: 'x' },
+        log,
+        { SERENITY_ALLOW_NON_IMS_AUTH: 'true' },
+      );
       expect(log.warn).to.have.been.calledOnce;
       expect(log.warn.firstCall.args[0]).to.match(/SERENITY_ALLOW_NON_IMS_AUTH is enabled/);
 
       // A second construction with the flag still set does not warn again.
       const log2 = fakeLog();
-      SerenityController({ env: { SERENITY_ALLOW_NON_IMS_AUTH: 'true' } }, log2, {});
+      FreshSerenityController({ env: { SERENITY_ALLOW_NON_IMS_AUTH: 'true' } }, log2, {});
       expect(log2.warn).to.not.have.been.called;
     });
   });

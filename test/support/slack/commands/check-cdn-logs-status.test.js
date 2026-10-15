@@ -59,17 +59,13 @@ describe('CheckCdnLogsStatusCommand', () => {
     };
   };
 
-  beforeEach(async function () {
+  before(async function () {
     this.timeout(30000);
-    readConfigStub = sinon.stub();
-    s3SendStub = sinon.stub();
-    s3ClientRegions = [];
-
     CheckCdnLogsStatusCommand = (await esmock(
       '../../../../src/support/slack/commands/check-cdn-logs-status.js',
       {
         '@adobe/spacecat-shared-utils': {
-          llmoConfig: { readConfig: readConfigStub },
+          llmoConfig: { readConfig: (...args) => readConfigStub(...args) },
         },
         '@aws-sdk/client-s3': {
           ListObjectsV2Command: class ListObjectsV2Command {
@@ -83,6 +79,12 @@ describe('CheckCdnLogsStatusCommand', () => {
         },
       },
     )).default;
+  });
+
+  beforeEach(() => {
+    readConfigStub = sinon.stub();
+    s3SendStub = sinon.stub();
+    s3ClientRegions = [];
 
     context = {
       dataAccess: {

@@ -42,15 +42,7 @@ describe('handleOverviewRecommendationFeedback', () => {
     createResponse: (body, status) => ({ status, json: async () => body }),
   };
 
-  beforeEach(async () => {
-    sandbox = sinon.createSandbox();
-    s3Send = sandbox.stub().resolves({});
-    brand = {
-      id: BRAND_ID,
-      name: 'Sample Brand',
-      baseSiteId: SITE_ID,
-    };
-
+  before(async () => {
     const mod = await esmock('../../../src/controllers/llmo/overview-feedback.js', {
       '@adobe/spacecat-shared-http-utils': httpUtils,
     });
@@ -60,6 +52,16 @@ describe('handleOverviewRecommendationFeedback', () => {
     handleOverviewRecommendationDismissals = (requestContext, requestSite) => (
       mod.handleOverviewRecommendationDismissals(requestContext, requestSite, brand)
     );
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    s3Send = sandbox.stub().resolves({});
+    brand = {
+      id: BRAND_ID,
+      name: 'Sample Brand',
+      baseSiteId: SITE_ID,
+    };
 
     site = {
       getId: () => SITE_ID,

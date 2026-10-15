@@ -38,12 +38,6 @@ const WORKSPACE = '22222222-3333-4444-5555-666666666666';
 // must carry one and the Site lookup below must resolve.
 const SITE = '33333333-4444-5555-6666-777777777777';
 
-function fakeLog() {
-  return {
-    info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
-  };
-}
-
 function fakeContext({ params = {}, data = undefined, query = {} } = {}) {
   // Build a request.url from `query` so handlers that read params via extractQuery
   // (the ElementsController endpoints) see them. Handlers that read ctx.query
@@ -1463,6 +1457,99 @@ function makeAjv() {
   return ajv;
 }
 
+const SERENITY_HANDLER_NAMES = [
+  'handleListPrompts',
+  'handleCreatePrompts',
+  'handleUpdatePrompt',
+  'handleBulkDeletePrompts',
+  'handleBulkTags',
+  'handleListMarkets',
+  'handleGetMarket',
+  'handleCreateMarket',
+  'handleDeleteMarket',
+  'handleListTags',
+  'handleSearchTags',
+  'handleCreateTag',
+  'handleUpdateTag',
+  'handleDeleteTag',
+  'handleTagImpact',
+  'handleListModels',
+  'handleUpdateModels',
+  'handleCreateMarketSubworkspace',
+  'handleListMarketsSubworkspace',
+  'handleFinalizePrompts',
+  'ensureSubworkspace',
+  'decommissionBrandWorkspace',
+  'listGlobalModelCatalog',
+  'listLanguageCatalog',
+  'getOrgPromptUsage',
+];
+
+const ELEMENTS_SERVICE_METHOD_NAMES = [...new Set(
+  Object.values(FIXTURES).map((fixture) => fixture.serviceMethod).filter(Boolean),
+)];
+
+let activeFixtureState;
+
+function requireActiveFixtureState() {
+  if (!activeFixtureState) {
+    throw new Error('No active Serenity OpenAPI fixture');
+  }
+  return activeFixtureState;
+}
+
+function forwardSerenityHandler(handlerName, ...args) {
+  return requireActiveFixtureState().handlerStubs[handlerName](...args);
+}
+
+function forwardElementsService(serviceMethod, ...args) {
+  return requireActiveFixtureState().elementsServiceStubs[serviceMethod](...args);
+}
+
+const serenityHandlerForwarders = Object.fromEntries(
+  SERENITY_HANDLER_NAMES.map((handlerName) => [
+    handlerName,
+    (...args) => forwardSerenityHandler(handlerName, ...args),
+  ]),
+);
+
+const elementsServiceForwarders = {
+  ...Object.fromEntries(ELEMENTS_SERVICE_METHOD_NAMES.map((serviceMethod) => [
+    serviceMethod,
+    (...args) => forwardElementsService(serviceMethod, ...args),
+  ])),
+  resolveRegionProjectId: () => Promise.resolve(null),
+  getOwnedUrlProjects: () => Promise.resolve([{ region: 'US', projectId: 'proj-1' }]),
+};
+
+function activateFixture(fixture, { rejectElementsService = false } = {}) {
+  const handlerStubs = Object.fromEntries(
+    SERENITY_HANDLER_NAMES.map((handlerName) => [handlerName, sinon.stub()]),
+  );
+  handlerStubs.ensureSubworkspace.resolves(WORKSPACE);
+  if (fixture.handlerName) {
+    handlerStubs[fixture.handlerName].resolves(fixture.handlerResult);
+  }
+
+  const elementsServiceStubs = Object.fromEntries(
+    ELEMENTS_SERVICE_METHOD_NAMES.map((serviceMethod) => [serviceMethod, sinon.stub()]),
+  );
+  if (fixture.serviceMethod) {
+    if (rejectElementsService) {
+      elementsServiceStubs[fixture.serviceMethod].rejects(new Error('must not be called'));
+    } else {
+      elementsServiceStubs[fixture.serviceMethod].resolves(fixture.handlerResult);
+    }
+  }
+
+  activeFixtureState = { fixture, handlerStubs, elementsServiceStubs };
+  return activeFixtureState;
+}
+
+const stableLog = {
+  info: () => {}, warn: () => {}, error: () => {}, debug: () => {},
+};
+
 describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   // First esmock load of the controller takes ~2s in isolation, more under
   // mocha --parallel where the worker process is contended. Bump the per-test
@@ -1479,12 +1566,18 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       'getSerenityProductAnalysisPromptDetails',
     ].includes(operationId));
   const opsByOperationId = new Map(ops.map((o) => [o.operationId, o]));
+  const ajv = makeAjv();
+  const validators = new Map();
+  let serenityController;
+  let elementsController;
 
-  it('every operationId in serenity-api.yaml has a fixture in this test file', () => {
-    const ids = ops.map((o) => o.operationId).sort();
-    const fixtureKeys = Object.keys(FIXTURES).sort();
-    expect(ids).to.deep.equal(fixtureKeys);
-  });
+  function responseValidator(operationId, status, schema) {
+    const key = `${operationId}:${status}`;
+    if (!validators.has(key)) {
+      validators.set(key, ajv.compile(schema));
+    }
+    return validators.get(key);
+  }
 
   it('documents the existing weeks route and both query aliases', () => {
     const pathItem = spec.paths['/v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/weeks'];
@@ -1501,7 +1594,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
 
   it('requires the complete weeks shape while allowing an empty dataset', () => {
     const schema = opsByOperationId.get('listSerenityBrandPresenceWeeks').responseSchema(200);
-    const validate = makeAjv().compile(schema);
+    const validate = responseValidator('listSerenityBrandPresenceWeeks', 200, schema);
     expect(validate({ weeks: [] })).to.equal(true);
     expect(validate({ weeks: [{ week: '2026-W27' }] })).to.equal(false);
     expect(validate({ weeks: [{ week: '2026-W27', startDate: 'invalid', endDate: '2026-07-05' }] })).to.equal(false);
@@ -1576,19 +1669,13 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(head.responses['200'].headers['Cache-Control'].schema.enum).to.deep.equal(['no-store']);
   });
 
-  it('getSerenitySourceAnalysisFilters: needsProjectSelection (multi-market) conforms to the 200 schema', async () => {
-    const op = opsByOperationId.get('getSerenitySourceAnalysisFilters');
-    expect(op, 'operation getSerenitySourceAnalysisFilters not found in spec').to.exist;
-
-    // Two BrandSemrushProject rows (unlike the shared single-project fakeContext default)
-    // so resolveSourceAnalysisMarket takes the "multiple markets" branch instead of the
-    // normal filters-lookup path — the service is never even called.
+  before(async () => {
     const ElementsController = (await esmock(
       '../../src/controllers/elements.js',
       {
         '../../src/support/brands-storage.js': {
           getBrandIdentity: () => Promise.resolve({ id: BRAND, name: 'Test Brand' }),
-          getBrandBySite: sinon.stub(),
+          getBrandBySite: () => Promise.resolve(undefined),
         },
         '../../src/support/serenity/workspace-resolver.js': {
           resolveBrandWorkspace: () => Promise.resolve({
@@ -1613,13 +1700,192 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
             isS2SConsumer: () => false,
           },
         },
+        '../../src/support/prompts-storage.js': {
+          resolveBrandUuid: () => Promise.resolve(BRAND),
+        },
+        '../../src/support/org-access.js': {
+          authorizeOrgAccess: () => Promise.resolve({ organization: { getId: () => ORG } }),
+        },
         '../../src/support/elements/elements-service.js': {
-          createElementsService: () => ({
-            getSourceAnalysisFilters: sinon.stub().rejects(new Error('must not be called')),
+          createElementsService: () => elementsServiceForwarders,
+        },
+        '../../src/support/serenity/rest-transport.js': {
+          createSerenityTransport: () => ({
+            getWorkspaceResources: () => Promise.resolve({}),
           }),
+          SerenityTransportError,
         },
       },
     )).default;
+
+    const SerenityController = (await esmock(
+      '../../src/controllers/serenity.js',
+      {
+        '../../src/support/serenity/rest-transport.js': {
+          createSerenityTransport: () => ({}),
+          SerenityTransportError,
+        },
+        '../../src/support/utils.js': {
+          ErrorWithStatusCode,
+          resolveSemrushImsToken: () => Promise.resolve('ims-token'),
+          getRawPromiseToken: (ctx) => ctx?.pathInfo?.headers?.['x-promise-token'],
+          resolvePromisePair: () => 'SEMRUSH',
+          getSemrushPair: () => 'SEMRUSH',
+          exchangePromiseTokenResponse: () => Promise.resolve({
+            access_token: 'ims-token',
+            promise_token: 'rotated-bulk-tags-token',
+            promise_token_expires_in: 14399,
+            token_type: 'bearer',
+          }),
+          getIMSPromiseToken: () => Promise.resolve({ token: 'fresh-promise-token' }),
+        },
+        '../../src/support/serenity/workspace-resolver.js': {
+          resolveWorkspaceId: () => Promise.resolve(WORKSPACE),
+          resolveBrandWorkspace: () => {
+            const mode = requireActiveFixtureState().fixture.mode ?? 'flat';
+            return Promise.resolve({
+              mode,
+              workspaceId: WORKSPACE,
+              parentWorkspaceId: mode === 'subworkspace' ? `parent-${WORKSPACE}` : WORKSPACE,
+            });
+          },
+        },
+        '../../src/support/access-control-util.js': {
+          default: {
+            fromContext: () => ({
+              hasAccess: () => Promise.resolve(true),
+              canWriteLlmoPrompts: () => true,
+            }),
+          },
+        },
+        '../../src/support/org-access.js': {
+          authorizeOrgAccess: () => Promise.resolve({ organization: { getId: () => ORG } }),
+        },
+        '../../src/support/prompts-storage.js': {
+          resolveBrandUuid: () => Promise.resolve(BRAND),
+        },
+        '../../src/support/serenity/handlers/prompts.js': {
+          handleListPrompts: serenityHandlerForwarders.handleListPrompts,
+          handleCreatePrompts: serenityHandlerForwarders.handleCreatePrompts,
+          handleUpdatePrompt: serenityHandlerForwarders.handleUpdatePrompt,
+          handleBulkDeletePrompts: serenityHandlerForwarders.handleBulkDeletePrompts,
+          assertCreatePromptTagLimits: () => {},
+        },
+        '../../src/support/serenity/handlers/markets.js': {
+          handleListMarkets: serenityHandlerForwarders.handleListMarkets,
+          handleGetMarket: serenityHandlerForwarders.handleGetMarket,
+          handleCreateMarket: serenityHandlerForwarders.handleCreateMarket,
+          handleDeleteMarket: serenityHandlerForwarders.handleDeleteMarket,
+          handleListTags: serenityHandlerForwarders.handleListTags,
+          handleListModels: serenityHandlerForwarders.handleListModels,
+          handleUpdateModels: serenityHandlerForwarders.handleUpdateModels,
+          listGlobalModelCatalog: serenityHandlerForwarders.listGlobalModelCatalog,
+          listLanguageCatalog: serenityHandlerForwarders.listLanguageCatalog,
+        },
+        '../../src/support/serenity/handlers/tags.js': {
+          handleCreateTag: serenityHandlerForwarders.handleCreateTag,
+          handleCreateTagSubworkspace: () => Promise.resolve(undefined),
+          handleUpdateTag: serenityHandlerForwarders.handleUpdateTag,
+          handleUpdateTagSubworkspace: () => Promise.resolve(undefined),
+          handleDeleteTag: serenityHandlerForwarders.handleDeleteTag,
+          handleDeleteTagSubworkspace: () => Promise.resolve(undefined),
+          handleTagImpact: serenityHandlerForwarders.handleTagImpact,
+          handleTagImpactSubworkspace: () => Promise.resolve(undefined),
+        },
+        '../../src/support/serenity/handlers/tag-search.js': {
+          handleSearchTags: serenityHandlerForwarders.handleSearchTags,
+          handleSearchTagsSubworkspace: () => Promise.resolve(undefined),
+        },
+        '../../src/support/serenity/handlers/bulk-tags-job.js': {
+          BULK_TAGS_JOB_TYPE: 'serenity-bulk-tags',
+          BULK_TAGS_PUBLIC_JOB_TYPE: 'bulkTags',
+          handleBulkTags: serenityHandlerForwarders.handleBulkTags,
+          handleBulkTagsSubworkspace: () => Promise.resolve(undefined),
+          pageBulkFailures: (result) => result,
+        },
+        '../../src/support/serenity/handlers/markets-subworkspace.js': {
+          handleListMarketsSubworkspace: serenityHandlerForwarders.handleListMarketsSubworkspace,
+          handleGetMarketSubworkspace: () => Promise.resolve(undefined),
+          handleCreateMarketSubworkspace: serenityHandlerForwarders.handleCreateMarketSubworkspace,
+          handleDeleteMarketSubworkspace: () => Promise.resolve(undefined),
+          handleListTagsSubworkspace: () => Promise.resolve(undefined),
+          handleListModelsSubworkspace: () => Promise.resolve(undefined),
+          handleUpdateModelsSubworkspace: () => Promise.resolve(undefined),
+        },
+        '../../src/support/serenity/handlers/prompts-subworkspace.js': {
+          handleListPromptsSubworkspace: () => Promise.resolve(undefined),
+          handleCreatePromptsSubworkspace: () => Promise.resolve(undefined),
+          handleUpdatePromptSubworkspace: () => Promise.resolve(undefined),
+          handleBulkDeletePromptsSubworkspace: () => Promise.resolve(undefined),
+        },
+        '../../src/support/serenity/handlers/prompt-usage.js': {
+          getOrgPromptUsage: serenityHandlerForwarders.getOrgPromptUsage,
+        },
+        '../../src/support/serenity/handlers/prompts-finalize.js': {
+          handleFinalizePrompts: serenityHandlerForwarders.handleFinalizePrompts,
+          handleFinalizePromptsSubworkspace: () => Promise.resolve(undefined),
+        },
+        '../../src/support/serenity/workspace-lifecycle.js': {
+          ensureSubworkspace: serenityHandlerForwarders.ensureSubworkspace,
+          decommissionBrandWorkspace: serenityHandlerForwarders.decommissionBrandWorkspace,
+        },
+        '../../src/support/serenity/serenity-active.js': {
+          isSerenityActiveForBrand: () => Promise.resolve(true),
+          isTagMultiDimensionActiveForBrand: () => Promise.resolve(true),
+        },
+        '../../src/support/brands-storage.js': {
+          getBrandIdentity: () => Promise.resolve({
+            id: BRAND,
+            name: 'Test Brand',
+            baseSiteId: SITE,
+            createdBy: 'llmo-slack-onboarding',
+          }),
+          getBrandAliases: () => Promise.resolve([]),
+          getBrandUrlSources: () => Promise.resolve({
+            urls: [], socialAccounts: [], earnedContent: [],
+          }),
+          getBrandCompetitors: () => Promise.resolve([]),
+          updateBrand: () => Promise.resolve({ getId: () => 'brand-x' }),
+          listBrands: () => Promise.resolve([]),
+        },
+        '../../src/support/serenity/site-linkage.js': {
+          ensureMarketSite: () => Promise.resolve('00000000-0000-4000-8000-000000000000'),
+        },
+        '../../src/support/serenity/job-lease.js': {
+          claimJobForReauth: () => Promise.resolve(true),
+        },
+      },
+    )).default;
+
+    elementsController = ElementsController(
+      { env: {} },
+      stableLog,
+      { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' },
+    );
+    serenityController = SerenityController({ env: {} }, stableLog);
+  });
+
+  afterEach(() => {
+    activeFixtureState = undefined;
+    sinon.restore();
+  });
+
+  it('every operationId in serenity-api.yaml has a fixture in this test file', () => {
+    const ids = ops.map((o) => o.operationId).sort();
+    const fixtureKeys = Object.keys(FIXTURES).sort();
+    expect(ids).to.deep.equal(fixtureKeys);
+  });
+
+  it('getSerenitySourceAnalysisFilters: needsProjectSelection (multi-market) conforms to the 200 schema', async () => {
+    const op = opsByOperationId.get('getSerenitySourceAnalysisFilters');
+    expect(op, 'operation getSerenitySourceAnalysisFilters not found in spec').to.exist;
+
+    // Two BrandSemrushProject rows (unlike the shared single-project fakeContext default)
+    // so resolveSourceAnalysisMarket takes the "multiple markets" branch instead of the
+    // normal filters-lookup path — the service is never even called.
+    activateFixture(FIXTURES.getSerenitySourceAnalysisFilters, {
+      rejectElementsService: true,
+    });
 
     const ctx = fakeContext({});
     ctx.dataAccess.BrandSemrushProject = {
@@ -1638,8 +1904,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         },
       ]),
     };
-    const controller = ElementsController(ctx, fakeLog(), { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' });
-    const response = await controller.getSourceAnalysisFilters(ctx);
+    const response = await elementsController.getSourceAnalysisFilters(ctx);
 
     expect(response.status).to.equal(200);
     const body = await readJsonBody(response);
@@ -1647,8 +1912,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(body.markets).to.have.lengthOf(2);
 
     const responseSchema = op.responseSchema(200);
-    const ajv = makeAjv();
-    const validate = ajv.compile(responseSchema);
+    const validate = responseValidator('getSerenitySourceAnalysisFilters', 200, responseSchema);
     const validBody = validate(body);
     if (!validBody) {
       const detail = validate.errors.map((e) => `${e.instancePath || '/'} ${e.message}`).join('\n  ');
@@ -1660,7 +1924,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   it('SerenityPromptTag rejects a runtime tag that omits compatibility', () => {
     const schema = spec?.components?.schemas?.SerenityPromptTag;
     expect(schema).to.exist;
-    const validate = makeAjv().compile(schema);
+    const validate = responseValidator('SerenityPromptTag', 'component', schema);
 
     const valid = validate({
       id: 'tag-1',
@@ -1679,7 +1943,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
   it('response-feed schema permits complete optional brand_mentions arrays and future metadata', () => {
     const schema = spec.components.schemas.SerenityBrandPresenceResponseFeedRecord;
     expect(schema.additionalProperties).to.equal(true);
-    const validate = makeAjv().compile(schema);
+    const validate = responseValidator('SerenityBrandPresenceResponseFeedRecord', 'component', schema);
     const row = FIXTURES.listSerenityBrandPresenceResponses.handlerResult.data[0];
     expect(validate({
       ...row,
@@ -1693,7 +1957,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
 
   for (const value of ['[]', null, {}]) {
     it(`response-feed schema rejects non-array brand_mentions ${JSON.stringify(value)}`, () => {
-      const validate = makeAjv().compile(spec.components.schemas.SerenityBrandPresenceResponseFeedRecord);
+      const validate = responseValidator('SerenityBrandPresenceResponseFeedRecord', 'component', spec.components.schemas.SerenityBrandPresenceResponseFeedRecord);
       const row = FIXTURES.listSerenityBrandPresenceResponses.handlerResult.data[0];
       expect(validate({ ...row, brand_mentions: value })).to.equal(false);
     });
@@ -1719,72 +1983,15 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         // handlers like listSentimentOverview sit inside `c8 ignore` blocks, so a
         // renamed key (e.g. `sentimentMetric:` instead of `metric:`) would ship
         // green as a silent no-op. See `expectServiceParams` below.
-        const serviceMethodStub = sinon.stub().resolves(fx.handlerResult);
-        const ElementsController = (await esmock(
-          '../../src/controllers/elements.js',
-          {
-            '../../src/support/brands-storage.js': {
-              getBrandIdentity: () => Promise.resolve({ id: BRAND, name: 'Test Brand' }),
-              getBrandBySite: sinon.stub(),
-            },
-            '../../src/support/serenity/workspace-resolver.js': {
-              resolveBrandWorkspace: () => Promise.resolve({
-                mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent-ws',
-              }),
-            },
-            // Both authorizers gate on the brand resolving serenity-active; ON so
-            // the documented success shapes are exercised, not the inactive 404.
-            // The merged LLMO/serenity_tag_multi_dimension flag gates tag search
-            // AND deep tag authoring — ON for the documented shapes.
-            '../../src/support/serenity/serenity-active.js': {
-              isSerenityActiveForBrand: () => Promise.resolve(true),
-              isTagMultiDimensionActiveForBrand: () => Promise.resolve(true),
-            },
-            '../../src/support/access-control-util.js': {
-              default: {
-                fromContext: () => ({
-                  hasAccess: () => Promise.resolve(true),
-                  canWriteLlmoPrompts: () => true,
-                }),
-                isS2SConsumer: () => false,
-              },
-            },
-            // authorizeBrandSubWorkspace (used by listTopicPrompts) resolves the brand
-            // UUID via prompts-storage before resolving the sub-workspace.
-            '../../src/support/prompts-storage.js': {
-              resolveBrandUuid: () => Promise.resolve(BRAND),
-            },
-            '../../src/support/elements/elements-service.js': {
-              createElementsService: () => ({
-                [fx.serviceMethod]: serviceMethodStub,
-                resolveRegionProjectId: sinon.stub().resolves(null),
-                // Only consumed by getUrlInspectorStats's aggregate (no-region)
-                // path — without at least one project, it 404s before ever
-                // reaching the service call (mirrors getStats's BrandSemrushProject
-                // fixture above).
-                getOwnedUrlProjects: sinon.stub().resolves([{ region: 'US', projectId: 'proj-1' }]),
-              }),
-            },
-            // checkAccess (getSerenityBrandPresenceAccess) probes the User Manager
-            // resource-allowance endpoint via this transport, NOT the elements service.
-            // A resolved probe makes the handler return { hasAccess: true }; inert for
-            // every other elements fixture (none call it).
-            '../../src/support/serenity/rest-transport.js': {
-              createSerenityTransport: () => ({
-                getWorkspaceResources: sinon.stub().resolves({}),
-              }),
-              SerenityTransportError,
-            },
-          },
-        )).default;
+        const { elementsServiceStubs } = activateFixture(fx);
+        const serviceMethodStub = elementsServiceStubs[fx.serviceMethod];
 
         const ctx = fakeContext({
           params: fx.params || {},
           data: fx.data,
           query: fx.query || {},
         });
-        const controller = ElementsController(ctx, fakeLog(), { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' });
-        const response = await controller[fx.controllerMethod](ctx);
+        const response = await elementsController[fx.controllerMethod](ctx);
 
         expect(response.status).to.equal(fx.expectedStatus);
         if (fx.expectedHeaders) {
@@ -1818,8 +2025,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         const responseSchema = op.responseSchema(fx.expectedStatus);
         expect(responseSchema, `no ${fx.expectedStatus} schema for ${operationId}`).to.exist;
         const body = await readJsonBody(response);
-        const ajv = makeAjv();
-        const validate = ajv.compile(responseSchema);
+        const validate = responseValidator(operationId, fx.expectedStatus, responseSchema);
         const validBody = validate(body);
         if (!validBody) {
           const detail = validate.errors.map((e) => `${e.instancePath || '/'} ${e.message} (${JSON.stringify(e.params)})`).join('\n  ');
@@ -1829,196 +2035,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         return;
       }
 
-      const handlerStubs = {
-        handleListPrompts: sinon.stub(),
-        handleCreatePrompts: sinon.stub(),
-        handleUpdatePrompt: sinon.stub(),
-        handleBulkDeletePrompts: sinon.stub(),
-        handleBulkTags: sinon.stub(),
-        handleListMarkets: sinon.stub(),
-        handleGetMarket: sinon.stub(),
-        handleCreateMarket: sinon.stub(),
-        handleDeleteMarket: sinon.stub(),
-        handleListTags: sinon.stub(),
-        handleSearchTags: sinon.stub(),
-        handleCreateTag: sinon.stub(),
-        handleUpdateTag: sinon.stub(),
-        handleDeleteTag: sinon.stub(),
-        handleTagImpact: sinon.stub(),
-        handleListModels: sinon.stub(),
-        handleUpdateModels: sinon.stub(),
-        handleCreateMarketSubworkspace: sinon.stub(),
-        handleListMarketsSubworkspace: sinon.stub(),
-        handleFinalizePrompts: sinon.stub(),
-        ensureSubworkspace: sinon.stub().resolves(WORKSPACE),
-        decommissionBrandWorkspace: sinon.stub(),
-        listGlobalModelCatalog: sinon.stub(),
-        listLanguageCatalog: sinon.stub(),
-        getOrgPromptUsage: sinon.stub(),
-      };
-      // Most serenity ops route through a handler stub; a few (e.g.
-      // getSerenityPromptsJobStatus) read a data-access model directly and pin
-      // their state via `fx.asyncJob` instead of a handler.
-      if (fx.handlerName) {
-        handlerStubs[fx.handlerName].resolves(fx.handlerResult);
-      }
-
-      const SerenityController = (await esmock(
-        '../../src/controllers/serenity.js',
-        {
-          '../../src/support/serenity/rest-transport.js': {
-            createSerenityTransport: () => ({}),
-            SerenityTransportError: class extends Error {},
-          },
-          '../../src/support/utils.js': {
-            ErrorWithStatusCode,
-            resolveSemrushImsToken: () => Promise.resolve('ims-token'),
-            getRawPromiseToken: (ctx) => ctx?.pathInfo?.headers?.['x-promise-token'],
-            // resolvePromisePair returns the Semrush pair ('SEMRUSH') for both the
-            // browser-token exchange path and the reauth fixture (which 400s on the
-            // promise-pair guard otherwise).
-            resolvePromisePair: () => 'SEMRUSH',
-            getSemrushPair: () => 'SEMRUSH',
-            exchangePromiseTokenResponse: () => Promise.resolve({
-              access_token: 'ims-token',
-              promise_token: 'rotated-bulk-tags-token',
-              promise_token_expires_in: 14399,
-              token_type: 'bearer',
-            }),
-            // Reauth-only: reauthSemrushMarketGenerationJob mints a fresh token here
-            // (inert for every other fixture — nothing else calls getIMSPromiseToken).
-            getIMSPromiseToken: () => Promise.resolve({ token: 'fresh-promise-token' }),
-          },
-          '../../src/support/serenity/workspace-resolver.js': {
-            resolveWorkspaceId: () => Promise.resolve(WORKSPACE),
-            // Mode defaults to flat; a fixture pins `mode: 'subworkspace'` when the
-            // documented shape is only produced by the subworkspace handler. The
-            // parent must differ from the workspace in subworkspace mode or the
-            // controller's misconfiguration guard 409s before reaching the handler.
-            resolveBrandWorkspace: () => Promise.resolve({
-              mode: fx.mode ?? 'flat',
-              workspaceId: WORKSPACE,
-              parentWorkspaceId: fx.mode === 'subworkspace' ? `parent-${WORKSPACE}` : WORKSPACE,
-            }),
-          },
-          '../../src/support/access-control-util.js': {
-            default: {
-              fromContext: () => ({
-                hasAccess: () => Promise.resolve(true),
-                canWriteLlmoPrompts: () => true,
-              }),
-            },
-          },
-          '../../src/support/prompts-storage.js': {
-            resolveBrandUuid: () => Promise.resolve(BRAND),
-          },
-          '../../src/support/serenity/handlers/prompts.js': {
-            handleListPrompts: handlerStubs.handleListPrompts,
-            handleCreatePrompts: handlerStubs.handleCreatePrompts,
-            handleUpdatePrompt: handlerStubs.handleUpdatePrompt,
-            handleBulkDeletePrompts: handlerStubs.handleBulkDeletePrompts,
-            assertCreatePromptTagLimits: () => {},
-          },
-          '../../src/support/serenity/handlers/markets.js': {
-            handleListMarkets: handlerStubs.handleListMarkets,
-            handleGetMarket: handlerStubs.handleGetMarket,
-            handleCreateMarket: handlerStubs.handleCreateMarket,
-            handleDeleteMarket: handlerStubs.handleDeleteMarket,
-            handleListTags: handlerStubs.handleListTags,
-            handleListModels: handlerStubs.handleListModels,
-            handleUpdateModels: handlerStubs.handleUpdateModels,
-            listGlobalModelCatalog: handlerStubs.listGlobalModelCatalog,
-            listLanguageCatalog: handlerStubs.listLanguageCatalog,
-          },
-          '../../src/support/serenity/handlers/tags.js': {
-            handleCreateTag: handlerStubs.handleCreateTag,
-            handleCreateTagSubworkspace: sinon.stub(),
-            handleUpdateTag: handlerStubs.handleUpdateTag,
-            handleUpdateTagSubworkspace: sinon.stub(),
-            handleDeleteTag: handlerStubs.handleDeleteTag,
-            handleDeleteTagSubworkspace: sinon.stub(),
-            handleTagImpact: handlerStubs.handleTagImpact,
-            handleTagImpactSubworkspace: sinon.stub(),
-          },
-          '../../src/support/serenity/handlers/tag-search.js': {
-            handleSearchTags: handlerStubs.handleSearchTags,
-            handleSearchTagsSubworkspace: sinon.stub(),
-          },
-          '../../src/support/serenity/handlers/bulk-tags-job.js': {
-            BULK_TAGS_JOB_TYPE: 'serenity-bulk-tags',
-            BULK_TAGS_PUBLIC_JOB_TYPE: 'bulkTags',
-            handleBulkTags: handlerStubs.handleBulkTags,
-            handleBulkTagsSubworkspace: sinon.stub(),
-            pageBulkFailures: (result) => result,
-          },
-          '../../src/support/serenity/handlers/markets-subworkspace.js': {
-            handleListMarketsSubworkspace: handlerStubs.handleListMarketsSubworkspace,
-            handleGetMarketSubworkspace: sinon.stub(),
-            handleCreateMarketSubworkspace: handlerStubs.handleCreateMarketSubworkspace,
-            handleDeleteMarketSubworkspace: sinon.stub(),
-            handleListTagsSubworkspace: sinon.stub(),
-            handleListModelsSubworkspace: sinon.stub(),
-            handleUpdateModelsSubworkspace: sinon.stub(),
-          },
-          '../../src/support/serenity/handlers/prompts-subworkspace.js': {
-            handleListPromptsSubworkspace: sinon.stub(),
-            handleCreatePromptsSubworkspace: sinon.stub(),
-            handleUpdatePromptSubworkspace: sinon.stub(),
-            handleBulkDeletePromptsSubworkspace: sinon.stub(),
-          },
-          '../../src/support/serenity/handlers/prompt-usage.js': {
-            getOrgPromptUsage: handlerStubs.getOrgPromptUsage,
-          },
-          '../../src/support/serenity/handlers/prompts-finalize.js': {
-            handleFinalizePrompts: handlerStubs.handleFinalizePrompts,
-            handleFinalizePromptsSubworkspace: sinon.stub(),
-          },
-          '../../src/support/serenity/workspace-lifecycle.js': {
-            ensureSubworkspace: handlerStubs.ensureSubworkspace,
-            decommissionBrandWorkspace: handlerStubs.decommissionBrandWorkspace,
-          },
-          // Serenity resolves active for the brand (its own LLMO/serenity override,
-          // or the org's row in the absence of one) so the documented success
-          // shapes are exercised rather than the inactive-brand 404.
-          '../../src/support/serenity/serenity-active.js': {
-            isSerenityActiveForBrand: () => Promise.resolve(true),
-            isTagMultiDimensionActiveForBrand: () => Promise.resolve(true),
-          },
-          // activate reads brand-level aliases/URLs/competitors once per batch, and
-          // persists the active-flip + primary site (brands.site_id) via updateBrand;
-          // stub them so the contract test doesn't hit the fake postgrest client and
-          // exercises the documented 200 (full-success) shape.
-          '../../src/support/brands-storage.js': {
-            getBrandIdentity: () => Promise.resolve({
-              id: BRAND,
-              name: 'Test Brand',
-              baseSiteId: SITE,
-              createdBy: 'llmo-slack-onboarding',
-            }),
-            getBrandAliases: () => Promise.resolve([]),
-            getBrandUrlSources: () => Promise.resolve({
-              urls: [], socialAccounts: [], earnedContent: [],
-            }),
-            getBrandCompetitors: () => Promise.resolve([]),
-            updateBrand: () => Promise.resolve({ getId: () => 'brand-x' }),
-            listBrands: () => Promise.resolve([]),
-          },
-          // activate's all-or-nothing flip REQUIRES the brand_sites mirror to
-          // succeed; stub it to a site id so the documented 200 (full success)
-          // shape is exercised rather than the 207/502 partial-failure paths. Must
-          // be a valid UUID — it is now also written as the brand's baseSiteId,
-          // which the response schema types as format: uuid.
-          '../../src/support/serenity/site-linkage.js': {
-            ensureMarketSite: () => Promise.resolve('00000000-0000-4000-8000-000000000000'),
-          },
-          // Reauth-only: the atomic CAS claim (inert for every other fixture — only
-          // reauthSemrushMarketGenerationJob calls claimJobForReauth). esmock passes
-          // through the unlisted exports of the module.
-          '../../src/support/serenity/job-lease.js': {
-            claimJobForReauth: () => Promise.resolve(true),
-          },
-        },
-      )).default;
+      const { handlerStubs } = activateFixture(fx);
 
       const ctx = fakeContext({
         params: fx.params || {},
@@ -2046,8 +2063,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         ctx.env = { ...ctx.env, SERENITY_MARKET_JOBS_QUEUE_URL: 'https://sqs.example/market-jobs' };
       }
 
-      const controller = SerenityController(ctx, fakeLog());
-      const response = await controller[fx.controllerMethod](ctx);
+      const response = await serenityController[fx.controllerMethod](ctx);
 
       expect(response.status).to.equal(fx.expectedStatus);
       if (fx.expectPromiseForwarding) {
@@ -2071,8 +2087,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       expect(responseSchema, `no ${fx.expectedStatus} schema for ${operationId}`).to.exist;
 
       const body = await readJsonBody(response);
-      const ajv = makeAjv();
-      const validate = ajv.compile(responseSchema);
+      const validate = responseValidator(operationId, fx.expectedStatus, responseSchema);
       const validBody = validate(body);
       if (!validBody) {
         const detail = validate.errors.map((e) => `${e.instancePath || '/'} ${e.message} (${JSON.stringify(e.params)})`).join('\n  ');
@@ -2086,19 +2101,19 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         handlerStubs.handleCreateMarketSubworkspace.resolves({
           status: 503, body: { error: 'serenityUpstreamError', message: 'Market activation failed' },
         });
-        const incomplete = await controller.activate(ctx);
+        const incomplete = await serenityController.activate(ctx);
         expect(incomplete.status).to.equal(502);
         const incompleteBody = await readJsonBody(incomplete);
         expect(incompleteBody.status).to.equal('pending');
-        const validateIncomplete = ajv.compile(op.responseSchema(502));
+        const validateIncomplete = responseValidator(operationId, 502, op.responseSchema(502));
         expect(validateIncomplete(incompleteBody), JSON.stringify(validateIncomplete.errors)).to.equal(true);
 
         handlerStubs.ensureSubworkspace.rejects(new SerenityTransportError(403, 'provider detail', {}));
-        const denied = await controller.activate(ctx);
+        const denied = await serenityController.activate(ctx);
         expect(denied.status).to.equal(403);
         const deniedBody = await readJsonBody(denied);
         expect(deniedBody.error).to.equal('semrushWorkspaceAdminRequired');
-        const validateDenied = ajv.compile(op.responseSchema(403));
+        const validateDenied = responseValidator(operationId, 403, op.responseSchema(403));
         expect(validateDenied(deniedBody), JSON.stringify(validateDenied.errors)).to.equal(true);
       }
     });

@@ -28,10 +28,11 @@ const IMS_TOKEN = 'test-ims-token';
 const ENV = { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' };
 const PROJECT_ID_A = '66666666-1111-2222-3333-444444444444';
 const PROJECT_ID_B = '77777777-5555-6666-7777-888888888888';
+let sandbox;
 
 function fakeLog() {
   return {
-    info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+    info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
   };
 }
 
@@ -56,7 +57,7 @@ function fakeContext({
   query = '',
   org = { getId: () => ORG_ID },
   brandSemrushProjects = [],
-  postgrestClient = { from: sinon.stub() },
+  postgrestClient = { from: sandbox.stub() },
   log = fakeLog(),
   invocationId = 'req-1',
 } = {}) {
@@ -81,9 +82,9 @@ function fakeContext({
       authInfo: { getType: () => authType, isS2SConsumer: () => isS2SConsumer },
     },
     dataAccess: {
-      Organization: { findById: sinon.stub().resolves(org) },
+      Organization: { findById: sandbox.stub().resolves(org) },
       services: { postgrestClient },
-      BrandSemrushProject: { allByBrandId: sinon.stub().resolves(brandSemrushProjects) },
+      BrandSemrushProject: { allByBrandId: sandbox.stub().resolves(brandSemrushProjects) },
     },
     log,
     invocation: { id: invocationId },
@@ -106,6 +107,7 @@ async function readBody(response) {
 }
 
 describe('ElementsController — Source Analysis (LLMO-7736)', () => {
+  let getBrandBySiteStub;
   let getBrandIdentityStub;
   let resolveBrandWorkspaceStub;
   let isSerenityActiveForBrandStub;
@@ -116,43 +118,8 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
   let MockElementsTransportError;
   let ElementsController;
 
-  beforeEach(async () => {
-    resolveBrandWorkspaceStub = sinon.stub().resolves({
-      mode: 'subworkspace', workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
-    });
-    isSerenityActiveForBrandStub = sinon.stub().resolves(true);
-    accessControlHasAccessStub = sinon.stub().resolves(true);
-    getBrandIdentityStub = sinon.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
-
-    serviceStub = {
-      getSourceAnalysisFilters: sinon.stub().resolves({
-        models: [{ value: 'search-gpt', label: 'ChatGPT' }],
-        tags: [{ value: 'category__Brand' }],
-        sourceTypes: [{ value: 'Owned' }],
-        availableDates: ['2026-07-30', '2026-07-01'],
-      }),
-      getSourceAnalysisDashboard: sinon.stub().resolves({
-        historicalTrend: { series: [], domainCount: 0, truncatedDomains: false },
-        sourceChanges: { sources: [] },
-        citations: {
-          rows: [], offset: 0, limit: 10, hasMore: false,
-        },
-        sourceTypes: { rows: [] },
-        performance: {
-          domains: null, urls: null, prompts: null, topics: null,
-        },
-        partial: false,
-      }),
-      getSourceAnalysisCitations: sinon.stub().resolves({
-        rows: [{ prompt: 'p1', position: 1 }], offset: 0, limit: 25, hasMore: false,
-      }),
-      getSourceAnalysisPerformance: sinon.stub().resolves({
-        rows: [{ domain: 'a.com' }], offset: 0, limit: 25, hasMore: false,
-      }),
-    };
-    createElementsServiceStub = sinon.stub().returns(serviceStub);
-    createElementsTransportStub = sinon.stub().returns({ fetchElement: sinon.stub() });
-
+  before(async function loadElementsController() {
+    this.timeout(10000);
     MockElementsTransportError = class ElementsTransportError extends Error {
       constructor(status, message, body) {
         super(message);
@@ -164,7 +131,7 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
 
     const MockAccessControlUtil = {
       default: {
-        fromContext: () => ({ hasAccess: accessControlHasAccessStub }),
+        fromContext: () => ({ hasAccess: (...args) => accessControlHasAccessStub(...args) }),
         isS2SConsumer: (ctx) => ctx?.attributes?.authInfo?.isS2SConsumer?.() ?? false,
       },
     };
@@ -177,22 +144,23 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
     ElementsController = (await esmock('../../src/controllers/elements.js', {
       '../../src/support/org-access.js': orgAccess,
       '../../src/support/elements/elements-transport.js': {
-        createElementsTransport: createElementsTransportStub,
+        createElementsTransport: (...args) => createElementsTransportStub(...args),
       },
       '../../src/support/elements/elements-service.js': {
-        createElementsService: createElementsServiceStub,
+        createElementsService: (...args) => createElementsServiceStub(...args),
       },
       '../../src/support/elements/errors.js': {
         ElementsTransportError: MockElementsTransportError,
       },
       '../../src/support/brands-storage.js': {
-        getBrandIdentity: getBrandIdentityStub,
+        getBrandIdentity: (...args) => getBrandIdentityStub(...args),
+        getBrandBySite: (...args) => getBrandBySiteStub(...args),
       },
       '../../src/support/serenity/workspace-resolver.js': {
-        resolveBrandWorkspace: resolveBrandWorkspaceStub,
+        resolveBrandWorkspace: (...args) => resolveBrandWorkspaceStub(...args),
       },
       '../../src/support/serenity/serenity-active.js': {
-        isSerenityActiveForBrand: isSerenityActiveForBrandStub,
+        isSerenityActiveForBrand: (...args) => isSerenityActiveForBrandStub(...args),
       },
       '../../src/support/access-control-util.js': MockAccessControlUtil,
       '../../src/support/utils.js': {
@@ -201,7 +169,47 @@ describe('ElementsController — Source Analysis (LLMO-7736)', () => {
     })).default;
   });
 
-  afterEach(() => sinon.restore());
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    resolveBrandWorkspaceStub = sandbox.stub().resolves({
+      mode: 'subworkspace', workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+    });
+    isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
+    accessControlHasAccessStub = sandbox.stub().resolves(true);
+    getBrandIdentityStub = sandbox.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    getBrandBySiteStub = sandbox.stub().resolves(null);
+
+    serviceStub = {
+      getSourceAnalysisFilters: sandbox.stub().resolves({
+        models: [{ value: 'search-gpt', label: 'ChatGPT' }],
+        tags: [{ value: 'category__Brand' }],
+        sourceTypes: [{ value: 'Owned' }],
+        availableDates: ['2026-07-30', '2026-07-01'],
+      }),
+      getSourceAnalysisDashboard: sandbox.stub().resolves({
+        historicalTrend: { series: [], domainCount: 0, truncatedDomains: false },
+        sourceChanges: { sources: [] },
+        citations: {
+          rows: [], offset: 0, limit: 10, hasMore: false,
+        },
+        sourceTypes: { rows: [] },
+        performance: {
+          domains: null, urls: null, prompts: null, topics: null,
+        },
+        partial: false,
+      }),
+      getSourceAnalysisCitations: sandbox.stub().resolves({
+        rows: [{ prompt: 'p1', position: 1 }], offset: 0, limit: 25, hasMore: false,
+      }),
+      getSourceAnalysisPerformance: sandbox.stub().resolves({
+        rows: [{ domain: 'a.com' }], offset: 0, limit: 25, hasMore: false,
+      }),
+    };
+    createElementsServiceStub = sandbox.stub().returns(serviceStub);
+    createElementsTransportStub = sandbox.stub().returns({ fetchElement: sandbox.stub() });
+  });
+
+  afterEach(() => sandbox.restore());
 
   describe('route wiring', () => {
     it('exposes all four Source Analysis handlers', () => {

@@ -423,9 +423,21 @@ describe('Sites Controller', () => {
   let sandbox;
   let sitesController;
   let mockDataAccess;
+  let accessControl;
 
-  beforeEach(async () => {
+  before(async () => {
+    // Load the mocked module graph once. The injected function reads the current
+    // per-test value rather than forcing esmock to reload the graph for every test.
+    sitesController = await esmock('../../src/controllers/sites.js', {
+      '../../src/support/access-control-util.js': {
+        default: { fromContext: () => accessControl }
+      }
+    });
+  });
+
+  beforeEach(() => {
     sandbox = sinon.createSandbox();
+    accessControl = { hasAdminAccess: () => true };
 
     mockDataAccess = {
       Site: {
@@ -433,12 +445,6 @@ describe('Sites Controller', () => {
         create: sandbox.stub(),
       },
     };
-
-    sitesController = await esmock('../../src/controllers/sites.js', {
-      '../../src/support/access-control-util.js': {
-        default: { fromContext: () => ({ hasAdminAccess: () => true }) }
-      }
-    });
   });
 
   afterEach(() => {
@@ -461,11 +467,13 @@ describe('Sites Controller', () => {
 
 **Build every fake inside `beforeEach`, on a per-test sandbox** — never at module scope. A fake created at module scope is registered on sinon's *default* sandbox, and `sinon.restore()` in **any** other spec file empties that sandbox's fake collection. From then on `sinon.reset()` silently stops clearing the fake and its call history accumulates across the tests in your file, so an assertion like `getCalls().find(...)` starts reading an earlier test's call. Cleanup in your own `afterEach` does not protect you — the fake is created in the wrong place, not cleaned up in the wrong place.
 
-`mocha --parallel` (what `npm test` and CI run) gives each spec file its own process, so no other file's `sinon.restore()` can reach it and the whole failure mode is invisible. It appears only in serial runs — including the scoped single-file and single-directory runs under **Single Test Execution** above.
+`npm test` and CI run Mocha serially in one process. The `-i` in the package script means `--invert`; paired with `-g 'Post-Deploy'`, it excludes tests matching that grep pattern. It does **not** enable parallel mode. Consequently, leaked globals, default-sandbox resets, and module state can affect later specs in the normal suite as well as in the scoped single-file and single-directory runs under **Single Test Execution** above. An explicitly requested `mocha --parallel` run instead creates worker processes, but it is not the repository default.
 
 A fake declared directly in a `describe` body is shared the same way, because mocha evaluates suite callbacks during collection, before any test runs. Assertions that scan call history — `getCalls().find(...)`, `calledOnce` — are the ones that break under sharing.
 
 A `no-restricted-syntax` rule in `eslint.config.js` fails the build on `sinon.stub/spy/fake/mock/createStubInstance/useFakeTimers()` evaluated at module load in `test/**/*.js`, in both the `sinon.stub()` and bare `stub()` call shapes. It catches the module-scope form only. The `describe`-body form is long-established style in this suite and is not enforced; nor can a syntactic rule see a fake built by a helper that is itself *called* at module load. Build fakes in `beforeEach` and none of these distinctions arise.
+
+**Do not call `esmock()` from `beforeEach`.** Reloading a mocked module graph for every test is expensive. Load it once in `before`, inject stable functions that delegate to per-test stubs where needed, and continue creating/resetting those stubs in `beforeEach`. During the transition, the local `no-esmock-in-before-each` ESLint rule reports (but does not fail normal branch lint on) statically resolvable hook-level reloads, including default or namespace imports, esmock's graph-loading member methods (`p`, `partial`, `s`, `strict`, and `strictest`), local object/member aliases, dynamic imports, hook aliases such as `const each = beforeEach`, named callbacks such as `beforeEach(setup)`, and local helper call chains. The PR-only `merge-lint` job runs the same rule in strict mode against GitHub's prospective merge commit. Promote normal lint back to an error only after open feature branches have refreshed and `merge-lint` is required by branch protection; track that rollout in issue #76. The rule deliberately does not attempt a cross-file call graph or resolve runtime-computed/reassigned properties, so imported wrapper functions and dynamically constructed aliases remain review concerns. Existing debt is recorded as exact file/module/count budgets that are intended to shrink; additions or count increases require explicit review. A separate, deliberately small allowlist is reserved for tests that genuinely verify fresh module-scoped state; each entry requires a reason and an exact count. A central integrity test verifies that every inventoried file still exists and that each target/count remains exact.
 
 **Tools**:
 - **Mocha**: Test runner
@@ -633,6 +641,43 @@ return internalServerError('Internal error occurred');
 
 ## Development Workflow
 
+### Mandatory Pre-Commit Checks for Coding Agents
+
+**Before every commit, including merge/conflict-resolution commits, coding agents MUST:**
+
+1. Review the diff and stage only the intended changes. Do not stage or overwrite unrelated user work.
+2. From the repository root, run each command below and require a zero exit status:
+
+   ```bash
+   ESMOCK_GUARD_STRICT=true npx lint-staged
+   ESMOCK_GUARD_STRICT=true npm run lint
+   npm run docs:lint
+   npm run type-check
+   npm test
+   # For a merge, check changes against the incoming branch; otherwise against HEAD.
+   if git rev-parse --verify -q MERGE_HEAD >/dev/null; then
+     git diff --cached --check MERGE_HEAD
+   else
+     git diff --cached --check
+   fi
+   ```
+
+   The first, third, and fourth commands reproduce the checks in `.husky/pre-commit`.
+   Strict mode additionally makes the esmock guard blocking for agents, even while
+   ordinary pre-commit lint only warns during rollout. Full-repository strict lint
+   also catches integration issues outside the staged files.
+   Comparing a merge against `MERGE_HEAD` checks the resolved PR changes without
+   treating unchanged whitespace inherited from the incoming branch as new debt.
+3. Inspect any changes made by `lint-staged` and rerun the checks after subsequent
+   edits. A passing result from an older source state or a different checkout does
+   not satisfy this gate.
+4. Fix failures before committing. If a check cannot run because of missing
+   dependencies, credentials, or infrastructure, report the blocker and stop;
+   do not treat an unavailable check as passing.
+
+**Never bypass hooks** with `--no-verify`, `HUSKY=0`, or equivalent settings.
+The normal Git pre-commit hook must still run when the commit is created.
+
 ### Conventional Commits
 - This repo uses conventional commits for semantic-release (version bumps) and changelog generation
 - PR title or merge commit must follow the conventional commit style (e.g. `feat:`, `fix:`, `docs:`)
@@ -721,7 +766,7 @@ For this repo:
 - Use `esmock` for ES module mocking
 - Check test fixtures match current schema
 
-**A test that passes alone and fails in a serial run** (or passes under `npm test` and fails under `npx mocha <dir>/*.test.js`): look for a fake built at module scope rather than in `beforeEach`. Its call history survives across the tests in the file once another spec calls `sinon.restore()` — see the sandbox rules under **Standard Test Pattern**. The reverse pairing, green in serial and red in parallel, is a different problem: cross-file order dependence or a shared external resource.
+**A test that passes alone and fails in the full serial suite**: look for a fake built at module scope rather than in `beforeEach`. Its call history survives across the tests in the file once another spec calls `sinon.restore()` — see the sandbox rules under **Standard Test Pattern**. `npm test` is itself a serial, single-process run. A failure seen only under an explicitly requested `mocha --parallel` run is a different problem, usually a shared external resource or assumptions about process-local state.
 
 ### Debugging
 

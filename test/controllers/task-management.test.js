@@ -16,6 +16,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import AccessControlUtil from '../../src/support/access-control-util.js';
 
 use(sinonChai);
 
@@ -160,8 +161,11 @@ function makeContext(overrides = {}) {
 
 describe('TaskManagementController', () => {
   let TaskManagementController;
+  let ticketClientFactoryCreateStub;
+  let accessControlFromContext;
 
-  beforeEach(async () => {
+  before(async function () {
+    this.timeout(30000);
     TaskManagementController = (await esmock('../../src/controllers/task-management.js', {
       '@aws-sdk/client-secrets-manager': {
         SecretsManagerClient: class {
@@ -173,18 +177,28 @@ describe('TaskManagementController', () => {
       },
       '@adobe/spacecat-shared-ticket-client': {
         TicketClientFactory: {
-          create: sinon.stub().returns({
-            createTicket: sinon.stub().resolves({
-              ticketId: 'PROJ-42',
-              ticketKey: 'PROJ-42',
-              ticketUrl: 'https://mysite.atlassian.net/browse/PROJ-42',
-              ticketStatus: 'To Do',
-            }),
-            uploadAttachment: sinon.stub().resolves(),
-          }),
+          create: (...args) => ticketClientFactoryCreateStub(...args),
+        },
+      },
+      '../../src/support/access-control-util.js': {
+        default: {
+          fromContext: (...args) => accessControlFromContext(...args),
         },
       },
     })).default;
+  });
+
+  beforeEach(() => {
+    accessControlFromContext = (...args) => AccessControlUtil.fromContext(...args);
+    ticketClientFactoryCreateStub = sinon.stub().returns({
+      createTicket: sinon.stub().resolves({
+        ticketId: 'PROJ-42',
+        ticketKey: 'PROJ-42',
+        ticketUrl: 'https://mysite.atlassian.net/browse/PROJ-42',
+        ticketStatus: 'To Do',
+      }),
+      uploadAttachment: sinon.stub().resolves(),
+    });
   });
 
   afterEach(() => {
@@ -277,20 +291,11 @@ describe('TaskManagementController', () => {
     });
 
     it('returns 403 when caller lacks access to organization', async () => {
-      const ForbiddenCtrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': { TicketClientFactory: { create: sinon.stub() } },
-        '../../src/support/access-control-util.js': {
-          default: {
-            fromContext: sinon.stub().returns({ hasAccess: sinon.stub().resolves(false) }),
-          },
-        },
-      })).default;
+      accessControlFromContext = sinon.stub().returns({
+        hasAccess: sinon.stub().resolves(false),
+      });
+
+      const ForbiddenCtrl = TaskManagementController;
       const { listConnections } = ForbiddenCtrl(makeContext());
       const res = await listConnections({ params: { organizationId: ORG_ID }, request: { url: 'http://localhost/' } });
       expect(res.status).to.equal(403);
@@ -919,19 +924,10 @@ describe('TaskManagementController', () => {
         },
       });
 
-      // Re-mock TicketClientFactory for this test
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      // Override TicketClientFactory for this test.
+      ticketClientFactoryCreateStub = sinon.stub().returns(ticketClientStub);
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns(ticketClientStub) },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx());
@@ -951,18 +947,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns(ticketClientStub);
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns(ticketClientStub) },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx());
@@ -973,27 +960,16 @@ describe('TaskManagementController', () => {
     it('passes instanceUrl to TicketClientFactory (required for JiraCloudClient)', async () => {
       const conn = makeConnection();
       let capturedConnObj;
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = (connObj) => {
+        capturedConnObj = connObj;
+        return {
+          createTicket: sinon.stub().resolves({
+            ticketId: 'PROJ-1', ticketKey: 'PROJ-1', ticketUrl: 'https://x.atlassian.net/browse/PROJ-1', ticketStatus: 'To Do',
+          }),
+        };
+      };
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: (connObj) => {
-              capturedConnObj = connObj;
-              return {
-                createTicket: sinon.stub().resolves({
-                  ticketId: 'PROJ-1', ticketKey: 'PROJ-1', ticketUrl: 'https://x.atlassian.net/browse/PROJ-1', ticketStatus: 'To Do',
-                }),
-              };
-            },
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const ctx = makeContext({
         dataAccess: {
@@ -1012,18 +988,9 @@ describe('TaskManagementController', () => {
       const createTicketStub = sinon.stub().resolves({
         ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
       });
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: createTicketStub });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: createTicketStub }) },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const ctx = makeContext({
         dataAccess: {
@@ -1061,18 +1028,9 @@ describe('TaskManagementController', () => {
       const createTicketStub = sinon.stub().resolves({
         ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
       });
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: createTicketStub });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: createTicketStub }) },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const ctx = makeContext({
         dataAccess: {
@@ -1112,18 +1070,9 @@ describe('TaskManagementController', () => {
       const createTicketStub = sinon.stub().resolves({
         ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
       });
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: createTicketStub });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: createTicketStub }) },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const ctx = makeContext({
         dataAccess: {
@@ -1157,18 +1106,9 @@ describe('TaskManagementController', () => {
     it('returns 500 on generic ticket client error', async () => {
       const conn = makeConnection();
       const err = new Error('timeout');
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: sinon.stub().rejects(err) });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: sinon.stub().rejects(err) }) },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const ctx = makeContext({
         dataAccess: {
@@ -1195,24 +1135,13 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
+        }),
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
-              }),
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx());
@@ -1239,24 +1168,13 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'PROJ-42', ticketKey: 'PROJ-42', ticketUrl: 'https://x.net/PROJ-42', ticketStatus: 'To Do',
+        }),
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'PROJ-42', ticketKey: 'PROJ-42', ticketUrl: 'https://x.net/PROJ-42', ticketStatus: 'To Do',
-              }),
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -1286,24 +1204,13 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
+        }),
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
-              }),
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -1331,24 +1238,13 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
+        }),
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
-              }),
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -1373,24 +1269,13 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
+        }),
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'P-1', ticketKey: 'P-1', ticketUrl: 'https://x.net/P-1', ticketStatus: 'To Do',
-              }),
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx());
@@ -1739,25 +1624,14 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'PROJ-42', ticketKey: 'PROJ-42', ticketUrl: 'https://x.net/PROJ-42', ticketStatus: 'To Do',
+        }),
+        uploadAttachment: uploadStub,
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'PROJ-42', ticketKey: 'PROJ-42', ticketUrl: 'https://x.net/PROJ-42', ticketStatus: 'To Do',
-              }),
-              uploadAttachment: uploadStub,
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); // PNG magic bytes
       const { createTicket } = Ctrl(ctx);
@@ -1792,25 +1666,14 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'PROJ-42', ticketKey: 'PROJ-42', ticketUrl: 'https://x.net/PROJ-42', ticketStatus: 'To Do',
+        }),
+        uploadAttachment: uploadStub,
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'PROJ-42', ticketKey: 'PROJ-42', ticketUrl: 'https://x.net/PROJ-42', ticketStatus: 'To Do',
-              }),
-              uploadAttachment: uploadStub,
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
       const { createTicket } = Ctrl(ctx);
@@ -1851,20 +1714,9 @@ describe('TaskManagementController', () => {
       const createTicketStub = sinon.stub().resolves({
         ticketId: 'PROJ-42', ticketKey: 'PROJ-42', ticketUrl: 'https://x.net/PROJ-42', ticketStatus: 'To Do',
       });
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: createTicketStub });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ createTicket: createTicketStub }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -1927,20 +1779,9 @@ describe('TaskManagementController', () => {
         ticketId: 'PROJ-43', ticketKey: 'PROJ-43', ticketUrl: 'https://x.net/PROJ-43', ticketStatus: 'To Do',
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: jiraCreateTicket });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ createTicket: jiraCreateTicket }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2103,22 +1944,12 @@ describe('TaskManagementController', () => {
         },
       });
 
-      // esmock the ticket client to throw GRANT_REVOKED so we reach markIdempotencyFailed + 409
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().rejects(Object.assign(new Error('grant revoked'), { code: 'GRANT_REVOKED' })),
-            }),
-          },
-        },
-      })).default;
+      // Make the ticket client throw GRANT_REVOKED to reach markIdempotencyFailed + 409.
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().rejects(Object.assign(new Error('grant revoked'), { code: 'GRANT_REVOKED' })),
+      });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2193,17 +2024,9 @@ describe('TaskManagementController', () => {
       });
 
       const jiraCreateTicket = sinon.stub().rejects(reauthErr);
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: jiraCreateTicket }) },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: jiraCreateTicket });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2247,19 +2070,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ createTicket: sinon.stub().rejects(reauthErr) }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: sinon.stub().rejects(reauthErr) });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       // markRequiresReauth rejection is caught via .catch() — createTicket resolves normally.
@@ -2297,17 +2110,9 @@ describe('TaskManagementController', () => {
       });
 
       const jiraCreateTicket = sinon.stub().rejects(grantRevokedErr);
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: jiraCreateTicket }) },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: jiraCreateTicket });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2344,21 +2149,11 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().rejects(new Error('Jira upstream error')),
-            }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().rejects(new Error('Jira upstream error')),
+      });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2588,17 +2383,9 @@ describe('TaskManagementController', () => {
       });
       jiraCreateTicket.onSecondCall().rejects(genericErr);
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: jiraCreateTicket }) },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: jiraCreateTicket });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2644,17 +2431,9 @@ describe('TaskManagementController', () => {
         ticketId: 'PROJ-1', ticketKey: 'PROJ-1', ticketUrl: 'https://x.net/PROJ-1', ticketStatus: 'To Do',
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: jiraCreateTicket }) },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: jiraCreateTicket });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2706,17 +2485,9 @@ describe('TaskManagementController', () => {
         ticketId: 'PROJ-1', ticketKey: 'PROJ-1', ticketUrl: 'https://x.net/PROJ-1', ticketStatus: 'To Do',
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: jiraCreateTicket }) },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: jiraCreateTicket });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2767,17 +2538,9 @@ describe('TaskManagementController', () => {
         ticketId: 'PROJ-1', ticketKey: 'PROJ-1', ticketUrl: 'https://x.net/PROJ-1', ticketStatus: 'To Do',
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: { create: sinon.stub().returns({ createTicket: jiraCreateTicket }) },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: jiraCreateTicket });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2844,19 +2607,9 @@ describe('TaskManagementController', () => {
       });
 
       const reauthErr = Object.assign(new Error('Unauthorized'), { status: 401 });
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ createTicket: sinon.stub().rejects(reauthErr) }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: sinon.stub().rejects(reauthErr) });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2885,19 +2638,9 @@ describe('TaskManagementController', () => {
       });
 
       const grantRevokedErr = Object.assign(new Error('Grant revoked'), { code: 'GRANT_REVOKED' });
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ createTicket: sinon.stub().rejects(grantRevokedErr) }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ createTicket: sinon.stub().rejects(grantRevokedErr) });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -2928,23 +2671,13 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'PROJ-99', ticketKey: 'PROJ-99', ticketUrl: 'https://x.net/PROJ-99', ticketStatus: 'To Do',
-              }),
-            }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'PROJ-99', ticketKey: 'PROJ-99', ticketUrl: 'https://x.net/PROJ-99', ticketStatus: 'To Do',
+        }),
+      });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -3008,24 +2741,14 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().resolves({
-                ticketId: 'PROJ-55', ticketKey: 'PROJ-55', ticketUrl: 'https://x.net/PROJ-55', ticketStatus: 'To Do',
-              }),
-              uploadAttachment: sinon.stub().rejects(new Error('S3 upload failed')),
-            }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().resolves({
+          ticketId: 'PROJ-55', ticketKey: 'PROJ-55', ticketUrl: 'https://x.net/PROJ-55', ticketStatus: 'To Do',
+        }),
+        uploadAttachment: sinon.stub().rejects(new Error('S3 upload failed')),
+      });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -3059,21 +2782,11 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              createTicket: sinon.stub().rejects(new Error('Jira internal error')),
-            }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        createTicket: sinon.stub().rejects(new Error('Jira internal error')),
+      });
+
+      const Ctrl = TaskManagementController;
 
       const { createTicket } = Ctrl(ctx);
       const res = await createTicket(makeReqCtx({
@@ -3166,22 +2879,11 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        listProjects: sinon.stub().resolves(projects),
+      });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              listProjects: sinon.stub().resolves(projects),
-            }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { listProjects } = Ctrl(ctx);
       const res = await listProjects(makeReqCtx());
@@ -3201,20 +2903,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ listProjects: sinon.stub().rejects(err) });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ listProjects: sinon.stub().rejects(err) }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { listProjects } = Ctrl(ctx);
       const res = await listProjects(makeReqCtx());
@@ -3233,19 +2924,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ listProjects: sinon.stub().rejects(err) }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ listProjects: sinon.stub().rejects(err) });
+
+      const Ctrl = TaskManagementController;
 
       const { listProjects } = Ctrl(ctx);
       const res = await listProjects(makeReqCtx());
@@ -3263,20 +2944,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
+      ticketClientFactoryCreateStub = sinon.stub().returns({ listProjects: sinon.stub().rejects(new Error('timeout')) });
 
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ listProjects: sinon.stub().rejects(new Error('timeout')) }),
-          },
-        },
-      })).default;
+      const Ctrl = TaskManagementController;
 
       const { listProjects } = Ctrl(ctx);
       const res = await listProjects(makeReqCtx());
@@ -3381,21 +3051,11 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({
-              listIssueTypes: sinon.stub().resolves(issueTypes),
-            }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({
+        listIssueTypes: sinon.stub().resolves(issueTypes),
+      });
+
+      const Ctrl = TaskManagementController;
 
       const { listIssueTypes } = Ctrl(ctx);
       const res = await listIssueTypes(makeReqCtx());
@@ -3415,19 +3075,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ listIssueTypes: sinon.stub().rejects(err) }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ listIssueTypes: sinon.stub().rejects(err) });
+
+      const Ctrl = TaskManagementController;
 
       const { listIssueTypes } = Ctrl(ctx);
       const res = await listIssueTypes(makeReqCtx());
@@ -3446,19 +3096,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ listIssueTypes: sinon.stub().rejects(err) }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ listIssueTypes: sinon.stub().rejects(err) });
+
+      const Ctrl = TaskManagementController;
 
       const { listIssueTypes } = Ctrl(ctx);
       const res = await listIssueTypes(makeReqCtx());
@@ -3476,19 +3116,9 @@ describe('TaskManagementController', () => {
         },
       });
 
-      const Ctrl = (await esmock('../../src/controllers/task-management.js', {
-        '@aws-sdk/client-secrets-manager': {
-          SecretsManagerClient: class {
-            // eslint-disable-next-line class-methods-use-this
-            send() { return Promise.resolve({}); }
-          },
-        },
-        '@adobe/spacecat-shared-ticket-client': {
-          TicketClientFactory: {
-            create: sinon.stub().returns({ listIssueTypes: sinon.stub().rejects(new Error('timeout')) }),
-          },
-        },
-      })).default;
+      ticketClientFactoryCreateStub = sinon.stub().returns({ listIssueTypes: sinon.stub().rejects(new Error('timeout')) });
+
+      const Ctrl = TaskManagementController;
 
       const { listIssueTypes } = Ctrl(ctx);
       const res = await listIssueTypes(makeReqCtx());

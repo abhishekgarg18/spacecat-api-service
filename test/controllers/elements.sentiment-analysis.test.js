@@ -28,10 +28,11 @@ const IMS_TOKEN = 'test-ims-token';
 const ENV = { SEMRUSH_PROJECTS_BASE_URL: 'https://www.semrush.com' };
 const PROJECT_ID_A = '66666666-1111-2222-3333-444444444444';
 const PROJECT_ID_B = '77777777-5555-6666-7777-888888888888';
+let sandbox;
 
 function fakeLog() {
   return {
-    info: sinon.stub(), warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub(),
+    info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub(), debug: sandbox.stub(),
   };
 }
 
@@ -56,7 +57,7 @@ function fakeContext({
   query = '',
   org = { getId: () => ORG_ID },
   brandSemrushProjects = [],
-  postgrestClient = { from: sinon.stub() },
+  postgrestClient = { from: sandbox.stub() },
   log = fakeLog(),
   invocationId = 'req-1',
 } = {}) {
@@ -81,9 +82,9 @@ function fakeContext({
       authInfo: { getType: () => authType, isS2SConsumer: () => isS2SConsumer },
     },
     dataAccess: {
-      Organization: { findById: sinon.stub().resolves(org) },
+      Organization: { findById: sandbox.stub().resolves(org) },
       services: { postgrestClient },
-      BrandSemrushProject: { allByBrandId: sinon.stub().resolves(brandSemrushProjects) },
+      BrandSemrushProject: { allByBrandId: sandbox.stub().resolves(brandSemrushProjects) },
     },
     log,
     invocation: { id: invocationId },
@@ -106,6 +107,9 @@ async function readBody(response) {
 }
 
 describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
+  let resolveBrandWorkspaceStub;
+  let getBrandIdentityStub;
+  let getBrandBySiteStub;
   let isSerenityActiveForBrandStub;
   let accessControlHasAccessStub;
   let serviceStub;
@@ -114,16 +118,69 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
   let MockElementsTransportError;
   let ElementsController;
 
-  beforeEach(async () => {
-    const resolveBrandWorkspaceStub = sinon.stub().resolves({
+  before(async function loadElementsController() {
+    this.timeout(10000);
+    MockElementsTransportError = class ElementsTransportError extends Error {
+      constructor(status, message, body) {
+        super(message);
+        this.name = 'ElementsTransportError';
+        this.status = status;
+        this.body = body;
+      }
+    };
+
+    const MockAccessControlUtil = {
+      default: {
+        fromContext: () => ({ hasAccess: (...args) => accessControlHasAccessStub(...args) }),
+        isS2SConsumer: (ctx) => ctx?.attributes?.authInfo?.isS2SConsumer?.() ?? false,
+      },
+    };
+
+    // The org pre-flight lives in support/org-access.js: it needs the same access-control mock.
+    const orgAccess = await esmock('../../src/support/org-access.js', {
+      '../../src/support/access-control-util.js': MockAccessControlUtil,
+    });
+
+    ElementsController = (await esmock('../../src/controllers/elements.js', {
+      '../../src/support/org-access.js': orgAccess,
+      '../../src/support/elements/elements-transport.js': {
+        createElementsTransport: (...args) => createElementsTransportStub(...args),
+      },
+      '../../src/support/elements/elements-service.js': {
+        createElementsService: (...args) => createElementsServiceStub(...args),
+      },
+      '../../src/support/elements/errors.js': {
+        ElementsTransportError: MockElementsTransportError,
+      },
+      '../../src/support/brands-storage.js': {
+        getBrandIdentity: (...args) => getBrandIdentityStub(...args),
+        getBrandBySite: (...args) => getBrandBySiteStub(...args),
+      },
+      '../../src/support/serenity/workspace-resolver.js': {
+        resolveBrandWorkspace: (...args) => resolveBrandWorkspaceStub(...args),
+      },
+      '../../src/support/serenity/serenity-active.js': {
+        isSerenityActiveForBrand: (...args) => isSerenityActiveForBrandStub(...args),
+      },
+      '../../src/support/access-control-util.js': MockAccessControlUtil,
+      '../../src/support/utils.js': {
+        resolveSemrushImsToken: async (ctx, log, logLabel, fallback) => fallback(ctx),
+      },
+    })).default;
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    resolveBrandWorkspaceStub = sandbox.stub().resolves({
       mode: 'subworkspace', workspaceId: SUB_WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
     });
-    isSerenityActiveForBrandStub = sinon.stub().resolves(true);
-    accessControlHasAccessStub = sinon.stub().resolves(true);
-    const getBrandIdentityStub = sinon.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
+    accessControlHasAccessStub = sandbox.stub().resolves(true);
+    getBrandIdentityStub = sandbox.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
+    getBrandBySiteStub = sandbox.stub().resolves(null);
 
     serviceStub = {
-      getSentimentAnalysisFilters: sinon.stub().resolves({
+      getSentimentAnalysisFilters: sandbox.stub().resolves({
         models: [{ value: 'search-gpt', label: 'ChatGPT' }],
         tags: [{ value: 'category__Brand' }],
         availableDates: ['2026-07-30', '2026-07-01'],
@@ -134,7 +191,7 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
           rows: [{ value: 'widget', label: 'Widget' }], limit: 25, offset: 0, hasMore: false,
         },
       }),
-      getSentimentAnalysisDashboard: sinon.stub().resolves({
+      getSentimentAnalysisDashboard: sandbox.stub().resolves({
         metrics: {
           positive: { value: 60, comparisonValue: 55 },
           neutral: { value: 30, comparisonValue: 25 },
@@ -157,71 +214,24 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
         overTime: { granularity: 'day', points: [] },
         partial: false,
       }),
-      getSentimentAnalysisChanges: sinon.stub().resolves({
+      getSentimentAnalysisChanges: sandbox.stub().resolves({
         rows: [{ entity_name: 'Adobe' }], offset: 0, limit: 25, hasMore: false,
       }),
-      getSentimentAnalysisProductSentiment: sinon.stub().resolves({
+      getSentimentAnalysisProductSentiment: sandbox.stub().resolves({
         rows: [{ product_name: 'Widget' }], offset: 0, limit: 25, hasMore: false,
       }),
-      getSentimentAnalysisTagSentiment: sinon.stub().resolves({
+      getSentimentAnalysisTagSentiment: sandbox.stub().resolves({
         rows: [{ tag_name: 'category__Brand' }], offset: 0, limit: 25, hasMore: false,
       }),
-      getSentimentAnalysisConcepts: sinon.stub().resolves({
+      getSentimentAnalysisConcepts: sandbox.stub().resolves({
         rows: [{ concept_name: 'battery life' }], offset: 0, limit: 25, hasMore: false,
       }),
     };
-    createElementsServiceStub = sinon.stub().returns(serviceStub);
-    createElementsTransportStub = sinon.stub().returns({ fetchElement: sinon.stub() });
-
-    MockElementsTransportError = class ElementsTransportError extends Error {
-      constructor(status, message, body) {
-        super(message);
-        this.name = 'ElementsTransportError';
-        this.status = status;
-        this.body = body;
-      }
-    };
-
-    const MockAccessControlUtil = {
-      default: {
-        fromContext: () => ({ hasAccess: accessControlHasAccessStub }),
-        isS2SConsumer: (ctx) => ctx?.attributes?.authInfo?.isS2SConsumer?.() ?? false,
-      },
-    };
-
-    // The org pre-flight lives in support/org-access.js: it needs the same access-control mock.
-    const orgAccess = await esmock('../../src/support/org-access.js', {
-      '../../src/support/access-control-util.js': MockAccessControlUtil,
-    });
-
-    ElementsController = (await esmock('../../src/controllers/elements.js', {
-      '../../src/support/org-access.js': orgAccess,
-      '../../src/support/elements/elements-transport.js': {
-        createElementsTransport: createElementsTransportStub,
-      },
-      '../../src/support/elements/elements-service.js': {
-        createElementsService: createElementsServiceStub,
-      },
-      '../../src/support/elements/errors.js': {
-        ElementsTransportError: MockElementsTransportError,
-      },
-      '../../src/support/brands-storage.js': {
-        getBrandIdentity: getBrandIdentityStub,
-      },
-      '../../src/support/serenity/workspace-resolver.js': {
-        resolveBrandWorkspace: resolveBrandWorkspaceStub,
-      },
-      '../../src/support/serenity/serenity-active.js': {
-        isSerenityActiveForBrand: isSerenityActiveForBrandStub,
-      },
-      '../../src/support/access-control-util.js': MockAccessControlUtil,
-      '../../src/support/utils.js': {
-        resolveSemrushImsToken: async (ctx, log, logLabel, fallback) => fallback(ctx),
-      },
-    })).default;
+    createElementsServiceStub = sandbox.stub().returns(serviceStub);
+    createElementsTransportStub = sandbox.stub().returns({ fetchElement: sandbox.stub() });
   });
 
-  afterEach(() => sinon.restore());
+  afterEach(() => sandbox.restore());
 
   describe('route wiring', () => {
     it('exposes all six Sentiment Analysis handlers', () => {

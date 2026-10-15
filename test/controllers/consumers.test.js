@@ -36,6 +36,7 @@ describe('ConsumersController', () => {
   let mockConsumer;
   let sandbox;
   let slackPostMessageStub;
+  let hasS2SAdminAccessStub;
 
   function createMockConsumerEntity(overrides = {}) {
     const defaults = {
@@ -83,9 +84,49 @@ describe('ConsumersController', () => {
     },
   };
 
-  beforeEach(async () => {
+  before(async () => {
+    const consumerModelMock = {
+      Consumer: {
+        STATUS: {
+          ACTIVE: 'ACTIVE',
+          SUSPENDED: 'SUSPENDED',
+          REVOKED: 'REVOKED',
+        },
+      },
+    };
+
+    const slackMock = {
+      BaseSlackClient: {
+        createFrom: () => ({
+          postMessage: (...args) => slackPostMessageStub(...args),
+        }),
+      },
+      SLACK_TARGETS: { WORKSPACE_INTERNAL: 'workspace_internal' },
+    };
+
+    ConsumersController = (await esmock('../../src/controllers/consumers.js', {
+      '../../src/support/access-control-util.js': {
+        default: {
+          fromContext: () => ({
+            hasS2SAdminAccess: (...args) => hasS2SAdminAccessStub(...args),
+          }),
+        },
+      },
+      '@adobe/spacecat-shared-data-access': consumerModelMock,
+      '@adobe/spacecat-shared-slack-client': slackMock,
+    })).default;
+
+    NonAdminConsumersController = (controllerContext) => {
+      hasS2SAdminAccessStub.returns(false);
+      return ConsumersController(controllerContext);
+    };
+  });
+
+  beforeEach(() => {
     sandbox = sinon.createSandbox();
     mockConsumer = createMockConsumerEntity();
+    hasS2SAdminAccessStub = sandbox.stub().returns(true);
+    slackPostMessageStub = sandbox.stub().resolves();
 
     context = {
       log: {
@@ -116,50 +157,6 @@ describe('ConsumersController', () => {
         },
       },
     };
-
-    const consumerModelMock = {
-      Consumer: {
-        STATUS: {
-          ACTIVE: 'ACTIVE',
-          SUSPENDED: 'SUSPENDED',
-          REVOKED: 'REVOKED',
-        },
-      },
-    };
-
-    slackPostMessageStub = sandbox.stub().resolves();
-    const slackMock = {
-      BaseSlackClient: {
-        createFrom: () => ({
-          postMessage: slackPostMessageStub,
-        }),
-      },
-      SLACK_TARGETS: { WORKSPACE_INTERNAL: 'workspace_internal' },
-    };
-
-    ConsumersController = (await esmock('../../src/controllers/consumers.js', {
-      '../../src/support/access-control-util.js': {
-        default: {
-          fromContext: () => ({
-            hasS2SAdminAccess: () => true,
-          }),
-        },
-      },
-      '@adobe/spacecat-shared-data-access': consumerModelMock,
-      '@adobe/spacecat-shared-slack-client': slackMock,
-    })).default;
-
-    NonAdminConsumersController = (await esmock('../../src/controllers/consumers.js', {
-      '../../src/support/access-control-util.js': {
-        default: {
-          fromContext: () => ({
-            hasS2SAdminAccess: () => false,
-          }),
-        },
-      },
-      '@adobe/spacecat-shared-data-access': consumerModelMock,
-      '@adobe/spacecat-shared-slack-client': slackMock,
-    })).default;
   });
 
   afterEach(() => {

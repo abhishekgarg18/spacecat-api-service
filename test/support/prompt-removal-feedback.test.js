@@ -29,15 +29,22 @@ describe('prompt-removal-feedback', () => {
   let context;
   let site;
 
-  beforeEach(async () => {
+  before(async () => {
+    mod = await esmock('../../src/support/prompt-removal-feedback.js', {
+      '../../src/support/product-feedback.js': {
+        storeProductFeedback: (...args) => storeProductFeedback(...args),
+      },
+      '../../src/support/brands-storage.js': {
+        getBrandById: (...args) => getBrandById(...args),
+      },
+    });
+  });
+
+  beforeEach(() => {
     sandbox = sinon.createSandbox();
     storeProductFeedback = sandbox.stub().resolves({ status: 202 });
     getBrandById = sandbox.stub().resolves({ id: BRAND_ID, name: 'Acme', baseSiteId: SITE_ID });
     site = { getId: () => SITE_ID, getOrganizationId: () => ORG_ID };
-    mod = await esmock('../../src/support/prompt-removal-feedback.js', {
-      '../../src/support/product-feedback.js': { storeProductFeedback },
-      '../../src/support/brands-storage.js': { getBrandById },
-    });
     context = {
       env: { ABV_LEARNING_DATA_BUCKET: 'bucket', ABV_ID_HASH_SALT: 'salt' },
       s3: {

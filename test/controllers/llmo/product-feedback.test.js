@@ -72,12 +72,15 @@ describe('product-feedback', () => {
   const storedRecord = () => JSON.parse(objects.get(recordKeys()[0]).Body);
   const submit = (ctx) => mod.handleProductFeedback(ctx, site, brand);
 
-  beforeEach(async () => {
+  before(async () => {
+    mod = await esmock('../../../src/controllers/llmo/product-feedback.js', {});
+  });
+
+  beforeEach(() => {
     sandbox = sinon.createSandbox();
     objects = new Map();
     failPut = null;
     brand = { id: BRAND_ID, name: 'Acme', baseSiteId: SITE_ID };
-    mod = await esmock('../../../src/controllers/llmo/product-feedback.js', {});
     site = { getId: () => SITE_ID, getOrganizationId: () => ORG_ID };
     context = {
       data: {
