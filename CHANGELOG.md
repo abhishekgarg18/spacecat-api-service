@@ -1,3 +1,10 @@
+## [1.861.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.1...v1.861.2) (2026-10-15)
+
+
+### Bug Fixes
+
+* preserve competitor aliases and provenance on brand saves ([#163](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/163)) ([5bbf04a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5bbf04a7d62bb0dbc1e8284d144b86f6ed33e9f3)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.861.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.0...v1.861.1) (2026-10-14)
 
 
