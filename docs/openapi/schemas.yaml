@@ -13965,10 +13965,13 @@ SerenityBulkDeletePromptsRequest:
           text:
             type: string
             description: >-
-              Optional prompt text at removal time, echoed into the
-              removal-feedback record so the learning dashboard can show what
-              was removed after the prompt is gone. Text longer than 1000
-              characters is truncated, not rejected. Ignored upstream.
+              Optional request-supplied prompt text at removal time, included in
+              the removal-feedback record and deletion audit logs. Audit logs
+              identify its source as request input; it is not independently
+              verified against Semrush. Text is trimmed and secret-redacted
+              before truncation to 1000 characters, not rejected. Audit logs
+              mark truncated text. Secret redaction does not remove general
+              personal data. Ignored upstream.
     reason:
       $ref: '#/PromptRemovalReason'
     note:

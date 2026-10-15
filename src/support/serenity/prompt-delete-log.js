@@ -12,6 +12,9 @@
 
 // @ts-check
 
+import { scrubDeep } from '../feedback-redaction.js';
+import { PROMPT_TEXT_MAX_LENGTH } from '../prompt-removal-feedback.js';
+
 /**
  * @fileoverview Structured, requester-attributed logging for AIO/Semrush
  * prompt-delete events (SITES-50099). Every delete attempt for a single
@@ -34,6 +37,7 @@ const LABEL = 'Serenity prompt delete';
  * @param {string | null | undefined} event.brandId
  * @param {string} event.semrushWorkspaceId
  * @param {string} event.semrushPromptId
+ * @param {string} [event.promptText] - request-supplied text, secret-redacted before logging.
  * @param {number | null} event.geoTargetId
  * @param {string | null} event.languageCode
  * @param {string} event.callerId - resolved caller id (see resolveCallerId).
@@ -46,7 +50,7 @@ const LABEL = 'Serenity prompt delete';
 export function logPromptDeleteEvent(log, event) {
   const {
     organizationId, brandId, semrushWorkspaceId, semrushPromptId, geoTargetId, languageCode,
-    callerId, outcome, status, message, alreadyGone,
+    callerId, outcome, status, message, alreadyGone, promptText,
   } = event;
   const payload = {
     organizationId,
@@ -66,6 +70,15 @@ export function logPromptDeleteEvent(log, event) {
   }
   if (alreadyGone) {
     payload.alreadyGone = true;
+  }
+  if (typeof promptText === 'string' && promptText.trim()) {
+    // Redact before capping so a credential crossing the cut cannot leak.
+    const scrubbed = scrubDeep(promptText.trim(), {});
+    payload.promptTextSource = 'request';
+    if (scrubbed.length > PROMPT_TEXT_MAX_LENGTH) {
+      payload.promptTextTruncated = true;
+    }
+    payload.promptText = scrubbed.slice(0, PROMPT_TEXT_MAX_LENGTH);
   }
   const line = `${LABEL} ${JSON.stringify(payload)}`;
   // Optional chaining, matching the log?.info?.(...) defensiveness this call

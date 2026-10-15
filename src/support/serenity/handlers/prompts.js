@@ -1028,7 +1028,7 @@ export function removedTargetsForFeedback(byProject, projectsToPublish, alreadyG
  * @param {SerenityTransport} transport
  * @param {string} workspaceId
  * @param {Map<string, { ids: string[], targets: Array<{ semrushPromptId: string,
- *   geoTargetId: number, languageCode: string }> }>} byProject
+ *   geoTargetId: number, languageCode: string, text?: string }> }>} byProject
  * @param {any} log
  * @param {object} auditCtx
  * @param {string | null} auditCtx.orgId
@@ -1057,6 +1057,7 @@ export async function deleteProjectBatches(
     brandId,
     semrushWorkspaceId: workspaceId,
     semrushPromptId: t.semrushPromptId,
+    promptText: t.text,
     geoTargetId: t.geoTargetId,
     languageCode: t.languageCode,
     callerId,

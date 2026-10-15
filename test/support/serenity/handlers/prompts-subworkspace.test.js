@@ -1125,11 +1125,17 @@ describe('prompts-subworkspace handlers', () => {
       const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
 
       await handleBulkDeletePromptsSubworkspace(transport, WS, {
-        prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        prompts: [{
+          semrushPromptId: 'q1',
+          geoTargetId: 2840,
+          languageCode: 'en',
+          text: '  Best hiking boots? Bearer synthetic-token-for-redaction  ',
+        }],
       }, spyLog, { orgId: 'org-1', brandId: 'brand-1', callerId: 'caller@example.com' });
 
       expect(spyLog.info).to.have.been.calledOnce;
       const [line] = spyLog.info.firstCall.args;
+      expect(line).not.to.include('synthetic-token-for-redaction');
       expect(line).to.match(/^Serenity prompt delete /);
       expect(parseAuditLine(line)).to.deep.equal({
         organizationId: 'org-1',
@@ -1140,6 +1146,8 @@ describe('prompts-subworkspace handlers', () => {
         languageCode: 'en',
         callerId: 'caller@example.com',
         outcome: 'deleted',
+        promptTextSource: 'request',
+        promptText: 'Best hiking boots? [[REDACTED:bearer_token]]',
       });
     });
 
@@ -1166,7 +1174,9 @@ describe('prompts-subworkspace handlers', () => {
       const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
 
       await handleBulkDeletePromptsSubworkspace(transport, WS, {
-        prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        prompts: [{
+          semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'Best hiking boots?',
+        }],
       }, spyLog, { callerId: 'caller@example.com' });
 
       expect(spyLog.info).to.have.been.calledOnce;
@@ -1174,6 +1184,7 @@ describe('prompts-subworkspace handlers', () => {
       const payload = parseAuditLine(line);
       expect(payload.outcome).to.equal('deleted');
       expect(payload.alreadyGone).to.equal(true);
+      expect(payload.promptText).to.equal('Best hiking boots?');
     });
 
     it('logs a structured error-outcome line for a failed delete, without leaking the raw upstream error', async () => {
@@ -1185,7 +1196,9 @@ describe('prompts-subworkspace handlers', () => {
       const spyLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
 
       await handleBulkDeletePromptsSubworkspace(transport, WS, {
-        prompts: [{ semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en' }],
+        prompts: [{
+          semrushPromptId: 'q1', geoTargetId: 2840, languageCode: 'en', text: 'Best hiking boots?',
+        }],
       }, spyLog, { callerId: 'caller@example.com' });
 
       expect(spyLog.error).to.have.been.calledOnce;
@@ -1195,6 +1208,7 @@ describe('prompts-subworkspace handlers', () => {
       expect(payload.status).to.equal(500);
       expect(payload.callerId).to.equal('caller@example.com');
       expect(payload.message).to.equal('Upstream request failed');
+      expect(payload.promptText).to.equal('Best hiking boots?');
     });
 
     // Non-blocking (MysticatBot review, PR #3108): directly verifies per-prompt

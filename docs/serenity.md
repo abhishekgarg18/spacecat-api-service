@@ -2,6 +2,33 @@
 
 This document is the runtime reference for the `/v2/orgs/:spaceCatId/brands/:brandId/serenity/*` endpoints. The OpenAPI contract is in [`docs/openapi/serenity-api.yaml`](./openapi/serenity-api.yaml); this file covers what an operator needs to verify a deploy and onboard a customer.
 
+## Prompt deletion audit logs
+
+Flat-workspace and subworkspace bulk deletions emit one `Serenity prompt delete`
+message per prompt attempted upstream, with a JSON payload containing the
+organization, brand, workspace, prompt ID, market, caller, and outcome.
+`promptText` contains the trimmed text supplied in the delete request, with
+secret patterns redacted by the shared feedback-redaction helper before truncation
+to 1000 characters. `promptTextSource: "request"` identifies its provenance;
+`promptTextTruncated: true` is present only when the redacted text exceeds the cap.
+The text is the final payload field, after the outcome metadata. The field is
+omitted when the request supplies no nonblank string text; no upstream lookup is
+performed. Request-supplied text is not independently verified against Semrush.
+Text metadata is omitted with the text. Secret redaction does not remove general
+personal data; retention and access approval for customer prompt content in the
+log index must be confirmed before production rollout.
+
+Successful deletions use INFO with `outcome: "deleted"`. An upstream 404 also
+includes `alreadyGone: true`. Failed deletions use ERROR with `outcome: "error"`,
+the upstream HTTP `status`, and a redacted `message`. `promptText` is included
+for all three outcomes when supplied. JSON serialization escapes embedded
+newlines so each audit event remains one log line.
+
+```spl
+index=dx_aem_engineering sourcetype=dx_aem_sites_spacecat_backend_prod
+service=api-service "Serenity prompt delete"
+```
+
 ## Scoped prompt type repair
 
 For a preservation-only repair of existing branded/non-branded selections, use

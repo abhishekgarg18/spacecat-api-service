@@ -2621,10 +2621,14 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     const log = fakeLog();
 
     await handleBulkDeletePrompts(transport, dataAccess, BRAND, WORKSPACE, {
-      prompts: [{ semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' }],
+      prompts: [{
+        semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: '  Best hiking boots?  ',
+      }, {
+        semrushPromptId: 'sem-2', geoTargetId: 2840, languageCode: 'en',
+      }],
     }, log, { orgId: 'org-1', callerId: 'caller@example.com' });
 
-    expect(log.info).to.have.been.calledOnce;
+    expect(log.info).to.have.been.calledTwice;
     const [line] = log.info.firstCall.args;
     expect(line).to.match(/^Serenity prompt delete /);
     expect(parseAuditLine(line)).to.deep.equal({
@@ -2636,7 +2640,13 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
       languageCode: 'en',
       callerId: 'caller@example.com',
       outcome: 'deleted',
+      promptTextSource: 'request',
+      promptText: 'Best hiking boots?',
     });
+    const secondPayload = parseAuditLine(log.info.secondCall.args[0]);
+    expect(secondPayload.semrushPromptId).to.equal('sem-2');
+    expect(secondPayload).not.to.have.property('promptText');
+    expect(secondPayload).not.to.have.property('promptTextSource');
   });
 
   it('defaults callerId to "unknown" when the caller is not threaded through', async () => {
@@ -2677,7 +2687,9 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     const log = fakeLog();
 
     await handleBulkDeletePrompts(transport, dataAccess, BRAND, WORKSPACE, {
-      prompts: [{ semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' }],
+      prompts: [{
+        semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: 'Best hiking boots?',
+      }],
     }, log, { callerId: 'caller@example.com' });
 
     expect(log.info).to.have.been.calledOnce;
@@ -2685,6 +2697,7 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     const payload = parseAuditLine(line);
     expect(payload.outcome).to.equal('deleted');
     expect(payload.alreadyGone).to.equal(true);
+    expect(payload.promptText).to.equal('Best hiking boots?');
   });
 
   it('logs outcome=deleted with no alreadyGone field for a genuine delete', async () => {
@@ -2720,7 +2733,9 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     const log = fakeLog();
 
     await handleBulkDeletePrompts(transport, dataAccess, BRAND, WORKSPACE, {
-      prompts: [{ semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en' }],
+      prompts: [{
+        semrushPromptId: 'sem-1', geoTargetId: 2840, languageCode: 'en', text: 'Best hiking boots?',
+      }],
     }, log, { callerId: 'caller@example.com' });
 
     expect(log.error).to.have.been.calledOnce;
@@ -2730,6 +2745,7 @@ describe('handlers/prompts.js — handleBulkDeletePrompts', () => {
     expect(payload.status).to.equal(503);
     expect(payload.callerId).to.equal('caller@example.com');
     expect(payload.message).to.equal('Upstream request failed');
+    expect(payload.promptText).to.equal('Best hiking boots?');
   });
 
   // Non-blocking (MysticatBot review, PR #3108): directly verifies per-prompt (not
