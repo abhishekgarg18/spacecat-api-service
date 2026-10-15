@@ -1,3 +1,10 @@
+# [1.863.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.862.1...v1.863.0) (2026-10-15)
+
+
+### Features
+
+* **llmo:** ABV custom-dashboard analytics + dashboard CRUD (v1 prototype) ([#26](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/26)) ([152c71d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/152c71d23410203d66da91bd1688c225b2b240de)), closes [adobe/spacecat-infrastructure#774](https://github.com/adobe/spacecat-infrastructure/issues/774) [adobe/serenity-docs#395](https://github.com/adobe/serenity-docs/issues/395)
+
 ## [1.862.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.862.0...v1.862.1) (2026-10-15)
 
 
