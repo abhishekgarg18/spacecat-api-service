@@ -275,7 +275,19 @@ v2-brand-for-org:
     summary: Update a brand (v2)
     description: |
       Updates an existing brand. Only provided fields are updated.
-      Nested arrays use full-replace semantics on each write.
+      Nested arrays use full-replace semantics, except competitors are reconciled
+      by exact, case-sensitive name within the brand. Retained active competitors
+      keep their identity, source and status while URL, regions and aliases are editable.
+      Omitting aliases on a retained competitor preserves them; `[]` clears them;
+      a supplied string array replaces them after trimming and case-insensitive deduplication.
+      New competitors are customer-authored and active regardless of supplied provenance.
+      Pending, ignored, deleted and expired competitors cannot be edited here.
+      Omitted active customer competitors are removed; other stored competitors survive.
+      A concurrent lifecycle or identity change that prevents a guarded write returns 409.
+      After competitor reconciliation, a guarded parent write returns the complete
+      writer-side competitor snapshot and its final `updatedAt`, including review
+      decisions made while competitor writes were in flight. Later concurrent
+      decisions are not transactionally serialized with downstream benchmark sync.
     operationId: updateBrandForOrgV2
     security:
       - session_token: []
@@ -338,6 +350,27 @@ v2-brand-for-org:
             writer attempts, or deletion after the brand was read. A concurrency
             token is not required for these writer conflicts. Reload the brand
             and reapply the edit rather than retrying with the same body.
+            Parent and child writes are independent transactions. When a
+            competitor mutation committed before the conflict, the response has
+            `partialSave: true`. The request retains its original writer-side
+            competitor baseline and binding only in memory and attempts bounded
+            best-effort benchmark synchronization from current writer-active
+            competitors, not the failed request's desired state. The original
+            binding, active brand lifecycle, writer-snapshot release eligibility
+            and current parent token must still be eligible; project and own-URL
+            context are refreshed. Eligibility is checked through non-mutating
+            primary reads; repair does not rotate another save's `updatedAt` token.
+            Unsupported primary routing fails closed as incomplete synchronization.
+            The final writer guard and HTTP 409 remain even
+            when repair succeeds. `semrushSyncPending: true` explicitly reports
+            unsafe eligibility, upstream failure, rejected aliases or pending
+            publication. `semrushRejectedAliases` identifies aliases refused by an
+            otherwise completed repair fan-out, using the success response's shape.
+            This does not persist or replay a recovery baseline:
+            upstream failure or process loss can strand synchronization, and
+            retrying cannot guarantee recovery of the original delta. Neither
+            whole-save atomicity nor serialization of external writes after the
+            final snapshot is guaranteed.
           - The supplied `baseSiteId` is a fresh anchor (the brand has no
             persisted primary site, or is `pending` and re-pointing) but that
             site belongs to a different organization
@@ -364,6 +397,33 @@ v2-brand-for-org:
         headers:
           X-Error:
             $ref: './headers.yaml#/xError'
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                code:
+                  type: string
+                partialSave:
+                  type: boolean
+                  description: A competitor mutation committed before this writer conflict.
+                semrushSyncPending:
+                  type: boolean
+                  description: >-
+                    On a partial competitor conflict, true means bounded
+                    synchronization was ineligible or incomplete. False means
+                    the current eligible competitor state was synchronized or
+                    the original brand had no Semrush binding. The response
+                    remains 409 and the client must reload.
+                semrushRejectedAliases:
+                  type: array
+                  description: >-
+                    Alias rejections returned by a completed bounded repair fan-out.
+                    Clients should treat an absent field as an empty list.
+                  items:
+                    $ref: './schemas.yaml#/V2SemrushRejectedAlias'
       '500':
         $ref: './responses.yaml#/500'
       '502':

@@ -8443,6 +8443,9 @@ V2BrandCompetitor:
       description: >-
         Alternate names the competitor is known by. Propagated to the competitor's
         Semrush benchmark `brand_aliases` for sub-workspace brands.
+        On brand PATCH, omission preserves a matched competitor's stored aliases;
+        an empty array clears them and a supplied array replaces them. Values are
+        trimmed and deduplicated case-insensitively.
       example: ['Acme', 'Acme Corporation']
     regions:
       type: array
@@ -8460,9 +8463,11 @@ V2BrandCompetitor:
         Response-only provenance label (LLMO-7617). `customer` = configured by
         the customer; `discovered` = found via web search during brand
         analysis; `ai_generated` = inferred by the model. Discovered/AI-generated
-        competitors are surfaced for the customer to approve or reject. On input, an entry carrying a non-customer
-        `source` is treated as an echoed review candidate and dropped; send
-        configured entries without `source` (or with `customer`).
+        competitors are surfaced for the customer to approve or reject.
+        On brand PATCH, stored provenance is retained for active competitors and
+        client provenance does not grant permission to edit protected candidates.
+        New competitors are always customer-authored. On brand creation,
+        entries carrying a non-customer `source` are dropped.
       example: 'discovered'
     status:
       type: string
@@ -9092,7 +9097,14 @@ V2BrandUpdateInput:
         Optimistic concurrency token. Pass the `updatedAt` value from the brand
         you loaded before editing; if the brand has been modified since then,
         the request is rejected with a 409 (code `brand_stale_write`) instead
-        of overwriting the newer write. Omit to skip this check.
+        of overwriting the newer write. Omit to skip this check. Parent and
+        child writes are not one transaction. A conflict after a committed
+        competitor mutation retains 409 with `partialSave: true` and reports
+        bounded synchronization eligibility/completion through
+        `semrushSyncPending`. Non-mutating primary eligibility reads preserve
+        another save's token. Its request-local original baseline is not
+        durably replayed; upstream failure or process loss can prevent
+        recovery, and retrying does not guarantee eventual synchronization.
 
 V2BrandDiscoveryError:
   type: object

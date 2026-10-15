@@ -31,6 +31,150 @@ import {
  *   `brandContext(brandId, { status })`.
  */
 export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
+  describe('Brands v2 competitor aliases', () => {
+    before(() => resetData());
+
+    [true, false].forEach((echoUnchanged) => {
+      it(`does not return a concurrently rejected ${echoUnchanged ? 'unchanged' : 'omitted'} discovery`, async function test() {
+        if (!fixtures.withCompetitorWriteBlocked || !fixtures.reviewCandidates) {
+          this.skip();
+        }
+        const http = getHttpClient();
+        const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+          name: `Concurrent Competitor ${echoUnchanged}`,
+          status: 'pending',
+          competitors: [{ name: 'Own Rival', aliases: ['Original'] }],
+        });
+        expect(created.status, JSON.stringify(created.body)).to.equal(201);
+        const path = `/v2/orgs/${ORG_1_ID}/brands/${created.body.id}`;
+        await fixtures.reviewCandidates(created.body.id);
+        const entries = [{ name: 'Own Rival', aliases: ['Changed'] }];
+        if (echoUnchanged) {
+          entries.push({
+            name: 'Accepted Rival',
+            url: null,
+            regions: [],
+            aliases: [],
+            source: 'ai_generated',
+            status: 'active',
+          });
+        }
+        const saved = await fixtures.withCompetitorWriteBlocked(
+          created.body.id,
+          'Own Rival',
+          async (waitForBlocked, release) => {
+            const pendingSave = http.admin.patch(path, { competitors: entries });
+            await waitForBlocked();
+            const beforeReview = await http.admin.get(path);
+            const reviewed = await http.admin.patch(`${path}/competitors/status`, {
+              name: 'Accepted Rival', status: 'ignored',
+            });
+            expect(reviewed.status).to.equal(200);
+            expect(reviewed.body.status).to.equal('ignored');
+            const afterReview = await http.admin.get(path);
+            expect(afterReview.body.updatedAt).to.equal(beforeReview.body.updatedAt);
+            await release();
+            return pendingSave;
+          },
+        );
+        expect(saved.status, JSON.stringify(saved.body)).to.equal(200);
+        expect(saved.body.competitors.map((row) => row.name)).to.deep.equal(['Own Rival']);
+        expect(saved.body.competitors[0].aliases).to.deep.equal(['Changed']);
+        const persisted = await http.admin.get(path);
+        expect(persisted.body.competitors).to.deep.equal(saved.body.competitors);
+        expect(persisted.body.updatedAt).to.equal(saved.body.updatedAt);
+      });
+    });
+
+    it('persists aliases across repeated saves, preserves omission, and clears explicitly', async () => {
+      const http = getHttpClient();
+      const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Competitor Alias Brand',
+        status: 'pending',
+        region: ['US'],
+        competitors: [{ name: 'Rival', aliases: ['Original'] }],
+      });
+      expect(created.status, JSON.stringify(created.body)).to.equal(201);
+      const path = `/v2/orgs/${ORG_1_ID}/brands/${created.body.id}`;
+      for (let save = 0; save < 2; save += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const saved = await http.admin.patch(path, {
+          competitors: [{
+            name: 'Rival',
+            aliases: [' New ', 'new', 'Other'],
+            source: 'ai_generated',
+            status: 'pending',
+          }],
+        });
+        expect(saved.status).to.equal(200);
+        expect(saved.body.competitors[0]).to.include({ source: 'customer', status: 'active' });
+        expect(saved.body.competitors[0].aliases).to.deep.equal(['New', 'Other']);
+      }
+      const preserved = await http.admin.patch(path, { competitors: [{ name: 'Rival' }] });
+      expect(preserved.status).to.equal(200);
+      expect(preserved.body.competitors[0].aliases).to.deep.equal(['New', 'Other']);
+      const cleared = await http.admin.patch(path, { competitors: [{ name: 'Rival', aliases: [] }] });
+      expect(cleared.status).to.equal(200);
+      const read = await http.admin.get(path);
+      expect(read.body.competitors[0].aliases).to.deep.equal([]);
+      const invalid = await http.admin.patch(path, {
+        competitors: [{ name: 'Rival', aliases: [123] }],
+      });
+      expect(invalid.status).to.equal(400);
+      const distinct = await http.admin.patch(path, {
+        competitors: [
+          { name: 'Rival' },
+          {
+            name: 'rival', aliases: ['Lower'], source: 'discovered', status: 'ignored',
+          },
+        ],
+      });
+      expect(distinct.status).to.equal(200);
+      expect(distinct.body.competitors.map((c) => c.name)).to.have.members(['Rival', 'rival']);
+      expect(distinct.body.competitors.find((c) => c.name === 'rival'))
+        .to.include({ source: 'customer', status: 'active' });
+      const removed = await http.admin.patch(path, { competitors: [] });
+      expect(removed.status).to.equal(200);
+      expect(removed.body.competitors).to.deep.equal([]);
+    });
+
+    it('edits accepted AI aliases without promoting pending or ignored candidates', async function test() {
+      if (!fixtures.reviewCandidates) {
+        this.skip();
+      }
+      const http = getHttpClient();
+      const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
+        name: 'Governed Competitor Alias Brand', status: 'pending', region: ['US'],
+      });
+      expect(created.status, JSON.stringify(created.body)).to.equal(201);
+      await fixtures.reviewCandidates(created.body.id);
+      const path = `/v2/orgs/${ORG_1_ID}/brands/${created.body.id}`;
+      const saved = await http.admin.patch(path, {
+        competitors: [
+          { name: 'Accepted Rival', aliases: ['Accepted Alias'], source: 'customer' },
+          { name: 'Found Rival', aliases: ['Not Approved'], status: 'active' },
+          { name: 'Rejected Rival', aliases: ['Not Approved'], status: 'active' },
+        ],
+      });
+      expect(saved.status).to.equal(200);
+      expect(saved.body.competitors).to.deep.equal([{
+        name: 'Accepted Rival',
+        url: null,
+        aliases: ['Accepted Alias'],
+        regions: [],
+        source: 'ai_generated',
+        status: 'active',
+      }]);
+      const read = await http.admin.get(`${path}?include=candidates`);
+      expect(read.body.competitors.find((c) => c.name === 'Found Rival'))
+        .to.include({ source: 'discovered', status: 'pending' });
+      expect(read.body.competitors.find((c) => c.name === 'Found Rival').aliases).to.deep.equal([]);
+      const omitted = await http.admin.patch(path, { competitors: [] });
+      expect(omitted.status).to.equal(200);
+      expect(omitted.body.competitors[0].aliases).to.deep.equal(['Accepted Alias']);
+    });
+  });
+
   describe('Brands v2 configuration regions independent of provisioning', () => {
     before(() => resetData());
 

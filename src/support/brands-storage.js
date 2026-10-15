@@ -25,6 +25,7 @@ import {
   SERENITY_FEATURE_FLAG_PRODUCT,
 } from './serenity/serenity-active.js';
 import { sanitizeRegions } from './customer-config-mapper.js';
+import { dedupeAliases } from './serenity/aliases.js';
 
 export const BRAND_SITE_AMBIGUOUS_CODE = 'brand_site_ambiguous';
 export const BRAND_SITE_AMBIGUOUS_MESSAGE = 'Multiple active primary brands; an explicit brand ID is required';
@@ -72,7 +73,7 @@ const BRAND_SELECT = [
   'brand_aliases(alias, regions)',
   'brand_social_accounts(url, regions, source, status)',
   'brand_earned_sources(name, url, regions)',
-  'competitors(name, url, aliases, regions, source, status)',
+  'competitors(id, name, url, aliases, regions, source, status)',
   'brand_associated_brands(name, url, regions, source, status)',
   'brand_sites(site_id, paths, type, sites(base_url))',
   'brand_urls(url, source, status)',
@@ -117,14 +118,19 @@ const isEchoedCandidate = (entry) => entry !== null && typeof entry === 'object'
  * (same reference) when nothing needs stripping.
  *
  * @param {object} data - V2 brand create/update payload
+ * @param {object} [options] - Competitor updates may defer protection to DB reconciliation.
+ * @param {boolean} [options.preserveCompetitors=false] - Defer competitors to reconciliation.
  * @returns {object} payload safe for a customer save
  */
-export function withoutReviewCandidates(data) {
+export function withoutReviewCandidates(data, { preserveCompetitors = false } = {}) {
   if (!data || typeof data !== 'object') {
     return data;
   }
   let stripped = null;
   Object.keys(REVIEWABLE_ENTRY_KEY).forEach((key) => {
+    if (key === 'competitors' && preserveCompetitors) {
+      return;
+    }
     if (Array.isArray(data[key]) && data[key].some(isEchoedCandidate)) {
       stripped = stripped || { ...data };
       stripped[key] = data[key].filter((entry) => !isEchoedCandidate(entry));
@@ -1308,6 +1314,139 @@ async function syncCompetitors(brandId, organizationId, competitors, postgrestCl
   // and rejected rows survive a customer save.
   await replaceCustomerRows('competitors', brandId, rows, 'brand_id,name', postgrestClient);
   return mapCompetitorsToV2(canonicalRows);
+}
+
+function competitorConflict() {
+  const error = new Error('Competitors changed since they were loaded - reload and reapply your edit.');
+  error.status = 409;
+  error.code = 'brand_stale_write';
+  return error;
+}
+
+// eslint-disable-next-line max-len
+async function reconcileCompetitors(brandId, organizationId, competitors, existingRows, postgrestClient, updatedBy, onCommitted) {
+  if (competitors === undefined || competitors === null) {
+    return undefined;
+  }
+  const existing = new Map((existingRows || []).map((row) => [row.name, row]));
+  const requested = new Map();
+  competitors.forEach((entry) => {
+    const name = typeof entry === 'string' ? entry : entry?.name;
+    if (hasText(name) && !requested.has(name)) {
+      requested.set(name, entry);
+    }
+  });
+  const changed = [];
+  const added = [];
+  for (const [name, entry] of requested) {
+    const stored = existing.get(name);
+    if (stored && (stored.status !== 'active'
+      || !['customer', 'ai_generated', 'discovered'].includes(stored.source))) {
+      // eslint-disable-next-line no-continue
+      continue;
+    }
+    const fields = {
+      url: entry?.url || null,
+      regions: sanitizeRegions(entry?.regions),
+      aliases: entry?.aliases === undefined && stored
+        ? stored.aliases || [] : dedupeAliases(entry?.aliases),
+    };
+    if (stored && fields.url === (stored.url || null)
+      && JSON.stringify(fields.regions) === JSON.stringify(stored.regions || [])
+      && JSON.stringify(fields.aliases) === JSON.stringify(stored.aliases || [])) {
+      // eslint-disable-next-line no-continue
+      continue;
+    }
+    const row = {
+      organization_id: organizationId, brand_id: brandId, name, ...fields, updated_by: updatedBy,
+    };
+    (stored ? changed : added).push(row);
+  }
+  const removed = [...existing.values()].filter((row) => !requested.has(row.name)
+    && row.source === 'customer' && row.status === 'active');
+
+  // One bulk request per kind of change. The upsert carries no source or status, so it
+  // can neither activate a reviewed row nor change its provenance; the returned rows prove
+  // each target was still the same active row, otherwise a concurrent write won.
+  if (changed.length) {
+    const { data, error } = await postgrestClient.from('competitors')
+      .upsert(changed, { onConflict: 'brand_id,name' })
+      .select('id,name,status');
+    if (error) {
+      throw new Error(`Failed to sync competitors: ${error.message}`);
+    }
+    // An upsert always writes every row it is given.
+    onCommitted();
+    if (data.some((row) => row.id !== existing.get(row.name)?.id || row.status !== 'active')) {
+      throw competitorConflict();
+    }
+  }
+  if (added.length) {
+    const { error } = await postgrestClient.from('competitors')
+      .insert(added.map((row) => ({ ...row, source: 'customer', status: 'active' })));
+    if (error) {
+      if (error.code === '23505') {
+        throw competitorConflict();
+      }
+      throw new Error(`Failed to sync competitors: ${error.message}`);
+    }
+    onCommitted();
+  }
+  if (removed.length) {
+    const { data, error } = await postgrestClient.from('competitors').delete()
+      .eq('organization_id', organizationId)
+      .eq('brand_id', brandId)
+      .eq('source', 'customer')
+      .eq('status', 'active')
+      .in('id', removed.map((row) => row.id))
+      .select('id');
+    if (error) {
+      throw new Error(`Failed to clear competitors: ${error.message}`);
+    }
+    if (data.length) {
+      onCommitted();
+    }
+    if (data.length !== removed.length) {
+      throw competitorConflict();
+    }
+  }
+  return true;
+}
+
+export async function getBrandCompetitorRecoveryState({
+  organizationId, brandId, semrushSubWorkspaceId, postgrestClient, expectedUpdatedAt = undefined,
+}) {
+  if (!hasText(semrushSubWorkspaceId)) {
+    return null;
+  }
+  // The caller supplies a primary-only reader. Eligibility must not rotate a
+  // winning save's token through the unconditional brands UPDATE trigger.
+  let query = postgrestClient.from('brands')
+    .select(
+      `${BRAND_SELECT},recoveryOrganization:organizations!brands_organization_id_fkey(`
+      + 'feature_flags!feature_flags_organization_id_fkey(*))',
+    )
+    .eq('organization_id', organizationId).eq('id', brandId)
+    .eq('status', 'active')
+    .eq('semrush_sub_workspace_id', semrushSubWorkspaceId)
+    .eq('recoveryOrganization.feature_flags.product', SERENITY_FEATURE_FLAG_PRODUCT)
+    .eq('recoveryOrganization.feature_flags.flag_name', SERENITY_FEATURE_FLAG_NAME);
+  if (expectedUpdatedAt) {
+    query = query.eq('updated_at', expectedUpdatedAt);
+  }
+  const { data, error } = await query.maybeSingle();
+  if (error) {
+    throw new Error(`Failed to read competitor recovery state: ${error.message}`);
+  }
+  if (!data) {
+    return null;
+  }
+  const flags = data.recoveryOrganization?.feature_flags ?? [];
+  return withSerenityState(mapDbBrandToV2(data), {
+    orgRow: flags.find((row) => (row.brand_id ?? null) === null) ?? null,
+    brandRows: new Map(flags.filter((row) => row.brand_id != null)
+      .map((row) => [row.brand_id, row])),
+  });
 }
 
 /**
@@ -2609,7 +2748,7 @@ export async function updateBrand({
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
   }
-  const updates = withoutReviewCandidates(rawUpdates);
+  const updates = withoutReviewCandidates(rawUpdates, { preserveCompetitors: true });
 
   const patch = { updated_by: updatedBy };
 
@@ -2899,27 +3038,71 @@ export async function updateBrand({
   // Nullable collections skip themselves when omitted or explicitly null
   // (LLMO-6591), so call them unconditionally and let each helper decide
   // whether the collection was touched.
-  const [
-    brandAliases,
-    competitors,
-    relatedBrands,
-    socialAccounts,
-    earnedContent,
-  ] = await Promise.all([
+  let competitorCommitted = false;
+  const attachCompetitorRecovery = (conflictError) => {
+    if (competitorCommitted
+      && conflictError.code === 'brand_stale_write' && conflictError.status === 409) {
+      Object.defineProperty(conflictError, 'competitorRecovery', {
+        value: {
+          brandId: data.id,
+          semrushSubWorkspaceId: data.semrush_sub_workspace_id,
+          previousCompetitors: mapCompetitorsToV2(data.competitors),
+        },
+      });
+    }
+    return conflictError;
+  };
+  const childWrites = [
     syncAliases(brandId, organizationId, updates.brandAliases, postgrestClient, updatedBy),
-    syncCompetitors(brandId, organizationId, updates.competitors, postgrestClient, updatedBy),
+    // eslint-disable-next-line max-len
+    reconcileCompetitors(brandId, organizationId, updates.competitors, data.competitors, postgrestClient, updatedBy, () => { competitorCommitted = true; })
+      .catch((syncError) => { throw attachCompetitorRecovery(syncError); }),
     // eslint-disable-next-line max-len
     syncAssociatedBrands(brandId, organizationId, updates.relatedBrands, postgrestClient, updatedBy),
     syncSocialAccounts(brandId, organizationId, updates.socialAccounts, postgrestClient, updatedBy),
     syncEarnedSources(brandId, organizationId, updates.earnedContent, postgrestClient, updatedBy),
-  ]);
+  ];
+  const [
+    brandAliases,
+    competitorsTouched,
+    relatedBrands,
+    socialAccounts,
+    earnedContent,
+  ] = await Promise.all(childWrites).catch(async (syncError) => {
+    if (syncError.competitorRecovery) {
+      await Promise.allSettled(childWrites);
+    }
+    throw syncError;
+  });
+
+  let writerData = data;
+  if (competitorsTouched) {
+    // A review decision can change a skipped competitor after the initial parent snapshot.
+    // Refresh on the writer with a guarded parent touch, not competitor no-op writes or
+    // a replica GET. Return this touch's updated_at as the next optimistic-lock token.
+    const { data: refreshed, error: refreshError } = await postgrestClient
+      .from('brands')
+      .update({ updated_by: updatedBy })
+      .eq('id', brandId)
+      .eq('organization_id', organizationId)
+      .eq('updated_at', data.updated_at)
+      .select(BRAND_SELECT)
+      .maybeSingle();
+    if (refreshError) {
+      throw new Error(`Failed to refresh competitor configuration: ${refreshError.message}`);
+    }
+    if (!refreshed) {
+      throw attachCompetitorRecovery(competitorConflict());
+    }
+    writerData = refreshed;
+  }
 
   const authoritativeCollections = {};
   if (brandAliases !== undefined) {
     authoritativeCollections.brandAliases = brandAliases;
   }
-  if (competitors !== undefined) {
-    authoritativeCollections.competitors = competitors;
+  if (competitorsTouched) {
+    authoritativeCollections.competitors = mapCompetitorsToV2(writerData.competitors);
   }
   if (relatedBrands !== undefined) {
     authoritativeCollections.relatedBrands = relatedBrands;
@@ -2946,12 +3129,16 @@ export async function updateBrand({
   // child-table collection can therefore return it directly: no second read, no
   // race, period.
   const childTablesTouched = Object.keys(authoritativeCollections).length > 0;
-  const writerRow = mapDbBrandToV2(data);
-  // The syncs above return the customer rows only, but an accepted discovery (source <>
+  const writerRow = mapDbBrandToV2(writerData);
+  // Competitor reconciliation returns the complete active set. Other syncs return customer
+  // rows only, but an accepted discovery (source <>
   // 'customer', status 'active') is part of the operational brand too, and callers diff
   // this response against it (e.g. the Semrush competitor re-sync). The source-scoped syncs
   // never touch those rows, so the writer-fresh RETURNING snapshot is authoritative for them.
   Object.entries(REVIEWABLE_ENTRY_KEY).forEach(([key, keyOf]) => {
+    if (key === 'competitors') {
+      return;
+    }
     if (authoritativeCollections[key] !== undefined) {
       const customerKeys = new Set(authoritativeCollections[key].map(keyOf));
       authoritativeCollections[key] = [
@@ -2962,8 +3149,8 @@ export async function updateBrand({
     }
   });
 
-  if (!childTablesTouched) {
-    return writerRow;
+  if (!childTablesTouched || competitorsTouched) {
+    return { ...writerRow, ...authoritativeCollections };
   }
 
   // The child-table syncs above ran as separate requests AFTER this UPDATE

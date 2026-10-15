@@ -20,20 +20,23 @@ import {
   seedBrandContextFixture,
   seedBrandReviewCandidatesFixture,
   seedBrandBoundConfigurationFixture,
+  withCompetitorWriteBlocked,
 } from './seed.js';
 import brandsTests from '../shared/tests/brands.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
-import { ORG_1_ID } from '../shared/seed-ids.js';
+import { BRAND_1_ID, ORG_1_ID } from '../shared/seed-ids.js';
 import {
   getBrandAliases, getBrandById, getBrandCompetitors, persistSemrushBrandBinding,
-  updateBrand, upsertBrand,
+  getBrandCompetitorRecoveryState, updateBrand, upsertBrand,
 } from '../../../src/support/brands-storage.js';
+import { createWriterPostgrestClient } from '../../../src/support/data-access.js';
 
 brandsTests(() => ctx.httpClient, resetPostgres, {
   reviewCandidates: seedBrandReviewCandidatesFixture,
   candidateLifecycle: seedBrandCandidateLifecycleFixture,
   brandContext: seedBrandContextFixture,
   boundConfiguration: seedBrandBoundConfigurationFixture,
+  withCompetitorWriteBlocked,
 });
 
 describe('Brand configuration writer predicates', () => {
@@ -61,6 +64,43 @@ describe('Brand configuration writer predicates', () => {
       semrushSubWorkspaceId: 'writer-predicate-workspace',
       postgrestClient: client(),
     });
+  });
+
+  it('keeps the winning save token usable after two primary recovery snapshots', async () => {
+    const owned = await getBrandById(ORG_1_ID, BRAND_1_ID, client());
+    await seedBrandBoundConfigurationFixture(owned.id);
+    const saved = await updateBrand({
+      organizationId: ORG_1_ID,
+      brandId: owned.id,
+      updates: { description: 'Winning ordinary save' },
+      postgrestClient: client(),
+    });
+    const stateArgs = {
+      organizationId: ORG_1_ID,
+      brandId: owned.id,
+      semrushSubWorkspaceId: saved.semrushSubWorkspaceId,
+      postgrestClient: createWriterPostgrestClient({
+        env: { POSTGREST_URL: baseUrl, POSTGREST_API_KEY: POSTGREST_WRITER_JWT },
+      }),
+    };
+    const first = await getBrandCompetitorRecoveryState(stateArgs);
+    const second = await getBrandCompetitorRecoveryState({
+      ...stateArgs, expectedUpdatedAt: first.updatedAt,
+    });
+    expect(first.updatedAt).to.equal(saved.updatedAt);
+    expect(second.updatedAt).to.equal(saved.updatedAt);
+    expect(second.competitors.map((entry) => entry.name)).to.deep.equal(['Accepted discovery']);
+    expect((await getBrandById(ORG_1_ID, owned.id, client())).updatedAt).to.equal(saved.updatedAt);
+    const followUp = await updateBrand({
+      organizationId: ORG_1_ID,
+      brandId: owned.id,
+      updates: { description: 'Winning follow-up', expectedUpdatedAt: saved.updatedAt },
+      postgrestClient: client(),
+    });
+    expect(followUp.description).to.equal('Winning follow-up');
+    expect(await getBrandCompetitorRecoveryState({
+      ...stateArgs, expectedUpdatedAt: first.updatedAt,
+    })).to.equal(null);
   });
 
   it('rejects a fresh provisioning identity without replacing the existing name winner', async () => {

@@ -39,6 +39,71 @@ describe('dataAccess middleware', () => {
     });
   });
 
+  describe('competitor recovery primary client', () => {
+    let createDataAccess;
+    let createWriterPostgrestClient;
+    const client = {};
+
+    beforeEach(async () => {
+      createDataAccess = sinon.stub().returns({ services: { postgrestClient: client } });
+      ({ createWriterPostgrestClient } = await esmock('../../src/support/data-access.js', {
+        '@adobe/spacecat-shared-data-access': { createDataAccess },
+      }));
+    });
+
+    afterEach(() => sinon.restore());
+
+    it('pins balanced reads to the supported writer host and preserves schema and authentication', () => {
+      const env = {
+        POSTGREST_URL: 'http://data-svc-balanced.internal',
+        POSTGREST_SCHEMA: 'public',
+        POSTGREST_API_KEY: 'unit-only-key',
+      };
+      expect(createWriterPostgrestClient({ env })).to.equal(client);
+      expect(createDataAccess).to.have.been.calledOnceWithExactly({
+        postgrestUrl: 'http://data-svc.internal',
+        postgrestSchema: 'public',
+        postgrestApiKey: 'unit-only-key',
+      }, console);
+      expect(env.POSTGREST_URL).to.equal('http://data-svc-balanced.internal');
+    });
+
+    [
+      'http://data-svc.internal',
+      'http://localhost:3100',
+      'http://127.0.0.1:3300',
+      'http://[::1]:3300',
+    ].forEach((url) => {
+      it(`retains the direct writer endpoint ${url}`, () => {
+        expect(createWriterPostgrestClient({ env: { POSTGREST_URL: url } })).to.equal(client);
+        expect(createDataAccess.firstCall.args[0].postgrestUrl).to.equal(url);
+      });
+    });
+
+    [
+      'http://unverified.example',
+      'https://unverified.example',
+      'http://data-svc-balanced.internal:8080',
+      'https://data-svc.internal',
+    ].forEach((url) => {
+      it(`refuses unverified primary routing ${url}`, () => {
+        expect(() => createWriterPostgrestClient({ env: { POSTGREST_URL: url } }))
+          .to.throw('Writer-consistent PostgREST routing is unsupported for competitor recovery');
+        expect(createDataAccess).not.to.have.been.called;
+      });
+    });
+
+    it('refuses missing routing configuration without creating a client', () => {
+      expect(() => createWriterPostgrestClient({ env: {} }))
+        .to.throw('POSTGREST_URL is not configured for competitor recovery');
+      expect(createDataAccess).not.to.have.been.called;
+    });
+    it('accepts an explicit default internal port', () => {
+      createWriterPostgrestClient({ env: { POSTGREST_URL: 'http://data-svc-balanced.internal:80' } });
+      expect(createDataAccess.firstCall.args[0].postgrestUrl).to.equal('http://data-svc.internal');
+    });
+  });
+
   afterEach(() => {
     sinon.restore();
   });

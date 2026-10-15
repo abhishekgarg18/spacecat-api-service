@@ -24,7 +24,7 @@ import sinon, { stub } from 'sinon';
 import esmock from 'esmock';
 
 import BrandsController from '../../src/controllers/brands.js';
-import { BRAND_SITE_AMBIGUOUS_MESSAGE } from '../../src/support/brands-storage.js';
+import { BRAND_SITE_AMBIGUOUS_MESSAGE, updateBrand as persistBrand } from '../../src/support/brands-storage.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { toPublishPendingError } from '../../src/support/serenity/errors.js';
 import * as promptRemovalFeedback from '../../src/support/prompt-removal-feedback.js';
@@ -10498,6 +10498,9 @@ describe('Brands Controller', () => {
       syncBrandAliasesAcrossMarkets = sinon.stub().resolves({ rejected: [] }),
       getBrandCompetitors = sinon.stub().resolves([]),
       getBrandById,
+      getBrandCompetitorRecoveryState,
+      readSerenityFlagScopes,
+      createWriterPostgrestClient = (ctx) => ctx.dataAccess.services.postgrestClient,
       // Serenity active for the brand by default so a sync-field edit reaches the
       // re-sync block. The inactive case overrides this to assert the gate rejects.
       // The edit path resolves PER BRAND, so one org can hold a released brand and
@@ -10517,8 +10520,15 @@ describe('Brands Controller', () => {
       if (getBrandById) {
         brandsStorageMock.getBrandById = getBrandById;
       }
+      if (getBrandCompetitorRecoveryState) {
+        brandsStorageMock.getBrandCompetitorRecoveryState = getBrandCompetitorRecoveryState;
+      }
+      if (readSerenityFlagScopes) {
+        brandsStorageMock.readSerenityFlagScopes = readSerenityFlagScopes;
+      }
       const overrides = {
         '../../src/support/brands-storage.js': brandsStorageMock,
+        '../../src/support/data-access.js': { createWriterPostgrestClient },
         '../../src/support/prompts-storage.js': { resolveBrandUuid: sinon.stub().resolves(BRAND_UUID) },
         '../../src/support/serenity/rest-transport.js': { createSerenityTransport },
         '../../src/support/serenity/brand-urls.js': { syncBrandUrlsAcrossMarkets },
@@ -12210,6 +12220,366 @@ describe('Brands Controller', () => {
         aliases: ['Canonical Rival'],
         regions: ['us'],
       }]);
+    });
+
+    it('passes alias-only competitor edits and stored provenance to benchmark sync', async () => {
+      const old = [{
+        name: 'Rival',
+        url: 'https://rival.com',
+        regions: ['US'],
+        aliases: ['Old'],
+        source: 'ai_generated',
+        status: 'active',
+      }];
+      const competitors = [{ ...old[0], aliases: ['New'] }];
+      const updated = {
+        id: BRAND_UUID, semrushSubWorkspaceId: 'ws-9', competitors,
+      };
+      const updateBrand = sinon.stub().resolves(updated);
+      const sync = sinon.stub().resolves({ rejected: [] });
+      const transport = { listProjects: sinon.stub().resolves({ items: [] }) };
+      const controller = await buildUpdateController({
+        updateBrand,
+        getBrandCompetitors: sinon.stub().resolves(old),
+        createSerenityTransport: sinon.stub().returns(transport),
+        syncCompetitorBenchmarksAcrossMarkets: sync,
+        resolveSemrushImsToken: sinon.stub().resolves('ims-test'),
+      });
+      const response = await controller.updateBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { competitors },
+        dataAccess: mockDataAccess,
+        pathInfo: { headers: { authorization: '******' } },
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+      expect(response.status).to.equal(200);
+      expect(updateBrand.firstCall.args[0].updates.competitors).to.deep.equal(competitors);
+      expect(sync.firstCall.args[1]).to.deep.equal(competitors);
+      expect(sync.firstCall.args[2]).to.deep.equal([]);
+      expect(sync.firstCall.args[5].previousCompetitors).to.deep.equal(old);
+      expect((await response.json()).competitors).to.deep.equal(competitors);
+    });
+
+    it('preserves the original benchmark removal baseline after a committed deletion conflicts', async () => {
+      const original = [{
+        id: 'owned-rival',
+        name: 'Rival',
+        url: 'https://rival.example',
+        aliases: ['Stored Alias'],
+        regions: [],
+        source: 'customer',
+        status: 'active',
+      }];
+      const row = {
+        id: BRAND_UUID,
+        name: 'Owned Brand',
+        status: 'active',
+        origin: 'human',
+        updated_at: '2026-01-02T00:00:00Z',
+        semrush_sub_workspace_id: 'owned-workspace',
+        competitors: original,
+        brand_aliases: [],
+        brand_sites: [],
+        brand_urls: [],
+        brand_social_accounts: [],
+        brand_earned_sources: [],
+        brand_associated_brands: [],
+      };
+      row.recoveryOrganization = {
+        feature_flags: [{ brand_id: null, flag_value: true, updated_at: '2026-01-01T00:00:00Z' }],
+      };
+      const latest = { ...row, competitors: [], updated_at: '2026-01-03T00:00:00Z' };
+      const snapshots = [row, row, null, latest, latest, latest, latest, latest, latest];
+      let deletionCommitted = false;
+      const originalFrom = mockDataAccess.services.postgrestClient.from;
+      const client = {
+        from: (table) => {
+          const query = originalFrom(table);
+          if (table !== 'brands' && table !== 'competitors') {
+            return query;
+          }
+          if (table === 'competitors') {
+            query.select = sinon.stub().callsFake(async () => {
+              deletionCommitted = true;
+              return { data: [{ id: 'owned-rival' }], error: null };
+            });
+            return query;
+          }
+          query.maybeSingle = sinon.stub().callsFake(async () => ({
+            data: snapshots.shift(), error: null,
+          }));
+          return query;
+        },
+      };
+      const sync = sinon.stub().resolves({ rejected: [] });
+      const controller = await buildUpdateController({
+        updateBrand: persistBrand,
+        getBrandById: sinon.stub().resolves({
+          id: BRAND_UUID,
+          name: 'Owned Brand',
+          status: 'active',
+          semrushSubWorkspaceId: 'owned-workspace',
+          competitors: original,
+        }),
+        getBrandCompetitors: sinon.stub().callsFake(async () => (
+          deletionCommitted ? [] : original
+        )),
+        createSerenityTransport: sinon.stub().returns({
+          listProjects: sinon.stub().resolves({ items: [] }),
+        }),
+        syncCompetitorBenchmarksAcrossMarkets: sync,
+        resolveSemrushImsToken: sinon.stub().resolves('ims-test'),
+        readSerenityFlagScopes: sinon.stub().resolves({
+          orgRow: { flag_value: true, updated_at: '2026-01-01T00:00:00Z' },
+          brandRows: new Map(),
+        }),
+      });
+      const request = {
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { competitors: [] },
+        dataAccess: {
+          ...mockDataAccess,
+          services: { ...mockDataAccess.services, postgrestClient: client },
+        },
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      };
+      const conflicted = await controller.updateBrandForOrg(request);
+      expect(conflicted.status).to.equal(409);
+      expect(deletionCommitted).to.equal(true);
+      expect(sync).to.have.been.calledOnce;
+      expect(await conflicted.json()).to.include({
+        code: 'brand_stale_write', partialSave: true, semrushSyncPending: false,
+      });
+      expect(sync.firstCall.args[1]).to.deep.equal([]);
+      expect(sync.firstCall.args[2]).to.deep.equal([{
+        name: 'Rival', key: 'rival', domain: 'rival.example',
+      }]);
+      expect(sync.firstCall.args[5].previousCompetitors)
+        .to.deep.equal(original.map(({ id: _, ...entry }) => entry));
+      const retried = await controller.updateBrandForOrg({ ...request, data: { competitors: [] } });
+      expect(retried.status).to.equal(200);
+      expect(sync).to.have.been.calledTwice;
+      expect(sync.secondCall.args[5].previousCompetitors).to.deep.equal([]);
+    });
+
+    describe('bounded committed competitor conflict synchronization', () => {
+      const previousCompetitors = [{
+        name: 'Removed',
+        url: 'https://removed.example',
+        aliases: ['Old'],
+        regions: [],
+        source: 'customer',
+        status: 'active',
+      }];
+      const current = {
+        id: BRAND_UUID,
+        status: 'active',
+        updatedAt: 'current-token',
+        serenityActive: true,
+        semrushSubWorkspaceId: 'owned-workspace',
+        urls: [{ url: 'https://later-own.example', type: 'website', regions: [] }],
+        competitors: [{
+          name: 'Later',
+          url: 'https://later.example',
+          aliases: ['Later Alias'],
+          regions: [],
+          source: 'discovered',
+          status: 'active',
+        }],
+      };
+      const activeScopes = {
+        orgRow: { flag_value: true, updated_at: '2026-01-01T00:00:00Z' },
+        brandRows: new Map(),
+      };
+
+      async function invoke({
+        state, scopes, sync, conflict = true, workspace = 'owned-workspace',
+        createWriterPostgrestClient,
+      }) {
+        const error = Object.assign(new Error('Competitor configuration changed; retry'), {
+          code: 'brand_stale_write',
+          status: 409,
+          ...(conflict ? {
+            competitorRecovery: {
+              brandId: BRAND_UUID,
+              semrushSubWorkspaceId: workspace,
+              previousCompetitors,
+            },
+          } : {}),
+        });
+        const projects = [{ id: 'fresh-project', country: 'us' }];
+        const transport = { listProjects: sinon.stub().resolves({ items: projects }) };
+        const controller = await buildUpdateController({
+          updateBrand: sinon.stub().rejects(error),
+          getBrandById: sinon.stub().resolves(current),
+          getBrandCompetitorRecoveryState: state,
+          readSerenityFlagScopes: scopes,
+          createSerenityTransport: sinon.stub().returns(transport),
+          resolveSemrushImsToken: sinon.stub().resolves('ims-test'),
+          syncCompetitorBenchmarksAcrossMarkets: sync,
+          ...(createWriterPostgrestClient ? { createWriterPostgrestClient } : {}),
+        });
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { competitors: [] },
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        });
+        expect(response.status).to.equal(409);
+        return { body: await response.json(), transport, projects };
+      }
+
+      it('uses current active competitors and own URLs, fresh projects and the original baseline', async () => {
+        const state = sinon.stub().resolves(current);
+        const scopes = sinon.stub().resolves(activeScopes);
+        const sync = sinon.stub().resolves({ rejected: [] });
+        const { body, projects, transport } = await invoke({ state, scopes, sync });
+        expect(body).to.include({ partialSave: true, semrushSyncPending: false });
+        expect(state).to.have.been.calledTwice;
+        expect(state.secondCall.args[0]).to.include({
+          semrushSubWorkspaceId: 'owned-workspace', expectedUpdatedAt: 'current-token',
+        });
+        expect(scopes).to.have.been.calledOnce;
+        expect(transport.listProjects).to.have.been.calledOnceWith('owned-workspace');
+        expect(sync.firstCall.args[1]).to.deep.equal(current.competitors);
+        expect(sync.firstCall.args[5]).to.include({
+          previousCompetitors, brandOwnUrls: current.urls, prefetchedProjects: projects,
+        });
+        expect(body).not.to.have.property('competitorRecovery');
+        expect(body).not.to.have.property('competitors');
+      });
+
+      [
+        'binding-or-lifecycle', 'later-save', 'release-off', 'release-changed',
+        'writer-error', 'second-read-error', 'upstream-error', 'publication-pending', 'rejected-alias',
+      ].forEach((scenario) => {
+        it(`preserves 409 and exposes incomplete synchronization on ${scenario}`, async () => {
+          const state = sinon.stub().resolves(current);
+          const scopes = sinon.stub().resolves(activeScopes);
+          const sync = sinon.stub().resolves({ rejected: [] });
+          if (scenario === 'binding-or-lifecycle') {
+            state.onFirstCall().resolves(null);
+          }
+          if (scenario === 'later-save') {
+            state.onSecondCall().resolves(null);
+          }
+          if (scenario === 'release-off') {
+            state.resolves({ ...current, serenityActive: false });
+          }
+          if (scenario === 'release-changed') {
+            state.onSecondCall().resolves({ ...current, serenityActive: false });
+          }
+          if (scenario === 'writer-error') {
+            state.rejects(new Error('writer unavailable'));
+          }
+          if (scenario === 'second-read-error') {
+            state.onSecondCall().rejects(new Error('writer unavailable'));
+          }
+          if (scenario === 'upstream-error') {
+            sync.rejects(Object.assign(new Error('internal upstream URL'), { status: 503 }));
+          }
+          if (scenario === 'publication-pending') {
+            sync.callsFake(async (...args) => {
+              args[5].pendingProjects.add('unpublished-project');
+              return { rejected: [] };
+            });
+          }
+          if (scenario === 'rejected-alias') {
+            sync.resolves({
+              rejected: [{
+                projectId: 'fresh-project',
+                market: 'us',
+                name: 'Later',
+                domain: 'later.example',
+                aliases: ['Later Alias'],
+              }],
+            });
+          }
+          const { body } = await invoke({ state, scopes, sync });
+          expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+          expect(body.message).not.to.include('internal upstream URL');
+          if (scenario === 'rejected-alias') {
+            expect(body.semrushRejectedAliases).to.deep.equal([{
+              projectId: 'fresh-project',
+              market: 'us',
+              name: 'Later',
+              domain: 'later.example',
+              aliases: ['Later Alias'],
+            }]);
+          } else {
+            expect(body).not.to.have.property('semrushRejectedAliases');
+          }
+          if (!['upstream-error', 'publication-pending', 'rejected-alias'].includes(scenario)) {
+            expect(sync).not.to.have.been.called;
+          }
+          expect(loggerStub.error).to.have.been.calledWith(
+            'serenity: committed competitor conflict synchronization incomplete',
+            sinon.match.object,
+          );
+        });
+      });
+
+      it('reports a committed unbound conflict without attempting synchronization', async () => {
+        const state = sinon.stub();
+        const scopes = sinon.stub().resolves(activeScopes);
+        const sync = sinon.stub();
+        const writer = sinon.stub();
+        const { body } = await invoke({
+          state, scopes, sync, workspace: null, createWriterPostgrestClient: writer,
+        });
+        expect(body).to.include({ partialSave: true, semrushSyncPending: false });
+        expect(state).not.to.have.been.called;
+        expect(writer).not.to.have.been.called;
+        expect(sync).not.to.have.been.called;
+      });
+
+      it('reports unsupported recovery routing as incomplete without publishing', async () => {
+        const state = sinon.stub();
+        const scopes = sinon.stub().resolves(activeScopes);
+        const sync = sinon.stub();
+        const { body } = await invoke({
+          state,
+          scopes,
+          sync,
+          createWriterPostgrestClient: sinon.stub().throws(
+            new Error('Writer-consistent PostgREST routing is unsupported for competitor recovery'),
+          ),
+        });
+        expect(body).to.include({ partialSave: true, semrushSyncPending: true });
+        expect(state).not.to.have.been.called;
+        expect(sync).not.to.have.been.called;
+      });
+
+      it('does not attempt repair or claim partial competitor commit for a pre-write conflict', async () => {
+        const state = sinon.stub();
+        const scopes = sinon.stub();
+        const sync = sinon.stub();
+        const { body } = await invoke({
+          state, scopes, sync, conflict: false,
+        });
+        expect(body).not.to.have.property('partialSave');
+        expect(body).not.to.have.property('semrushSyncPending');
+        expect(state).not.to.have.been.called;
+        expect(sync).not.to.have.been.called;
+      });
+    });
+
+    it('rejects malformed competitor alias lists before persistence', async () => {
+      const updateBrand = sinon.stub();
+      const controller = await buildUpdateController({ updateBrand });
+      for (const aliases of [null, 'Alias', [1], ['Alias', {}]]) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await controller.updateBrandForOrg({
+          ...context,
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data: { competitors: [{ name: 'Rival', aliases }] },
+          dataAccess: mockDataAccess,
+        });
+        expect(response.status).to.equal(400);
+      }
+      expect(updateBrand).not.to.have.been.called;
     });
 
     it('does NOT re-sync competitors when the edit leaves them untouched', async () => {

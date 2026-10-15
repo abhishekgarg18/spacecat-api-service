@@ -37,6 +37,7 @@ import {
   ErrorWithStatusCode, getImsUserToken, resolveCallerImsUserId, resolveSemrushImsToken,
 } from '../support/utils.js';
 import { hostnameFromUrlString } from '../support/url-utils.js';
+import { createWriterPostgrestClient } from '../support/data-access.js';
 import {
   BRAND_GUIDANCE_MAX_LENGTH,
   codePointLength,
@@ -92,6 +93,7 @@ import {
   isPreservedSlackDraft,
   getBrandsBySite,
   getBrandCompetitors,
+  getBrandCompetitorRecoveryState,
   getBrandAliases,
   readSerenityFlagScopes,
   setBrandPromptPreferences,
@@ -542,7 +544,12 @@ function BrandsController(ctx, log, env) {
     // Not a Semrush transport error: an app-level ErrorWithStatusCode (has `.status`), or an
     // untyped failure. `err` is unwrapTransportCause's `unknown` return;
     // mirror the original any-typed access to `.status`/`.message` on the (unwrapped) error.
-    const appErr = /** @type {{ status?: number; message?: string; code?: string }} */ (err);
+    /** @typedef {{
+      status?: number; message?: string; code?: string;
+      competitorRecovery?: object; semrushSyncPending?: boolean;
+      semrushRejectedAliases?: object[]
+    }} BrandAppError */
+    const appErr = /** @type {BrandAppError} */ (err);
     if (appErr?.status) {
       // Every `.code` set anywhere in this controller/storage layer is an
       // intentional, human-readable token meant for exactly this (e.g.
@@ -558,7 +565,16 @@ function BrandsController(ctx, log, env) {
       // serenity-docs#346). The JSON body keeps the raw message; only the
       // header copy needs sanitizing.
       return createResponse(
-        { message: appErr.message, ...(appErr.code ? { code: appErr.code } : {}) },
+        {
+          message: appErr.message,
+          ...(appErr.code ? { code: appErr.code } : {}),
+          ...(appErr.competitorRecovery ? {
+            partialSave: true,
+            semrushSyncPending: appErr.semrushSyncPending,
+            ...((appErr.semrushRejectedAliases?.length ?? 0) > 0
+              ? { semrushRejectedAliases: appErr.semrushRejectedAliases } : {}),
+          } : {}),
+        },
         appErr.status,
         { [HEADER_ERROR]: cleanupHeaderValue(appErr.message || 'Error') },
       );
@@ -613,6 +629,20 @@ function BrandsController(ctx, log, env) {
     return invalidIndex === -1
       ? null
       : badRequest(`relatedBrands[${invalidIndex}] requires a name and an absolute http(s) url`);
+  }
+
+  function validateCompetitorAliases(competitors) {
+    if (competitors === undefined || competitors === null) {
+      return null;
+    }
+    if (!Array.isArray(competitors)) {
+      return badRequest('competitors must be an array');
+    }
+    const invalidIndex = competitors.findIndex((entry) => entry?.aliases !== undefined
+      && (!Array.isArray(entry.aliases)
+        || entry.aliases.some((alias) => typeof alias !== 'string')));
+    return invalidIndex === -1
+      ? null : badRequest(`competitors[${invalidIndex}].aliases must be an array of strings`);
   }
 
   // ~100 KB; far above what the prompt-preference mining job emits. A plain-object
@@ -2923,8 +2953,7 @@ function BrandsController(ctx, log, env) {
 
   const updateBrandForOrg = async (context) => {
     const { spaceCatId, brandId } = context.params || {};
-    // See createBrandForOrg: echoed review candidates are never part of a customer save.
-    const updates = withoutReviewCandidates(context.data || {});
+    const updates = withoutReviewCandidates(context.data || {}, { preserveCompetitors: true });
 
     try {
       if (!hasText(spaceCatId)) {
@@ -2937,7 +2966,8 @@ function BrandsController(ctx, log, env) {
         return badRequest('Brand ID required');
       }
       const invalidGuidance = validateBrandGuidanceFields(updates)
-        || validateRelatedBrands(updates.relatedBrands);
+        || validateRelatedBrands(updates.relatedBrands)
+        || validateCompetitorAliases(updates.competitors);
       if (invalidGuidance) {
         return invalidGuidance;
       }
@@ -3546,6 +3576,72 @@ function BrandsController(ctx, log, env) {
       }
       if (error?.code === 'brand_stale_write') {
         emitBrandStaleWriteRejected(context, 'updateBrand');
+      }
+      if (error?.competitorRecovery && error.code === 'brand_stale_write' && error.status === 409) {
+        const recovery = error.competitorRecovery;
+        error.semrushSyncPending = hasText(recovery.semrushSubWorkspaceId);
+        if (error.semrushSyncPending) {
+          try {
+            const recoveryClient = createWriterPostgrestClient(context, log);
+            const stateArgs = {
+              organizationId: spaceCatId,
+              brandId: recovery.brandId,
+              semrushSubWorkspaceId: recovery.semrushSubWorkspaceId,
+              postgrestClient: recoveryClient,
+            };
+            const first = await getBrandCompetitorRecoveryState(stateArgs);
+            if (!first?.serenityActive) {
+              throw new Error('Competitor repair binding, lifecycle or release is no longer eligible');
+            }
+            const imsToken = await resolveSemrushImsToken(context, log, 'brands');
+            const transport = createSerenityTransport({ env: context.env, imsToken });
+            const projects = await resolveProjects(transport, first.semrushSubWorkspaceId);
+            // This primary reread narrows the race; it does not serialize external
+            // publication against another save after the snapshot.
+            const current = await getBrandCompetitorRecoveryState({
+              ...stateArgs, expectedUpdatedAt: first.updatedAt,
+            });
+            if (!current?.serenityActive) {
+              throw new Error('Competitor repair state changed while preparing synchronization');
+            }
+            const pendingProjects = new Set();
+            const result = await syncCompetitorBenchmarksAcrossMarkets(
+              transport,
+              current.competitors,
+              removedCompetitors(recovery.previousCompetitors, current.competitors),
+              current.semrushSubWorkspaceId,
+              log,
+              {
+                brandOwnUrls: current.urls,
+                prefetchedProjects: projects,
+                previousCompetitors: recovery.previousCompetitors,
+                pendingProjects,
+              },
+            );
+            error.semrushSyncPending = pendingProjects.size > 0
+              || (result?.rejected?.length ?? 0) > 0;
+            if (result?.rejected?.length > 0) {
+              error.semrushRejectedAliases = result.rejected;
+            }
+            if (error.semrushSyncPending) {
+              throw new Error('Competitor repair has unpublished projects or rejected aliases');
+            }
+            log.info('serenity: committed competitor conflict synchronized from current writer state', {
+              brandId: recovery.brandId, semrushSubWorkspaceId: current.semrushSubWorkspaceId,
+            });
+          } catch (repairError) {
+            error.semrushSyncPending = true;
+            log.error('serenity: committed competitor conflict synchronization incomplete', {
+              brandId: recovery.brandId,
+              semrushSubWorkspaceId: recovery.semrushSubWorkspaceId,
+              status: repairError?.status,
+              message: repairError?.message,
+              stack: repairError?.stack,
+              ...(error.semrushRejectedAliases?.length > 0
+                ? { rejected: error.semrushRejectedAliases } : {}),
+            });
+          }
+        }
       }
       log.error(`Error updating brand ${brandId} for organization ${spaceCatId}:`, errorDiagnosticFields(error));
       return createErrorResponse(error, reqCtxOf(context));

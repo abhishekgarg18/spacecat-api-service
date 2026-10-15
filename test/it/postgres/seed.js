@@ -11,7 +11,7 @@
  */
 
 /* eslint-disable no-await-in-loop */
-import { execSync } from 'child_process';
+import { execFileSync, execSync, spawn } from 'child_process';
 
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import {
@@ -552,6 +552,85 @@ export async function seedBrandReviewCandidatesFixture(brandId) {
     source: 'ai_generated',
     status: 'pending',
   }], { asWriter: true });
+}
+
+export async function withCompetitorWriteBlocked(brandId, name, run) {
+  const literal = (value) => `'${value.replace(/'/g, "''")}'`;
+  const args = ['exec', '-i', POSTGRES_CONTAINER, 'psql', '-U', 'postgres',
+    '-d', POSTGRES_DB, '-At', '-v', 'ON_ERROR_STOP=1'];
+  const locker = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  let errors = '';
+  locker.stderr.on('data', (chunk) => {
+    errors += chunk;
+  });
+  const exited = new Promise((resolve, reject) => {
+    locker.on('error', reject);
+    locker.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(errors))));
+  });
+  const ready = new Promise((resolve) => {
+    locker.stdout.on('data', (chunk) => {
+      output += chunk;
+      if (output.includes('competitor_lock_ready')) {
+        resolve();
+      }
+    });
+  });
+  let released = false;
+  const release = async () => {
+    if (!released) {
+      released = true;
+      locker.stdin.end('COMMIT;\n');
+    }
+    await exited;
+  };
+  const waitForBlocked = async () => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const blocked = execFileSync('docker', [
+        'exec', POSTGRES_CONTAINER, 'psql', '-U', 'postgres',
+        '-d', POSTGRES_DB, '-At', '-c',
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%competitors%');",
+      ], { encoding: 'utf8', timeout: 5000 }).trim();
+      if (blocked === 't') {
+        return;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
+    }
+    throw new Error('Competitor PATCH did not reach its blocked child write');
+  };
+  locker.stdin.write(`BEGIN;\nSELECT id FROM competitors WHERE brand_id = ${literal(brandId)} AND name = ${literal(name)} FOR UPDATE;\n\\echo competitor_lock_ready\n`);
+  let timer;
+  let failure;
+  let result;
+  try {
+    await Promise.race([
+      ready,
+      exited.then(() => {
+        throw new Error('Competitor lock ended before acquisition');
+      }),
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Competitor lock acquisition timed out')), 10000);
+      }),
+    ]);
+    result = await run(waitForBlocked, release);
+  } catch (error) {
+    failure = error;
+  } finally {
+    clearTimeout(timer);
+    try {
+      await release();
+    } catch (cleanupError) {
+      failure = failure
+        ? new AggregateError([failure, cleanupError], 'Competitor race and lock cleanup failed')
+        : cleanupError;
+    }
+  }
+  if (failure) {
+    throw failure;
+  }
+  return result;
 }
 
 /**
