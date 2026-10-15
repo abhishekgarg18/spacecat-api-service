@@ -15,7 +15,7 @@ import {
 } from '@adobe/spacecat-shared-http-utils';
 import { hasText, tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
 import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
-import CloudflareClient from '@adobe/spacecat-shared-cloudflare-client';
+import CloudflareClient from '@adobe-aem-sites/spacecat-shared-cloudflare-client';
 import AccessControlUtil from '../../support/access-control-util.js';
 import { hasSubpath, resolveCanonicalHost } from '../../support/edge-routing-utils.js';
 import { auditHostname } from './llmo-utils.js';
@@ -319,6 +319,7 @@ function LlmoCloudflareController(ctx) {
    * i.e. whose registrable domain (resolved via the Public Suffix List) matches the site's
    * base-URL host, so the onboarding UI only offers zones for the site's own domain. `accountId`
    * is a Cloudflare identifier (not a SpaceCat entity), supplied as a query parameter.
+   * Cloudflare filters by account and zone name; the client pages through the results.
    */
   const listZones = async (context) => {
     const result = await getSiteAndCheckAccess(context);
@@ -341,21 +342,25 @@ function LlmoCloudflareController(ctx) {
     }
 
     try {
-      // The client pushes account.id to the Cloudflare API, so account filtering happens
-      // server-side; we then keep only the zones on the site's own registrable domain (PSL).
-      const zones = await client.listZones({ accountId });
+      // Cloudflare filters by account and by name. ends_with is a plain suffix match that also
+      // returns look-alikes such as myexample.com, so keep only zones on the site's own
+      // registrable domain (PSL).
       const siteApex = registrableDomain(new URL(site.getBaseURL()).hostname);
-      const matching = (zones || []).filter(
-        (zone) => hasText(zone?.name) && !!siteApex && registrableDomain(zone.name) === siteApex,
+      const zones = siteApex
+        ? await client.listZones({ accountId, name: `ends_with:${siteApex}` })
+        : [];
+      const matching = zones.filter(
+        (zone) => hasText(zone?.name) && registrableDomain(zone.name) === siteApex,
       );
-      // matched=0 with listed>0 means the token works but no zone is on the site's apex — the
-      // most common Cloudflare onboarding dead end, and invisible without this line.
+      // matched=0 means the selected account has no active zone on the site's registrable domain:
+      // the most common Cloudflare onboarding dead end, and invisible without this line.
       log.info(auditLine(context, 'list-zones', 'ok', {
         siteId: site.getId(),
         host: auditHostname(site),
         accountId,
-        listed: (zones || []).length,
+        listed: zones.length,
         matched: matching.length,
+        zones: matching.map((zone) => zone.name).join(','),
       }));
       return ok(matching);
     } catch (e) {

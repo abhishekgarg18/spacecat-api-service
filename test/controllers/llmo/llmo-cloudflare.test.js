@@ -48,7 +48,7 @@ describe('LlmoCloudflareController', () => {
     // outer references (reassigned per-test in beforeEach) so each test gets fresh stubs
     // without re-running esmock.
     const mod = await esmock('../../../src/controllers/llmo/llmo-cloudflare.js', {
-      '@adobe/spacecat-shared-cloudflare-client': {
+      '@adobe-aem-sites/spacecat-shared-cloudflare-client': {
         default: function CloudflareClientMock() { return mockCfClient; },
       },
       '@adobe/spacecat-shared-tokowaka-client': {
@@ -308,48 +308,60 @@ describe('LlmoCloudflareController', () => {
       mockContext.data = { accountId: ACCOUNT_ID };
     });
 
-    it('passes the accountId to the client and returns the account-scoped zones', async () => {
+    it('looks zones up by account and site domain and returns the matching zones', async () => {
       const zones = [{ id: ZONE_ID, name: 'example.com', account: { id: ACCOUNT_ID } }];
       mockCfClient.listZones.resolves(zones);
 
       const res = await controller.listZones(mockContext);
       expect(res.status).to.equal(200);
-      expect(mockCfClient.listZones).to.have.been.calledWith({ accountId: ACCOUNT_ID });
+      expect(mockCfClient.listZones).to.have.been.calledOnceWith({
+        accountId: ACCOUNT_ID, name: 'ends_with:example.com',
+      });
       const body = await res.json();
       expect(body).to.deep.equal(zones);
+      const logged = mockContext.log.info.getCalls().map((c) => c.args[0]).join('\n');
+      expect(logged).to.contain('action=list-zones outcome=ok');
+      expect(logged).to.contain('listed=1 matched=1 zones=example.com');
     });
 
-    it('treats a null zone list as empty', async () => {
-      mockCfClient.listZones.resolves(null);
-      const res = await controller.listZones(mockContext);
-      expect(res.status).to.equal(200);
-      const body = await res.json();
-      expect(body).to.deep.equal([]);
-    });
-
-    it('returns only zones whose registrable domain matches the site domain', async () => {
+    it('drops look-alike zones returned by the name filter', async () => {
       // Site base URL is https://www.example.com -> registrable domain example.com.
       const match = { id: ZONE_ID, name: 'example.com' };
       const subdomainZone = { id: 'z2', name: 'shop.example.com' }; // registrable = example.com
-      const otherTld = { id: 'z3', name: 'example.net' };
-      const unrelated = { id: 'z4', name: 'other.com' };
-      const noName = { id: 'z5' }; // exercises the hasText(zone.name) guard
-      mockCfClient.listZones.resolves([match, subdomainZone, otherTld, unrelated, noName]);
+      const lookalike = { id: 'z3', name: 'myexample.com' }; // also ends with example.com
+      const noName = { id: 'z4' }; // exercises the hasText(zone.name) guard
+      mockCfClient.listZones.resolves([match, subdomainZone, lookalike, noName]);
 
       const res = await controller.listZones(mockContext);
       expect(res.status).to.equal(200);
       const body = await res.json();
       expect(body).to.deep.equal([match, subdomainZone]);
+      const logged = mockContext.log.info.getCalls().map((c) => c.args[0]).join('\n');
+      expect(logged).to.contain('listed=4 matched=2 zones=example.com,shop.example.com');
     });
 
-    it('returns no zones when the site host has no registrable domain (PSL miss)', async () => {
-      mockSite.getBaseURL = () => 'http://localhost';
-      mockCfClient.listZones.resolves([{ id: ZONE_ID, name: 'example.com' }, { id: 'z2', name: 'localhost' }]);
+    it('logs matched=0 when the account has no zone on the site domain', async () => {
+      mockCfClient.listZones.resolves([{ id: 'z3', name: 'myexample.com' }]);
 
       const res = await controller.listZones(mockContext);
       expect(res.status).to.equal(200);
       const body = await res.json();
       expect(body).to.deep.equal([]);
+      const logged = mockContext.log.info.getCalls().map((c) => c.args[0]).join('\n');
+      expect(logged).to.contain('listed=1 matched=0');
+      expect(logged).to.not.contain('zones=');
+    });
+
+    it('returns no zones without calling Cloudflare when the site host has no registrable domain', async () => {
+      mockSite.getBaseURL = () => 'http://localhost';
+
+      const res = await controller.listZones(mockContext);
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body).to.deep.equal([]);
+      expect(mockCfClient.listZones).to.not.have.been.called;
+      const logged = mockContext.log.info.getCalls().map((c) => c.args[0]).join('\n');
+      expect(logged).to.contain('listed=0 matched=0');
     });
 
     it('returns 400 when CF token is missing', async () => {
@@ -387,6 +399,12 @@ describe('LlmoCloudflareController', () => {
       mockCfClient.listZones.rejects(new Error('Cloudflare API returned 403 on /zones: forbidden'));
       const res = await controller.listZones(mockContext);
       expect(res.status).to.equal(403);
+    });
+
+    it('returns 429 when Cloudflare rate limits the zone lookup', async () => {
+      mockCfClient.listZones.rejects(new Error('Cloudflare API returned 429 on /zones: rate limited'));
+      const res = await controller.listZones(mockContext);
+      expect(res.status).to.equal(429);
     });
   });
 

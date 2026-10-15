@@ -6886,6 +6886,9 @@ site-llmo-cloudflare-zones:
       `x-cloudflare-token` can access, filtered to the zones relevant to the site: only zones whose
       registrable apex (the last two hostname labels, e.g. `example.com`) matches the site's
       base-URL host are returned, so the onboarding UI offers only zones for the site's own domain.
+      Zones are looked up with Cloudflare's zone-name filter (`ends_with:<site apex>`), so the
+      number of unrelated zones in the account does not affect the result. Up to 10 pages
+      (500 name-matching zones) are read.
       Used by the onboarding UI to let the user pick the zone to attach the Edge Optimize worker
       route to.
 
