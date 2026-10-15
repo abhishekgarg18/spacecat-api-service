@@ -1,3 +1,10 @@
+# [1.862.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.5...v1.862.0) (2026-10-15)
+
+
+### Features
+
+* **market-discovery:** add Slack commands to link and unlink Brand24 projects for brands | LLMO-8431 ([#190](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/190)) ([b1b5079](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b1b50790b9cee64411a64966f9599e77cf825059)), closes [#152](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/152) [#152](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/152)
+
 ## [1.861.5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.4...v1.861.5) (2026-10-15)
 
 
