@@ -57,7 +57,7 @@ jobs:
       service-name: api-service
       # The default `gh-hosted` runner (2 vCPU, 7.8 GB, no swap) is killed with
       # "The runner has received a shutdown signal" while c8 writes coverage after
-      # the ~20k-test mocha run (6 GB heap). The 4-core runner has the headroom.
+      # the ~25k-test mocha run (8 GB heap). The 4-core runner has the headroom.
       build-runner: gh-hosted-linux-ubuntu24-4core
       validate-pr-title: true
       docs-lint: true

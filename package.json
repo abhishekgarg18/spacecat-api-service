@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "nodemon",
-    "test": "c8 --skip-full mocha --require test/unit-network-guard.js --node-option max-old-space-size=6144 --timeout 10000 -i -g 'Post-Deploy' --spec=test/**/*.test.js --ignore=test/it/**",
+    "test": "c8 --skip-full mocha --require test/unit-network-guard.js --node-option max-old-space-size=8192 --timeout 10000 -i -g 'Post-Deploy' --spec=test/**/*.test.js --ignore=test/it/**",
     "test:bundle": "HELIX_TEST_BUNDLE_NAME=dist/spacecat-services/api-service@$(npm pkg get version | tr -d \\\")-bundle.mjs mocha --spec=test/index.test.js",
     "test-postdeploy": "mocha -g 'Post-Deploy' --spec=test/**/*.test.js",
     "test-e2e": "mocha --timeout 30s --spec=test/**/*.e2e.js",
@@ -39,8 +39,7 @@
     "docs:build": "npx @redocly/cli build-docs -o ./docs/index.html --config docs/openapi/redocly-config.yaml",
     "docs:lint": "npx @redocly/cli lint --config docs/openapi/redocly-config.yaml",
     "docs:serve": "npx @redocly/cli preview --project-dir docs/openapi --product redoc",
-    "prepare": "husky",
-    "postinstall": "patch-package"
+    "prepare": "husky"
   },
   "hlx": {
     "target": "aws",
@@ -179,7 +178,7 @@
     "dynamo-db-local": "^10.3.0",
     "electrodb": "3.9.0",
     "eslint": "9.39.4",
-    "esmock": "2.7.4",
+    "esmock": "2.8.0",
     "form-data": "4.0.5",
     "husky": "9.1.7",
     "jose": "^6.1.3",
@@ -191,7 +190,6 @@
     "mocha-suppress-logs": "0.6.0",
     "nock": "14.0.15",
     "nodemon": "3.1.14",
-    "patch-package": "8.0.1",
     "semantic-release": "^25.0.3",
     "sinon": "22.0.0",
     "sinon-chai": "4.0.1",
