@@ -12,6 +12,8 @@ This service runs behind Fastly CDN service `DlxppS2VoAizEqJ9bPasq6` (AEM Sites 
 ```bash
 npm start                  # Start development server with hot reload
 npm test                   # Run unit tests (excludes Post-Deploy tests)
+npm run test:files -- test/path/to/specific.test.js # Selected unit tests without coverage
+npm run test:serial         # Serial unit tests with coverage and a larger heap
 npm run test:bundle        # Test production bundle
 npm run test-postdeploy    # Run post-deployment tests
 npm run test-e2e           # Run end-to-end tests (30s timeout)
@@ -24,8 +26,8 @@ npm run type-check:strict  # noImplicitAny over the strict file list (see tsconf
 
 ### Single Test Execution
 ```bash
-npx mocha test/path/to/specific.test.js              # Run single test file
-npx mocha test/path/to/specific.test.js -g "pattern" # Run tests matching pattern
+npm run test:files -- test/path/to/specific.test.js              # Run single test file
+npm run test:files -- test/path/to/specific.test.js -g "pattern" --no-invert # Run matching tests
 ```
 
 ### Integration Tests
@@ -467,7 +469,7 @@ describe('Sites Controller', () => {
 
 **Build every fake inside `beforeEach`, on a per-test sandbox** — never at module scope. A fake created at module scope is registered on sinon's *default* sandbox, and `sinon.restore()` in **any** other spec file empties that sandbox's fake collection. From then on `sinon.reset()` silently stops clearing the fake and its call history accumulates across the tests in your file, so an assertion like `getCalls().find(...)` starts reading an earlier test's call. Cleanup in your own `afterEach` does not protect you — the fake is created in the wrong place, not cleaned up in the wrong place.
 
-`npm test` and CI run Mocha serially in one process. The `-i` in the package script means `--invert`; paired with `-g 'Post-Deploy'`, it excludes tests matching that grep pattern. It does **not** enable parallel mode. Consequently, leaked globals, default-sandbox resets, and module state can affect later specs in the normal suite as well as in the scoped single-file and single-directory runs under **Single Test Execution** above. An explicitly requested `mocha --parallel` run instead creates worker processes, but it is not the repository default.
+`npm test` and CI run Mocha with four bounded parallel workers. Workers can execute multiple spec files, so leaked globals, default-sandbox resets, and module state can affect later specs in the same worker. `npm run test:serial` runs all files in one process and can expose cross-file state leaks that parallel scheduling masks. The `-i` in the package script means `--invert`; paired with `-g 'Post-Deploy'`, it excludes tests matching that grep pattern. Parallel execution is enabled by the explicit `--parallel` flag, not `-i`.
 
 A fake declared directly in a `describe` body is shared the same way, because mocha evaluates suite callbacks during collection, before any test runs. Assertions that scan call history — `getCalls().find(...)`, `calledOnce` — are the ones that break under sharing.
 
@@ -766,7 +768,7 @@ For this repo:
 - Use `esmock` for ES module mocking
 - Check test fixtures match current schema
 
-**A test that passes alone and fails in the full serial suite**: look for a fake built at module scope rather than in `beforeEach`. Its call history survives across the tests in the file once another spec calls `sinon.restore()` — see the sandbox rules under **Standard Test Pattern**. `npm test` is itself a serial, single-process run. A failure seen only under an explicitly requested `mocha --parallel` run is a different problem, usually a shared external resource or assumptions about process-local state.
+**A test that passes alone and fails in the full suite**: look for a fake built at module scope rather than in `beforeEach`. Its call history survives across the tests in the file once another spec in the same process calls `sinon.restore()` — see the sandbox rules under **Standard Test Pattern**. This can happen in the serial suite or between files sharing a parallel worker. A failure seen only in parallel mode can also indicate a shared external resource or scheduling dependence.
 
 ### Debugging
 

@@ -123,6 +123,28 @@ does not resend. No local HTML asset is loaded.
 
 ## Development
 
+### Unit tests
+
+`npm test` runs the unit tests with coverage in parallel using at most four Mocha
+workers. The worker limit bounds concurrent memory use alongside the 3072 MiB
+per-process heap ceiling on the four-core CI runner. PostgreSQL integration tests
+and tests matching `Post-Deploy` are excluded. In parallel mode, the root
+`afterAll` hook flushes V8 coverage after each test file, before Mocha shuts down
+its worker pool. In serial mode, it runs once after the suite. The parallel
+parent exits naturally rather than forcing the process to exit.
+
+For serial debugging with coverage and an 8192 MiB heap, run `npm run test:serial`.
+To run selected unit-test files without the full-suite coverage gate, use
+`npm run test:files -- test/path/to/first.test.js test/path/to/second.test.js`.
+Both scripts retain the unit-test network guard, 10-second timeout, and
+integration/Post-Deploy exclusions.
+
+For a worker out-of-memory failure, isolate the affected file with `test:files`
+and reduce its retained fixtures or split the file if it exceeds the per-worker
+heap. Reducing the worker count lowers concurrent memory use but does not raise
+an individual worker's heap limit. Treat worker count and heap ceiling as a pair
+when tuning, and measure memory and runtime on the existing CI runner.
+
 ### Prerequisites
 
 - **Node.js** (see `.nvmrc` for version)

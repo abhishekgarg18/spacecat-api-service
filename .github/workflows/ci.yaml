@@ -57,9 +57,8 @@ jobs:
     uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@v3.7.0
     with:
       service-name: api-service
-      # The default `gh-hosted` runner (2 vCPU, 7.8 GB, no swap) is killed with
-      # "The runner has received a shutdown signal" while c8 writes coverage after
-      # the ~25k-test mocha run (8 GB heap). The 4-core runner has the headroom.
+      # Four unit-test workers use 3072 MiB per-process heaps on this four-core runner.
+      # Treat --jobs and the heap ceiling in package.json as a paired memory budget.
       build-runner: gh-hosted-linux-ubuntu24-4core
       validate-pr-title: true
       docs-lint: true

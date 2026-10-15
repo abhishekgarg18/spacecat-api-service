@@ -12,7 +12,20 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
+import v8 from 'node:v8';
 import { mochaHooks } from './setup-env.js';
+
+describe('setup-env root afterAll hook', () => {
+  it('flushes V8 coverage when the root hook runs', () => {
+    const takeCoverage = sinon.stub(v8, 'takeCoverage');
+    try {
+      mochaHooks.afterAll();
+      expect(takeCoverage).to.have.been.calledOnce;
+    } finally {
+      takeCoverage.restore();
+    }
+  });
+});
 
 // This hook is the safety net for tests that leak global mutations between
 // files in parallel mode. The contract: after every test, any global tracked

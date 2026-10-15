@@ -18,6 +18,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
+import { ImsPromiseClient } from '@adobe/spacecat-shared-ims-client';
 
 import {
   ValidationError,
@@ -7895,10 +7896,10 @@ describe('Suggestions Controller', () => {
     this.timeout(10000);
     let spySqs;
     let sqsSpy;
-    let imsPromiseClient;
+    let createImsClientStub;
     let suggestionsControllerWithIms;
 
-    beforeEach(async () => {
+    beforeEach(() => {
       site.getDeliveryType = sandbox.stub().returns(SiteModel.DELIVERY_TYPES.AEM_CS);
 
       sqsSpy = sandbox.spy();
@@ -7907,24 +7908,17 @@ describe('Suggestions Controller', () => {
         sendMessage: sqsSpy,
       };
 
-      imsPromiseClient = {
-        createFrom: () => ({
-          getPromiseToken: sandbox.stub().returns({
-            promise_token: 'promiseTokenExample',
-            expires_in: 14399,
-            token_type: 'promise_token',
-          }),
+      // Stub the IMS client factory through the shared Sinon sandbox instead of
+      // reimporting the controller's dependency graph in every setup hook. This keeps
+      // the real token helper under test; the suite restores the sandbox after each test.
+      createImsClientStub = sandbox.stub(ImsPromiseClient, 'createFrom').returns({
+        getPromiseToken: sandbox.stub().returns({
+          promise_token: 'promiseTokenExample',
+          expires_in: 14399,
+          token_type: 'promise_token',
         }),
-        CLIENT_TYPE: {
-          EMITTER: 'emitter',
-        },
-      };
-      const SuggestionsControllerWithIms = await esmock('../../src/controllers/suggestions.js', {}, {
-        '@adobe/spacecat-shared-ims-client': {
-          ImsPromiseClient: imsPromiseClient,
-        },
       });
-      suggestionsControllerWithIms = SuggestionsControllerWithIms({
+      suggestionsControllerWithIms = SuggestionsController({
         dataAccess: mockSuggestionDataAccess,
         pathInfo: { headers: { 'x-product': 'abcd' } },
         ...authContext,
@@ -7959,6 +7953,9 @@ describe('Suggestions Controller', () => {
       });
 
       expect(response.status).to.equal(207);
+      expect(createImsClientStub).to.have.been.calledOnceWithExactly(
+        sinon.match.object, ImsPromiseClient.CLIENT_TYPE.EMITTER, sinon.match.object,
+      );
       expect(sqsSpy.firstCall.args[1]).to.have.property('promiseToken');
       expect(sqsSpy.firstCall.args[1].promiseToken).to.have.property('promise_token');
 
@@ -8003,6 +8000,9 @@ describe('Suggestions Controller', () => {
       });
 
       expect(response.status).to.equal(207);
+      expect(createImsClientStub).to.have.been.calledOnceWithExactly(
+        sinon.match.object, ImsPromiseClient.CLIENT_TYPE.EMITTER, sinon.match.object,
+      );
       expect(sqsSpy.firstCall.args[1]).to.have.property('promiseToken');
       expect(sqsSpy.firstCall.args[1].promiseToken).to.have.property('promise_token', 'promiseTokenExample');
     });
@@ -8028,25 +8028,11 @@ describe('Suggestions Controller', () => {
       expect(response.status).to.equal(400);
       const error = await response.json();
       expect(error).to.have.property('message', 'Missing Authorization header');
+      expect(createImsClientStub).to.not.have.been.called;
     });
 
     it('auto-fix suggestions throws error for failed IMS client creation', async () => {
-      const failedImsClient = {
-        createFrom: () => (null),
-        CLIENT_TYPE: {
-          EMITTER: 'emitter',
-        },
-      };
-      const SuggestionsControllerWithFailedIms = await esmock('../../src/controllers/suggestions.js', {}, {
-        '@adobe/spacecat-shared-ims-client': {
-          ImsPromiseClient: failedImsClient,
-        },
-      });
-      const suggestionsControllerWithFailedIms = SuggestionsControllerWithFailedIms({
-        dataAccess: mockSuggestionDataAccess,
-        pathInfo: { headers: { 'x-product': 'abcd' } },
-        ...authContext,
-      }, spySqs, { AUTOFIX_JOBS_QUEUE: 'https://autofix-jobs-queue' });
+      createImsClientStub.returns(null);
       mockSuggestion.allByOpportunityId.resolves(
         [mockSuggestionEntity(suggs[0]),
           mockSuggestionEntity(suggs[2]),
@@ -8054,7 +8040,7 @@ describe('Suggestions Controller', () => {
       );
       mockSuggestion.bulkUpdateStatus.resolves([mockSuggestionEntity({ ...suggs[0], status: 'IN_PROGRESS' }),
         mockSuggestionEntity({ ...suggs[2], status: 'IN_PROGRESS' })]);
-      const response = await suggestionsControllerWithFailedIms.autofixSuggestions({
+      const response = await suggestionsControllerWithIms.autofixSuggestions({
         pathInfo: {
           headers: {
             authorization: 'Bearer token123',
@@ -8068,6 +8054,9 @@ describe('Suggestions Controller', () => {
         log: context.log,
       });
       expect(response.status).to.equal(500);
+      expect(createImsClientStub).to.have.been.calledOnceWithExactly(
+        sinon.match.object, ImsPromiseClient.CLIENT_TYPE.EMITTER, sinon.match.object,
+      );
       const error = await response.json();
       expect(error).to.have.property('message', 'Error getting promise token');
     });
@@ -8118,6 +8107,7 @@ describe('Suggestions Controller', () => {
       expect(sqsSpy.firstCall.args[1]).to.have.property('promiseToken');
       expect(sqsSpy.firstCall.args[1].promiseToken).to.have.property('promise_token', 'promiseToken123');
       expect(getIMSPromiseTokenStub).to.not.have.been.called;
+      expect(createImsClientStub).to.not.have.been.called;
     });
 
     it('falls back to IMS when x-promise-token header is absent', async () => {
@@ -8144,6 +8134,9 @@ describe('Suggestions Controller', () => {
       });
 
       expect(response.status).to.equal(207);
+      expect(createImsClientStub).to.have.been.calledOnceWithExactly(
+        sinon.match.object, ImsPromiseClient.CLIENT_TYPE.EMITTER, sinon.match.object,
+      );
       expect(sqsSpy.firstCall.args[1]).to.have.property('promiseToken');
       expect(sqsSpy.firstCall.args[1].promiseToken).to.have.property('promise_token', 'promiseTokenExample');
     });

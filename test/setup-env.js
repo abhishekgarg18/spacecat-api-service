@@ -13,6 +13,7 @@ import { use } from 'chai';
 import sinonChai from 'sinon-chai';
 import chaiAsPromised from 'chai-as-promised';
 import dotenv from 'dotenv';
+import v8 from 'node:v8';
 
 use(sinonChai);
 use(chaiAsPromised);
@@ -84,6 +85,12 @@ function restoreGlobal(prop, native) {
 }
 
 export const mochaHooks = {
+  afterAll() {
+    // Parallel root hooks run once per file in each worker; serial runs flush once.
+    // Flush before workerpool's bounded shutdown can interrupt V8's exit-time write.
+    // Without NODE_V8_COVERAGE, takeCoverage() is a no-op.
+    v8.takeCoverage();
+  },
   afterEach() {
     for (const [prop, native] of Object.entries(NATIVE_GLOBALS)) {
       restoreGlobal(prop, native);

@@ -38,7 +38,9 @@ describe('ABV self-invoke wired into main (before auth)', function () {
   const runOnboarding = sinon.stub();
   let main;
 
-  before(async () => {
+  before(async function () {
+    // Allow 60s for the cold full-entrypoint mock import; tests retain their 20s limit.
+    this.timeout(60000);
     // Global (3rd-arg) mock: executor.js is imported by self-invoke.js, not by index.js.
     ({ main } = await esmock('../src/index.js', {}, {
       '../src/support/abv-onboarding/executor.js': { runOnboarding },
