@@ -48,6 +48,7 @@ import {
   setBrandStatus,
   listRegions,
   setBrandClaimsEnabled,
+  setBrandBrand24ProjectId,
   setBrandPromptPreferences,
   prefillBrandContext,
   readSerenityFlagScopes,
@@ -6357,6 +6358,72 @@ describe('brands-storage', () => {
       await expect(setBrandClaimsEnabled({
         brandId: BRAND_ID, enabled: true, postgrestClient: client,
       })).to.be.rejectedWith('Failed to update brand claims flag: boom');
+    });
+  });
+
+  describe('setBrandBrand24ProjectId', () => {
+    it('throws when postgrestClient is missing', async () => {
+      await expect(setBrandBrand24ProjectId({
+        brandId: BRAND_ID, brand24ProjectId: '1', postgrestClient: null,
+      })).to.be.rejectedWith('PostgREST client is required');
+    });
+
+    it('throws when the project id is not numeric', async () => {
+      await expect(setBrandBrand24ProjectId({
+        brandId: BRAND_ID, brand24ProjectId: '1/../x', postgrestClient: { from: () => {} },
+      })).to.be.rejectedWith('brand24ProjectId must be numeric or null');
+    });
+
+    it('returns null when brandId is empty', async () => {
+      expect(await setBrandBrand24ProjectId({
+        brandId: '', brand24ProjectId: '1', postgrestClient: { from: () => {} },
+      })).to.be.null;
+    });
+
+    it('writes brand24_project_id, excludes deleted brands, and returns the brand', async () => {
+      const updated = { id: BRAND_ID, name: 'Acme', brand24_project_id: '12345' };
+      const client = createCapturingClient({ brands: [{ data: updated, error: null }] });
+
+      const result = await setBrandBrand24ProjectId({
+        brandId: BRAND_ID, brand24ProjectId: '12345', postgrestClient: client, updatedBy: 'slack:U1',
+      });
+
+      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpdate.row).to.deep.equal({ brand24_project_id: '12345', updated_by: 'slack:U1' });
+      const idFilter = client.capturedCalls.eq.find((call) => call.table === 'brands' && call.col === 'id');
+      expect(idFilter?.val).to.equal(BRAND_ID);
+      const neqFilter = client.capturedCalls.neq.find((c) => c.table === 'brands' && c.col === 'status');
+      expect(neqFilter?.val).to.equal('deleted');
+      expect(result).to.deep.equal(updated);
+    });
+
+    it('clears the project id with null', async () => {
+      const client = createCapturingClient({
+        brands: [{ data: { id: BRAND_ID, name: 'Acme', brand24_project_id: null }, error: null }],
+      });
+
+      await setBrandBrand24ProjectId({
+        brandId: BRAND_ID, brand24ProjectId: null, postgrestClient: client,
+      });
+
+      const brandsUpdate = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpdate.row).to.deep.equal({ brand24_project_id: null, updated_by: 'system' });
+    });
+
+    it('returns null when no brand matches the id', async () => {
+      const client = createTableMockClient({ brands: { data: null, error: null } });
+
+      expect(await setBrandBrand24ProjectId({
+        brandId: BRAND_ID, brand24ProjectId: '1', postgrestClient: client,
+      })).to.be.null;
+    });
+
+    it('throws on database error', async () => {
+      const client = createTableMockClient({ brands: { data: null, error: { message: 'boom' } } });
+
+      await expect(setBrandBrand24ProjectId({
+        brandId: BRAND_ID, brand24ProjectId: '1', postgrestClient: client,
+      })).to.be.rejectedWith('Failed to update brand Brand24 project id: boom');
     });
   });
 

@@ -68,6 +68,7 @@ import triggerImpactMeasurement from './commands/trigger-impact-measurement.js';
 import checkImpactMeasurement from './commands/check-impact-measurement.js';
 import getExperiment from './commands/get-experiment.js';
 import enrichBrandClaims from './commands/enrich-brand-claims.js';
+import linkBrand24Project from './commands/link-brand24-project.js';
 
 /**
  * Returns all commands.
@@ -134,4 +135,5 @@ export default (context) => [
   checkImpactMeasurement(context),
   getExperiment(context),
   enrichBrandClaims(context),
+  linkBrand24Project(context),
 ];

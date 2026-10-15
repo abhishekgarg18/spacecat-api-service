@@ -2095,6 +2095,47 @@ export async function setBrandClaimsEnabled({
 }
 
 /**
+ * Sets (or clears, with `null`) `brands.brand24_project_id` for a non-deleted brand.
+ * The column CHECK only accepts digits, so the id is validated here first.
+ *
+ * @param {object} params
+ * @param {string} params.brandId - Brand UUID.
+ * @param {string|null} params.brand24ProjectId - Numeric Brand24 project id, or null to unlink.
+ * @param {object} params.postgrestClient - PostgREST client.
+ * @param {string} [params.updatedBy] - Audit actor.
+ * @returns {Promise<{id: string, name: string, brand24_project_id: string|null}|null>}
+ */
+export async function setBrandBrand24ProjectId({
+  brandId,
+  brand24ProjectId,
+  postgrestClient,
+  updatedBy = 'system',
+}) {
+  if (!postgrestClient?.from) {
+    throw new Error('PostgREST client is required');
+  }
+  if (brand24ProjectId !== null && !/^\d+$/.test(brand24ProjectId)) {
+    throw new Error('brand24ProjectId must be numeric or null');
+  }
+  if (!hasText(brandId)) {
+    return null;
+  }
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({ brand24_project_id: brand24ProjectId, updated_by: updatedBy })
+    .eq('id', brandId)
+    .neq('status', 'deleted')
+    .select('id, name, brand24_project_id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to update brand Brand24 project id: ${error.message}`);
+  }
+  return data || null;
+}
+
+/**
  * Replaces a brand's job-owned `prompt_preferences` (full replace; `{}` clears it).
  *
  * Goes through the `wrpc_set_brand_prompt_preferences` RPC rather than a PATCH so
