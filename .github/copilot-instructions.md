@@ -126,12 +126,17 @@ Check that utility functions available here: https://github.com/Adobe-AEM-Sites/
 
 For any non-trivial code change:
 
-* Require unit tests under `test/**` using Mocha/Chai/Sinon/esmock.
+* Require unit tests under `test/**` using Mocha/Chai. Use Sinon/esmock only when the dependency boundary requires a test double.
 * Integration tests where relevant.
 * Tests must assert behavior, not just shallow coverage.
 * Fixtures and helpers must be updated consistently.
 
 **If behavior changes but tests do not → Critical.**
+
+Apply the canonical [shared testing policy](../CLAUDE.md#testing-patterns) when
+reviewing test changes. The [testing guide](../docs/testing.md) explains its
+rationale and links executable examples; do not use baselined neighboring tests
+as the default lifecycle reference.
 
 If a PR is documentation-only or comment-only, explicitly mark tests as not required.
 

@@ -133,6 +133,11 @@ retiring that comment-only workflow does not remove the release checks.
 
 ### Unit tests
 
+Read the [testing and mocking guide](docs/testing.md) before adding or changing
+unit tests. Its [executable example](test/examples/mocking-lifecycle.test.js)
+shows suite-level module reuse with fresh per-test fakes and controller instances.
+Existing tests may contain legacy exceptions; they are not the default template.
+
 `npm test` runs the unit tests with coverage in parallel using at most four Mocha
 workers. The worker limit bounds concurrent memory use alongside the 3072 MiB
 per-process heap ceiling on the four-core CI runner. PostgreSQL integration tests
@@ -141,11 +146,16 @@ and tests matching `Post-Deploy` are excluded. In parallel mode, the root
 its worker pool. In serial mode, it runs once after the suite. The parallel
 parent exits naturally rather than forcing the process to exit.
 
-For serial debugging with coverage and an 8192 MiB heap, run `npm run test:serial`.
+For a serial coverage run with an 8192 MiB heap, use
+`npm run test:serial -- --forbid-only` so exclusive tests cannot silently filter
+the suite.
+
 To run selected unit-test files without the full-suite coverage gate, use
 `npm run test:files -- test/path/to/first.test.js test/path/to/second.test.js`.
 Both scripts retain the unit-test network guard, 10-second timeout, and
-integration/Post-Deploy exclusions.
+integration/Post-Deploy exclusions. Always supply explicit files to `test:files`;
+do not override its grep/invert flags. See the [runner and debugging recipes](docs/testing.md#running-and-debugging-tests)
+for guarded serial and inspector use.
 
 For a worker out-of-memory failure, isolate the affected file with `test:files`
 and reduce its retained fixtures or split the file if it exceeds the per-worker
@@ -317,7 +327,12 @@ $ npm run lint
 
 ### Integration Tests
 
-Integration tests validate the full API lifecycle against a real PostgreSQL backend. They test routing, controllers, DTOs, access control, and data access in a single pass — no mocks.
+Integration tests exercise routing, controllers, DTOs, access control, and data
+access against a real PostgreSQL/PostgREST backend. External vendors may be
+replaced by local stateful mock services or targeted transport stubs. The
+[IT guide](test/it/README.md) defines the harness, fixture ownership, and reset
+boundaries; the [testing guide](docs/testing.md#integration-and-deployed-tests)
+explains how these differ from unit and deployed tests.
 
 ```bash
 # PostgreSQL suite (requires Docker + ECR access)

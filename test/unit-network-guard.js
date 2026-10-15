@@ -16,8 +16,8 @@
 // ~100 s. With this guard such a call fails immediately with nock's
 // NetConnectNotAllowedError instead.
 //
-// Loaded only by the `npm test` script, not through the package-wide mocha config:
-// the e2e and post-deploy suites call real services on purpose.
+// Loaded by the guarded unit scripts (test, test:files, test:serial), not through
+// the package-wide mocha config: e2e and post-deploy call real services on purpose.
 import nock from 'nock';
 
 const isLocalHost = (host) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This is the shared coding-agent guidance for this repository. `AGENTS.md` is a symlink to this file; update this file rather than maintaining separate instruction copies.
 
 ## Fastly
 
@@ -13,7 +13,7 @@ This service runs behind Fastly CDN service `DlxppS2VoAizEqJ9bPasq6` (AEM Sites 
 npm start                  # Start development server with hot reload
 npm test                   # Run unit tests (excludes Post-Deploy tests)
 npm run test:files -- test/path/to/specific.test.js # Selected unit tests without coverage
-npm run test:serial         # Serial unit tests with coverage and a larger heap
+npm run test:serial -- --forbid-only # Serial unit tests with coverage and a larger heap
 npm run test:bundle        # Test production bundle
 npm run test-postdeploy    # Run post-deployment tests
 npm run test-e2e           # Run end-to-end tests (30s timeout)
@@ -26,9 +26,14 @@ npm run type-check:strict  # noImplicitAny over the strict file list (see tsconf
 
 ### Single Test Execution
 ```bash
-npm run test:files -- test/path/to/specific.test.js              # Run single test file
-npm run test:files -- test/path/to/specific.test.js -g "pattern" --no-invert # Run matching tests
+npm run test:files -- test/path/to/specific.test.js
+npm run test:files -- test/path/to/first.test.js test/path/to/second.test.js
 ```
+
+Always pass explicit test-file paths. Do not override the scripts' grep/invert
+flags: they enforce the Post-Deploy exclusion. Selected runs do not replace the
+full coverage gate. See [the testing guide](docs/testing.md#running-and-debugging-tests)
+for serial and guarded debugging recipes.
 
 ### Integration Tests
 ```bash
@@ -404,9 +409,24 @@ scope; retained metadata is not used to authorize access.
 
 ## Testing Patterns
 
+Read [the testing and mocking guide](docs/testing.md) before adding or changing
+tests. Existing neighboring tests and historical plans may contain legacy debt;
+they are not the template for new code.
+
+- Prefer real logic, injected context, or a narrow client/factory stub before module mocking. Assert that the intended boundary was actually intercepted.
+- Load expensive mocked module graphs once in `before`. Stable forwarding functions must read the current per-test fake, not capture an old stub.
+- Create Sinon fakes and mutable unit-test fixtures in `beforeEach` on a per-test sandbox. Apply test-specific overrides before constructing controller factories with fresh context. Do not create shared fakes at module or `describe` scope.
+- Restore owned patches, clocks, globals, and environment changes; await outstanding work. Harness cleanup is a safety net, not a substitute for suite cleanup.
+- Keep fresh-module-state cases narrow and explicitly reviewed. Do not grow the legacy esmock inventory or hide reloads behind imported helpers to make lint pass.
+- Use guarded unit scripts and repair missing interception, never enable real external network access to make a unit test pass.
+- Preserve test inventory, coverage, worker/heap settings, and the V8 coverage-flush hook. Do not raise limits, force exit, or skip tests as an unreviewed workaround.
+
 ### Test Structure
 
-Tests mirror source structure in `test/`:
+Tests generally mirror production source structure in `test/`; `test/examples/`
+and `test/fixtures/` are intentional test-only exceptions. The main directories are:
+- `test/examples/` - Runnable documentation examples
+- `test/fixtures/` - Test-only collaborators and data
 - `test/controllers/` - Controller unit tests
 - `test/dto/` - DTO transformation tests
 - `test/routes/` - Route matching tests
@@ -414,68 +434,24 @@ Tests mirror source structure in `test/`:
 - `test/e2e/` - End-to-end tests
 - `test/it/` - Integration tests (PostgreSQL)
 
-### Standard Test Pattern
+### Module-Replacement Lifecycle Example
 
-```javascript
-import { expect } from 'chai';
-import sinon from 'sinon';
-import esmock from 'esmock';
+First follow the [boundary decision order](docs/testing.md#choose-the-narrowest-boundary):
+prefer existing injection or a narrow client/factory stub. When ESM replacement
+is necessary, use the [executable mocking-lifecycle example](test/examples/mocking-lifecycle.test.js)
+and its [test-only controller factory](test/fixtures/mocking-example/controller.js).
+It loads the mocked factory once, delegates to fresh per-test stubs, constructs a
+controller instance after each test's overrides, and verifies different results
+and rejection propagation.
+The example is part of the normal lint and unit-test runs, not an untested code fence.
 
-describe('Sites Controller', () => {
-  let sandbox;
-  let sitesController;
-  let mockDataAccess;
-  let accessControl;
-
-  before(async () => {
-    // Load the mocked module graph once. The injected function reads the current
-    // per-test value rather than forcing esmock to reload the graph for every test.
-    sitesController = await esmock('../../src/controllers/sites.js', {
-      '../../src/support/access-control-util.js': {
-        default: { fromContext: () => accessControl }
-      }
-    });
-  });
-
-  beforeEach(() => {
-    sandbox = sinon.createSandbox();
-    accessControl = { hasAdminAccess: () => true };
-
-    mockDataAccess = {
-      Site: {
-        findById: sandbox.stub(),
-        create: sandbox.stub(),
-      },
-    };
-  });
-
-  afterEach(() => {
-    sandbox.restore();
-  });
-
-  it('creates a site with valid data', async () => {
-    const mockSite = { getId: () => 'site-123' };
-    mockDataAccess.Site.create.resolves(mockSite);
-
-    const response = await sitesController.createSite({
-      dataAccess: mockDataAccess,
-      data: { baseURL: 'https://example.com' }
-    });
-
-    expect(response.status).to.equal(201);
-  });
-});
-```
-
-**Build every fake inside `beforeEach`, on a per-test sandbox** — never at module scope. A fake created at module scope is registered on sinon's *default* sandbox, and `sinon.restore()` in **any** other spec file empties that sandbox's fake collection. From then on `sinon.reset()` silently stops clearing the fake and its call history accumulates across the tests in your file, so an assertion like `getCalls().find(...)` starts reading an earlier test's call. Cleanup in your own `afterEach` does not protect you — the fake is created in the wrong place, not cleaned up in the wrong place.
-
-`npm test` and CI run Mocha with four bounded parallel workers. Workers can execute multiple spec files, so leaked globals, default-sandbox resets, and module state can affect later specs in the same worker. `npm run test:serial` runs all files in one process and can expose cross-file state leaks that parallel scheduling masks. The `-i` in the package script means `--invert`; paired with `-g 'Post-Deploy'`, it excludes tests matching that grep pattern. Parallel execution is enabled by the explicit `--parallel` flag, not `-i`.
-
-A fake declared directly in a `describe` body is shared the same way, because mocha evaluates suite callbacks during collection, before any test runs. Assertions that scan call history — `getCalls().find(...)`, `calledOnce` — are the ones that break under sharing.
-
-A `no-restricted-syntax` rule in `eslint.config.js` fails the build on `sinon.stub/spy/fake/mock/createStubInstance/useFakeTimers()` evaluated at module load in `test/**/*.js`, in both the `sinon.stub()` and bare `stub()` call shapes. It catches the module-scope form only. The `describe`-body form is long-established style in this suite and is not enforced; nor can a syntactic rule see a fake built by a helper that is itself *called* at module load. Build fakes in `beforeEach` and none of these distinctions arise.
-
-**Do not call `esmock()` from `beforeEach`.** Reloading a mocked module graph for every test is expensive. Load it once in `before`, inject stable functions that delegate to per-test stubs where needed, and continue creating/resetting those stubs in `beforeEach`. During the transition, the local `no-esmock-in-before-each` ESLint rule reports (but does not fail normal branch lint on) statically resolvable hook-level reloads, including default or namespace imports, esmock's graph-loading member methods (`p`, `partial`, `s`, `strict`, and `strictest`), local object/member aliases, dynamic imports, hook aliases such as `const each = beforeEach`, named callbacks such as `beforeEach(setup)`, and local helper call chains. The PR-only `merge-lint` job runs the same rule in strict mode against GitHub's prospective merge commit. Promote normal lint back to an error only after open feature branches have refreshed and `merge-lint` is required by branch protection; track that rollout in issue #76. The rule deliberately does not attempt a cross-file call graph or resolve runtime-computed/reassigned properties, so imported wrapper functions and dynamically constructed aliases remain review concerns. Existing debt is recorded as exact file/module/count budgets that are intended to shrink; additions or count increases require explicit review. A separate, deliberately small allowlist is reserved for tests that genuinely verify fresh module-scoped state; each entry requires a reason and an exact count. A central integrity test verifies that every inventoried file still exists and that each target/count remains exact.
+Parallel workers can execute multiple spec files, so process-level state is not
+isolated per file. Use a serial neighbor run when changing mock lifetimes, and
+follow the [lint guard and exception policy](docs/testing.md#enforcement-and-fresh-module-exceptions).
+The [ESLint configuration](eslint.config.js) defines severity, and
+[issue #76](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/76)
+tracks the rollout. Follow the [mandatory agent checks](#mandatory-pre-commit-checks-for-coding-agents);
+a lint warning is not permission to add new debt.
 
 **Tools**:
 - **Mocha**: Test runner
@@ -488,7 +464,10 @@ A `no-restricted-syntax` rule in `eslint.config.js` fails the build on `sinon.st
 
 **Location**: `test/it/` — see [test/it/README.md](test/it/README.md) for full documentation.
 
-Integration tests validate the full API request lifecycle against a real PostgreSQL database - no mocks.
+Integration tests exercise the real API request lifecycle and PostgreSQL/PostgREST
+backend. External vendors may be replaced by local stateful mock services or
+targeted transport stubs; these are not live-vendor acceptance tests. Follow the
+[IT guide](test/it/README.md) for fixture ownership and reset boundaries.
 
 **Architecture**: Shared test factories in `test/it/shared/tests/` are wired to the PostgreSQL harness:
 
@@ -763,18 +742,18 @@ For this repo:
 - Validate message payload structure
 
 **Test failures**:
-- Check mock setup in `beforeEach`
-- Verify stubs are restored in `afterEach`
-- Use `esmock` for ES module mocking
-- Check test fixtures match current schema
+- Check suite-level module wiring in `before` and fresh stub behavior in `beforeEach` separately
+- Verify the expected client/transport call was intercepted and owned patches are restored
+- Use the narrowest suitable seam; do not reload the graph or enable live network as a shortcut
+- Check test fixtures match the current schema and [follow the testing guide](docs/testing.md#troubleshooting)
 
-**A test that passes alone and fails in the full suite**: look for a fake built at module scope rather than in `beforeEach`. Its call history survives across the tests in the file once another spec in the same process calls `sinon.restore()` — see the sandbox rules under **Standard Test Pattern**. This can happen in the serial suite or between files sharing a parallel worker. A failure seen only in parallel mode can also indicate a shared external resource or scheduling dependence.
+**A test that passes alone and fails in the full suite**: look for a fake built at module scope rather than in `beforeEach`. Its call history survives across the tests in the file once another spec in the same process calls `sinon.restore()` — see the [sandbox lifetime rules](docs/testing.md#share-module-wiring-not-test-state). This can happen in the serial suite or between files sharing a parallel worker. A failure seen only in parallel mode can also indicate a shared external resource or scheduling dependence.
 
 ### Debugging
 
 ```bash
-# Run specific test with debugging
-node --inspect node_modules/.bin/mocha test/path/to/test.js
+# Interactive debugging only: retain guard/exclusions; attach on loopback then resume
+npm run test:files -- --no-parallel --forbid-only --timeout 0 --node-option inspect-brk=127.0.0.1:9229 test/path/to/test.js
 
 # View logs for deployed lambda
 npm run logs
