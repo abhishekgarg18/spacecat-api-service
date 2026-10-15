@@ -1,3 +1,10 @@
+## [1.861.3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.2...v1.861.3) (2026-10-15)
+
+
+### Bug Fixes
+
+* **deps:** adopt [@adobe-aem-sites](https://github.com/adobe-aem-sites) wave-1 spacecat-shared packages ([#172](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/172)) ([627fec0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/627fec0416f8719e949f64bbacf8ade1217db117)), closes [Adobe-AEM-Sites/mysticat-ci#6](https://github.com/Adobe-AEM-Sites/mysticat-ci/issues/6) [#8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/8)
+
 ## [1.861.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.1...v1.861.2) (2026-10-15)
 
 
