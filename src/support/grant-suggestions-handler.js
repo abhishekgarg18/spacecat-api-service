@@ -14,7 +14,7 @@ import {
   Opportunity as OpportunityModel,
   Suggestion as SuggestionModel,
 } from '@adobe/spacecat-shared-data-access';
-import { getTokenGrantConfigByOpportunity } from '@adobe/spacecat-shared-utils';
+import { getTokenGrantConfigByOpportunity } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Extracts rank from a suggestion entity or plain object.

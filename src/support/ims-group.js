@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Checks whether the caller is a member of the named IMS group within a given IMS org.

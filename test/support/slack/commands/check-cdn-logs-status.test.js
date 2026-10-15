@@ -64,7 +64,7 @@ describe('CheckCdnLogsStatusCommand', () => {
     CheckCdnLogsStatusCommand = (await esmock(
       '../../../../src/support/slack/commands/check-cdn-logs-status.js',
       {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           llmoConfig: { readConfig: (...args) => readConfigStub(...args) },
         },
         '@aws-sdk/client-s3': {

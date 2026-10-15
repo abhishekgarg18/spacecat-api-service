@@ -469,7 +469,7 @@ describe('AiVisibilityController', () => {
         internalServerError: mockInternalServerError,
         createResponse: mockCreateResponse,
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         isNonEmptyObject: (o) => o != null && typeof o === 'object' && Object.keys(o).length > 0,
       },
     });

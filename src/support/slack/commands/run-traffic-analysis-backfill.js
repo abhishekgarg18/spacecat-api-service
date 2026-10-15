@@ -14,7 +14,7 @@ import {
   hasText,
   isNonEmptyObject,
   isValidUrl,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import BaseCommand from './base.js';
 import {

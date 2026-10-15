@@ -11,7 +11,7 @@
  */
 
 import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupPlgSiteSuggestionsAndFixes } from '../plg-onboarding-cleanup.js';
 import { sanitizeUrlForReason } from '../../../support/url-safety.js';
 import { hasActiveSuggestions } from './displacement.js';

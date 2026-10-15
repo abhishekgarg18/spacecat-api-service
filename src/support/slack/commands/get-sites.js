@@ -9,7 +9,7 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { generateCSVFile, hasText } from '@adobe/spacecat-shared-utils';
+import { generateCSVFile, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import BaseCommand from './base.js';
 
 import { formatLighthouseError, formatScore } from '../../../utils/slack/format.js';

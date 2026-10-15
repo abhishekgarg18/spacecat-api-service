@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isObject, tracingFetch as fetch } from '@adobe/spacecat-shared-utils';
+import { isObject, tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { triggerAuditForSite } from '../../utils.js';
 import { printSiteDetails } from '../../../utils/slack/format.js';

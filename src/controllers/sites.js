@@ -34,7 +34,7 @@ import {
   canonicalizeUrl,
   composeBaseURL,
   getBaseURLPathPrefix,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
 import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';

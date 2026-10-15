@@ -12,7 +12,7 @@
 
 import {
   isNonEmptyObject, isValidUUID, detectBotBlocker,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   badRequest, internalServerError, notFound, ok, forbidden,
 } from '@adobe/spacecat-shared-http-utils';

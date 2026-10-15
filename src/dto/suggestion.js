@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { buildAggregationKeyFromSuggestion } from '@adobe/spacecat-shared-utils';
+import { buildAggregationKeyFromSuggestion } from '@adobe-aem-sites/spacecat-shared-utils';
 import { Suggestion } from '@adobe/spacecat-shared-data-access';
 
 /**

@@ -286,7 +286,7 @@ describe('onboard-llmo-modal', () => {
       '../../../../src/support/cdn-detection.js': {
         detectCdnForDomain: sinon.stub().resolves(null),
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         composeBaseURL: sinon.stub().callsFake((url) => url),
         tracingFetch: createDefaultMockTracingFetch(sandbox),
       },

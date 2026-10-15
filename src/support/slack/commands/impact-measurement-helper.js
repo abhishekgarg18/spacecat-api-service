@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { MEASUREMENT_TYPES } from '../../geo-experiment-helper.js';
 
 const MEASUREMENT_TYPE_VALUES = Object.values(MEASUREMENT_TYPES);

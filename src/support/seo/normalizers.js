@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { SeoError } from './errors.js';
 import { sameDomain } from './domain-utils.js';
 import { INTENT_LEGENDS, INTENTS, POSITION_BUCKETS } from './constants.js';

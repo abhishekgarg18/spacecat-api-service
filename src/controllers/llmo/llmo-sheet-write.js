@@ -11,7 +11,7 @@
  */
 
 import ExcelJS from 'exceljs';
-import { hasText, isObject } from '@adobe/spacecat-shared-utils';
+import { hasText, isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 import { createSharePointClient } from './llmo-onboarding.js';
 
 const SHAREPOINT_FILE_PREFIX = '/sites/elmo-ui-data';

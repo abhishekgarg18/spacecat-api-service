@@ -614,11 +614,11 @@ Commands for operations (see `src/support/slack/commands.js` for the full, curre
 
 ### Validation
 ```javascript
-import { isValidUrl, hasText, isIsoDate } from '@adobe/spacecat-shared-utils';
+import { isValidUrl, hasText, isIsoDate } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isValidUUIDV4 } from './src/utils/common.js';
 ```
 
-Use shared utilities from `@adobe/spacecat-shared-utils` instead of custom implementations.
+Use shared utilities from `@adobe-aem-sites/spacecat-shared-utils` instead of custom implementations.
 
 ### HTTP Response Helpers
 ```javascript

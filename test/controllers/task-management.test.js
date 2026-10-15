@@ -175,7 +175,7 @@ describe('TaskManagementController', () => {
         GetSecretValueCommand: class {},
         PutSecretValueCommand: class {},
       },
-      '@adobe/spacecat-shared-ticket-client': {
+      '@adobe-aem-sites/spacecat-shared-ticket-client': {
         TicketClientFactory: {
           create: (...args) => ticketClientFactoryCreateStub(...args),
         },

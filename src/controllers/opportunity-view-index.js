@@ -17,7 +17,7 @@ import {
   notFound,
   ok,
 } from '@adobe/spacecat-shared-http-utils';
-import { hasText, isObject, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { hasText, isObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { buildOpportunityIndex, selectIndexRows } from '../support/opportunity-view/index-builder.js';
 import {
   isIndexRejection,

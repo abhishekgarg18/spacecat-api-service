@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { llmoConfig as llmo, isValidUrl } from '@adobe/spacecat-shared-utils';
+import { llmoConfig as llmo, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import { sendFile, extractURLFromSlackInput } from '../../../utils/slack/base.js';
 import { createObjectCsvStringifier } from '../../../utils/slack/csvHelper.cjs';
 import BaseCommand from './base.js';

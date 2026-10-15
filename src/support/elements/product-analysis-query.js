@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isYmdDate } from '../../utils/date-utils.js';
 import { ErrorWithStatusCode } from '../utils.js';
 import { addDaysToDate } from './week-utils.js';

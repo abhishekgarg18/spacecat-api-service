@@ -14,8 +14,8 @@
 
 import * as helixWrapPkg from '@adobe/helix-shared-wrap';
 import { helixStatus } from '@adobe/helix-status';
-import vaultSecrets from '@adobe/spacecat-shared-vault-secrets';
-import { sqsEventAdapter, logWrapper, hasText } from '@adobe/spacecat-shared-utils';
+import vaultSecrets from '@adobe-aem-sites/spacecat-shared-vault-secrets';
+import { sqsEventAdapter, logWrapper, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import * as imsClientPkg from '@adobe/spacecat-shared-ims-client';
 import { ok } from '@adobe/spacecat-shared-http-utils';
 
@@ -80,7 +80,7 @@ const { imsClientWrapper } = /** @type {{ imsClientWrapper: Function }} */ (
 // same Vault secrets the synchronous serenity path already loads (IMS_PROMISE_SEMRUSH_*,
 // SEMRUSH_PROJECTS_BASE_URL, Postgres, AUTOFIX_CRYPT_*). Rather than provision a separate
 // AppRole + bootstrap secret for this function's own name (`serenity-job-runner`), reuse
-// api-service's existing Vault setup: `@adobe/spacecat-shared-vault-secrets` derives its
+// api-service's existing Vault setup: `@adobe-aem-sites/spacecat-shared-vault-secrets` derives its
 // AWS Secrets Manager bootstrap path and its Vault data path from the function name by
 // default, but both are overridable. We point them at `api-service` so no vault_policies
 // change is needed — the Lambda role already reads `/mysticat/bootstrap/*` via a wildcard,

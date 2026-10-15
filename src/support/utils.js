@@ -27,7 +27,7 @@ import {
   wwwUrlResolver as sharedWwwUrlResolver,
   getLastNumberOfWeeks,
   resolveCanonicalUrl,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import TierClient from '@adobe/spacecat-shared-tier-client';
 import RUMAPIClient, { RUM_BUNDLER_API_HOST } from '@adobe/spacecat-shared-rum-api-client';
 import { iso6393 } from 'iso-639-3';

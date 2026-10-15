@@ -13,7 +13,7 @@ import {
   isNonEmptyArray,
   isNonEmptyObject,
   isValidUrl,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
 
 import BaseCommand from './base.js';

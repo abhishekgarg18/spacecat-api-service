@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { codePointLength, sanitizeGuidanceText } from '../support/brand-guidance.js';
 
 const EMAIL_NAME_MAX_LENGTH = 100;

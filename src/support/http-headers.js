@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText, isNonEmptyObject } from '@adobe/spacecat-shared-utils';
+import { hasText, isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Case-insensitive header lookup on a headers object

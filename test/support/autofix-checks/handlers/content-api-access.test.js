@@ -52,7 +52,7 @@ describe('content-api-access handler', () => {
     const mod = await esmock(
       '../../../../src/support/autofix-checks/handlers/content-api-access.js',
       {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: fetchStub,
         },
         '@adobe/spacecat-shared-data-access': {

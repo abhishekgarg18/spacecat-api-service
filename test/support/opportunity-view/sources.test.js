@@ -268,7 +268,7 @@ describe('lean Opportunity view native sources', () => {
       '../../../src/support/state-access-mapping-utils.js': {
         listFacsAccessMappings: (...args) => bindings(...args),
       },
-      '@adobe/spacecat-shared-utils': { llmoConfig: { readConfig: (...args) => readConfig(...args) } },
+      '@adobe-aem-sites/spacecat-shared-utils': { llmoConfig: { readConfig: (...args) => readConfig(...args) } },
     });
     const module = await modulePromise;
     loadViewSources = module.loadViewSources;

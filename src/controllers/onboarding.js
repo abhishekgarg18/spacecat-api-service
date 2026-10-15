@@ -15,7 +15,7 @@
 import {
   createResponse, forbidden, notFound, ok,
 } from '@adobe/spacecat-shared-http-utils';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import AccessControlUtil from '../support/access-control-util.js';
 import { notifyProvisioningFailure } from '../support/onboarding/slack-notifier.js';

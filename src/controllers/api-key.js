@@ -11,7 +11,7 @@
  */
 
 import { createResponse, hashWithSHA256, ok } from '@adobe/spacecat-shared-http-utils';
-import { hasText, isObject, isValidUrl } from '@adobe/spacecat-shared-utils';
+import { hasText, isObject, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import crypto from 'crypto';
 import { ErrorWithStatusCode } from '../support/utils.js';
 import {

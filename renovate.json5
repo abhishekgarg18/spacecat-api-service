@@ -39,13 +39,26 @@
       "allowedVersions": "<10.0.0"
     },
     {
-      "matchPackagePatterns": [
-        "^@langchain/"
+      "matchPackageNames": [
+        "/^@langchain\\//"
       ],
       "matchUpdateTypes": [
         "major"
       ],
       "enabled": false
+    },
+    {
+      // Artifactory deploys to @adobe-aem-sites are not yet restricted (https://github.com/Adobe-AEM-Sites/spacecat-shared/blob/main/docs/RELEASE-RUNBOOK.md):
+      // no Renovate branch, and so no CI run, until approved on the Dependency Dashboard.
+      // Accepted gap: Renovate's vulnerability-alert PRs use their own defaults and skip
+      // this gate, but they need a public advisory for an @adobe-aem-sites package, and
+      // this internal scope has none on the GitHub Advisory Database.
+      "matchPackageNames": ["/^@adobe-aem-sites\\//"],
+      "groupName": "adobe-aem-sites",
+      "schedule": ["at any time"],
+      "dependencyDashboardApproval": true,
+      "minimumReleaseAge": "3 days",
+      "automerge": false
     }
   ]
 }

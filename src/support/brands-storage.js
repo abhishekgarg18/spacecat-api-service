@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { composeBaseURL, hasText } from '@adobe/spacecat-shared-utils';
+import { composeBaseURL, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { SERENITY_BRAND_SITE_TYPE } from './serenity/site-linkage.js';
 import { normalizeBrandName } from './normalize-brand-name.js';

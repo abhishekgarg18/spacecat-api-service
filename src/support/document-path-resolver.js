@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { determineAEMCSPageId, getPageEditUrl, prependSchema } from '@adobe/spacecat-shared-utils';
+import { determineAEMCSPageId, getPageEditUrl, prependSchema } from '@adobe-aem-sites/spacecat-shared-utils';
 
 const VANITY_URL_MANAGER = 'vanityurlmgr';
 

@@ -3138,7 +3138,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });
@@ -3184,7 +3184,7 @@ describe('Sites Controller', () => {
     const getBaseURLPathPrefix = sinon.stub().returns('/de');
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
         getBaseURLPathPrefix,
       },
@@ -3220,7 +3220,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });
@@ -3267,7 +3267,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });
@@ -3314,7 +3314,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });
@@ -3359,7 +3359,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });
@@ -3404,7 +3404,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });
@@ -3899,7 +3899,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });
@@ -4226,7 +4226,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4260,7 +4260,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4290,7 +4290,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4318,7 +4318,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4351,7 +4351,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockRumMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4385,7 +4385,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4434,7 +4434,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetricsWrapper);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4476,7 +4476,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetricsWrapper);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4509,7 +4509,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetricsWrapper);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4538,7 +4538,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetricsArray);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4571,7 +4571,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetricsWrapper);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4604,7 +4604,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetricsWrapper);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4639,7 +4639,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4673,7 +4673,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4713,7 +4713,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4748,7 +4748,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4782,7 +4782,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       const controller = sitesControllerMock.default(context, loggerStub, context.env);
@@ -4829,7 +4829,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -4870,7 +4870,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -4909,7 +4909,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -4952,7 +4952,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -4994,7 +4994,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5036,7 +5036,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5078,7 +5078,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5165,7 +5165,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5198,7 +5198,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5237,7 +5237,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5285,7 +5285,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5334,7 +5334,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5381,7 +5381,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5425,7 +5425,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5485,7 +5485,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5548,7 +5548,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetricsWrapper);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5599,7 +5599,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5642,7 +5642,7 @@ describe('Sites Controller', () => {
 
       const getStoredMetrics = sandbox.stub().resolves(mockMetrics);
       const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-        '@adobe/spacecat-shared-utils': { getStoredMetrics },
+        '@adobe-aem-sites/spacecat-shared-utils': { getStoredMetrics },
       });
 
       context.dataAccess.SiteTopPage = mockSiteTopPage;
@@ -5667,7 +5667,7 @@ describe('Sites Controller', () => {
     let canonicalizeUrl;
 
     before(async () => {
-      const utilsModule = await import('@adobe/spacecat-shared-utils');
+      const utilsModule = await import('@adobe-aem-sites/spacecat-shared-utils');
       canonicalizeUrl = utilsModule.canonicalizeUrl;
     });
 
@@ -5733,7 +5733,7 @@ describe('Sites Controller', () => {
     getStoredMetrics.resolves(storedMetrics);
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         getStoredMetrics,
       },
     });

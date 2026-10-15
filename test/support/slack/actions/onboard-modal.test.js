@@ -17,7 +17,7 @@ import sinon from 'sinon';
 import * as sfn from '@aws-sdk/client-sfn';
 import esmock from 'esmock';
 import nock from 'nock';
-import { isValidUrl } from '@adobe/spacecat-shared-utils';
+import { isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -64,7 +64,7 @@ describe('onboard-modal', () => {
       '../../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         isValidUrl,
         detectBotBlocker: sinon.stub().resolves({
           crawlable: true,
@@ -856,7 +856,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/utils.js': {
           onboardSingleSite: sinon.stub().rejects(onboardError),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true, type: 'none', confidence: 0 }),
         },
@@ -895,7 +895,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/utils.js': {
           onboardSingleSite: sinon.stub().rejects(onboardError),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true, type: 'none', confidence: 0 }),
         },
@@ -935,7 +935,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/utils.js': {
           onboardSingleSite: sinon.stub().rejects(onboardError),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true, type: 'none', confidence: 0 }),
         },
@@ -983,7 +983,7 @@ describe('onboard-modal', () => {
             throw e;
           }),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl: () => true,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true, type: 'none', confidence: 0 }),
         },
@@ -1031,7 +1031,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/utils.js': {
           onboardSingleSite: sinon.stub().rejects(onboardError),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true, type: 'none', confidence: 0 }),
         },
@@ -1371,7 +1371,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/brand-profile-trigger.js': {
           triggerBrandProfileAgent: sinon.stub().resolves(),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true }),
         },
@@ -1408,7 +1408,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/brand-profile-trigger.js': {
           triggerBrandProfileAgent: sinon.stub().resolves(),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true }),
         },
@@ -1443,7 +1443,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/brand-profile-trigger.js': {
           triggerBrandProfileAgent: sinon.stub().resolves(),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true }),
         },
@@ -1480,7 +1480,7 @@ describe('onboard-modal', () => {
         '../../../../src/support/brand-profile-trigger.js': {
           triggerBrandProfileAgent: sinon.stub().resolves(),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl,
           detectBotBlocker: sinon.stub().resolves({ crawlable: true }),
         },
@@ -1518,7 +1518,7 @@ describe('onboard-modal', () => {
           '../../../../src/support/brand-profile-trigger.js': {
             triggerBrandProfileAgent: sinon.stub().resolves('exec-123'),
           },
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             isValidUrl: () => true,
             detectBotBlocker: sinon.stub().resolves({
               crawlable: false,
@@ -1557,7 +1557,7 @@ describe('onboard-modal', () => {
           '../../../../src/support/brand-profile-trigger.js': {
             triggerBrandProfileAgent: sinon.stub().resolves('exec-123'),
           },
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             isValidUrl: () => true,
             detectBotBlocker: sinon.stub().rejects(new Error('connection timeout')),
           },
@@ -1601,7 +1601,7 @@ describe('onboard-modal', () => {
           '../../../../src/support/brand-profile-trigger.js': {
             triggerBrandProfileAgent: sinon.stub().resolves('exec-123'),
           },
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             isValidUrl: () => true,
             detectBotBlocker: sinon.stub().rejects(new Error('connection timeout')),
           },

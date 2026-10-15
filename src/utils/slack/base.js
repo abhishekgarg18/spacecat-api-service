@@ -13,7 +13,7 @@
 import { createUrl } from '@adobe/fetch';
 import {
   hasText, isString, isObject, tracingFetch as fetch,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import fs from 'fs';
 
 import { URL } from 'url';

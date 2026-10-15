@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { llmoStrategy } from '@adobe/spacecat-shared-utils';
+import { llmoStrategy } from '@adobe-aem-sites/spacecat-shared-utils';
 
 const { readStrategy, writeStrategy } = llmoStrategy;
 

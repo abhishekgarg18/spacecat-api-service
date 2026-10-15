@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { scrubDeep } from './feedback-redaction.js';
 import { storeProductFeedback } from './product-feedback.js';
 import { getBrandById } from './brands-storage.js';

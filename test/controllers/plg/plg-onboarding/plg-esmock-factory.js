@@ -54,7 +54,7 @@ export async function createPlgEsmock(stubs, {
   return (await esmock(
     '../../../../src/controllers/plg/plg-onboarding.js',
     {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         composeBaseURL: composeBaseURLStub,
         detectBotBlocker: detectBotBlockerStub,
         detectLocale: detectLocaleStub,

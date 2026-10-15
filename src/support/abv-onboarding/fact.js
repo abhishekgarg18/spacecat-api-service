@@ -10,9 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-// `composeBaseURL` lives in @adobe/spacecat-shared-utils (where llmo.js imports it
+// `composeBaseURL` lives in @adobe-aem-sites/spacecat-shared-utils (where llmo.js imports it
 // from); it is NOT re-exported by llmo.js, so import it directly here.
-import { composeBaseURL, hasText, isValidUrl } from '@adobe/spacecat-shared-utils';
+import { composeBaseURL, hasText, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import { parse as parseDomain } from 'tldts';
 
 /**

@@ -26,7 +26,7 @@ import {
   isNonEmptyObject,
   isValidUUID,
   isValidEmail,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { TrialUser as TrialUserModel } from '@adobe/spacecat-shared-data-access';
 
 import { ImsClient } from '@adobe/spacecat-shared-ims-client';

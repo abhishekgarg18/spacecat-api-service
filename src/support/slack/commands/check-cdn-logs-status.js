@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { llmoConfig as llmo } from '@adobe/spacecat-shared-utils';
+import { llmoConfig as llmo } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import BaseCommand from './base.js';
 import {

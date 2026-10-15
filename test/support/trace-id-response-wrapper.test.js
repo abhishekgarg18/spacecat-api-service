@@ -17,7 +17,7 @@ import { Response } from '@adobe/fetch';
 describe('traceIdResponseWrapper', () => {
   it('sets x-trace-id from context.traceId', async () => {
     const { traceIdResponseWrapper } = await esmock('../../src/support/trace-id-response-wrapper.js', {
-      '@adobe/spacecat-shared-utils': { getTraceId: () => null },
+      '@adobe-aem-sites/spacecat-shared-utils': { getTraceId: () => null },
     });
 
     const inner = async () => new Response('ok', { status: 200 });
@@ -29,7 +29,7 @@ describe('traceIdResponseWrapper', () => {
 
   it('sets x-trace-id from getTraceId when context has none', async () => {
     const { traceIdResponseWrapper } = await esmock('../../src/support/trace-id-response-wrapper.js', {
-      '@adobe/spacecat-shared-utils': { getTraceId: () => 'xray-1-2-3' },
+      '@adobe-aem-sites/spacecat-shared-utils': { getTraceId: () => 'xray-1-2-3' },
     });
 
     const inner = async () => new Response('ok', { status: 200 });
@@ -41,7 +41,7 @@ describe('traceIdResponseWrapper', () => {
 
   it('does not set header when no trace id', async () => {
     const { traceIdResponseWrapper } = await esmock('../../src/support/trace-id-response-wrapper.js', {
-      '@adobe/spacecat-shared-utils': { getTraceId: () => null },
+      '@adobe-aem-sites/spacecat-shared-utils': { getTraceId: () => null },
     });
 
     const inner = async () => new Response('ok', { status: 200 });

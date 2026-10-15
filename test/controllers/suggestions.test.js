@@ -17,7 +17,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import {
   ValidationError,
@@ -25,7 +25,7 @@ import {
   GeoExperiment as GeoExperimentModel,
 } from '@adobe/spacecat-shared-data-access';
 import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import { canonicalizeUrl } from '@adobe/spacecat-shared-utils';
+import { canonicalizeUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
 import DrsClient from '@adobe/spacecat-shared-drs-client';
 import SuggestionsController from '../../src/controllers/suggestions.js';
@@ -8641,7 +8641,7 @@ describe('Suggestions Controller', () => {
       }
       // Command-aware S3 send stub. Required because the Atomic-strategy
       // helper (createAtomicStrategy → readStrategy/writeStrategy from
-      // @adobe/spacecat-shared-utils) now runs early in the experiment-async
+      // @adobe-aem-sites/spacecat-shared-utils) now runs early in the experiment-async
       // flow and throws on terminal failure; a blanket .resolves() returns
       // undefined which makes readStrategy throw "Strategy body is empty".
       //

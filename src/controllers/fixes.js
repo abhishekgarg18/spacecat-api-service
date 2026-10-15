@@ -34,7 +34,7 @@ import {
 import { ContentClient } from '@adobe/spacecat-shared-content-client';
 import {
   hasText, isArray, isIsoDate, isNonEmptyObject, isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   FixEntity as FixEntityModel,
   Site as SiteModel,

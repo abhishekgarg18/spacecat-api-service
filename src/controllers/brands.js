@@ -31,7 +31,7 @@ import {
   isNonEmptyObject,
   isValidUUID,
   siteIdentityFromUrlString,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import {
   ErrorWithStatusCode, getImsUserToken, resolveCallerImsUserId, resolveSemrushImsToken,

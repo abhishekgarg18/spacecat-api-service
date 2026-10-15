@@ -30,7 +30,7 @@ describe('provisionWorkspaceMember', () => {
     sandbox = sinon.createSandbox();
     fetchStub = sandbox.stub();
     ({ provisionWorkspaceMember } = await esmock('../../../src/support/onboarding/workspace-provisioning.js', {
-      '@adobe/spacecat-shared-utils': { tracingFetch: fetchStub },
+      '@adobe-aem-sites/spacecat-shared-utils': { tracingFetch: fetchStub },
     }));
     ({ SerenityTransportError } = await import('../../../src/support/serenity/serenity-transport-error.js'));
   });

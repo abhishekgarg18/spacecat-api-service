@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { composeBaseURL, hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils';
+import { composeBaseURL, hasText, siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
 import * as dataAccessModels from '@adobe/spacecat-shared-data-access';
 import { hostnameFromUrlString, isPublicHostname } from '../url-utils.js';
 

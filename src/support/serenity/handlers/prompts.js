@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ErrorWithStatusCode, resolveCallerImsUserId } from '../../utils.js';
 import { redactUpstreamMessage } from '../rest-transport.js';

@@ -14,7 +14,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import { canonicalizeUrl } from '@adobe/spacecat-shared-utils';
+import { canonicalizeUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 
 use(chaiAsPromised);
 

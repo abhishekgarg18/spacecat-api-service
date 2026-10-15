@@ -14,7 +14,7 @@ import {
   isNonEmptyObject,
   isValidUUID,
   isArray,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   accepted,
   badRequest,

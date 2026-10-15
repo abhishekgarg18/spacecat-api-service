@@ -15,7 +15,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { S3Client } from '@aws-sdk/client-s3';
-import { llmoConfig } from '@adobe/spacecat-shared-utils';
+import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
 import { CDN_TYPES as LOG_SOURCES } from '../../../src/controllers/llmo/llmo-utils.js';
 import { handleLlmoRationale } from '../../../src/controllers/llmo/llmo-rationale.js';
 import {
@@ -238,7 +238,7 @@ describe('LlmoController', () => {
       },
       '@adobe/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/cached-response.js': mockCachedResponse,
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         SPACECAT_USER_AGENT: TEST_USER_AGENT,
         tracingFetch: (...args) => tracingFetchStub(...args),
         llmoConfig: {
@@ -368,7 +368,7 @@ describe('LlmoController', () => {
         LOG_SOURCES,
       },
     }, {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         SPACECAT_USER_AGENT: TEST_USER_AGENT,
         tracingFetch: (...args) => tracingFetchStub(...args),
       },
@@ -2321,7 +2321,7 @@ describe('LlmoController', () => {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isObject: (obj) => obj !== null && typeof obj === 'object' && !Array.isArray(obj),
         },
         ...getCommonMocks(),
@@ -2994,7 +2994,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3036,7 +3036,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3101,7 +3101,7 @@ describe('LlmoController', () => {
           '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
             Config: { toDynamoItem: sinon.stub().returnsArg(0) },
           },
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             SPACECAT_USER_AGENT: TEST_USER_AGENT,
             tracingFetch: tracingFetchStub,
             hasText: (text) => text && text.trim().length > 0,
@@ -3136,7 +3136,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3169,7 +3169,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3207,7 +3207,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3249,7 +3249,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3294,7 +3294,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3332,7 +3332,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3371,7 +3371,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3442,7 +3442,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3480,7 +3480,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3532,7 +3532,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3582,7 +3582,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3639,7 +3639,7 @@ describe('LlmoController', () => {
         '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -3704,7 +3704,7 @@ describe('LlmoController', () => {
             }),
           },
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: tracingFetchStub,
           hasText: (text) => text && text.trim().length > 0,
@@ -5816,7 +5816,7 @@ describe('LlmoController', () => {
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -5925,7 +5925,7 @@ describe('LlmoController', () => {
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -6650,7 +6650,7 @@ describe('LlmoController', () => {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -6766,7 +6766,7 @@ describe('LlmoController', () => {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -6870,7 +6870,7 @@ describe('LlmoController', () => {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -6969,7 +6969,7 @@ describe('LlmoController', () => {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -7075,7 +7075,7 @@ describe('LlmoController', () => {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -7176,7 +7176,7 @@ describe('LlmoController', () => {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -7275,7 +7275,7 @@ describe('LlmoController', () => {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
           llmoConfig: {
@@ -8106,7 +8106,7 @@ describe('LlmoController', () => {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
         '@adobe/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isObject: (obj) => obj !== null && typeof obj === 'object' && !Array.isArray(obj),
         },
         ...getCommonMocks(),
@@ -8399,7 +8399,7 @@ describe('LlmoController', () => {
           },
           '@adobe/spacecat-shared-http-utils': mockHttpUtils,
           '../../../src/support/cached-response.js': mockCachedResponse,
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: sinon.stub(),
             composeBaseURL: (domain) => (domain.startsWith('http') ? domain : `https://${domain}`),
             hasText: (str) => typeof str === 'string' && str.trim().length > 0,
@@ -8455,7 +8455,7 @@ describe('LlmoController', () => {
           },
           '@adobe/spacecat-shared-http-utils': mockHttpUtils,
           '../../../src/support/cached-response.js': mockCachedResponse,
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: sinon.stub(),
             composeBaseURL: (d) => `https://${d}`,
             hasText: (s) => typeof s === 'string' && s.trim().length > 0,

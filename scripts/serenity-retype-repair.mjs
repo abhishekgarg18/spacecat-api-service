@@ -23,7 +23,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { ImsPromiseClient } from '@adobe/spacecat-shared-ims-client';
-import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { brandNeedles, classifyBrandedTag } from '../src/support/serenity/branded-classifier.js';
 import { confirmPublished } from '../src/support/serenity/handlers/classify-prompts-job.js';
 import { isFreshPublishAttempt, PUBLISH_STATUS } from '../src/support/serenity/handlers/publish-status.js';

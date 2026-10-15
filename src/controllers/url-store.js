@@ -25,7 +25,7 @@ import {
   isNonEmptyObject,
   isArray,
   isInteger,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import AccessControlUtil from '../support/access-control-util.js';
 import { AuditUrlDto } from '../dto/audit-url.js';

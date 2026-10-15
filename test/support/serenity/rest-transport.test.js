@@ -14,7 +14,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { ProjectEngineApiError } from '@adobe/spacecat-shared-project-engine-client';
+import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 
 import {
   createSerenityTransport,

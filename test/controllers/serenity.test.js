@@ -15,7 +15,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { ProjectEngineApiError } from '@adobe/spacecat-shared-project-engine-client';
+import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 import { ErrorWithStatusCode, getSemrushPair } from '../../src/support/utils.js';
 import {
   ERROR_CODES,

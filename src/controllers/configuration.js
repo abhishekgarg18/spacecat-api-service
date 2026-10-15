@@ -22,7 +22,7 @@ import {
   hasText,
   isNonEmptyArray,
   isNonEmptyObject,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { checkConfiguration } from '@adobe/spacecat-shared-data-access';
 
 import { ConfigurationDto } from '../dto/configuration.js';

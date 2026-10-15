@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isValidEmail } from '@adobe/spacecat-shared-utils';
+import { isValidEmail } from '@adobe-aem-sites/spacecat-shared-utils';
 import { sendEmail, getEmailServiceToken } from './email-service.js';
 
 /**

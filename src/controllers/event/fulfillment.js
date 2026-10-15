@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText, isObject } from '@adobe/spacecat-shared-utils';
+import { hasText, isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 import { createResponse } from '@adobe/spacecat-shared-http-utils';
 
 /**

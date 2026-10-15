@@ -38,7 +38,7 @@ describe('opportunity-workspace-notifications', () => {
           sendEmail: sendEmailStub,
           getEmailServiceToken: getEmailServiceTokenStub,
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidEmail: (email) => typeof email === 'string' && email.includes('@') && email.includes('.'),
         },
       },

@@ -26,7 +26,7 @@ import {
   isNonEmptyObject,
   hasText,
   DELIVERY_TYPES,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { retrievePageAuthentication } from '@adobe/spacecat-shared-ims-client';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import AccessControlUtil from '../support/access-control-util.js';

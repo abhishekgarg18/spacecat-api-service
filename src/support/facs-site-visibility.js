@@ -12,7 +12,7 @@
 
 import { FT_MAC_FACS_PERMISSIONS, normalizeImsOrgId } from '@adobe/spacecat-shared-http-utils';
 import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   listViewableResourceIds,
   resolveSubjectGroupIds,

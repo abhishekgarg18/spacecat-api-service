@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText, buildAggregationKeyFromSuggestion } from '@adobe/spacecat-shared-utils';
+import { hasText, buildAggregationKeyFromSuggestion } from '@adobe-aem-sites/spacecat-shared-utils';
 import { Opportunity as OpportunityModel } from '@adobe/spacecat-shared-data-access';
 
 import BaseCommand from './base.js';

@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 import { parse } from 'node-html-parser';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Extracts absolute URLs from anchor (`<a>`) elements in the given HTML content.

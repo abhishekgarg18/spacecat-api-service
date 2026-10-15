@@ -37,7 +37,7 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { facsWrapper, normalizeImsOrgId } from '@adobe/spacecat-shared-http-utils';
 import { resolveRouteCapability } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
 import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
-import { hasText, llmoConfig } from '@adobe/spacecat-shared-utils';
+import { hasText, llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
 import { parse } from 'tldts';
 import AccessControlUtil from '../access-control-util.js';
 import routeFacsCapabilities from '../../routes/facs-capabilities.js';

@@ -154,7 +154,7 @@ describe('onboardSingleSite — audit handler enable/disable gating', () => {
         // eslint-disable-next-line func-style
         StartExecutionCommand: function StartExecutionCommand() {},
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         isValidUrl: () => true,
         isValidIMSOrgId: () => true,
         hasText: (s) => !!(s && s.trim && s.trim().length > 0),

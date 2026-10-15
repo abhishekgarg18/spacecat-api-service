@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import {
   badRequest, createResponse, forbidden, notFound, ok,
 } from '@adobe/spacecat-shared-http-utils';
-import { hasText, isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 
 import { getBrandIdentity, brandOwnsPrimarySite } from '../support/brands-storage.js';

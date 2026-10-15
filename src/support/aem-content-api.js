@@ -13,7 +13,7 @@
 import {
   DELIVERY_TYPES,
   determineAEMCSPageId,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 const AEM_AUTHORED_TYPES = [
   DELIVERY_TYPES.AEM_CS,

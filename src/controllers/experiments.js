@@ -15,7 +15,7 @@ import {
   forbidden,
   ok,
 } from '@adobe/spacecat-shared-http-utils';
-import { isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ExperimentDto } from '../dto/experiment.js';
 import AccessControlUtil from '../support/access-control-util.js';

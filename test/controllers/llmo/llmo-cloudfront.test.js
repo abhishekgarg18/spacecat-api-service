@@ -208,7 +208,7 @@ describe('LlmoCloudFrontController', () => {
 
   const cfClientMocks = (accessControlMock) => ({
     '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-    '@adobe/spacecat-shared-utils': {
+    '@adobe-aem-sites/spacecat-shared-utils': {
       hasText: (str) => typeof str === 'string' && str.trim().length > 0,
       composeBaseURL: (domain) => (domain.startsWith('http') ? domain : `https://${domain}`),
     },

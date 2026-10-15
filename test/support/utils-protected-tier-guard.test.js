@@ -101,7 +101,7 @@ describe('onboardSingleSite — protected-tier preservation (SITES-49886)', func
           Object.assign(this, params || {});
         },
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         isValidUrl: () => true,
         isValidIMSOrgId: () => true,
         hasText: (s) => !!(s && s.trim && s.trim().length > 0),

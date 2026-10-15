@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isValidUrl } from '@adobe/spacecat-shared-utils';
+import { isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import BaseCommand from './base.js';
 import {
   extractURLFromSlackInput,

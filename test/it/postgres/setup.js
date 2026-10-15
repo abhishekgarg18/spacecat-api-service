@@ -285,8 +285,8 @@ export async function startContainers() {
   // depend on (the mock is published from that same package). Drift here would
   // silently test a different contract than production ships. A bumped client
   // whose mock image is not yet published makes the pull fail loudly — by design.
-  process.env.SERENITY_PE_MOCK_TAG = installedVersion('@adobe/spacecat-shared-project-engine-client');
-  process.env.SERENITY_UM_MOCK_TAG = installedVersion('@adobe/spacecat-shared-user-manager-client');
+  process.env.SERENITY_PE_MOCK_TAG = installedVersion('@adobe-aem-sites/spacecat-shared-project-engine-client');
+  process.env.SERENITY_UM_MOCK_TAG = installedVersion('@adobe-aem-sites/spacecat-shared-user-manager-client');
 
   // The Semrush mocks serve self-signed HTTPS. Disable TLS verification for this
   // IT-only process now — the readiness probe below runs before buildEnv/startServer

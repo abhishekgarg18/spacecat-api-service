@@ -1525,7 +1525,7 @@ describe('ephemeral-run-service', () => {
 
     it('returns empty array when all weeks have S3 files', async () => {
       // getLastNumberOfWeeks(3) returns [w, w-1, w-2]; stub all as present
-      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe/spacecat-shared-utils');
+      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe-aem-sites/spacecat-shared-utils');
       const weeks = getRealWeeks(3);
       const weekNums = weeks.map((p) => p.week);
       const ctx = makeListContext(weekNums);
@@ -1534,7 +1534,7 @@ describe('ephemeral-run-service', () => {
     });
 
     it('returns only missing weeks when some weeks have S3 files', async () => {
-      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe/spacecat-shared-utils');
+      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe-aem-sites/spacecat-shared-utils');
       const weeks = getRealWeeks(3);
       // Mark only the most-recent week as present
       const ctx = makeListContext([weeks[0].week]);
@@ -1738,7 +1738,7 @@ describe('ephemeral-run-service', () => {
     });
 
     it('enqueues only missing traffic-analysis weeks when some weeks already have S3 files', async () => {
-      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe/spacecat-shared-utils');
+      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe-aem-sites/spacecat-shared-utils');
       const ctx = createMockContext();
       const site = createMockSite();
       const config = createMockConfiguration();
@@ -1772,7 +1772,7 @@ describe('ephemeral-run-service', () => {
     });
 
     it('skips all traffic-analysis weeks and records import-fresh when all weeks have S3 files', async () => {
-      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe/spacecat-shared-utils');
+      const { getLastNumberOfWeeks: getRealWeeks } = await import('@adobe-aem-sites/spacecat-shared-utils');
       const ctx = createMockContext();
       const site = createMockSite();
       const config = createMockConfiguration();

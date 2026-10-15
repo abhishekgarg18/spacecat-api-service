@@ -50,7 +50,7 @@ describe('llmo-source', () => {
       env: { LLMO_HLX_API_KEY: 'test-key' },
     };
     const mod = await esmock('../../../src/controllers/llmo/llmo-source.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         SPACECAT_USER_AGENT: 'test-ua',
         tracingFetch: tracingFetchStub,
       },

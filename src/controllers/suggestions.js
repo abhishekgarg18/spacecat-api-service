@@ -30,7 +30,7 @@ import {
   isValidUrl,
   isWithinSiteScope,
   isPathPatternWithinSiteScope,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import {
   Audit,

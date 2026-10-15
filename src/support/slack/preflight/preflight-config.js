@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { AUTHORING_TYPES, hasText } from '@adobe/spacecat-shared-utils';
+import { AUTHORING_TYPES, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 export const ERROR_MESSAGE_PREFIX = ':x: ';
 export const SUCCESS_MESSAGE_PREFIX = ':white_check_mark: ';

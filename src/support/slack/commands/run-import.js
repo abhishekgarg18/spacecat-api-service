@@ -18,7 +18,7 @@ import {
   isNonEmptyArray,
   isNonEmptyObject,
   isValidUrl,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import BaseCommand from './base.js';
 import { triggerImportRun } from '../../utils.js';

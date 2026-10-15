@@ -12,7 +12,7 @@
 
 import wrap from '@adobe/helix-shared-wrap';
 import { helixStatus } from '@adobe/helix-status';
-import vaultSecrets from '@adobe/spacecat-shared-vault-secrets';
+import vaultSecrets from '@adobe-aem-sites/spacecat-shared-vault-secrets';
 import bodyData from '@adobe/helix-shared-body-data';
 import {
   badRequest,
@@ -34,7 +34,7 @@ import {
   elevatedSlackClientWrapper,
   SLACK_TARGETS,
 } from '@adobe/spacecat-shared-slack-client';
-import { hasText, isValidUUID, logWrapper } from '@adobe/spacecat-shared-utils';
+import { hasText, isValidUUID, logWrapper } from '@adobe-aem-sites/spacecat-shared-utils';
 import { traceIdResponseWrapper } from './support/trace-id-response-wrapper.js';
 import { ensureFetchResponseWrapper } from './support/ensure-fetch-response-wrapper.js';
 import { brandClaimsHeadResponseWrapper } from './support/brand-claims-head-response-wrapper.js';

@@ -19,7 +19,7 @@ import {
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
 import {
   AUTHORING_TYPES, DELIVERY_TYPES, isNonEmptyObject,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { getHeader } from '../support/http-headers.js';
 import { emitMetric, resolveEnvironment } from '../support/metrics-emf.js';

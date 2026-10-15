@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { throwOnPgConstraintViolation } from './errors.js';
 

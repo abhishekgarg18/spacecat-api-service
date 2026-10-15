@@ -11,7 +11,7 @@
  */
 
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
-import { isValidIMSOrgId } from '@adobe/spacecat-shared-utils';
+import { isValidIMSOrgId } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isInternalOrg } from '../../utils.js';
 import BaseCommand from './base.js';
 import {

@@ -37,7 +37,7 @@ describe('GetLlmoOpportunityUsageCommand', () => {
           sendFile: sendFileStub,
           extractURLFromSlackInput: extractURLFromSlackInputStub,
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl: (url) => url && url.startsWith('http'),
           SPACECAT_USER_AGENT: 'test-agent',
           tracingFetch: fetchStub,

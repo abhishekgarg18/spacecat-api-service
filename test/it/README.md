@@ -191,8 +191,8 @@ its test process and confirm that `spacecat-it-db` belongs to this disposable
 operator can remove only that test stack and its data:
 
 ```bash
-SERENITY_PE_MOCK_TAG="$(node -p "require('./node_modules/@adobe/spacecat-shared-project-engine-client/package.json').version")" \
-SERENITY_UM_MOCK_TAG="$(node -p "require('./node_modules/@adobe/spacecat-shared-user-manager-client/package.json').version")" \
+SERENITY_PE_MOCK_TAG="$(node -p "require('./node_modules/@adobe-aem-sites/spacecat-shared-project-engine-client/package.json').version")" \
+SERENITY_UM_MOCK_TAG="$(node -p "require('./node_modules/@adobe-aem-sites/spacecat-shared-user-manager-client/package.json').version")" \
 docker compose -p spacecat-api-service-it -f test/it/postgres/docker-compose.yml down -v
 ```
 
@@ -227,18 +227,18 @@ Each `describe` block calls `before(() => resetData())` which truncates all data
 
 ## Serenity E2E: Semrush vendor mocks
 
-The `/serenity/*` routes proxy to two external Semrush APIs (Project Engine + User Manager). To exercise them end to end — without a real IMS account or a live vendor — the harness boots **two stateful [Counterfact](https://counterfact.dev) mock containers**, published as **public GHCR images** from the same `spacecat-shared` packages that provide the typed clients:
+The `/serenity/*` routes proxy to two external Semrush APIs (Project Engine + User Manager). To exercise them end to end — without a real IMS account or a live vendor — the harness boots **two stateful [Counterfact](https://counterfact.dev) mock containers**, published as **private GHCR images** (`ghcr.io/adobe-aem-sites`) from the same `spacecat-shared` packages that provide the typed clients:
 
 | Service (compose) | Image | Serves prefix | Host port |
 |---|---|---|---|
-| `project-engine-mock` | `ghcr.io/adobe/spacecat-shared-project-engine-client-mock` | `/enterprise/projects/api` | 8443 |
-| `user-manager-mock` | `ghcr.io/adobe/spacecat-shared-user-manager-client-mock` | `/enterprise/users/api` | 8444 |
+| `project-engine-mock` | `ghcr.io/adobe-aem-sites/spacecat-shared-project-engine-client-mock` | `/enterprise/projects/api` | 8443 |
+| `user-manager-mock` | `ghcr.io/adobe-aem-sites/spacecat-shared-user-manager-client-mock` | `/enterprise/users/api` | 8444 |
 
-The images are public, so **no registry credentials are needed** for them (only the data-service image still needs ECR). Each serves self-signed HTTPS (Caddy → Counterfact on `:4010` internally).
+The images are private: CI logs in to `ghcr.io` with the workflow token (`it-postgres-ghcr-login` in `.github/workflows/ci.yaml`, which also grants `packages: read`), and each package gives this repository read access (package settings, **Manage Actions access**). Locally, run `docker login ghcr.io` with a token that has `read:packages`. The data-service image still needs ECR. Each serves self-signed HTTPS (Caddy → Counterfact on `:4010` internally).
 
 ### How it's wired here
 
-- **Image tag = the installed client version.** `setup.js` (`installedVersion()`) reads the installed `@adobe/spacecat-shared-{project-engine,user-manager}-client` version and exports `SERENITY_PE_MOCK_TAG` / `SERENITY_UM_MOCK_TAG`, which `docker-compose.yml` interpolates. The mock is built from the same package as the client, so this guarantees the test runs against the contract version we ship. There is **no fallback** — the compose `${...:?}` form fails hard if the tag is unset, and a client bumped to a version whose mock image isn't published yet fails the pull (forcing the mock to be released in lockstep).
+- **Image tag = the installed client version.** `setup.js` (`installedVersion()`) reads the installed `@adobe-aem-sites/spacecat-shared-{project-engine,user-manager}-client` version and exports `SERENITY_PE_MOCK_TAG` / `SERENITY_UM_MOCK_TAG`, which `docker-compose.yml` interpolates. The mock is built from the same package as the client, so this guarantees the test runs against the contract version we ship. There is **no fallback** — the compose `${...:?}` form fails hard if the tag is unset, and a client bumped to a version whose mock image isn't published yet fails the pull (forcing the mock to be released in lockstep).
 - **Standalone async-publish contract:** the Project Engine image pinned to the installed client version predates the standalone `/v2/.../aio/publish` and `/status` paths. Compose mounts `postgres/project-engine.Caddyfile`, which maps POST to its stateful synchronous legacy publish handler and changes only its successful 200 into the async contract's 202 (no response body); errors retain their statuses. The status route returns 200 with `done` and RFC 3339 timestamps generated on read. This is only an IT compatibility layer: unlike real upstream, its timestamp is not stored per attempt and GET before POST represents a valid older attempt, not a 404. Freshness/404 and status rejection behavior are covered by unit tests. Both v2 matchers require `Authorization: Bearer` and reject `Auth-Data-Jwt`, so the finalize smoke fails on the production regression.
 - **Transport target (`env.js`):** `SEMRUSH_PROJECTS_BASE_URL` → PE mock, `SEMRUSH_USERS_BASE_URL` → UM mock (the User-Manager origin split landed in api-service#2656; it falls back to the projects host when unset, so production needs no new config). `NODE_TLS_REJECT_UNAUTHORIZED=0` trusts the self-signed certs (IT process only). **None of these need Vault / deployed-env config.**
 - **Auth (`SERENITY_ALLOW_NON_IMS_AUTH=true`, test-only):** the serenity controller normally forwards only IMS-typed tokens. This flag lets the harness's non-IMS JWT through. The Caddy adapter validates the async routes' external header shape; the legacy mock behind it accepts the test token without validating real IMS identity. Production validates the forwarded IMS Bearer end to end. The flag is never set in a deployed environment.
@@ -249,7 +249,7 @@ The images are public, so **no registry credentials are needed** for them (only 
 
 ### Where the mocks are developed (and how to learn more)
 
-The mocks live in **`adobe/spacecat-shared`**, inside each client package (`packages/spacecat-shared-{project-engine,user-manager}-client/`). Authoritative docs are on that repo's `main`:
+The mocks live in **`Adobe-AEM-Sites/spacecat-shared`**, inside each client package (`packages/spacecat-shared-{project-engine,user-manager}-client/`). Authoritative docs are on that repo's `main`:
 
 - `docs/mock-usage.md` — control routes (`__reset`/`__seed`/`__dump`/`__quota`), auth behaviour, seed selection (`MOCK_SEED`).
 - `docs/mock-statefulness.md` — the in-memory store model and how writes persist within a run.

@@ -91,7 +91,7 @@ describe('UpdateSitesAuditsCommand', () => {
       text: () => Promise.resolve('https://site1.com\nhttps://site2.com'),
     });
     ToggleSiteAuditCommand = await esmock('../../../../src/support/slack/commands/toggle-site-audit.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         tracingFetch: fetchStub,
       },
     });
@@ -561,7 +561,7 @@ describe('UpdateSitesAuditsCommand', () => {
       });
 
       ToggleSiteAuditCommandWithProfile = await esmock('../../../../src/support/slack/commands/toggle-site-audit.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: fetchStub,
         },
         '../../../../src/utils/slack/base.js': {

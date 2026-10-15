@@ -286,7 +286,7 @@ const INVALID_TARGET_RE = /[\s@\\<>"'`?#:%\x00-\x1f\x7f]|\/\/|\.\./;
  *
  * Note: `www` is intentionally preserved here (Semrush treats `www.x`/`x` alike),
  * unlike the customer-config `stripWWW`/`composeBaseURL` helpers in
- * `@adobe/spacecat-shared-utils` — this is a Semrush-target normalizer, not the
+ * `@adobe-aem-sites/spacecat-shared-utils` — this is a Semrush-target normalizer, not the
  * canonical customer-URL normalizer; do not swap one for the other.
  *
  * @param {string|null|undefined} raw

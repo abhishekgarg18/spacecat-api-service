@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText, isValidEmail, isValidUrl } from '@adobe/spacecat-shared-utils';
+import { hasText, isValidEmail, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import { PRODUCTS_CAPABILITIES } from '../routes/facs-capabilities.js';
 import { getBrandIdentity } from './brands-storage.js';
 import { sendEmail } from './email-service.js';

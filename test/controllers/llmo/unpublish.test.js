@@ -74,7 +74,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -123,7 +123,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -157,7 +157,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -182,7 +182,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       const envWithoutToken = { HLX_ONBOARDING_TOKEN: undefined };
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -208,7 +208,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       mockTracingFetch.onCall(0).rejects(new Error('Network error'));
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -236,7 +236,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       const mockTracingFetch = sinon.stub();
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -294,7 +294,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -325,7 +325,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -364,7 +364,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -410,7 +410,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -472,7 +472,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -533,7 +533,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -595,7 +595,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -647,7 +647,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -690,7 +690,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -749,7 +749,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -804,7 +804,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -863,7 +863,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -918,7 +918,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       mockTracingFetch.onCall(3).rejects(new Error('Connection refused'));
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -951,7 +951,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       // So let's test it more directly by ensuring the pattern is consistent
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -1013,7 +1013,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { deleteSharePointFolder } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
         '@adobe/spacecat-helix-content-sdk': {
@@ -1123,7 +1123,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { unpublishFromAdminHlx } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
       });
@@ -1159,7 +1159,7 @@ describe('LLMO Bulk Unpublish Functions', () => {
       });
 
       const { unpublishFromAdminHlx } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
       });

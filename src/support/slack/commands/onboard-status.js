@@ -15,7 +15,7 @@ import {
   getOpportunityTitle,
   AUDIT_OPPORTUNITY_MAP,
   computeAuditCompletion,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { extractURLFromSlackInput, loadProfileConfig } from '../../../utils/slack/base.js';
 import { buildScrapingSection } from './onboard-status-scraping.js';
 import BaseCommand from './base.js';

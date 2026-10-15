@@ -11,7 +11,7 @@
  */
 
 import Busboy from 'busboy';
-import { isObject } from '@adobe/spacecat-shared-utils';
+import { isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Parses the data from a request with multipart/form-data content type.

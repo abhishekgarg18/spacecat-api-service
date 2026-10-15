@@ -15,7 +15,7 @@ import { getDomain } from 'tldts';
 import {
   ok, badRequest, notFound, forbidden, unauthorized, internalServerError, createResponse,
 } from '@adobe/spacecat-shared-http-utils';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import AkamaiClient, {
   normalizeDomain, defaultRuleHasCaching, getDefaultOriginSsl,

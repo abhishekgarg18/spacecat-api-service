@@ -15,7 +15,7 @@ import {
 } from '@adobe/spacecat-shared-http-utils';
 import {
   hasText, isArray, isNonEmptyObject, isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import AccessControlUtil from '../support/access-control-util.js';
 import { AgenticRuleDto } from '../dto/agentic-rule.js';

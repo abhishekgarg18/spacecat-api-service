@@ -521,7 +521,7 @@ whole file, not something introduced by this change.
 
 **Root cause:** `test/it/postgres/docker-compose.yml` only ships two Semrush vendor
 mocks — `project-engine-mock` and `user-manager-mock` — Counterfact mocks of the
-classic Semrush Project Engine API (`@adobe/spacecat-shared-project-engine-client`:
+classic Semrush Project Engine API (`@adobe-aem-sites/spacecat-shared-project-engine-client`:
 markets/tags/prompts/models) used by `SerenityController`. There is **no mock for the
 Elements API** (`POST .../products/ai/elements/{elementId}/data`) that
 `ElementsController` (and this endpoint) depends on — confirmed by inspecting the

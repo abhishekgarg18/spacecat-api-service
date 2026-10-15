@@ -52,7 +52,7 @@ over the smaller file list in `tsconfig.strict.json`.
 
 ## Known idioms / gotchas (matched in the existing files)
 
-- **`hasText` is NOT a type guard.** `@adobe/spacecat-shared-utils`'s `hasText`
+- **`hasText` is NOT a type guard.** `@adobe-aem-sites/spacecat-shared-utils`'s `hasText`
   is typed `(str: string): boolean`, so it does not narrow `string | null` →
   `string`. Narrow locally: `if (!x || !hasText(x)) { ... }`. Do not change the
   shared helper.

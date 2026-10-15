@@ -43,7 +43,7 @@ Review the branch `{{branch_name:current}}` against `{{base_branch:origin/main}}
 - [ ] **DTOs & Models**: DTOs used, no raw database models leaked
 - [ ] **Tests**: Behavior changes covered, fixtures updated
 - [ ] **HTTP Helpers**: Using @adobe/spacecat-shared-http-utils
-- [ ] **Shared Utils**: Using @adobe/spacecat-shared-utils instead of custom checks whenever possible
+- [ ] **Shared Utils**: Using @adobe-aem-sites/spacecat-shared-utils instead of custom checks whenever possible
 - [ ] **Documentation**: OpenAPI specs if endpoints changed, README, config/default.json updated for new features
 
 ## Final Assessment

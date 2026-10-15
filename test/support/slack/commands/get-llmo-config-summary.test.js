@@ -32,7 +32,7 @@ describe('GetLlmoConfigSummaryCommand', () => {
       '../../../../src/support/slack/commands/get-llmo-config-summary.js',
       {
         '../../../../src/utils/slack/base.js': { sendFile: sendFileStub },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           llmoConfig: { readConfig: readConfigStub },
           isValidUrl: (url) => url && url.startsWith('http'),
         },

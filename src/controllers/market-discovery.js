@@ -46,7 +46,7 @@ import {
   badRequest, forbidden, notFound, internalServerError, createResponse,
 } from '@adobe/spacecat-shared-http-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
-import { hasText, isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import AccessControlUtil from '../support/access-control-util.js';
 import { cachedOk } from '../support/cached-response.js';

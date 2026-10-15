@@ -29,7 +29,7 @@ before(async () => {
     '../../../../src/support/utils.js': {
       triggerA11yCodefixForOpportunity: triggerA11yCodefixStub,
     },
-    '@adobe/spacecat-shared-utils': {
+    '@adobe-aem-sites/spacecat-shared-utils': {
       hasText: (val) => typeof val === 'string' && val.trim().length > 0,
       buildAggregationKeyFromSuggestion: buildAggregationKeyFromSuggestionStub,
     },

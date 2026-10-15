@@ -72,7 +72,7 @@ describe('llmo-query-handler', () => {
       '../../../src/controllers/llmo/llmo-query-handler.js',
       {},
       {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: 'test-user-agent',
           tracingFetch: tracingFetchStub,
         },

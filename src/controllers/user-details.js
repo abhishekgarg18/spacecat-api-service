@@ -21,7 +21,7 @@ import {
   hasText,
   isNonEmptyObject,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import AccessControlUtil from '../support/access-control-util.js';
 import { resolveCallerImsUserId } from '../support/utils.js';

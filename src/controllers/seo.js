@@ -11,7 +11,7 @@
  */
 
 import { createResponse } from '@adobe/spacecat-shared-http-utils';
-import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { authorizeOrgAccess } from '../support/org-access.js';
 import { getBrandById } from '../support/brands-storage.js';

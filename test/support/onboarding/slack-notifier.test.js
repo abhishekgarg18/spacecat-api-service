@@ -28,7 +28,7 @@ describe('notifyProvisioningFailure', () => {
     sandbox = sinon.createSandbox();
     fetchStub = sandbox.stub();
     ({ notifyProvisioningFailure } = await esmock('../../../src/support/onboarding/slack-notifier.js', {
-      '@adobe/spacecat-shared-utils': { tracingFetch: fetchStub },
+      '@adobe-aem-sites/spacecat-shared-utils': { tracingFetch: fetchStub },
     }));
   });
 

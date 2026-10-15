@@ -16,7 +16,7 @@ import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 
 import { S3Client } from '@aws-sdk/client-s3';
-import { llmoConfig } from '@adobe/spacecat-shared-utils';
+import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
 
 use(sinonChai);
 
@@ -84,7 +84,7 @@ describe('GetPromptUsageCommand', () => {
       '../../../../src/support/slack/commands/get-prompt-usage.js',
       {
         '../../../../src/utils/slack/base.js': { sendFile: sendFileStub },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           llmoConfig: { readConfig: readConfigStub },
         },
       },

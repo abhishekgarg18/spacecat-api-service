@@ -11,7 +11,7 @@
  */
 
 import { forbidden, internalServerError, ok } from '@adobe/spacecat-shared-http-utils';
-import { isNonEmptyObject } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import AccessControlUtil from '../support/access-control-util.js';
 

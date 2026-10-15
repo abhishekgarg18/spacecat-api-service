@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { getTraceId } from '@adobe/spacecat-shared-utils';
+import { getTraceId } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Adds `x-trace-id` to the HTTP response for distributed tracing.

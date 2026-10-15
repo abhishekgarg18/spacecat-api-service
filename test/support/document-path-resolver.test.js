@@ -31,7 +31,7 @@ describe('document-path-resolver', () => {
     getPageEditUrlStub = sandbox.stub().resolves(null);
 
     const module = await esmock('../../src/support/document-path-resolver.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         determineAEMCSPageId: determineAEMCSPageIdStub,
         getPageEditUrl: getPageEditUrlStub,
         prependSchema: (url) => (url.startsWith('http') ? url : `https://${url}`),

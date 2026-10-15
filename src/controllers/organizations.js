@@ -22,7 +22,7 @@ import {
   isObject,
   isString,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
 import { Response } from '@adobe/fetch';
 import TierClient from '@adobe/spacecat-shared-tier-client';

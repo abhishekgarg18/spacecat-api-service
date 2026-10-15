@@ -11,7 +11,7 @@
  */
 
 import { promises as dns } from 'dns';
-import { tracingFetch as fetch, SPACECAT_USER_AGENT } from '@adobe/spacecat-shared-utils';
+import { tracingFetch as fetch, SPACECAT_USER_AGENT } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /* ============================================================================
  * Phase 1 — Adobe-managed CDN fast-path (DNS-only).

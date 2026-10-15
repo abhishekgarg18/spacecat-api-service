@@ -12,7 +12,7 @@
 
 // todo: prototype - untested
 /* c8 ignore start */
-import { isNonEmptyArray } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyArray } from '@adobe-aem-sites/spacecat-shared-utils';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';

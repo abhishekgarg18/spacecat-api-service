@@ -18,7 +18,7 @@ import nock from 'nock';
 import esmock from 'esmock';
 
 import TierClient from '@adobe/spacecat-shared-tier-client';
-import { AUTHORING_TYPES, DELIVERY_TYPES } from '@adobe/spacecat-shared-utils';
+import { AUTHORING_TYPES, DELIVERY_TYPES } from '@adobe-aem-sites/spacecat-shared-utils';
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
 import {
   createProject,

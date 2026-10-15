@@ -140,7 +140,7 @@ describe('AEM Content API support', () => {
       ({ resolvePageIds } = await esmock(
         '../../src/support/aem-content-api.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             DELIVERY_TYPES: { AEM_CS: 'aem_cs', AEM_AMS: 'aem_ams' },
             determineAEMCSPageId: determineAEMCSPageIdStub,
           },

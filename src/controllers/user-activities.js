@@ -21,7 +21,7 @@ import {
 import {
   isNonEmptyObject,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { TrialUserActivity as TrialUserActivityModel, Entitlement as EntitlementModel, TrialUser as TrialUserModel } from '@adobe/spacecat-shared-data-access';
 import { UserActivityDto } from '../dto/user-activity.js';
 import AccessControlUtil from '../support/access-control-util.js';

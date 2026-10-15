@@ -11,7 +11,7 @@
  */
 import { parse } from 'node-html-parser';
 import { Octokit } from '@octokit/rest';
-import { tracingFetch as fetch } from '@adobe/spacecat-shared-utils';
+import { tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
 /**
  * Scrapes the GitHub organization name from the organization's GitHub page.
  *

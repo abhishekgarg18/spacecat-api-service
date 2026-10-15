@@ -87,7 +87,7 @@ describe('GetSiteAuditsCommand', () => {
 
       // Mock the module with our customized isValidUrl function
       const CustomGetSiteAuditsCommand = await esmock('../../../../src/support/slack/commands/get-site-audits.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl: isValidUrlStub, // Override just this function
         },
         '../../../../src/utils/slack/base.js': {

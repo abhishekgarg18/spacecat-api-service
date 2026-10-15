@@ -24,7 +24,7 @@ import {
   isNonEmptyObject,
   arrayEquals,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { Opportunity as OpportunityModel } from '@adobe/spacecat-shared-data-access';
 import { OpportunityDto } from '../dto/opportunity.js';
 import { isValidLocale } from '../utils/validations.js';

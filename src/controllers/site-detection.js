@@ -15,7 +15,7 @@ import {
   isInteger,
   isNonEmptyObject,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   accepted, badRequest, internalServerError, ok,
 } from '@adobe/spacecat-shared-http-utils';

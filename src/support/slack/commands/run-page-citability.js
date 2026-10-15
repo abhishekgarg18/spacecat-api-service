@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isNonEmptyArray, isValidUrl } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyArray, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import BaseCommand from './base.js';
 import {

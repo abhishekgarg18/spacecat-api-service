@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import BaseCommand from './base.js';
 import { getBrandBySite, setBrandClaimsEnabled } from '../../brands-storage.js';
 import { extractURLFromSlackInput, postErrorMessage } from '../../../utils/slack/base.js';

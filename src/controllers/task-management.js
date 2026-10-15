@@ -25,8 +25,8 @@ import {
   notFound,
   ok,
 } from '@adobe/spacecat-shared-http-utils';
-import { TicketClientFactory } from '@adobe/spacecat-shared-ticket-client';
-import { hasText, isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { TicketClientFactory } from '@adobe-aem-sites/spacecat-shared-ticket-client';
+import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 import { TaskManagementConnectionDto } from '../dto/task-management-connection.js';
 import { TicketDto } from '../dto/ticket.js';

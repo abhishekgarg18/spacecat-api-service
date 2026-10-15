@@ -14,7 +14,7 @@ import {
   isNonEmptyArray,
   isValidUrl,
   tracingFetch as fetch,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { Readable } from 'stream';
 import { parse } from 'csv';
 import BaseCommand from './base.js';

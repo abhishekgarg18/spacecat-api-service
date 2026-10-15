@@ -49,12 +49,12 @@ describe('Semrush REST transport — v3 metadata write surface (LLMO-6289)', () 
     const mod = await esmock(
       '../../../src/support/serenity/rest-transport.js',
       {
-        '@adobe/spacecat-shared-project-engine-client': {
+        '@adobe-aem-sites/spacecat-shared-project-engine-client': {
           createSerenityProjectEngineTransport: () => facade,
           createSerenityProjectEngineApiClient: () => ({ GET: sandbox.stub() }),
           ProjectEngineApiError: class ProjectEngineApiError extends Error {},
         },
-        '@adobe/spacecat-shared-user-manager-client': {
+        '@adobe-aem-sites/spacecat-shared-user-manager-client': {
           createSerenityUserManagerApiClient: () => ({}),
         },
       },

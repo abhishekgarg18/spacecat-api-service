@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isValidUrl, getLastNumberOfWeeks } from '@adobe/spacecat-shared-utils';
+import { isValidUrl, getLastNumberOfWeeks } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   extractURLFromSlackInput,
   postErrorMessage,

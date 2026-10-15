@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isNonEmptyObject, isValidUrl } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import BaseCommand from './base.js';
 import { postErrorMessage, extractURLFromSlackInput } from '../../../utils/slack/base.js';
 import { REPORT_TYPES } from '../../../utils/constants.js';

@@ -39,7 +39,7 @@
  * its callers and their contract do not.
  */
 
-import { hasText, isObject, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { hasText, isObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 export const PROJECT_IDS_ENV_VAR = 'BRAND24_PROJECT_IDS';
 

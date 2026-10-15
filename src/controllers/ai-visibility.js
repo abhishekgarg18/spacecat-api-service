@@ -15,7 +15,7 @@ import {
   internalServerError,
   createResponse,
 } from '@adobe/spacecat-shared-http-utils';
-import { isNonEmptyObject } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 import { getGrpcClients } from '../support/ai-visibility/grpc-transport.js';
 import { normalizeVisibilityV1SuccessfulBody } from '../support/ai-visibility/visibility-normalize.js';
 import { attachSrFiltersToSuccessfulBody } from '../support/ai-visibility/visibility-filters.js';

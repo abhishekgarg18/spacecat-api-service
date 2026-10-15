@@ -21,7 +21,7 @@ import {
 } from '@adobe/spacecat-shared-http-utils';
 import {
   hasText,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 function ConsentBannerController(ctx) {
   const { s3 } = ctx;

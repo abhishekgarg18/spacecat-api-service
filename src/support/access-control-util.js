@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isNonEmptyObject, hasText } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   TrialUser as TrialUserModel,
   Entitlement as EntitlementModel,

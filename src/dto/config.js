@@ -11,7 +11,7 @@
  */
 
 import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import { isNonEmptyObject } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 const sanitizeConfig = (config) => {
   if (!isNonEmptyObject(config)) {

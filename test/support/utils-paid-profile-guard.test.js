@@ -42,7 +42,7 @@ describe('onboardSingleSite — paid profile guard', () => {
         // eslint-disable-next-line func-style
         StartExecutionCommand: function StartExecutionCommand() {},
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         isValidUrl: () => true,
         isValidIMSOrgId: () => true,
         hasText: (s) => !!(s && s.trim && s.trim().length > 0),
@@ -547,7 +547,7 @@ describe('onboardSingleSite — paid profile guard', () => {
         '../../src/support/utils.js',
         {
           ...sharedMocks,
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             ...sharedUtils,
             resolveCanonicalUrl: sinon.stub().resolves('https://www.example.com'),
           },
@@ -558,7 +558,7 @@ describe('onboardSingleSite — paid profile guard', () => {
         '../../src/support/utils.js',
         {
           ...sharedMocks,
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             ...sharedUtils,
             resolveCanonicalUrl: sinon.stub().resolves(null),
           },
@@ -569,7 +569,7 @@ describe('onboardSingleSite — paid profile guard', () => {
         '../../src/support/utils.js',
         {
           ...sharedMocks,
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             ...sharedUtils,
             resolveCanonicalUrl: sinon.stub().resolves(undefined),
           },
@@ -580,7 +580,7 @@ describe('onboardSingleSite — paid profile guard', () => {
         '../../src/support/utils.js',
         {
           ...sharedMocks,
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             ...sharedUtils,
             resolveCanonicalUrl: sinon.stub().resolves(''),
           },

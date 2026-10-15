@@ -39,7 +39,7 @@ describe('atomic-strategy-helper', () => {
     ({ createAtomicStrategy, deleteAtomicStrategy } = await esmock(
       '../../src/support/atomic-strategy-helper.js',
       {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           llmoStrategy: {
             readStrategy: readStrategyStub,
             writeStrategy: writeStrategyStub,
@@ -238,7 +238,7 @@ describe('atomic-strategy-helper', () => {
   it('writes data that round-trips through the F1 strategyWorkspaceData schema', async () => {
     // Lock the contract: what writeStrategy receives must parse cleanly via
     // the F1 schema, otherwise the next reader breaks.
-    const { llmoStrategy: realLlmoStrategy } = await import('@adobe/spacecat-shared-utils');
+    const { llmoStrategy: realLlmoStrategy } = await import('@adobe-aem-sites/spacecat-shared-utils');
     const realSchema = realLlmoStrategy.strategyWorkspaceData;
 
     readStrategyStub.resolves({

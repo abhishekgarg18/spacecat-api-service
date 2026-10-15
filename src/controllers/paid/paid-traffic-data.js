@@ -11,7 +11,7 @@
  */
 
 import crypto from 'crypto';
-import { getWeekInfo } from '@adobe/spacecat-shared-utils';
+import { getWeekInfo } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   AWSAthenaClient,
   TrafficDataWithCWVDto,

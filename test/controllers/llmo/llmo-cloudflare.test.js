@@ -56,7 +56,7 @@ describe('LlmoCloudflareController', () => {
           createFrom: () => mockTokowakaClient,
         },
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         hasText: (v) => typeof v === 'string' && v.trim().length > 0,
         tracingFetch: (...args) => mockFetch(...args),
       },

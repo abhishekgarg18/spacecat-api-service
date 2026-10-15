@@ -42,7 +42,7 @@ describe('edge-routing-utils', () => {
     calculateForwardedHostStub = sandbox.stub();
 
     edgeUtils = await esmock('../../src/support/edge-routing-utils.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         isObject: (v) => v !== null && typeof v === 'object' && !Array.isArray(v),
         isValidUrl: (v) => {
           try {
@@ -286,7 +286,7 @@ describe('edge-routing-utils', () => {
       detectCdnStub = sandbox.stub().resolves(null);
       edgeUtilsDns = await esmock('../../src/support/edge-routing-utils.js', {
         dns: { promises: dnsPromises },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isObject: (v) => v !== null && typeof v === 'object' && !Array.isArray(v),
           isValidUrl: (v) => {
             try {
@@ -446,7 +446,7 @@ describe('edge-routing-utils', () => {
 
     beforeEach(async () => {
       edgeUtilsResolve = await esmock('../../src/support/edge-routing-utils.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isObject: (v) => v !== null && typeof v === 'object' && !Array.isArray(v),
           isValidUrl: () => true,
           tracingFetch: fetchStub,

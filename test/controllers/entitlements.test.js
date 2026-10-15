@@ -18,7 +18,7 @@ import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import TierClient from '@adobe/spacecat-shared-tier-client';
 import DrsClient from '@adobe/spacecat-shared-drs-client';
-import { llmoConfig } from '@adobe/spacecat-shared-utils';
+import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import EntitlementsController from '../../src/controllers/entitlements.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';

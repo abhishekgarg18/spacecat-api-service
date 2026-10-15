@@ -16,7 +16,7 @@ import {
   notFound,
   forbidden,
 } from '@adobe/spacecat-shared-http-utils';
-import { isValidUUID, isNonEmptyArray } from '@adobe/spacecat-shared-utils';
+import { isValidUUID, isNonEmptyArray } from '@adobe-aem-sites/spacecat-shared-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 
 const AUDIT_TYPE_PAID = 'paid';

@@ -12,7 +12,7 @@
 
 import { promises as dns } from 'dns';
 import { getDomain } from 'tldts';
-import { isObject, isValidUrl, tracingFetch as fetch } from '@adobe/spacecat-shared-utils';
+import { isObject, isValidUrl, tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
 import { calculateForwardedHost } from '@adobe/spacecat-shared-tokowaka-client';
 import { CDN_TYPES } from '../controllers/llmo/llmo-utils.js';
 import {

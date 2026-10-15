@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { hasText, siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils';
+import { hasText, siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from '../../utils.js';
 import {

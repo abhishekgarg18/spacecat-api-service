@@ -33,7 +33,7 @@ describe('DetectBotBlockerCommand', () => {
     ({ default: DetectBotBlockerCommand } = await esmock(
       '../../../../src/support/slack/commands/detect-bot-blocker.js',
       {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           isValidUrl: (url) => url.startsWith('http'),
           detectBotBlocker: checkBotProtectionStub,
         },

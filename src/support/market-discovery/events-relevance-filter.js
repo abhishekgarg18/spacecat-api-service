@@ -53,7 +53,7 @@
 
 import { createHash } from 'node:crypto';
 import { AzureChatOpenAI } from '@langchain/openai';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { contentToString } from '../intent-classifier.js';
 

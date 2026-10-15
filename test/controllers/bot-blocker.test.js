@@ -72,7 +72,7 @@ describe('Bot Blocker Controller', () => {
     isValidUUIDStub = sandbox.stub().returns(true); // Always return true for valid UUID tests
 
     BotBlockerController = await esmock('../../src/controllers/bot-blocker.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         isNonEmptyObject: (obj) => obj !== null && typeof obj === 'object' && Object.keys(obj).length > 0,
         isValidUUID: isValidUUIDStub,
         detectBotBlocker: detectBotBlockerStub,

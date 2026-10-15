@@ -18,7 +18,7 @@ import {
   GetDeliverySourceCommand,
   DescribeDeliveriesCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 // CDN vended-log delivery control plane and the Adobe cross-account destination both live in
 // us-east-1 (see spacecat-auth-service cdn-logs provisioning).

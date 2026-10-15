@@ -18,7 +18,7 @@ import {
   internalServerError,
   notFound,
 } from '@adobe/spacecat-shared-http-utils';
-import { hasText, isObject } from '@adobe/spacecat-shared-utils';
+import { hasText, isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import SlackHandler from '../support/slack/slack-handler.js';
 import commands from '../support/slack/commands.js';

@@ -14,8 +14,8 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { hasText } from '@adobe/spacecat-shared-utils';
-import { ProjectEngineApiError } from '@adobe/spacecat-shared-project-engine-client';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 
 import {
   ensureSubworkspace,

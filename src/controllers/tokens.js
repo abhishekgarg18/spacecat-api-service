@@ -22,7 +22,7 @@ import {
   isValidUUID,
   hasText,
   isInteger,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { TokenDto } from '../dto/token.js';
 import { SuggestionGrantDto } from '../dto/suggestion-grant.js';

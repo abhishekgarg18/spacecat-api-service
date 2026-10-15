@@ -24,7 +24,7 @@ import {
   isObject,
   isString,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ProjectDto } from '../dto/project.js';
 import { SiteDto } from '../dto/site.js';

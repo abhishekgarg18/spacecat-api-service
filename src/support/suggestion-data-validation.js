@@ -46,7 +46,7 @@
  * sanitization in the UI remains the primary control.
  */
 
-import { isObject } from '@adobe/spacecat-shared-utils';
+import { isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Elements that can execute script, load foreign content, or re-target the

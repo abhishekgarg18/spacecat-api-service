@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isObject } from '@adobe/spacecat-shared-utils';
+import { isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**
  * Base command factory function.

@@ -14,7 +14,7 @@ import { randomUUID } from 'crypto';
 import { SFNClient, StartExecutionCommand } from '@aws-sdk/client-sfn';
 import {
   getLastNumberOfWeeks, getDateRanges, composeBaseURL, getStoredMetrics,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
 import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
 import {

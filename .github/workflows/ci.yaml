@@ -5,6 +5,8 @@ permissions:
   id-token: write
   contents: write
   issues: read
+  # it-postgres pulls the private ghcr.io/adobe-aem-sites client mock images.
+  packages: read
   pull-requests: write
 
 on:
@@ -51,8 +53,8 @@ jobs:
   # it-postgres.
   ci:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # Immutable timeout input pending Adobe-AEM-Sites/mysticat-ci#6 release.
-    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@3da5d19626afef351988af106dc45c74245ef407
+    # v3.7.0 adds the it-postgres-timeout-minutes and it-postgres-ghcr-login inputs.
+    uses: Adobe-AEM-Sites/mysticat-ci/.github/workflows/service-ci.yaml@v3.7.0
     with:
       service-name: api-service
       # The default `gh-hosted` runner (2 vCPU, 7.8 GB, no swap) is killed with
@@ -63,6 +65,7 @@ jobs:
       docs-lint: true
       it-postgres: true
       it-postgres-timeout-minutes: 30
+      it-postgres-ghcr-login: true
       vpc-enabled: true
       bundle-build: true
       dedup-pr-runs: true

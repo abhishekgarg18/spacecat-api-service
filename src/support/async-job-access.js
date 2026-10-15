@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { notFound } from '@adobe/spacecat-shared-http-utils';
 import AccessControlUtil from './access-control-util.js';
 

@@ -18,7 +18,7 @@ import {
 } from '@adobe/spacecat-shared-http-utils';
 import {
   hasText, isValidUrl, isNonEmptyObject,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 import { CAP_CONFIGURATION_WRITE } from '../routes/capability-constants.js';
 

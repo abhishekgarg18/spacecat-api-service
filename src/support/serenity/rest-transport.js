@@ -12,13 +12,13 @@
 
 // @ts-check
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   createSerenityProjectEngineApiClient,
   createSerenityProjectEngineTransport,
   ProjectEngineApiError,
-} from '@adobe/spacecat-shared-project-engine-client';
-import { createSerenityUserManagerApiClient } from '@adobe/spacecat-shared-user-manager-client';
+} from '@adobe-aem-sites/spacecat-shared-project-engine-client';
+import { createSerenityUserManagerApiClient } from '@adobe-aem-sites/spacecat-shared-user-manager-client';
 import { ErrorWithStatusCode } from '../utils.js';
 import { SerenityTransportError } from './serenity-transport-error.js';
 import { endpointOf } from '../url-utils.js';
@@ -56,9 +56,9 @@ export const DEFAULT_TIMEOUT_MS = 15_000;
  * except the two async AIO publish operations, whose standalone OpenAPI contract is newer than the
  * published Project Engine client and is localized at their call sites below.
  *
- * @typedef {import('@adobe/spacecat-shared-project-engine-client').
+ * @typedef {import('@adobe-aem-sites/spacecat-shared-project-engine-client').
  *   SerenityProjectEngineTransport} PeTransport
- * @typedef {import('@adobe/spacecat-shared-user-manager-client').
+ * @typedef {import('@adobe-aem-sites/spacecat-shared-user-manager-client').
  *   components['schemas']} UmSchemas
  */
 

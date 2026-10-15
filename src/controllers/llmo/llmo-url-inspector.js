@@ -13,7 +13,7 @@
 import {
   badRequest, forbidden, internalServerError,
 } from '@adobe/spacecat-shared-http-utils';
-import { isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import {
   withBrandPresenceAuth,

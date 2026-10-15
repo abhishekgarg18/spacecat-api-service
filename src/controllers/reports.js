@@ -22,7 +22,7 @@ import {
   hasText,
   isNonEmptyObject,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   Report as ReportModel,
 } from '@adobe/spacecat-shared-data-access';

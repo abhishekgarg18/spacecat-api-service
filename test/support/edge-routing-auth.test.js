@@ -48,7 +48,7 @@ describe('edge-routing-auth', () => {
         getCookieValue: (...args) => getCookieValueStub(...args),
         exchangePromiseToken: (...args) => exchangePromiseTokenStub(...args),
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         hasText: (str) => typeof str === 'string' && str.trim().length > 0,
       },
       '@adobe/spacecat-shared-data-access': {

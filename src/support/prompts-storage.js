@@ -12,7 +12,7 @@
  */
 
 import crypto from 'node:crypto';
-import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { classifyIntents } from './intent-classifier.js';
 import { throwOnPgConstraintViolation } from './errors.js';

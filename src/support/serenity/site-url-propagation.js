@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { siteIdentityFromUrlString } from '@adobe/spacecat-shared-utils';
+import { siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { hostnameFromUrlString } from '../url-utils.js';
 import { ensureOwnBrandBenchmark, republish } from './brand-urls.js';

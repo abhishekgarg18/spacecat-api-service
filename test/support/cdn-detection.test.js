@@ -16,7 +16,7 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import nock from 'nock';
-import { tracingFetch as realTracingFetch } from '@adobe/spacecat-shared-utils';
+import { tracingFetch as realTracingFetch } from '@adobe-aem-sites/spacecat-shared-utils';
 
 use(sinonChai);
 
@@ -54,7 +54,7 @@ describe('cdn-detection', () => {
 
     ({ detectCdnForDomain } = await esmock('../../src/support/cdn-detection.js', {
       dns: { promises: dnsStubs },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         tracingFetch: (...args) => {
           const headers = args[1]?.headers || {};
           if (headers['x-aem-debug'] === 'edge=true') {

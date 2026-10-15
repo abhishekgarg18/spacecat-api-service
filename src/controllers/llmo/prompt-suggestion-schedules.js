@@ -18,7 +18,7 @@ import {
   internalServerError,
   createResponse,
 } from '@adobe/spacecat-shared-http-utils';
-import { isNonEmptyObject, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import DrsClient from '@adobe/spacecat-shared-drs-client';
 
 import AccessControlUtil from '../../support/access-control-util.js';

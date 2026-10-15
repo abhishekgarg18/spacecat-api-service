@@ -11,7 +11,7 @@
  */
 
 import { GeoExperiment } from '@adobe/spacecat-shared-data-access';
-import { hasText, isNonEmptyObject } from '@adobe/spacecat-shared-utils';
+import { hasText, isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 const { STATUSES, PHASES } = GeoExperiment;
 

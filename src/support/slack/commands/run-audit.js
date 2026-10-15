@@ -14,7 +14,7 @@ import {
   isNonEmptyArray,
   isNonEmptyObject,
   isValidUrl,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import TierClient from '@adobe/spacecat-shared-tier-client';
 
 import BaseCommand from './base.js';

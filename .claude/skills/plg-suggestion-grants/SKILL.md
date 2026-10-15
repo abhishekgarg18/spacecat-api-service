@@ -13,7 +13,7 @@ description: >-
 
 # PLG Suggestion Grants (check / revoke / regrant)
 
-Drives `@adobe/spacecat-shared-utils`'s PLG token-quota system for
+Drives `@adobe-aem-sites/spacecat-shared-utils`'s PLG token-quota system for
 suggestions, implemented in
 [`src/support/grant-suggestions-handler.js`](../../../src/support/grant-suggestions-handler.js)
 and exposed indirectly through the opportunities/suggestions controllers.
@@ -114,7 +114,7 @@ auth/endpoint setup):
 
 | Table | Key fields | Notes |
 |---|---|---|
-| `tokens` | `id, site_id, token_type, cycle, total, used` | One row per site per token type per month (`cycle` = `YYYY-MM`). `token_type` ∈ `grant_broken_backlinks`, `grant_alt_text`, `grant_cwv`. `total` is `tokensPerCycle` (currently 3 for all three types, per `OPPORTUNITY_GRANT_CONFIG` in `@adobe/spacecat-shared-utils`'s `src/token-grant-config.js`). |
+| `tokens` | `id, site_id, token_type, cycle, total, used` | One row per site per token type per month (`cycle` = `YYYY-MM`). `token_type` ∈ `grant_broken_backlinks`, `grant_alt_text`, `grant_cwv`. `total` is `tokensPerCycle` (currently 3 for all three types, per `OPPORTUNITY_GRANT_CONFIG` in `@adobe-aem-sites/spacecat-shared-utils`'s `src/token-grant-config.js`). |
 | `suggestion_grants` | `id, grant_id, suggestion_id, site_id, token_id, token_type, granted_at` | Insert-only join between a token and a granted suggestion. One row consumes one unit of `tokens.used`. |
 | `suggestions` | `id, opportunity_id, status, rank, data, updated_at` | `status` drives staleness — see below. |
 

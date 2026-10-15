@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { composeBaseURL, hasText } from '@adobe/spacecat-shared-utils';
+import { composeBaseURL, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { badRequest, notFound, ok } from '@adobe/spacecat-shared-http-utils';
 import { HeadObjectCommand } from '@aws-sdk/client-s3';
 

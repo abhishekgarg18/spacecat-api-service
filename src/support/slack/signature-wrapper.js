@@ -13,7 +13,7 @@
 import crypto from 'crypto';
 import { Response } from '@adobe/fetch';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { checkBodySize } from '../../utils/validations.js';
 
 /**

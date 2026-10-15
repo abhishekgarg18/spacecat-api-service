@@ -18,7 +18,7 @@ import {
 import {
   hasText,
   isIsoDate, isNonEmptyObject, isObject, isValidUrl,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { getDomain as extractDomain } from 'tldts';
 import { ImportJob as ImportJobModel } from '@adobe/spacecat-shared-data-access';
 import { ErrorWithStatusCode } from '../support/utils.js';

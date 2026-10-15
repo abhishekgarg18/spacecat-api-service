@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isValidUrl, SPACECAT_USER_AGENT, tracingFetch as fetch } from '@adobe/spacecat-shared-utils';
+import { isValidUrl, SPACECAT_USER_AGENT, tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
 import { sendFile, extractURLFromSlackInput } from '../../../utils/slack/base.js';
 import { createObjectCsvStringifier } from '../../../utils/slack/csvHelper.cjs';
 import BaseCommand from './base.js';

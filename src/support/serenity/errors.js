@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { ProjectEngineApiError } from '@adobe/spacecat-shared-project-engine-client';
+import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 import { ErrorWithStatusCode } from '../utils.js';
 import { SerenityTransportError } from './serenity-transport-error.js';
 import { recordMeteredQuotaClassifier, recordRejection } from './allocation-metrics.js';

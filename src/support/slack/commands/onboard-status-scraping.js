@@ -19,7 +19,7 @@ import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
  *
  * Mirrors the same helper in spacecat-task-processor's opportunity-status-processor; kept
  * as a small local copy to avoid a shared-package release. Consolidating both into
- * `@adobe/spacecat-shared-utils` is a reasonable follow-up.
+ * `@adobe-aem-sites/spacecat-shared-utils` is a reasonable follow-up.
  *
  * @param {{completed: number, failed: number, pending: number, total: number}} [stats]
  * @returns {'available'|'in_progress'|'failed'|'unknown'}

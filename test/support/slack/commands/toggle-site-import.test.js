@@ -100,7 +100,7 @@ describe('ToggleSiteImportCommand', () => {
     configToDynamoItemStub = sinon.stub().returns({ importConfig: 'mockConfig' });
 
     ToggleSiteImportCommand = await esmock('../../../../src/support/slack/commands/toggle-site-import.js', {
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         tracingFetch: fetchStub,
         isValidUrl: (url) => url.startsWith('http'),
         isNonEmptyArray: (arr) => Array.isArray(arr) && arr.length > 0,
@@ -323,7 +323,7 @@ describe('ToggleSiteImportCommand', () => {
 
       // Mock the module with our customized isValidUrl function
       const CustomToggleSiteImportCommand = await esmock('../../../../src/support/slack/commands/toggle-site-import.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: fetchStub,
           isValidUrl: isValidUrlStub, // Override just this function
           isNonEmptyArray: (arr) => Array.isArray(arr) && arr.length > 0,

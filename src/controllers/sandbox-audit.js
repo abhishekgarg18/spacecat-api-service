@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { isNonEmptyObject } from '@adobe/spacecat-shared-utils';
+import { isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 import { createResponse } from '@adobe/spacecat-shared-http-utils';
 import {
   triggerAudits,

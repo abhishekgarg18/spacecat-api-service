@@ -24,7 +24,7 @@ import {
   isNonEmptyObject,
   isValidEmail,
   isValidUUID,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { ContactSalesLead as ContactSalesLeadModel } from '@adobe/spacecat-shared-data-access';
 
 import { ContactSalesLeadDto } from '../dto/contact-sales-lead.js';

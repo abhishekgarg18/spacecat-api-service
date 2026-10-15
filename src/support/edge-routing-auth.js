@@ -11,7 +11,7 @@
  */
 
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { exchangePromiseToken, getCookieValue } from './utils.js';
 import { isImsGroupMember } from './ims-group.js';
 

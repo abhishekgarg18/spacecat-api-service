@@ -118,7 +118,7 @@ const routeDefinitions = {
 
 ### 3.4 Use of shared utility functions
 
-Check that utility functions available here: https://github.com/adobe/spacecat-shared/blob/main/packages/spacecat-shared-utils/src/index.js are used where appropriate and instead of self-made checks.
+Check that utility functions available here: https://github.com/Adobe-AEM-Sites/spacecat-shared/blob/main/packages/spacecat-shared-utils/src/index.js are used where appropriate and instead of self-made checks.
 
 ---
 

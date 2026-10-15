@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { SPACECAT_USER_AGENT, tracingFetch as fetch } from '@adobe/spacecat-shared-utils';
+import { SPACECAT_USER_AGENT, tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
 import { createResponse, internalServerError } from '@adobe/spacecat-shared-http-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 

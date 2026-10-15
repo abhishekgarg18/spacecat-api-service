@@ -11,7 +11,7 @@
  */
 
 import { SFNClient, StartExecutionCommand } from '@aws-sdk/client-sfn';
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { sanitizeExecutionName } from './utils.js';
 
 const sfnClient = new SFNClient();

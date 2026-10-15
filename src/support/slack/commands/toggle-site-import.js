@@ -11,7 +11,7 @@
  */
 import {
   isValidUrl, isNonEmptyArray, hasText,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
 
 import { parseCSV, extractURLFromSlackInput, loadProfileConfig } from '../../../utils/slack/base.js';

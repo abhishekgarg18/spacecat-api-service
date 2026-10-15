@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { hasText } from '@adobe/spacecat-shared-utils';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { iso31661Alpha2ToNumeric } from 'iso-3166';
 
 import { GOOGLE_GEO_TARGET_NAMES } from './google-geo-target-names.js';

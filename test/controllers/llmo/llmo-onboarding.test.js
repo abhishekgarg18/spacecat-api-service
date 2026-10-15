@@ -14,7 +14,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { llmoConfig } from '@adobe/spacecat-shared-utils';
+import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
 import { testDetermineOverrideBaseURL } from './test-helpers.js';
 
 use(sinonChai);
@@ -300,12 +300,12 @@ describe('LLMO Onboarding Functions', () => {
     }
 
     if (mockTracingFetch || mockComposeBaseURL) {
-      deps['@adobe/spacecat-shared-utils'] = {};
+      deps['@adobe-aem-sites/spacecat-shared-utils'] = {};
       if (mockTracingFetch) {
-        deps['@adobe/spacecat-shared-utils'].tracingFetch = mockTracingFetch;
+        deps['@adobe-aem-sites/spacecat-shared-utils'].tracingFetch = mockTracingFetch;
       }
       if (mockComposeBaseURL) {
-        deps['@adobe/spacecat-shared-utils'].composeBaseURL = mockComposeBaseURL;
+        deps['@adobe-aem-sites/spacecat-shared-utils'].composeBaseURL = mockComposeBaseURL;
       }
     }
 
@@ -394,7 +394,7 @@ describe('LLMO Onboarding Functions', () => {
       '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
         Config: mockConfig,
       },
-      '@adobe/spacecat-shared-utils': {
+      '@adobe-aem-sites/spacecat-shared-utils': {
         composeBaseURL: mockComposeBaseURL,
         tracingFetch: mockTracingFetch,
       },
@@ -5434,7 +5434,7 @@ describe('LLMO Onboarding Functions', () => {
         '@adobe/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(spClient),
         },
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
       });
@@ -5883,7 +5883,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Mock the module with tracingFetch
       const { unpublishFromAdminHlx } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-utils': {
+        '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: mockTracingFetch,
         },
       });
@@ -6156,7 +6156,7 @@ describe('LLMO Onboarding Functions', () => {
       const { reindexQueryIndexPaths } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6178,7 +6178,7 @@ describe('LLMO Onboarding Functions', () => {
       const { reindexQueryIndexPaths } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6204,7 +6204,7 @@ describe('LLMO Onboarding Functions', () => {
       const { reindexQueryIndexPaths } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6249,7 +6249,7 @@ describe('LLMO Onboarding Functions', () => {
       const { reindexQueryIndexPaths } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6279,7 +6279,7 @@ describe('LLMO Onboarding Functions', () => {
       const { reindexQueryIndexPaths } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6311,7 +6311,7 @@ describe('LLMO Onboarding Functions', () => {
       const { reindexQueryIndexPaths } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6335,7 +6335,7 @@ describe('LLMO Onboarding Functions', () => {
       const { reindexQueryIndexPaths } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6474,7 +6474,7 @@ describe('LLMO Onboarding Functions', () => {
       const { previewAndPublishQueryIndex } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6498,7 +6498,7 @@ describe('LLMO Onboarding Functions', () => {
       const { previewAndPublishQueryIndex } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6554,7 +6554,7 @@ describe('LLMO Onboarding Functions', () => {
       const { previewAndPublishQueryIndex } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6590,7 +6590,7 @@ describe('LLMO Onboarding Functions', () => {
       const { previewAndPublishQueryIndex } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6622,7 +6622,7 @@ describe('LLMO Onboarding Functions', () => {
       const { previewAndPublishQueryIndex } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },
@@ -6656,7 +6656,7 @@ describe('LLMO Onboarding Functions', () => {
       const { previewAndPublishQueryIndex } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/spacecat-shared-utils': {
+          '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: mockTracingFetch,
           },
         },

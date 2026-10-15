@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { hasText, tracingFetch as fetch } from '@adobe/spacecat-shared-utils';
+import { hasText, tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
 import { DEFAULT_TIMEOUT_MS, usersBaseUrl } from '../serenity/rest-transport.js';
 import { SerenityTransportError } from '../serenity/serenity-transport-error.js';
 

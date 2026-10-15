@@ -24,7 +24,7 @@ import {
   isNonEmptyObject,
   isArray,
   isInteger,
-} from '@adobe/spacecat-shared-utils';
+} from '@adobe-aem-sites/spacecat-shared-utils';
 import { Audit } from '@adobe/spacecat-shared-data-access';
 import AccessControlUtil from '../support/access-control-util.js';
 import { SentimentTopicDto } from '../dto/sentiment-topic.js';

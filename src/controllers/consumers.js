@@ -17,7 +17,7 @@ import {
   notFound,
   ok,
 } from '@adobe/spacecat-shared-http-utils';
-import { hasText, isNonEmptyObject } from '@adobe/spacecat-shared-utils';
+import { hasText, isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 import { Consumer as ConsumerModel } from '@adobe/spacecat-shared-data-access';
 
 import { BaseSlackClient, SLACK_TARGETS } from '@adobe/spacecat-shared-slack-client';

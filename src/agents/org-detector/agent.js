@@ -23,7 +23,7 @@ import {
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { ConsoleCallbackHandler } from '@langchain/core/tracers/console';
-import { isObject } from '@adobe/spacecat-shared-utils';
+import { isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { retrieveFooter } from './tools/footer-retriever.js';
 import { matchCompanies } from './tools/company-matcher.js';

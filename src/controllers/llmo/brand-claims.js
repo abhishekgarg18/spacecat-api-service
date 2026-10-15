@@ -16,7 +16,7 @@ import {
 } from '@adobe/spacecat-shared-http-utils';
 import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
 import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
-import { hasText, isValidUUID } from '@adobe/spacecat-shared-utils';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { cachedOk } from '../../support/cached-response.js';
 import { dateToIsoWeek } from '../../support/elements/week-utils.js';
