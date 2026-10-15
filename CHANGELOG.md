@@ -1,3 +1,10 @@
+## [1.861.5](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.4...v1.861.5) (2026-10-15)
+
+
+### Bug Fixes
+
+* **llmo:** guard manual offsite brand targets (LLMO-8403) ([#173](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/173)) ([dbdfd7b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/dbdfd7b3338d4fe9827c705fe44bf369658132dc)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.861.4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.3...v1.861.4) (2026-10-15)
 
 
