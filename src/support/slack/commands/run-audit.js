@@ -28,6 +28,8 @@ import {
 
 import { isOffsiteAuditType, triggerAuditForSite } from '../../utils.js';
 import { isRetiredAudit } from '../../retired-audits.js';
+import { resolveLegacyOffsiteExecutionTarget } from '../../brand-execution-target.js';
+import { isBrandTargetError } from '../../brand-target-error.js';
 
 const PHRASES = ['run audit'];
 const LHS_MOBILE = 'lhs-mobile';
@@ -38,6 +40,20 @@ const PRERENDER = 'prerender';
 // own audit-type strings to the short taxonomy values used across the doc/runbooks and
 // by spacecat-audit-worker's own AUDIT enum (offsite-logging.js) — match those exactly.
 const OFFSITE_DOMAIN = 'offsite';
+const BRAND_LOOKUP_ERROR_CATEGORIES = new Set(['postgrest_failure', 'incomplete_binding']);
+const BRAND_LOOKUP_CAUSE_NAMES = new Set([
+  'Error', 'TypeError', 'ReferenceError', 'RangeError', 'SyntaxError',
+]);
+const OFFSITE_SLACK_ERROR_CATEGORIES = new Set([
+  'slack_webapi_rate_limited_error',
+  'slack_webapi_request_error',
+  'slack_webapi_http_error',
+  'slack_webapi_platform_error',
+  'ratelimited',
+  'invalid_auth',
+  'token_revoked',
+  'channel_not_found',
+]);
 const OFFSITE_AUDIT_LOG_TYPE = {
   'offsite-brand-presence': 'brand-presence',
   'cited-analysis': 'cited',
@@ -147,7 +163,7 @@ const parseKeywordArguments = (args) => {
       || arg.startsWith('https://')
     );
 
-    if (arg && arg.includes(':') && !isAnyUrl) {
+    if (arg && /^[a-zA-Z][\w-]*:/.test(arg) && !isAnyUrl) {
       const [key, ...valueParts] = arg.split(':');
       const value = valueParts.join(':').trim(); // Handle cases where value contains colons and trim whitespace
       keywords[key] = value;
@@ -172,11 +188,21 @@ function RunAuditCommand(context) {
     name: 'Run Audit',
     description: 'Run audit for a previously added site. Supports both positional and keyword arguments. Runs lhs-mobile by default if no audit type is specified. Use `audit:all` to run all audits. For prerender: `mode:all` runs full audit for NEW/FIXED suggestions; `mode:ai-only` runs AI-only for NEW/FIXED; `mode:ai-only-current` runs AI-only for current-tab suggestions only (NEW, not covered/deployed); `mode:ai-only-missing` runs AI-only for NEW/FIXED suggestions missing an AI summary.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]`,
+    usageText: `${PHRASES[0]} {site} [auditType] [auditData] OR {site} audit:{auditType} [brandId:UUID (offsite-brand-presence)] [mode:all|ai-only|ai-only-current|ai-only-missing] [key:value ...]\nKeyword keys start with an ASCII letter and contain only letters, digits, underscores or hyphens; dotted or digit-prefixed keys are positional.`,
   });
 
   const { dataAccess, log } = context;
   const { Configuration, Site } = dataAccess;
+
+  const postOffsiteErrorMessage = async (say, error, auditType, siteId) => {
+    try {
+      await postErrorMessage(say, error);
+    } catch (replyError) {
+      const errorCategory = [replyError?.data?.error, replyError?.code]
+        .find((code) => OFFSITE_SLACK_ERROR_CATEGORIES.has(code)) ?? 'unknown';
+      log.error(`Failed to report offsite audit error domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_slack_reply outcome=failure siteId=${siteId} reason=slack_reply_failed errorCategory=${errorCategory}`);
+    }
+  };
 
   const buildEffectiveData = (baseData, mode) => {
     if (mode !== PRERENDER_MODES.ALL
@@ -321,28 +347,38 @@ function RunAuditCommand(context) {
 
         if (isOffsiteAuditType(auditType)) {
           try {
+            const executionTarget = auditType === 'offsite-brand-presence'
+              ? await resolveLegacyOffsiteExecutionTarget(context, site, auditData)
+              : undefined;
             await triggerAuditForSite(
               site,
               auditType,
               auditData,
               slackContext,
               context,
+              {},
+              executionTarget,
             );
             log.info(`${getQueuedOffsiteMessage(auditType)} domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_spacecat_request_dispatched outcome=success peer=spacecat-audit-worker direction=outbound siteId=${site.getId()}`);
           } catch (error) {
+            if (isBrandTargetError(error)) {
+              const level = error.retryable ? 'error' : 'warn';
+              const outcome = error.retryable ? 'failure' : 'skip';
+              const causeCategory = error.cause?.brandLookupCategory;
+              const causeName = error.cause?.name;
+              const diagnostic = error.retryable
+                ? ` errorCategory=${BRAND_LOOKUP_ERROR_CATEGORIES.has(causeCategory) ? causeCategory : 'unknown'} causeName=${BRAND_LOOKUP_CAUSE_NAMES.has(causeName) ? causeName : 'unknown'}`
+                : '';
+              log[level](`Brand target rejected domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_start outcome=${outcome} siteId=${site.getId()} reason=${error.code}${diagnostic}`);
+              await postOffsiteErrorMessage(say, error, auditType, site.getId());
+              return;
+            }
             // Own this failure fully here (structured log + user-facing reply) rather than
             // re-throwing into the generic outer catch below, which would log a second,
             // unstructured "Error running audit..." line for the same single SQS failure
             // (catch-log-throw) and inflate error counts for on-call triage.
             log.error(`Failed to queue offsite analysis for site domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_spacecat_request_dispatched outcome=failure peer=spacecat-audit-worker direction=outbound siteId=${site.getId()} reason=sqs_send_failed ${renderErrorField('errorName', error.name)} ${renderErrorField('errorMessage', error.message)}`);
-            try {
-              await postErrorMessage(say, error);
-            } catch {
-              // The structured log line above already captured this failure; a broken
-              // Slack reply on top of it must not escape into the outer catch below,
-              // which would log a second, misleading, unstructured error line for the
-              // same single SQS failure and attempt yet another Slack reply.
-            }
+            await postOffsiteErrorMessage(say, error, auditType, site.getId());
           }
         } else {
           await triggerAuditForSite(
@@ -469,16 +505,12 @@ function RunAuditCommand(context) {
       }
 
       if (isOffsiteAuditType(auditTypeInputArg)) {
-        // baseURLInputArg is raw Slack user input, not yet validated by
-        // extractURLFromSlackInput/isValidUrl below — sanitize it before it goes into this
-        // structured field, same as an error's name/message would be, so a crafted value
-        // (e.g. containing a space and its own key=value pairs) can't inject fake fields
-        // into this line. auditTypeInputArg needs no such treatment here: isOffsiteAuditType
-        // already gates it to a fixed whitelist.
+        // Inputs are unvalidated here: render them once as escaped fields, not in a raw prefix.
+        // isOffsiteAuditType already restricts auditTypeInputArg to a fixed whitelist.
         log.info(
-          `run-audit: baseURL="${baseURLInputArg}", auditType="${auditTypeInputArg}", auditData="${auditDataInputArg}" `
-          + `domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditTypeInputArg)} `
-          + `event=audit_orchestration_start outcome=start auditType=${auditTypeInputArg} ${renderErrorField('baseURL', baseURLInputArg)}`,
+          `run-audit: domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditTypeInputArg)} `
+          + `event=audit_orchestration_start outcome=start auditType=${auditTypeInputArg} `
+          + `${renderErrorField('baseURL', baseURLInputArg)} ${renderErrorField('auditData', auditDataInputArg)}`,
         );
       } else {
         log.info(`run-audit: baseURL="${baseURLInputArg}", auditType="${auditTypeInputArg}", auditData="${auditDataInputArg}"`);

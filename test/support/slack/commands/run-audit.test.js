@@ -15,6 +15,7 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import nock from 'nock';
 import esmock from 'esmock';
+import { createBrandTargetError } from '../../../../src/support/brand-target-error.js';
 
 use(sinonChai);
 
@@ -22,6 +23,7 @@ use(sinonChai);
 // esmock injects this very reference into the module under test in the before()
 // hook below — so only the fake on it is replaced, fresh in each beforeEach.
 const mockTierClient = {};
+const mockBrandTargetResolver = {};
 
 // Import RunAuditCommand with mocked TierClient
 let RunAuditCommand;
@@ -29,6 +31,11 @@ let RunAuditCommand;
 before(async () => {
   RunAuditCommand = await esmock('../../../../src/support/slack/commands/run-audit.js', {
     '@adobe/spacecat-shared-tier-client': { default: mockTierClient },
+  }, {
+    // Real storage/target/publisher coverage lives in run-audit-brand-target.test.js.
+    '../../../../src/support/brand-execution-target.js': {
+      resolveLegacyOffsiteExecutionTarget: (...args) => mockBrandTargetResolver.resolve(...args),
+    },
   });
 });
 
@@ -53,6 +60,12 @@ describe('RunAuditCommand', () => {
   };
 
   beforeEach(() => {
+    mockBrandTargetResolver.resolve = sinon.stub().callsFake(async (ctx, site) => ({
+      organizationId: site.getOrganizationId?.(),
+      siteId: site.getId(),
+      brandId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      data: {},
+    }));
     dataAccessStub = {
       Configuration: { findLatest: sinon.stub() },
       Site: { findByBaseURL: sinon.stub() },
@@ -1225,6 +1238,19 @@ describe('RunAuditCommand', () => {
   });
 
   describe('Offsite structured logging (LLMO-6973)', () => {
+    let sandbox;
+    let queueFailureLog;
+    let replyFailureLog;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      slackContext.say = sandbox.stub().resolves();
+      queueFailureLog = context.log.error.withArgs(sinon.match('reason=sqs_send_failed'));
+      replyFailureLog = context.log.error.withArgs(sinon.match('reason=slack_reply_failed'));
+    });
+
+    afterEach(() => sandbox.restore());
+
     const OFFSITE_AUDIT_TYPES = [
       'offsite-brand-presence',
       'cited-analysis',
@@ -1486,14 +1512,14 @@ describe('RunAuditCommand', () => {
       expect(slackContext.say).to.have.been.calledWith(':nuclear-warning: Oops! Something went wrong: SQS unavailable');
     });
 
-    it('swallows a broken Slack reply after the SQS send fails, without escaping to the generic outer catch', async () => {
+    it('logs a broken Slack reply after the SQS send fails, without escaping to the generic outer catch', async () => {
       const site = { getId: () => '123' };
       dataAccessStub.Site.findByBaseURL.resolves(site);
       dataAccessStub.Configuration.findLatest.resolves(createDefaultConfigurationMock('youtube-analysis', ['LLMO']));
       const sendError = new Error('SQS unavailable');
       sendError.name = 'SqsError';
       sqsStub.sendMessage.rejects(sendError);
-      slackContext.say = sinon.stub().rejects(new Error('Slack is down'));
+      slackContext.say.onSecondCall().rejects(new Error('Slack is down'));
 
       const command = RunAuditCommand(context);
       await command.handleExecution(['validsite.com', 'audit:youtube-analysis'], slackContext);
@@ -1501,9 +1527,32 @@ describe('RunAuditCommand', () => {
       expect(context.log.error).to.have.been.calledWith(
         'Failed to queue offsite analysis for site domain=offsite audit=youtube event=audit_orchestration_spacecat_request_dispatched outcome=failure peer=spacecat-audit-worker direction=outbound siteId=123 reason=sqs_send_failed errorName=SqsError errorMessage="SQS unavailable"',
       );
-      // A second, unstructured "Error running audit..." line from the outer catch would
-      // mean the broken Slack reply escaped the inner catch instead of being swallowed.
-      expect(context.log.error).to.have.been.calledOnce;
+      expect(context.log.error).to.have.been.calledTwice;
+      expect(context.log.error.lastCall.args[0]).to.equal(
+        'Failed to report offsite audit error domain=offsite audit=youtube event=audit_orchestration_slack_reply outcome=failure siteId=123 reason=slack_reply_failed errorCategory=unknown',
+      );
+      expect(slackContext.say).to.have.been.calledTwice;
+      sinon.assert.callOrder(queueFailureLog, replyFailureLog);
+    });
+
+    it('reports a marked resolver rejection without interpreting its audit data', async () => {
+      const data = '{bad';
+      mockBrandTargetResolver.resolve.rejects(
+        createBrandTargetError('Audit data must be a JSON object.', 422, 'brand_target_invalid'),
+      );
+      dataAccessStub.Site.findByBaseURL.resolves({ getId: () => '123' });
+      dataAccessStub.Configuration.findLatest.resolves(createDefaultConfigurationMock('offsite-brand-presence', ['LLMO']));
+      await RunAuditCommand(context).handleExecution(
+        ['validsite.com', 'offsite-brand-presence', data],
+        slackContext,
+      );
+      expect(sqsStub.sendMessage.called).to.equal(false);
+      expect(context.log.warn.lastCall.args[0]).to.include('reason=brand_target_invalid');
+      expect(context.log.error.called).to.equal(false);
+      expect(slackContext.say.lastCall.args[0]).to.equal(
+        ':nuclear-warning: Oops! Something went wrong: Audit data must be a JSON object.',
+      );
+      expect(mockBrandTargetResolver.resolve.firstCall.args[2]).to.equal(data);
     });
 
     it('sanitizes and quotes an error field whose value contains whitespace, "=", or a double quote', async () => {

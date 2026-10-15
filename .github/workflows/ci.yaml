@@ -10,8 +10,8 @@ permissions:
   pull-requests: write
 
 on:
-  # `push:` stays unfiltered (all branches): the `type-check` push-fallback,
-  # `semver-check`, and the reusable workflow's `branch-deploy` job (auto-deploy of
+  # `push:` stays unfiltered (all branches): the `type-check` push-fallback
+  # and the reusable workflow's `branch-deploy` job (auto-deploy of
   # feature branches to the `dev-branches` env, which fires on push only) all run
   # on non-main branch pushes.
   push:

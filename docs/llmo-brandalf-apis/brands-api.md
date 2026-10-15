@@ -29,6 +29,16 @@ CRUD management for brands within an organization. Brands group one or more site
 
 ---
 
+## Manual offsite audit targeting (LLMO-8403)
+
+The manual Slack brand-presence path validates an active same-organization brand
+and product-visible site membership. Only matching unique active primaries can
+dispatch; shared or linked targets remain blocked pending deployed-consumer proof.
+This does not enable sharing or protect other dispatch paths.
+
+See the [LLMO-8403 manual targeting runbook](../runbooks/llmo-8403-manual-brand-targeting.md)
+for command syntax, error/log contracts, API reuse, ownership and cutover/backout gates.
+
 ## Brand Data Model
 
 All brand endpoints return and accept the same shape:

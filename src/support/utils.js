@@ -19,6 +19,7 @@ import {
   hasText,
   tracingFetch as fetch,
   isValidUrl,
+  isValidUUID,
   isObject,
   isNonEmptyObject,
   isValidIMSOrgId,
@@ -43,6 +44,7 @@ import {
 } from '../utils/constants.js';
 import { updateRumConfig } from './rum-config-service.js';
 import { notifyForcedTierDowngrade } from './slack/tier-change-alert.js';
+import { createBrandTargetError } from './brand-target-error.js';
 // Two signals indicate a previous paid onboarding:
 // 1. ahref-paid-pages import — unique to the paid profile's import set.
 // 2. onboardConfig.lastProfile === 'paid' — set for sites backfilled via script or onboarded
@@ -363,6 +365,15 @@ export const OFFSITE_AUDIT_TYPES = [
 ];
 export const isOffsiteAuditType = (auditType) => OFFSITE_AUDIT_TYPES.includes(auditType);
 
+/**
+ * @param {object} site Site model.
+ * @param {string} auditType Audit handler.
+ * @param {string} [auditData] Legacy data; offsite presence uses executionTarget.data.
+ * @param {object} slackContext Slack reply context.
+ * @param {object} lambdaContext Lambda context.
+ * @param {object} [auditContext] Additional worker context.
+ * @param {object} [executionTarget] Server-validated offsite target and parsed data.
+ */
 export const triggerAuditForSite = async (
   site,
   auditType,
@@ -370,29 +381,48 @@ export const triggerAuditForSite = async (
   slackContext,
   lambdaContext,
   auditContext = {},
-) => sendAuditMessage(
-  lambdaContext.sqs,
-  lambdaContext.env.AUDIT_JOBS_QUEUE_URL,
-  auditType,
-  {
-    slackContext: {
-      channelId: slackContext.channelId,
-      threadTs: slackContext.threadTs,
+  executionTarget = null,
+) => {
+  let messageData = auditData;
+  let executionContext = auditContext;
+  // Generic add-repo/add-site, onboarding profiles and ALL callers do not include
+  // this type today. Adding it requires target admission and explicit failure handling.
+  if (auditType === 'offsite-brand-presence') {
+    if (!executionTarget || !isValidUUID(executionTarget.brandId)
+      || executionTarget.siteId !== site.getId()
+      || executionTarget.organizationId !== site.getOrganizationId?.()) {
+      throw createBrandTargetError(
+        'A validated brand execution target is required.',
+        422,
+        'brand_target_invalid',
+      );
+    }
+    const { brandId, data } = executionTarget;
+    // Stamp identity after all caller data, including the worker's messageData envelope.
+    executionContext = {
+      ...auditContext,
+      brandId,
+      messageData: { ...data, brandId },
+    };
+    messageData = JSON.stringify({ ...data, brandId });
+  }
+  return sendAuditMessage(
+    lambdaContext.sqs,
+    lambdaContext.env.AUDIT_JOBS_QUEUE_URL,
+    auditType,
+    {
+      ...executionContext,
+      slackContext: {
+        channelId: slackContext.channelId,
+        threadTs: slackContext.threadTs,
+      },
+      // LLMO-6973: only offsite consumers use this origin marker.
+      ...(isOffsiteAuditType(auditType) && { origin: 'api-service' }),
     },
-    // LLMO-6973: stamp the dispatching service into the message's auditContext, scoped
-    // strictly to the five offsite audit types — spacecat-audit-worker reads this (via an
-    // `origin` marker, see the audit_orchestration_spacecat_request_received "trigger"/"peer"
-    // fields) to tell a scheduled run apart from a Slack-triggered one, but only for offsite
-    // analyses. Gated here (rather than added unconditionally) to keep this shared framework
-    // code's message shape byte-for-byte unchanged for every other audit type in the system,
-    // mirroring how spacecat-jobs-dispatcher's equivalent change stays strictly scoped to
-    // offsite-brand-presence in its own shared dispatch path.
-    ...(isOffsiteAuditType(auditType) && { origin: 'api-service' }),
-    ...auditContext,
-  },
-  site.getId(),
-  auditData,
-);
+    site.getId(),
+    messageData,
+  );
+};
 
 /**
  * Triggers the A11y codefix flow for an existing opportunity.

@@ -81,6 +81,31 @@ describe('brands-storage', () => {
   const PRODUCT_SITE_ID = '33333333-3333-4333-8333-333333333333';
 
   describe('brandBelongsToSite', () => {
+    ['primary', 'linked'].forEach((membership) => {
+      [false, true].forEach((uppercaseRequest) => {
+        it(`compares ${membership} UUIDs ignoring case with uppercase ${uppercaseRequest ? 'request' : 'stored value'}`, () => {
+          const lower = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+          const stored = uppercaseRequest ? lower : lower.toUpperCase();
+          const requested = uppercaseRequest ? lower.toUpperCase() : lower;
+          const brand = {
+            status: 'pending',
+            baseSiteId: membership === 'primary' ? stored : null,
+            siteIds: membership === 'linked' ? [stored] : [],
+          };
+          expect(brandBelongsToSite(brand, requested)).to.equal(true);
+        });
+      });
+    });
+
+    [null, undefined, 1, {}].forEach((invalidId) => {
+      it(`ignores non-string primary and linked identities ${JSON.stringify(invalidId)}`, () => {
+        expect(brandBelongsToSite(
+          { baseSiteId: invalidId, siteIds: [invalidId] },
+          PRODUCT_SITE_ID,
+        )).to.equal(false);
+      });
+    });
+
     it('accepts primary and product-visible linked sites only', () => {
       expect(brandBelongsToSite(
         { baseSiteId: PRODUCT_SITE_ID, siteIds: [] },
@@ -1172,6 +1197,105 @@ describe('brands-storage', () => {
       const postgrestClient = { from: sinon.stub().returns(query) };
 
       await expect(getBrandById(ORG_ID, BRAND_ID, postgrestClient)).to.be.rejectedWith('Failed to get brand');
+    });
+  });
+
+  describe('getBrandSiteMembership', () => {
+    let query;
+    let client;
+    let row;
+
+    beforeEach(() => {
+      row = makeBrandRow({ site_id: '44444444-4444-4444-8444-444444444444' });
+      query = {
+        select: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().callsFake(async () => ({ data: row, error: null })),
+      };
+      client = { from: sinon.stub().returns(query) };
+    });
+
+    afterEach(() => sinon.restore());
+
+    [null, undefined, {}].forEach((missingClient) => {
+      it(`matches the identity reader for unavailable client ${JSON.stringify(missingClient)}`, async () => {
+        expect(await brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, missingClient))
+          .to.equal(null);
+        expect(await getBrandIdentity(ORG_ID, BRAND_ID, missingClient)).to.equal(null);
+      });
+    });
+
+    [undefined, null, ''].forEach((brandId) => {
+      it(`matches the identity reader for absent or empty brand ID ${JSON.stringify(brandId)}`, async () => {
+        expect(await brandsStorage.getBrandSiteMembership(ORG_ID, brandId, client)).to.equal(null);
+        expect(await getBrandIdentity(ORG_ID, brandId, client)).to.equal(null);
+        expect(client.from.called).to.equal(false);
+      });
+    });
+
+    it('reads only org-scoped product-visible membership fields', async () => {
+      const result = await brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, client);
+      expect(result).to.deep.equal({ baseSiteId: row.site_id, siteIds: [] });
+      expect(client.from.firstCall.args).to.deep.equal(['brands']);
+      expect(query.eq.args).to.deep.equal([['organization_id', ORG_ID], ['id', BRAND_ID]]);
+      expect(query.select.firstCall.args).to.deep.equal([
+        'site_id, brand_sites(site_id, type, sites(base_url)), brand_urls(url, status)',
+      ]);
+    });
+
+    [
+      { type: undefined, status: undefined, visible: true },
+      { type: 'citation', status: undefined, visible: true },
+      { type: 'serenity', status: 'active', visible: true },
+      { type: 'serenity', status: undefined, visible: true },
+      { type: 'serenity', status: 'pending', visible: false },
+      { type: 'serenity', status: 'ignored', visible: false },
+      { type: 'serenity', status: 'deleted', visible: false },
+    ].forEach(({ type, status, visible }) => {
+      it(`preserves membership visibility for ${type}/${status}`, async () => {
+        row.brand_sites = [{
+          site_id: PRODUCT_SITE_ID, type, sites: { base_url: 'https://example.com' },
+        }];
+        row.brand_urls = [{ url: 'https://example.com/path', status }];
+        const membership = await brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, client);
+        const fullBrand = await getBrandById(ORG_ID, BRAND_ID, client);
+        expect(membership.siteIds).to.deep.equal(visible ? [PRODUCT_SITE_ID] : []);
+        expect(membership.siteIds).to.deep.equal(fullBrand.siteIds);
+      });
+    });
+
+    it('excludes a backend-only mirror without an accepted brand URL', async () => {
+      row.brand_sites = [{
+        site_id: PRODUCT_SITE_ID, type: 'serenity', sites: { base_url: 'https://example.com' },
+      }];
+      expect((await brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, client)).siteIds)
+        .to.deep.equal([]);
+    });
+
+    it('returns exactly the primary and linked membership fields', async () => {
+      row.competitors = { invalid: 'unrelated collection' };
+      const result = await brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, client);
+      expect(result).to.have.all.keys('baseSiteId', 'siteIds');
+      expect(result.siteIds).to.deep.equal([]);
+    });
+
+    it('returns null for a missing or cross-org row', async () => {
+      row = null;
+      expect(await brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, client)).to.equal(null);
+    });
+
+    it('preserves a null primary site for linked-only brands', async () => {
+      row.site_id = null;
+      expect((await brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, client)).baseSiteId)
+        .to.equal(null);
+    });
+
+    it('keeps provider failures marked and wrapped', async () => {
+      const cause = { message: 'private provider detail' };
+      query.maybeSingle.resolves({ data: null, error: cause });
+      await expect(brandsStorage.getBrandSiteMembership(ORG_ID, BRAND_ID, client))
+        .to.be.rejectedWith('Failed to get brand site membership')
+        .and.eventually.include({ brandLookupCategory: 'postgrest_failure', cause });
     });
   });
 

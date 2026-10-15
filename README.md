@@ -123,6 +123,14 @@ does not resend. No local HTML asset is loaded.
 
 ## Development
 
+### CI
+
+The shared CI workflow validates Conventional Commit PR titles and retains the
+build, integration, coverage, bundle and semantic-release checks. Title edits use
+a lightweight GitHub-owned validator with read-only PR permissions, without
+rerunning the heavy build. Legacy release-preview comments are no longer posted;
+retiring that comment-only workflow does not remove the release checks.
+
 ### Unit tests
 
 `npm test` runs the unit tests with coverage in parallel using at most four Mocha

@@ -47,6 +47,12 @@ const CONFIGURATION_COLLECTIONS = [
   'brandAliases', 'competitors', 'relatedBrands', 'socialAccounts', 'earnedContent',
 ];
 
+function brandLookupError(message, cause) {
+  return Object.assign(new Error(message, { cause }), {
+    brandLookupCategory: 'postgrest_failure',
+  });
+}
+
 /**
  * Persist the Semrush pointer without changing customer configuration geography,
  * then refresh the shared Brand model for subsequent status saves.
@@ -276,7 +282,7 @@ export function withSerenityState(brand, scopes) {
   };
 }
 
-function mapBrandUrlsToV2(brandUrls, brandSites, includeCandidates = false) {
+function productVisibleBrandSites(brandUrls, brandSites) {
   // The set of base URLs the brand explicitly lists as its own (brand_urls). Only accepted
   // rows count: a pending or rejected discovery must not un-hide a market mirror site.
   const brandUrlBases = new Set(
@@ -297,10 +303,13 @@ function mapBrandUrlsToV2(brandUrls, brandSites, includeCandidates = false) {
   // serenity-typed row (one row per (brand, site)); surfacing it here is what keeps
   // a brand URL from silently flipping to onboarded:false the moment a market is
   // created for the same domain.
-  const ownBrandSites = (brandSites || [])
+  return (brandSites || [])
     .filter((bs) => bs.type !== SERENITY_BRAND_SITE_TYPE
       || (hasText(bs.sites?.base_url) && brandUrlBases.has(composeBaseURL(bs.sites.base_url))));
+}
 
+function mapBrandUrlsToV2(brandUrls, brandSites, includeCandidates = false) {
+  const ownBrandSites = productVisibleBrandSites(brandUrls, brandSites);
   const siteIds = ownBrandSites.map((bs) => bs.site_id).filter(hasText);
 
   // Index brand_sites by normalized base URL so brand_urls entries can be
@@ -524,8 +533,11 @@ export function brandBelongsToSite(brand, siteId) {
   if (!brand || !hasText(siteId)) {
     return false;
   }
-  return brand.baseSiteId === siteId
-    || (Array.isArray(brand.siteIds) && brand.siteIds.includes(siteId));
+  const normalizedSiteId = siteId.toLowerCase();
+  return (hasText(brand.baseSiteId) && brand.baseSiteId.toLowerCase() === normalizedSiteId)
+    || (Array.isArray(brand.siteIds) && brand.siteIds.some(
+      (linkedSiteId) => hasText(linkedSiteId) && linkedSiteId.toLowerCase() === normalizedSiteId,
+    ));
 }
 
 /**
@@ -1545,7 +1557,7 @@ export async function getBrandById(organizationId, brandId, postgrestClient, opt
     .maybeSingle();
 
   if (error) {
-    throw new Error(`Failed to get brand: ${error.message}`);
+    throw brandLookupError(`Failed to get brand: ${error.message}`, error);
   }
   if (!data) {
     return null;
@@ -1685,7 +1697,7 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
     .maybeSingle();
 
   if (error) {
-    throw new Error(`Failed to get brand identity: ${error.message}`);
+    throw brandLookupError(`Failed to get brand identity: ${error.message}`, error);
   }
   return data ? {
     id: data.id,
@@ -1697,6 +1709,32 @@ export async function getBrandIdentity(organizationId, brandId, postgrestClient)
     // brands may legitimately carry a null status; primary-site membership
     // below rejects null and all other non-active statuses.
     status: data.status ?? null,
+  } : null;
+}
+
+/**
+ * Organization-scoped primary and product-visible linked membership, without
+ * loading configuration collections or expanding URLs into the full brand DTO.
+ */
+export async function getBrandSiteMembership(organizationId, brandId, postgrestClient) {
+  if (!postgrestClient?.from || !hasText(brandId)) {
+    return null;
+  }
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .select('site_id, brand_sites(site_id, type, sites(base_url)), brand_urls(url, status)')
+    .eq('organization_id', organizationId)
+    .eq('id', brandId)
+    .maybeSingle();
+
+  if (error) {
+    throw brandLookupError(`Failed to get brand site membership: ${error.message}`, error);
+  }
+  return data ? {
+    baseSiteId: hasText(data.site_id) ? data.site_id : null,
+    siteIds: productVisibleBrandSites(data.brand_urls, data.brand_sites)
+      .map((row) => row.site_id).filter(hasText),
   } : null;
 }
 
@@ -1715,6 +1753,41 @@ export function brandOwnsPrimarySite(brand, siteId) {
     && hasText(brand.baseSiteId)
     && hasText(siteId)
     && brand.baseSiteId.toLowerCase() === siteId.toLowerCase();
+}
+
+/**
+ * Distinguishes unbound, unique and shared primary sites for execution admission.
+ * The exact count prevents a PostgREST row cap from hiding a sibling. Pending and
+ * null-status bindings still establish sharing; linked sites do not.
+ * Counts >= 2 are rejection-only evidence, even without returned rows. This is
+ * not an enumeration API: only count === 1 provides a usable brand identity.
+ */
+export async function readPrimarySiteExecutionBinding(organizationId, siteId, postgrestClient) {
+  const { data, count, error } = await postgrestClient
+    .from('brands')
+    .select('id, name, site_id, status', { count: 'exact' })
+    .eq('organization_id', organizationId)
+    .eq('site_id', siteId)
+    .or('status.is.null,status.neq.deleted')
+    .limit(2);
+
+  if (error) {
+    throw brandLookupError(`Failed to read primary-site execution binding: ${error.message}`, error);
+  }
+  if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(data)
+    || (count <= 1 && data.length !== count)) {
+    throw Object.assign(new Error('Incomplete primary-site execution binding'), {
+      brandLookupCategory: 'incomplete_binding',
+    });
+  }
+
+  const row = count === 1 ? data[0] : null;
+  return {
+    count,
+    brand: row ? {
+      id: row.id, name: row.name, baseSiteId: row.site_id, status: row.status ?? null,
+    } : null,
+  };
 }
 
 /**
