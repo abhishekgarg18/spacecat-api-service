@@ -1,3 +1,10 @@
+## [1.862.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.862.0...v1.862.1) (2026-10-15)
+
+
+### Bug Fixes
+
+* include prompt text in Serenity deletion audit logs ([#195](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/195)) ([cb40652](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/cb40652575e8a4fb7bbb30121cdda0f67ff629e8)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.862.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.861.5...v1.862.0) (2026-10-15)
 
 
