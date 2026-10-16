@@ -463,7 +463,7 @@ describe('AiVisibilityController', () => {
       },
       '../../third-party/ai-seo-ts/ai-vo/service_pb.js': { Sources: {} },
       '../../third-party/ai-seo-ts/ai-pr/service_pb.js': { Relations: {} },
-      '@adobe/spacecat-shared-http-utils': {
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
         ok: mockOk,
         badRequest: sandbox.stub(),
         internalServerError: mockInternalServerError,

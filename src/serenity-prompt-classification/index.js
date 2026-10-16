@@ -16,8 +16,8 @@ import * as helixWrapPkg from '@adobe/helix-shared-wrap';
 import { helixStatus } from '@adobe/helix-status';
 import vaultSecrets from '@adobe-aem-sites/spacecat-shared-vault-secrets';
 import { sqsEventAdapter, logWrapper, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
-import * as imsClientPkg from '@adobe/spacecat-shared-ims-client';
-import { ok } from '@adobe/spacecat-shared-http-utils';
+import * as imsClientPkg from '@adobe-aem-sites/spacecat-shared-ims-client';
+import { ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 import dataAccess from '../support/data-access.js';
 import sqs from '../support/sqs.js';
@@ -64,7 +64,7 @@ import {
 
 // `wrap`'s runtime default export and `imsClientWrapper`'s runtime named export
 // both exist (`@adobe/helix-shared-wrap/src/wrap.js`,
-// `@adobe/spacecat-shared-ims-client/src/index.js`), but their `.d.ts` files
+// `@adobe-aem-sites/spacecat-shared-ims-client/src/index.js`), but their `.d.ts` files
 // don't declare them the same way (`wrap` only as a named export; no
 // `imsClientWrapper` declaration at all) — the same upstream declaration-gap
 // class as `ImsPromiseClient` in `async-job-runner.js`. Reach both through a

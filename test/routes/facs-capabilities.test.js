@@ -14,11 +14,11 @@ import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { expect } from 'chai';
-import { extractRouteParams, findMatchedRouteKey } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
+import { extractRouteParams, findMatchedRouteKey } from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/route-utils.js';
 import {
   buildAliasLookupsPerProduct,
   resolveFacsResource,
-} from '@adobe/spacecat-shared-http-utils/src/auth/facs-resource-resolver.js';
+} from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/facs-resource-resolver.js';
 
 import routeFacsCapabilities, { isFacsRebacResource } from '../../src/routes/facs-capabilities.js';
 import { isOpportunityDerivedCollectionRoute } from '../../src/support/facs-composite-resolvers.js';
@@ -65,7 +65,7 @@ function loadAllDeclaredRouteParams(discoveryRoutes = SITE_BRAND_DISCOVERY_ROUTE
 }
 
 /**
- * Pins the structural contract `facsWrapper` (in `@adobe/spacecat-shared-http-utils`)
+ * Pins the structural contract `facsWrapper` (in `@adobe-aem-sites/spacecat-shared-http-utils`)
  * depends on, plus the **union-equality** coverage invariant against
  * `src/routes/index.js`:
  *

@@ -33,7 +33,7 @@ describe('email-service', () => {
     };
 
     const emailService = await esmock('../../src/support/email-service.js', {
-      '@adobe/spacecat-shared-ims-client': {
+      '@adobe-aem-sites/spacecat-shared-ims-client': {
         ImsClient: ImsClientStub,
       },
     });

@@ -30,7 +30,7 @@ describe('TogglePathSuggestionsCommand', () => {
     TogglePathSuggestionsCommand = await esmock(
       '../../../../src/support/slack/commands/toggle-path-suggestions.js',
       {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: toDynamoItemStub },
         },
       },

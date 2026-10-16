@@ -30,7 +30,7 @@ describe('SetLlmoCountryCodeIgnoreListCommand', () => {
     SetLlmoCountryCodeIgnoreListCommand = await esmock(
       '../../../../src/support/slack/commands/set-llmo-country-code-ignore-list.js',
       {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: toDynamoItemStub },
         },
       },

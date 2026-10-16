@@ -11,7 +11,7 @@
  */
 
 import { hasText, buildAggregationKeyFromSuggestion } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Opportunity as OpportunityModel } from '@adobe/spacecat-shared-data-access';
+import { Opportunity as OpportunityModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import BaseCommand from './base.js';
 import { triggerA11yCodefixForOpportunity } from '../../utils.js';

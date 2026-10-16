@@ -15,8 +15,8 @@
 import { randomUUID } from 'crypto';
 
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
-import BrandClient, { BrandGovernanceClient } from '@adobe/spacecat-shared-brand-client';
-import DrsClient from '@adobe/spacecat-shared-drs-client';
+import BrandClient, { BrandGovernanceClient } from '@adobe-aem-sites/spacecat-shared-brand-client';
+import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import {
   badRequest,
   notFound,
@@ -24,7 +24,7 @@ import {
   noContent,
   createResponse,
   forbidden,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   composeBaseURL,
   hasText,

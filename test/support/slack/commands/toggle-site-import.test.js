@@ -121,7 +121,7 @@ describe('ToggleSiteImportCommand', () => {
           throw new Error(`Invalid profile: ${profile}`);
         },
       },
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
         Config: {
           toDynamoItem: configToDynamoItemStub,
         },
@@ -344,7 +344,7 @@ describe('ToggleSiteImportCommand', () => {
             throw new Error(`Invalid profile: ${profile}`);
           },
         },
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: {
             toDynamoItem: configToDynamoItemStub,
           },

@@ -17,7 +17,7 @@ import {
   notFound,
   ok,
   createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   isNonEmptyObject,
   isValidUUID,
@@ -119,7 +119,7 @@ function FeatureFlagsController(ctx) {
 
   /**
    * @param {object} context
-   * @returns {import('@adobe/spacecat-shared-http-utils').Response|null}
+   * @returns {import('@adobe-aem-sites/spacecat-shared-http-utils').Response|null}
    */
   function requirePostgrest(context) {
     const postgrestClient = context.dataAccess?.services?.postgrestClient;

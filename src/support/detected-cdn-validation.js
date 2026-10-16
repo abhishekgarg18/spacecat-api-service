@@ -23,7 +23,7 @@
  * instead - schema is the source of truth.
  *
  * The enum is duplicated here because the data-access package does not export it. Keep this list
- * in sync with `llmo.detectedCdn` in `@adobe/spacecat-shared-data-access`
+ * in sync with `llmo.detectedCdn` in `@adobe-aem-sites/spacecat-shared-data-access`
  * (`src/models/site/config.js`).
  */
 export const ALLOWED_DETECTED_CDNS = Object.freeze([

@@ -15,14 +15,14 @@ import {
   badRequest,
   forbidden,
   createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from '../../support/access-control-util.js';
 import { CAP_ORGANIZATION_CREATE } from '../../routes/capability-constants.js';
 import { validateFact } from '../../support/abv-onboarding/fact.js';
 import { verifyA5 } from '../../support/abv-onboarding/a5.js';
 import { dispatchOnboarding } from '../../support/abv-onboarding/dispatch.js';
 
-// `@adobe/spacecat-shared-http-utils` has no `serviceUnavailable` helper, so build a
+// `@adobe-aem-sites/spacecat-shared-http-utils` has no `serviceUnavailable` helper, so build a
 // 503 via the generic response helper. 503 (never 429/500) is the transient signal:
 // BEP re-sends the fact on a 5xx, but dead-letters every 4xx except 401/403.
 const serviceUnavailable = (message) => createResponse({ message }, 503, { 'x-error': message });

@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
+import { Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { PlgOnboardingDto } from '../../../dto/plg-onboarding.js';

@@ -14,7 +14,7 @@ import {
   badRequest,
   forbidden,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ExperimentDto } from '../dto/experiment.js';

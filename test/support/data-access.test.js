@@ -35,7 +35,7 @@ describe('dataAccess middleware', () => {
     dataAccessV3 = sinon.stub().returns(innerMiddleware);
 
     dataAccess = await esmock('../../src/support/data-access.js', {
-      '@adobe/spacecat-shared-data-access': { default: dataAccessV3 },
+      '@adobe-aem-sites/spacecat-shared-data-access': { default: dataAccessV3 },
     });
   });
 
@@ -47,7 +47,7 @@ describe('dataAccess middleware', () => {
     beforeEach(async () => {
       createDataAccess = sinon.stub().returns({ services: { postgrestClient: client } });
       ({ createWriterPostgrestClient } = await esmock('../../src/support/data-access.js', {
-        '@adobe/spacecat-shared-data-access': { createDataAccess },
+        '@adobe-aem-sites/spacecat-shared-data-access': { createDataAccess },
       }));
     });
 

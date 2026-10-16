@@ -55,7 +55,7 @@ describe('onboardSingleSite — paid profile guard', () => {
         wwwUrlResolver: sinon.stub().returns(SITE_URL),
         getLastNumberOfWeeks: sinon.stub().returns([]),
       },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         // eslint-disable-next-line func-style
         default: {
           createForSite: async () => ({
@@ -517,7 +517,7 @@ describe('onboardSingleSite — paid profile guard', () => {
           // eslint-disable-next-line func-style
           StartExecutionCommand: function StartExecutionCommand() {},
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           // eslint-disable-next-line func-style
           default: {
             createForSite: async () => ({

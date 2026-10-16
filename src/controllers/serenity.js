@@ -14,7 +14,7 @@
 
 import {
   createResponse, forbidden, internalServerError, noContent, notFound, accepted,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText, isNonEmptyObject, isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';

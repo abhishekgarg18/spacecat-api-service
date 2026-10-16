@@ -11,7 +11,7 @@
  */
 
 import { isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
-import { createResponse } from '@adobe/spacecat-shared-http-utils';
+import { createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   triggerAudits,
   normalizeAndValidateAuditTypes,

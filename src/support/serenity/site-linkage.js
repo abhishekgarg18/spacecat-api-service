@@ -13,7 +13,7 @@
 // @ts-check
 
 import { composeBaseURL, hasText, siteIdentityFromUrlString } from '@adobe-aem-sites/spacecat-shared-utils';
-import * as dataAccessModels from '@adobe/spacecat-shared-data-access';
+import * as dataAccessModels from '@adobe-aem-sites/spacecat-shared-data-access';
 import { hostnameFromUrlString, isPublicHostname } from '../url-utils.js';
 
 // `Site` is a runtime value (the model class carrying the DELIVERY_TYPES static

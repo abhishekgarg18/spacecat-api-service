@@ -274,12 +274,12 @@ describe('onboard-llmo-modal', () => {
     };
 
     mockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
       '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
       '@octokit/rest': {
         Octokit: octokitMock,
       },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: tierClientMock,
       },
       '../../../../src/utils/slack/base.js': sharedSlackMock,
@@ -296,12 +296,12 @@ describe('onboard-llmo-modal', () => {
     triggerBrandProfileAgentStub = sinon.stub().resolves('exec-llmo');
 
     mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
       '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
       '@octokit/rest': {
         Octokit: octokitMock,
       },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: tierClientMock,
       },
       '../../../../src/utils/slack/base.js': sharedSlackMock,
@@ -690,12 +690,12 @@ describe('onboard-llmo-modal', () => {
 
       // Re-mock the llmo-onboarding module with the new octokit mock
       const updatedMockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
         '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: tierClientMock,
         },
         '../../../../src/utils/slack/base.js': sharedSlackMock,
@@ -706,12 +706,12 @@ describe('onboard-llmo-modal', () => {
 
       // Re-mock the module with the new octokit mock
       mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
         '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: tierClientMock,
         },
         '../../../../src/utils/slack/base.js': sharedSlackMock,
@@ -1206,12 +1206,12 @@ describe('onboard-llmo-modal', () => {
       };
 
       const updatedMockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
         '@adobe/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharepointClient),
         },
         '@octokit/rest': { Octokit: octokitMock },
-        '@adobe/spacecat-shared-tier-client': { default: tierClientMock },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: tierClientMock },
         '../../../../src/utils/slack/base.js': sharedSlackMock,
         '../../../../src/support/cdn-detection.js': {
           detectCdnForDomain: sinon.stub().resolves(null),
@@ -1219,12 +1219,12 @@ describe('onboard-llmo-modal', () => {
       });
 
       mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
         '@adobe/spacecat-helix-content-sdk': {
           createFrom: sinon.stub().resolves(mockSharepointClient),
         },
         '@octokit/rest': { Octokit: octokitMock },
-        '@adobe/spacecat-shared-tier-client': { default: tierClientMock },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: tierClientMock },
         '../../../../src/utils/slack/base.js': sharedSlackMock,
         '../../../../src/controllers/llmo/llmo-onboarding.js': updatedMockedLLMOOnboarding,
         '../../../../src/support/brand-profile-trigger.js': {
@@ -1287,12 +1287,12 @@ example-com:
 
       // Re-mock the llmo-onboarding module with the new octokit mock
       const updatedMockedLLMOOnboarding = await esmock('../../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
         '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: tierClientMock,
         },
         '../../../../src/utils/slack/base.js': sharedSlackMock,
@@ -1303,12 +1303,12 @@ example-com:
 
       // Re-mock the module with the new octokit mock
       mockedModule = await esmock('../../../../src/support/slack/actions/onboard-llmo-modal.js', {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': sharedConfigMock,
         '@adobe/spacecat-helix-content-sdk': sharedSharepointMock,
         '@octokit/rest': {
           Octokit: testOctokitMock,
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: tierClientMock,
         },
         '../../../../src/utils/slack/base.js': sharedSlackMock,

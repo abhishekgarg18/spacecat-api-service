@@ -12,7 +12,7 @@
 
 import {
   badRequest, notFound, internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { cachedOk } from '../../support/cached-response.js';
 
 // Max topic rows returned from the DB path (defense-in-depth against an

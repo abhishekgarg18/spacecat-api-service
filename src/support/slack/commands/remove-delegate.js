@@ -11,7 +11,7 @@
  */
 
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
-import { AccessGrantLog as AccessGrantLogModel } from '@adobe/spacecat-shared-data-access';
+import { AccessGrantLog as AccessGrantLogModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import BaseCommand from './base.js';
 import { extractURLFromSlackInput, postErrorMessage } from '../../../utils/slack/base.js';

@@ -30,7 +30,7 @@ let RunAuditCommand;
 
 before(async () => {
   RunAuditCommand = await esmock('../../../../src/support/slack/commands/run-audit.js', {
-    '@adobe/spacecat-shared-tier-client': { default: mockTierClient },
+    '@adobe-aem-sites/spacecat-shared-tier-client': { default: mockTierClient },
   }, {
     // Real storage/target/publisher coverage lives in run-audit-brand-target.test.js.
     '../../../../src/support/brand-execution-target.js': {
@@ -1328,7 +1328,7 @@ describe('RunAuditCommand', () => {
       const RunAuditCommandWithUnmappedType = await esmock(
         '../../../../src/support/slack/commands/run-audit.js',
         {
-          '@adobe/spacecat-shared-tier-client': { default: mockTierClient },
+          '@adobe-aem-sites/spacecat-shared-tier-client': { default: mockTierClient },
           '../../../../src/support/utils.js': {
             isOffsiteAuditType: (auditType) => auditType === 'new-offsite-analysis',
             triggerAuditForSite: sinon.stub().resolves(),

@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { GeoExperiment } from '@adobe/spacecat-shared-data-access';
+import { GeoExperiment } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { hasText, isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 const { STATUSES, PHASES } = GeoExperiment;

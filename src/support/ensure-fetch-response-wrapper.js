@@ -30,7 +30,7 @@ import { Response as AdobeFetchResponse } from '@adobe/fetch';
  *
  * The regression was hit after SITES-48140 added `metrics-emf` imports to
  * `RedirectsController` and `AsoOverlayKeyHandler`. Both `createResponse`
- * (via `@adobe/spacecat-shared-http-utils`) and `authWrapper` correctly
+ * (via `@adobe-aem-sites/spacecat-shared-http-utils`) and `authWrapper` correctly
  * construct `@adobe/fetch` Responses at the SOURCE level — verified by a
  * standalone local test — but the esbuild bundle produced by `helix-deploy`
  * exposes two Response classes (the `@adobe/fetch` one AND the undici one)

@@ -30,7 +30,8 @@ import {
  * Routes that are intentionally excluded from S2S consumer access.
  *
  * Enforcement note: deny-by-default for S2S JWT callers is driven by *absence* of a route
- * from `routeRequiredCapabilities` (see `s2sAuthWrapper` in `@adobe/spacecat-shared-http-utils`).
+ * from `routeRequiredCapabilities` (see `s2sAuthWrapper` in
+ * `@adobe-aem-sites/spacecat-shared-http-utils`).
  * This list is documentation + a coverage-test assertion — it records the deliberate decision
  * to leave a route out of `routeRequiredCapabilities` so the decision is visible, greppable,
  * and reviewable. Admin `x-api-key` callers bypass the S2S path entirely and are unaffected
@@ -254,7 +255,7 @@ export const INTERNAL_ROUTES = [
  * silent auth failures when granting capabilities — consumers must use exact entity names.
  *
  * Authoritative entity list: entity names must match those registered in
- * `@adobe/spacecat-shared-data-access` at `src/models/base/entity.registry.js` (plus the
+ * `@adobe-aem-sites/spacecat-shared-data-access` at `src/models/base/entity.registry.js` (plus the
  * S3-backed `configuration` entity). Capability strings referencing unregistered entities are
  * schema-valid but can never be granted to an S2S consumer — `Consumer.validateCapabilities`
  * in the data-access layer rejects them. Do not invent entity names here.

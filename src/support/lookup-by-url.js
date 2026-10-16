@@ -11,7 +11,7 @@
  */
 
 import { hasText, isNonEmptyObject, canonicalizeUrl } from '@adobe-aem-sites/spacecat-shared-utils';
-import { lookupEntityIdsByUrl } from '@adobe/spacecat-shared-data-access';
+import { lookupEntityIdsByUrl } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { applyFieldProjection } from '../utils/field-projection.js';
 
 /**

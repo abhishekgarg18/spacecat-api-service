@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { LegacyApiKeyHandler } from '@adobe/spacecat-shared-http-utils';
+import { LegacyApiKeyHandler } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 // Route prefixes whose callers cannot be migrated to S2S auth. Per the decision doc
 // (platform/decisions/route-scoped-legacy-api-key-handler.md), these are the

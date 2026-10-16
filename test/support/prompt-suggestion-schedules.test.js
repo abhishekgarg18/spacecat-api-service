@@ -13,7 +13,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 
 const SITE_ID = 'site-abc';
 
@@ -38,7 +38,7 @@ describe('prompt-suggestion-schedules support module', () => {
 
   before(async () => {
     module = await esmock('../../src/support/prompt-suggestion-schedules.js', {
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: { createForSite: async () => tierClientStub },
       },
       '../../src/support/brands-storage.js': {

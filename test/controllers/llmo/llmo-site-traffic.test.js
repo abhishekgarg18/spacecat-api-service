@@ -14,7 +14,7 @@ import { expect, use } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { createSiteTrafficByUrlHandler } from '../../../src/controllers/llmo/llmo-site-traffic.js';
 import AccessControlUtil from '../../../src/support/access-control-util.js';
 

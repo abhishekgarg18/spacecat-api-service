@@ -17,9 +17,9 @@ import {
   forbidden,
   internalServerError,
   createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
-import DrsClient from '@adobe/spacecat-shared-drs-client';
+import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 
 import AccessControlUtil from '../../support/access-control-util.js';
 import { CAP_PROMPT_SUGGESTION_SCHEDULE_WRITE } from '../../routes/capability-constants.js';

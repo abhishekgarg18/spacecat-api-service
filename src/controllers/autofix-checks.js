@@ -13,7 +13,7 @@
 import { isNonEmptyObject, isNonEmptyArray } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   badRequest, forbidden, internalServerError, notFound, ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 import checkHandlerRegistry from '../support/autofix-checks/registry.js';
 

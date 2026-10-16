@@ -19,7 +19,7 @@ use(sinonChai);
 
 /**
  * RouteScopedLegacyApiKeyHandler extends LegacyApiKeyHandler from
- * @adobe/spacecat-shared-http-utils. esmock replaces the imported
+ * @adobe-aem-sites/spacecat-shared-http-utils. esmock replaces the imported
  * LegacyApiKeyHandler with a minimal stub so we exercise only the
  * route-scoping logic in isolation.
  */
@@ -27,7 +27,7 @@ async function loadHandler({ superCheckAuthStub } = {}) {
   return (await esmock(
     '../../src/support/route-scoped-legacy-api-key-handler.js',
     {
-      '@adobe/spacecat-shared-http-utils': {
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
         LegacyApiKeyHandler: class StubLegacyApiKeyHandler {
           constructor(log) {
             this.name = 'legacyApiKey';

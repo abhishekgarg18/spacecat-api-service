@@ -74,7 +74,7 @@ describe('onboardSingleSite — PLG-tier org guard', () => {
         wwwUrlResolver: sinon.stub().returns(SITE_URL),
         getLastNumberOfWeeks: sinon.stub().returns([]),
       },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         // eslint-disable-next-line func-style
         default: {
           createForSite: async () => ({

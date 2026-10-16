@@ -21,7 +21,7 @@ import {
   notFound,
   ok,
   createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 // TODO: Move ALL_AUDITS to spacecat-shared-data-access configuration object
 export const ALL_AUDITS = [
@@ -333,7 +333,7 @@ function determineAuditTypes(auditTypeRaw, site, baseURL, configuration, logger)
  * @param {string[]|string|null} auditTypeRaw - Raw audit type specification
  * @param {object} ctx - Application context (sqs, env, log)
  * @param {Array} skippedDetail - Details of rate-limited audits
- * @returns {Promise<import('@adobe/spacecat-shared-http-utils').Response>} Audit response
+ * @returns {Promise<import('@adobe-aem-sites/spacecat-shared-http-utils').Response>} Audit response
  */
 export async function triggerAudits(
   site,

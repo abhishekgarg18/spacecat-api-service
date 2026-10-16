@@ -21,7 +21,7 @@ import {
   forbidden,
   notFound,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 import { getIMSPromiseToken, exchangePromiseToken, ErrorWithStatusCode } from '../support/utils.js';
 import {

@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { ImportJob as ImportJobModel } from '@adobe/spacecat-shared-data-access';
-import { hashWithSHA256 } from '@adobe/spacecat-shared-http-utils';
+import { ImportJob as ImportJobModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { hashWithSHA256 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { ErrorWithStatusCode } from './utils.js';

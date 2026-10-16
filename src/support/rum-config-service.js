@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { resolveRumDomainKey } from '@adobe/spacecat-shared-rum-api-client';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
+import { resolveRumDomainKey } from '@adobe-aem-sites/spacecat-shared-rum-api-client';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 
 /**
  * Checks whether the site has a RUM domain key and optionally persists the result.

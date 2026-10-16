@@ -112,8 +112,8 @@ describe('ConsumersController', () => {
           }),
         },
       },
-      '@adobe/spacecat-shared-data-access': consumerModelMock,
-      '@adobe/spacecat-shared-slack-client': slackMock,
+      '@adobe-aem-sites/spacecat-shared-data-access': consumerModelMock,
+      '@adobe-aem-sites/spacecat-shared-slack-client': slackMock,
     })).default;
 
     NonAdminConsumersController = (controllerContext) => {

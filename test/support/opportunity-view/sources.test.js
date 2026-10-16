@@ -29,8 +29,6 @@ import { EntitlementDenialError } from '../../../src/support/entitlement-denial-
 const SITE_ID = '11111111-1111-4111-8111-111111111111';
 const BASE_URL = 'https://www.example.com';
 const MODULE = '../../../src/support/opportunity-view/sources.js';
-const LD_MODULE = '../../../node_modules/@adobe/spacecat-shared-http-utils/'
-  + 'node_modules/@adobe/spacecat-shared-launchdarkly-client/src/index.js';
 
 function opportunity(id, type, tags = ['isElmo'], siteId = SITE_ID) {
   return {
@@ -237,6 +235,14 @@ describe('lean Opportunity view native sources', () => {
   let gaFlag;
   let hasS2SCapability;
 
+  const ldClient = {
+    createFrom: () => ({
+      init: async () => {},
+      variation: (...args) => gaFlag(...args),
+      isFlagEnabledForIMSOrg: (...args) => flag(...args),
+    }),
+  };
+
   async function provider(nativeQuery = false) {
     useNativeQuery = nativeQuery;
     modulePromise ??= esmock(MODULE, {
@@ -246,9 +252,7 @@ describe('lean Opportunity view native sources', () => {
       '../../../src/controllers/llmo/llmo-query-handler.js': {
         queryLlmoFiles: (...args) => (useNativeQuery ? queryLlmoFiles(...args) : query(...args)),
       },
-      '@adobe/spacecat-shared-launchdarkly-client': {
-        LaunchDarklyClient: { createFrom: () => ({ variation: (...args) => gaFlag(...args) }) },
-      },
+      '@adobe-aem-sites/spacecat-shared-launchdarkly-client': { LaunchDarklyClient: ldClient },
       // Delegates to the real helpers; the spies only count how often the source calls them.
       '../../../src/support/opportunity-view/utils.js': {
         normalizeSourceUrl: (...args) => normalizeUrl(...args),
@@ -261,10 +265,9 @@ describe('lean Opportunity view native sources', () => {
         isHlxSheetDataBlocked: (...args) => isHlxSheetDataBlocked(...args),
       },
     }, {
-      // http-utils has a nested LD client, distinct from api-service's root package.
-      [LD_MODULE]: {
-        LaunchDarklyClient: { createFrom: () => ({ isFlagEnabledForIMSOrg: flag }) },
-      },
+      // http-utils shares api-service's LD client package, so one mock serves both: the
+      // source's GA flag reads `variation`, http-utils' FACS gate reads `isFlagEnabledForIMSOrg`.
+      '@adobe-aem-sites/spacecat-shared-launchdarkly-client': { LaunchDarklyClient: ldClient },
       '../../../src/support/state-access-mapping-utils.js': {
         listFacsAccessMappings: (...args) => bindings(...args),
       },
@@ -562,6 +565,7 @@ describe('lean Opportunity view native sources', () => {
     context.attributes.authInfo.hasFacsPermission = () => false;
     flag.resolves(false);
     await loadViewSources(context, input);
+    expect(flag.called).to.equal(true);
     expect(bindings.called).to.equal(false);
     expect(context.dataAccess.Opportunity.allBySiteId.calledTwice).to.equal(true);
   });

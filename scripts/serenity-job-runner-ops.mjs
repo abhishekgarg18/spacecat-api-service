@@ -32,8 +32,8 @@
  */
 
 import { env, argv, exit } from 'node:process';
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
-import { ImsPromiseClient } from '@adobe/spacecat-shared-ims-client';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import {
   SQSClient, StartMessageMoveTaskCommand, ListMessageMoveTasksCommand,
 } from '@aws-sdk/client-sqs';

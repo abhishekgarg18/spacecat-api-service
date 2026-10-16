@@ -15,10 +15,10 @@ import {
   notFound,
   forbidden,
   badRequest,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   AWSAthenaClient, getPTASummaryWithTrendQuery, PTASummaryWithTrendResponseDto,
-} from '@adobe/spacecat-shared-athena-client';
+} from '@adobe-aem-sites/spacecat-shared-athena-client';
 import crypto from 'crypto';
 import AccessControlUtil from '../../support/access-control-util.js';
 

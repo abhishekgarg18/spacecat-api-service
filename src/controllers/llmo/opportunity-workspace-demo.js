@@ -12,7 +12,7 @@
 
 import {
   ok, internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 const DEMO_BRAND_PRESENCE_KEY = 'workspace/llmo/demo/summit-demo-brand-presence.json';
 const DEMO_RECOMMENDATIONS_KEY = 'workspace/llmo/demo/summit-demo-recommendations.json';

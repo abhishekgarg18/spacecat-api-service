@@ -62,7 +62,7 @@
  *     --query 'Environment.Variables.POSTGREST_URL'
  */
 
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { parseArgs } from 'node:util';
 import { env, exit } from 'node:process';
 // Shared, single-source brand-name normalizer (LLMO-7284): the write-time guard in

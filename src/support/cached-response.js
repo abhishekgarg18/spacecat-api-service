@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { ok } from '@adobe/spacecat-shared-http-utils';
+import { ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 /**
  * Drop-in replacement for `ok(body, headers)` that opts the response into the

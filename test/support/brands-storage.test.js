@@ -16,7 +16,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import chaiAsPromised from 'chai-as-promised';
 import nock from 'nock';
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import * as brandsStorage from '../../src/support/brands-storage.js';
 import {
   removedCompetitors,

@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { Organization, Site, Project } from '@adobe/spacecat-shared-data-access';
-import { SLACK_TARGETS } from '@adobe/spacecat-shared-slack-client';
+import { Organization, Site, Project } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { SLACK_TARGETS } from '@adobe-aem-sites/spacecat-shared-slack-client';
 
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
@@ -19,13 +19,13 @@ import sinonChai from 'sinon-chai';
 import sinon, { stub } from 'sinon';
 import esmock from 'esmock';
 
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import OrganizationSchema from '@adobe/spacecat-shared-data-access/src/models/organization/organization.schema.js';
-import SiteSchema from '@adobe/spacecat-shared-data-access/src/models/site/site.schema.js';
-import ProjectSchema from '@adobe/spacecat-shared-data-access/src/models/project/project.schema.js';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/organization/organization.schema.js';
+import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/site.schema.js';
+import ProjectSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/project/project.schema.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 
 import OrganizationsController from '../../src/controllers/organizations.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';

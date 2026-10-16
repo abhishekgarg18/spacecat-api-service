@@ -15,11 +15,11 @@ import {
   notFound,
   forbidden,
   badRequest,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   AWSAthenaClient,
   getTrafficTypeAnalysisTemplate,
-} from '@adobe/spacecat-shared-athena-client';
+} from '@adobe-aem-sites/spacecat-shared-athena-client';
 import {
   startOfWeek, subWeeks, getYear, getISOWeek,
 } from 'date-fns';

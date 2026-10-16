@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { SiteCandidate } from '@adobe/spacecat-shared-data-access';
+import { SiteCandidate } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';

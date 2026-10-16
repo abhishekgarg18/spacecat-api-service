@@ -31,7 +31,7 @@ describe('PromptSuggestionSchedulesController', () => {
       '../../../src/support/access-control-util.js': {
         default: { fromContext: () => mockAccessControlUtil },
       },
-      '@adobe/spacecat-shared-drs-client': {
+      '@adobe-aem-sites/spacecat-shared-drs-client': {
         default: { createFrom: () => mockDrsClient },
       },
       '../../../src/support/prompt-suggestion-schedules.js': {

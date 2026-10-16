@@ -16,7 +16,7 @@ import * as helixWrapPkg from '@adobe/helix-shared-wrap';
 import { helixStatus } from '@adobe/helix-status';
 import vaultSecrets from '@adobe-aem-sites/spacecat-shared-vault-secrets';
 import { logWrapper } from '@adobe-aem-sites/spacecat-shared-utils';
-import { ok } from '@adobe/spacecat-shared-http-utils';
+import { ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 import dataAccess from '../support/data-access.js';
 import { emitMetric, resolveEnvironment } from '../support/metrics-emf.js';

@@ -13,8 +13,8 @@
 import { expect, use } from 'chai';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 
 import EnsureEntitlementSiteCommand from '../../../../src/support/slack/commands/ensure-entitlement-site.js';
 import EnsureEntitlementImsOrgCommand from '../../../../src/support/slack/commands/ensure-entitlement-imsorg.js';

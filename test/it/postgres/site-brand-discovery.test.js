@@ -38,8 +38,8 @@ describe('Primary-site brand discovery (LLMO-8295 / LLMO-8308)', () => {
 
   before(async () => {
     // Resolve the wrapper's copy, which may differ from the API's direct dependency.
-    const require = createRequire(import.meta.resolve('@adobe/spacecat-shared-http-utils'));
-    ({ LaunchDarklyClient } = await import(require.resolve('@adobe/spacecat-shared-launchdarkly-client')));
+    const require = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+    ({ LaunchDarklyClient } = await import(require.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client')));
     const project = execFileSync('docker', [
       'inspect', 'spacecat-it-db', '--format',
       '{{index .Config.Labels "com.docker.compose.project"}}',
@@ -84,6 +84,7 @@ describe('Primary-site brand discovery (LLMO-8295 / LLMO-8308)', () => {
     process.env.FACS_EXCEPTION_INTERNAL_ORGS = '';
     // Stub only the external flag service; authorization and grant reads stay real.
     ldStub = sinon.stub(LaunchDarklyClient, 'createFrom').returns({
+      init: async () => {},
       isFlagEnabledForIMSOrg: async () => true,
     });
     query(`INSERT INTO facs_access_mappings

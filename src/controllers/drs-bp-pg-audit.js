@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { badRequest, internalServerError, ok } from '@adobe/spacecat-shared-http-utils';
+import { badRequest, internalServerError, ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 import { isValidDateInterval } from '../utils/date-utils.js';
 
@@ -50,7 +50,7 @@ function toAuditDto(row) {
  * and add a dedicated resource-scoped capability in routeRequiredCapabilities (e.g.
  * `drsBrandPresenceAudit:read`) rather than bundling into the site-scoped `audit:read` or a
  * domain-bucket capability like `monitoring:read`. The new entity must also be registered in
- * `@adobe/spacecat-shared-data-access` EntityRegistry so the capability can actually be
+ * `@adobe-aem-sites/spacecat-shared-data-access` EntityRegistry so the capability can actually be
  * granted to the consumer. Also add site-scoped authorization before the S2S transition so
  * JWT callers can only access their own sites (today this endpoint can query any siteId).
  *

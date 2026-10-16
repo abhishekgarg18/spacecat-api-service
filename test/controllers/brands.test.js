@@ -10,11 +10,11 @@
  * governing permissions and limitations under the License.
  */
 
-import { Organization, Site } from '@adobe/spacecat-shared-data-access';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import OrganizationSchema from '@adobe/spacecat-shared-data-access/src/models/organization/organization.schema.js';
-import SiteSchema from '@adobe/spacecat-shared-data-access/src/models/site/site.schema.js';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { Organization, Site } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/organization/organization.schema.js';
+import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/site.schema.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
 
 import { use, expect } from 'chai';
@@ -13930,7 +13930,7 @@ describe('Brands Controller', () => {
           deleteBrand: sinon.stub().resolves(true),
           getBrandBySite: sinon.stub().resolves(null),
         },
-        '@adobe/spacecat-shared-drs-client': {
+        '@adobe-aem-sites/spacecat-shared-drs-client': {
           default: {
             createFrom: () => fakeDrsClient,
           },

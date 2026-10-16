@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { createResponse, hashWithSHA256, ok } from '@adobe/spacecat-shared-http-utils';
+import { createResponse, hashWithSHA256, ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, isObject, isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import crypto from 'crypto';
 import { ErrorWithStatusCode } from '../support/utils.js';

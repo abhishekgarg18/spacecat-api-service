@@ -12,7 +12,7 @@
 
 import {
   badRequest, found, notFound,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { HeadObjectCommand } from '@aws-sdk/client-s3';
 import AccessControlUtil from '../../support/access-control-util.js';
 

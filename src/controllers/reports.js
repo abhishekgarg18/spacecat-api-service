@@ -17,7 +17,7 @@ import {
   ok,
   internalServerError,
   createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isNonEmptyObject,
@@ -25,7 +25,7 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   Report as ReportModel,
-} from '@adobe/spacecat-shared-data-access';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import AccessControlUtil from '../support/access-control-util.js';
 import { ReportDto } from '../dto/report.js';

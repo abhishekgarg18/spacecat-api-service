@@ -17,9 +17,9 @@ import sinon from 'sinon';
 import nock from 'nock';
 import esmock from 'esmock';
 
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { AUTHORING_TYPES, DELIVERY_TYPES } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 import {
   createProject,
   deriveProjectName,
@@ -2052,7 +2052,7 @@ describe('utils', () => {
     beforeEach(async () => {
       exchangeTokenStub = sinon.stub();
       ({ resolveSemrushImsToken } = await esmock('../../src/support/utils.js', {
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           ImsPromiseClient: {
             createFrom: () => ({ exchangeToken: exchangeTokenStub }),
             CLIENT_TYPE: { CONSUMER: 'consumer', EMITTER: 'emitter' },
@@ -2139,7 +2139,7 @@ describe('utils', () => {
 
     beforeEach(async () => {
       ({ resolvePromisePair } = await esmock('../../src/support/utils.js', {
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           ImsPromiseClient: {
             PROMISE_PAIR: { SEMRUSH: 'SEMRUSH' },
             CLIENT_TYPE: { CONSUMER: 'consumer', EMITTER: 'emitter' },
@@ -2240,7 +2240,7 @@ describe('utils', () => {
         exchangePromiseToken,
         exchangePromiseTokenResponse,
       } = await esmock('../../src/support/utils.js', {
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           ImsPromiseClient: {
             createFrom,
             CLIENT_TYPE: { CONSUMER: 'consumer', EMITTER: 'emitter' },
@@ -2279,7 +2279,7 @@ describe('utils', () => {
       exchangeTokenStub = sinon.stub().resolves({ access_token: 'exchanged' });
       createFromStub = sinon.stub().returns({ exchangeToken: exchangeTokenStub });
       ({ resolveSemrushImsToken } = await esmock('../../src/support/utils.js', {
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           ImsPromiseClient: {
             createFrom: createFromStub,
             PROMISE_PAIR: { SEMRUSH: 'SEMRUSH' },

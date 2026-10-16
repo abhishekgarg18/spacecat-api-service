@@ -14,7 +14,7 @@ import {
   notFound,
   ok,
   forbidden,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { OpportunitySummaryDto } from '../../dto/opportunity-summary.js';
 import { filterOpportunitiesByFacsComposite } from '../../support/facs-composite-resolvers.js';
 import AccessControlUtil from '../../support/access-control-util.js';

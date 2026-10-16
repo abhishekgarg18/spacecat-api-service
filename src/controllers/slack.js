@@ -17,7 +17,7 @@ import {
   createResponse,
   internalServerError,
   notFound,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, isObject } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import SlackHandler from '../support/slack/slack-handler.js';

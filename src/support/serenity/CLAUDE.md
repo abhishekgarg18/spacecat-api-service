@@ -56,7 +56,7 @@ over the smaller file list in `tsconfig.strict.json`.
   is typed `(str: string): boolean`, so it does not narrow `string | null` →
   `string`. Narrow locally: `if (!x || !hasText(x)) { ... }`. Do not change the
   shared helper.
-- **data-access models are type-only exports.** `@adobe/spacecat-shared-data-access`'s
+- **data-access models are type-only exports.** `@adobe-aem-sites/spacecat-shared-data-access`'s
   `index.d.ts` re-exports its models with `export type *`, so `import { Site }`
   binds a *type*, not the runtime class value. To use a static like
   `Site.DELIVERY_TYPES.OTHER`, reach the value through a namespace import and

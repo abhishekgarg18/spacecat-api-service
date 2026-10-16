@@ -44,7 +44,7 @@
 
 import {
   badRequest, forbidden, notFound, internalServerError, createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 

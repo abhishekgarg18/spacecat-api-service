@@ -14,7 +14,7 @@
 import { expect } from 'chai';
 import { createRequire } from 'node:module';
 import sinon from 'sinon';
-import { FT_MAC_FACS_PERMISSIONS } from '@adobe/spacecat-shared-http-utils';
+import { FT_MAC_FACS_PERMISSIONS } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { createFacsSubjectToken } from '../auth.js';
 import { createHttpClient } from '../http-client.js';
 import {
@@ -52,8 +52,8 @@ import {
 
 // FACS owns a separately pinned LaunchDarkly dependency: stub the instance it actually uses, not
 // the repository's own copy.
-const httpUtilsRequire = createRequire(import.meta.resolve('@adobe/spacecat-shared-http-utils'));
-const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe/spacecat-shared-launchdarkly-client'));
+const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
 
 // Canonical URL index rows and cached query vectors of the baseline seed
 // (seed-data/opportunity-urls.js, suggestion-urls.js, semantic-query-embedding.js).

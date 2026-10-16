@@ -16,11 +16,11 @@ import {
   forbidden,
   badRequest,
   found,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   AWSAthenaClient, TrafficDataResponseDto, getTrafficAnalysisQuery,
   TrafficDataWithCWVDto, getTrafficAnalysisQueryPlaceholdersFilled,
-} from '@adobe/spacecat-shared-athena-client';
+} from '@adobe-aem-sites/spacecat-shared-athena-client';
 import crypto from 'crypto';
 import AccessControlUtil from '../../support/access-control-util.js';
 import {

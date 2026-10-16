@@ -15,7 +15,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import ConfigurationsController from '../../src/controllers/configuration.js';
 import { ConfigurationDto } from '../../src/dto/configuration.js';

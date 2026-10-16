@@ -17,7 +17,7 @@ import {
   badRequest,
   ok,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { buildS3Prefix, ErrorWithStatusCode } from '../support/utils.js';
 import AccessControlUtil from '../support/access-control-util.js';

@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { badRequest, ok } from '@adobe/spacecat-shared-http-utils';
+import { badRequest, ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { validateFact } from './fact.js';
 import { runOnboarding } from './executor.js';
 import { ABV_SELF_INVOKE_TYPE } from './dispatch.js';

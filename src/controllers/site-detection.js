@@ -18,8 +18,8 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   accepted, badRequest, internalServerError, ok,
-} from '@adobe/spacecat-shared-http-utils';
-import { AsyncJob } from '@adobe/spacecat-shared-data-access';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { AsyncJob } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { loadJobScopedToCaller } from '../support/async-job-access.js';
 
 // RFC 1035 caps a fully-qualified domain name at 253 octets.

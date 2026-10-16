@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { FT_MAC_FACS_PERMISSIONS, normalizeImsOrgId } from '@adobe/spacecat-shared-http-utils';
-import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
+import { FT_MAC_FACS_PERMISSIONS, normalizeImsOrgId } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   listViewableResourceIds,
@@ -37,14 +37,11 @@ const LLMO_VIEW_CAPABILITY = 'llmo/can_view';
  * `routeNamesResource` can be deleted; the `no marker` sentinels in
  * `test/controllers/llmo/opportunities-facs.test.js` fail the day it does.
  *
- * Fails closed on any LaunchDarkly failure. `facsWrapper` runs on the LaunchDarkly client nested in
- * `@adobe/spacecat-shared-http-utils` (pinned to 1.3.0, whose flag evaluation throws when the SDK
- * cannot initialize, so the wrapper answers 503), while this module runs on the repository's copy
- * (1.3.1, whose `isFlagEnabledForIMSOrg` swallows an initialization failure and returns `false`,
- * which would read as "flag off" and leave the caller unnarrowed). The SDK is therefore initialized
- * explicitly, so a failure rejects here instead of being read as "not enforced". Do not collapse
- * the two copies onto 1.3.1 with `overrides`: that would put the wrapper itself on the failing-open
- * evaluation and an LD outage would disable FACS everywhere.
+ * Fails closed on any LaunchDarkly failure. Since launchdarkly-client 1.3.1,
+ * `isFlagEnabledForIMSOrg` swallows an SDK initialization failure and returns `false`, which would
+ * read as "flag off" and leave the caller unnarrowed. `facsWrapper` (http-utils 1.38.2 and later)
+ * therefore initializes the SDK explicitly and answers 503 when that fails; this module does the
+ * same, so a failure rejects here instead of being read as "not enforced".
  *
  * @param {object} context - Universal request context.
  * @returns {Promise<boolean>}

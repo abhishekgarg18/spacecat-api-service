@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
+import { ScrapeClient } from '@adobe-aem-sites/spacecat-shared-scrape-client';
 
 /**
  * Derives a tri-state scraping status from aggregated scrape-URL counts so the report

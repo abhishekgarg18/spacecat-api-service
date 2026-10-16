@@ -15,7 +15,7 @@ import {
   forbidden,
   internalServerError,
   notFound,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cachedOk } from '../../support/cached-response.js';
 import { getIntentsByPromptIds } from '../../support/prompts-storage.js';

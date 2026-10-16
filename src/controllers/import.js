@@ -14,13 +14,13 @@ import {
   createResponse,
   noContent,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isIsoDate, isNonEmptyObject, isObject, isValidUrl,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import { getDomain as extractDomain } from 'tldts';
-import { ImportJob as ImportJobModel } from '@adobe/spacecat-shared-data-access';
+import { ImportJob as ImportJobModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { ErrorWithStatusCode } from '../support/utils.js';
 import ImportSupervisor from '../support/import-supervisor.js';
 import { ImportJobDto } from '../dto/import-job.js';

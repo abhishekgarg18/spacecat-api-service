@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { AdobeImsHandler } from '@adobe/spacecat-shared-http-utils';
+import { AdobeImsHandler } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 const API_KEY_PATH_PREFIX = '/tools/api-keys';
 

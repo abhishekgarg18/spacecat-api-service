@@ -14,14 +14,14 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import { createRequire } from 'node:module';
-import { facsWrapper } from '@adobe/spacecat-shared-http-utils';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { facsWrapper } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import routeFacsCapabilities from '../../../src/routes/facs-capabilities.js';
 import { secondaryResolvers } from '../../../src/support/facs-secondary-resolvers.js';
 import { compositeResolvers } from '../../../src/support/facs-composite-resolvers.js';
 
-const httpUtilsRequire = createRequire(import.meta.resolve('@adobe/spacecat-shared-http-utils'));
-const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe/spacecat-shared-launchdarkly-client'));
+const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const BRAND_ID = '22222222-2222-4222-8222-222222222222';
@@ -44,7 +44,7 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
     flag = sandbox.stub().resolves(true);
-    sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ isFlagEnabledForIMSOrg: flag });
+    sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ init: sandbox.stub().resolves(), isFlagEnabledForIMSOrg: flag });
     register = sandbox.stub().resolves({
       siteId: '44444444-4444-4444-8444-444444444444',
       organizationId: ORG_ID,
@@ -139,7 +139,7 @@ describe('Site-only onboarding through installed FACS middleware (LLMO-8146)', (
       data: { domain: 'example.com', brandName: 'Untrusted Label', brandId: BRAND_ID },
     };
     const LlmoController = await esmock('../../../src/controllers/llmo/llmo.js', {
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: {
           createForOrg: () => ({ checkValidEntitlement: async () => ({ entitlement }) }),
         },

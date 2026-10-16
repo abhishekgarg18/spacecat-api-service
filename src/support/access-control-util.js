@@ -15,11 +15,11 @@ import {
   TrialUser as TrialUserModel,
   Entitlement as EntitlementModel,
   Consumer as ConsumerModel,
-} from '@adobe/spacecat-shared-data-access';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import { resolveRouteCapability } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { resolveRouteCapability } from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/route-utils.js';
 import { UnauthorizedProductError } from './errors.js';
 import { EntitlementDenialError } from './entitlement-denial-error.js';
 import { CUSTOMER_VISIBLE_TIERS } from './utils.js';
@@ -459,7 +459,8 @@ export default class AccessControlUtil {
       }
     // lastSeenAt refresh (plus a lazy one-time externalUserId backfill) for PAID/PLG-tier
     // (Brandalf) trial users. Paying-customer trial users are looked up by externalUserId —
-    // unlike FREE_TRIAL users, email is not stored for them (@adobe/spacecat-shared-data-access
+    // unlike FREE_TRIAL users, email is not stored for them
+    // (@adobe-aem-sites/spacecat-shared-data-access
     // 4.19.0 added the findByExternalUserId index for this). We fall back to the legacy
     // emailId lookup (and backfill externalUserId from it) for PAID/PLG trial users created
     // via the older email-invite flow, before that support existed.

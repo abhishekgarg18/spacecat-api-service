@@ -11,7 +11,7 @@
  */
 
 import { Blocks, Message, Md } from 'slack-block-builder';
-import { BaseSlackClient, SLACK_TARGETS } from '@adobe/spacecat-shared-slack-client';
+import { BaseSlackClient, SLACK_TARGETS } from '@adobe-aem-sites/spacecat-shared-slack-client';
 
 export default function rejectOrg(lambdaContext) {
   const { log } = lambdaContext;

@@ -13,7 +13,7 @@
 import { Response } from '@adobe/fetch';
 import {
   ok, badRequest, forbidden, notFound, internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from '../../../support/access-control-util.js';
 import { resolveViewableSiteIds } from '../../../support/facs-site-visibility.js';
 import { OpportunityDto } from '../../../dto/opportunity.js';
@@ -303,7 +303,7 @@ function LlmoOpportunitiesController(ctx) {
 
       // Query opportunities directly by brand scope — avoids cross-brand contamination
       // on sites shared by multiple brands (e.g. nba.com with kings and lakers brands).
-      // NOTE: allByScope is not yet published in @adobe/spacecat-shared-data-access; the
+      // NOTE: allByScope is not yet published in @adobe-aem-sites/spacecat-shared-data-access; the
       // test suite stubs this method. Remove this note once the published version ships.
       const allScopedOpps = await Opportunity.allByScope('brand', brandId);
 

@@ -40,7 +40,7 @@ Add `x-preflight-request-id` to the hardcoded `access-control-allow-headers` str
 
 ~20-line middleware. Reads the `x-preflight-request-id` header from the request, validates it is a UUID v4, and attaches the value to `context.preflightRequestId`. If the header is absent or fails validation, `context.preflightRequestId` is left undefined — downstream code handles that gracefully (the value is omitted from log fields and not forwarded to Mystique).
 
-**Validation:** use `isValidUUID` from `@adobe/spacecat-shared-utils` (the in-repo convention, already used in `src/controllers/opportunities.js`, `src/controllers/url-store.js`, etc.). It wraps the `uuid` package's `validate()` and pins to v4. Equivalent direct call: `uuid.validate(value) && uuid.version(value) === 4`.
+**Validation:** use `isValidUUID` from `@adobe-aem-sites/spacecat-shared-utils` (the in-repo convention, already used in `src/controllers/opportunities.js`, `src/controllers/url-store.js`, etc.). It wraps the `uuid` package's `validate()` and pins to v4. Equivalent direct call: `uuid.validate(value) && uuid.version(value) === 4`.
 
 **Why strict validation matters:** `preflightRequestId` is written into structured log records and forwarded as the outbound `x-preflight-request-id` header to Mystique. Accepting an unvalidated caller-supplied string opens a log-injection / header-injection / response-splitting vector (e.g. embedded newlines, control characters, or oversized payloads). A UUID v4 check restricts the value to a fixed-length, fixed-charset token before it ever reaches a logger or an outbound `fetch`.
 

@@ -14,13 +14,13 @@ import { randomBytes } from 'node:crypto';
 import { getDomain } from 'tldts';
 import {
   ok, badRequest, notFound, forbidden, unauthorized, internalServerError, createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import AkamaiClient, {
   normalizeDomain, defaultRuleHasCaching, getDefaultOriginSsl,
-} from '@adobe/spacecat-shared-akamai-client';
-import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
+} from '@adobe-aem-sites/spacecat-shared-akamai-client';
+import TokowakaClient from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import AccessControlUtil from '../../support/access-control-util.js';
 import { auditHostname } from './llmo-utils.js';
 import {

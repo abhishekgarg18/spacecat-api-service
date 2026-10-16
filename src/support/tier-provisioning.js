@@ -10,9 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 
 import { X_PRODUCT_HEADER } from './access-control-util.js';
 

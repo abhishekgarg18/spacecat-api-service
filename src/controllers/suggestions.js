@@ -18,7 +18,7 @@ import {
   noContent,
   notFound,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { HeadObjectCommand } from '@aws-sdk/client-s3';
 import {
   hasText,
@@ -46,10 +46,10 @@ import {
   verdictToSignal,
   toReviewView,
   isAllowedSuggestionTransition,
-} from '@adobe/spacecat-shared-data-access';
-import TierClient from '@adobe/spacecat-shared-tier-client';
-import TokowakaClient, { ROUTING_VALIDATOR_TYPE } from '@adobe/spacecat-shared-tokowaka-client';
-import DrsClient from '@adobe/spacecat-shared-drs-client';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import TokowakaClient, { ROUTING_VALIDATOR_TYPE } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
+import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { SuggestionDto, SUGGESTION_VIEWS, SUGGESTION_SKIP_REASONS } from '../dto/suggestion.js';
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';
@@ -166,7 +166,8 @@ const storedRowCondition = (previousData) => {
 };
 
 // TODO: switch to GeoExperimentModel.METADATA_KEYS.OAE_VALIDATION_JOBS once the
-// spacecat-shared release containing that key is pulled in (@adobe/spacecat-shared-data-access
+// spacecat-shared release containing that key is pulled in
+// (@adobe-aem-sites/spacecat-shared-data-access
 // version bump) -- kept as a literal for now so this doesn't silently write to an `undefined`
 // metadata key against the currently-pinned dependency version.
 const OAE_VALIDATION_JOBS_METADATA_KEY = 'oaeValidationJobs';

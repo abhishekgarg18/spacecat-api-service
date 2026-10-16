@@ -13,7 +13,7 @@
 import {
   Opportunity as OpportunityModel,
   Suggestion as SuggestionModel,
-} from '@adobe/spacecat-shared-data-access';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
 import { getTokenGrantConfigByOpportunity } from '@adobe-aem-sites/spacecat-shared-utils';
 
 /**

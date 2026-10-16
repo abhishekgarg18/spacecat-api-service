@@ -12,7 +12,7 @@
 
 import {
   badRequest, created, createResponse, forbidden, internalServerError, notFound, ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText, isArray, isNonEmptyObject, isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';

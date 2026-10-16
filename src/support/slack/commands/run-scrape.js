@@ -14,7 +14,7 @@ import {
   isNonEmptyObject,
   isValidUrl,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
+import { ScrapeClient } from '@adobe-aem-sites/spacecat-shared-scrape-client';
 
 import BaseCommand from './base.js';
 import {

@@ -25,7 +25,7 @@
     },
     {
       "matchPackageNames": [
-        "@adobe/spacecat-shared-data-access"
+        "@adobe-aem-sites/spacecat-shared-data-access"
       ],
       "matchUpdateTypes": [
         "major"

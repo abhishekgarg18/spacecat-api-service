@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import csvImportAlertClaimsTests from '../shared/tests/csv-import-alert-claims.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import { resetPostgres } from './seed.js';

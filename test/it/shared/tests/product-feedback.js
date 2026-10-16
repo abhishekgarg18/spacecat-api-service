@@ -234,11 +234,12 @@ export default function productFeedbackTests(getHttpClient, resetData) {
       beforeEach(async () => {
         sandbox = sinon.createSandbox();
         // Stub the wrapper's client, which may differ from the top-level version.
-        const require = createRequire(import.meta.resolve('@adobe/spacecat-shared-http-utils'));
+        const require = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
         const { default: LaunchDarklyClient } = await import(
-          require.resolve('@adobe/spacecat-shared-launchdarkly-client')
+          require.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client')
         );
         sandbox.stub(LaunchDarklyClient, 'createFrom').returns({
+          init: async () => {},
           isFlagEnabledForIMSOrg: async () => true,
         });
         sandbox.stub(process.env, 'FACS_EXCEPTION_INTERNAL_ORGS').value('');

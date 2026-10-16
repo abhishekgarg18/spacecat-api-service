@@ -20,16 +20,16 @@ import {
   created,
   internalServerError,
   unauthorized,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isNonEmptyObject,
   isValidUUID,
   isValidEmail,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { TrialUser as TrialUserModel } from '@adobe/spacecat-shared-data-access';
+import { TrialUser as TrialUserModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
-import { ImsClient } from '@adobe/spacecat-shared-ims-client';
+import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { TrialUserDto } from '../dto/trial-user.js';
 import AccessControlUtil from '../support/access-control-util.js';
 import { CAP_TRIAL_USER_READ } from '../routes/capability-constants.js';

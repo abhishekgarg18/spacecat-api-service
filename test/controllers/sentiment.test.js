@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';

@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { reparentSiteProject } from './set-ims-org-modal.js';
 import { createSayFunction } from './entitlement-modal-utils.js';
 

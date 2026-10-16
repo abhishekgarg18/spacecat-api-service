@@ -15,8 +15,8 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   accepted, badRequest, forbidden, internalServerError, notFound, ok,
-} from '@adobe/spacecat-shared-http-utils';
-import { OaeValidationJobs, ROUTING_VALIDATOR_TYPE } from '@adobe/spacecat-shared-tokowaka-client';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { OaeValidationJobs, ROUTING_VALIDATOR_TYPE } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import AccessControlUtil from '../support/access-control-util.js';
 
 const VALID_VALIDATION_TYPES = [ROUTING_VALIDATOR_TYPE];

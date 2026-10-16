@@ -12,13 +12,13 @@
 
 import {
   Audit, LatestAudit, Site, Organization,
-} from '@adobe/spacecat-shared-data-access';
-import SiteSchema from '@adobe/spacecat-shared-data-access/src/models/site/site.schema.js';
-import OrganizationSchema from '@adobe/spacecat-shared-data-access/src/models/organization/organization.schema.js';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import AuditSchema from '@adobe/spacecat-shared-data-access/src/models/audit/audit.schema.js';
-import LatestAuditSchema from '@adobe/spacecat-shared-data-access/src/models/latest-audit/latest-audit.schema.js';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
+import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/site.schema.js';
+import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/organization/organization.schema.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import AuditSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/audit/audit.schema.js';
+import LatestAuditSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/latest-audit/latest-audit.schema.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';

@@ -42,7 +42,7 @@ describe('ConsentBannerController', () => {
     global.fetch = mockFetch;
 
     const ConsentBannerControllerMocked = await esmock('../../src/controllers/consentBanner.js', {
-      '@adobe/spacecat-shared-scrape-client': {
+      '@adobe-aem-sites/spacecat-shared-scrape-client': {
         ScrapeClient: {
           createFrom: sandbox.stub().returns(mockScrapeClient),
         },

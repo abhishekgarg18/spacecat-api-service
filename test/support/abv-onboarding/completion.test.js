@@ -39,7 +39,7 @@ describe('ABV onboarding - pushCompletion', () => {
 
     ({ pushCompletion } = await esmock('../../../src/support/abv-onboarding/completion.js', {
       '../../../src/support/metrics-emf.js': { emitMetric, resolveEnvironment: () => 'dev' },
-      '@adobe/spacecat-shared-ims-client': { ImsClient: { createFrom: imsCreateFrom } },
+      '@adobe-aem-sites/spacecat-shared-ims-client': { ImsClient: { createFrom: imsCreateFrom } },
     }));
 
     originalFetch = globalThis.fetch;

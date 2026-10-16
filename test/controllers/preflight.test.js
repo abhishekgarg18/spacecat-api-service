@@ -17,7 +17,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
-import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
+import { Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import esmock from 'esmock';
 
 import * as utils from '../../src/support/utils.js';

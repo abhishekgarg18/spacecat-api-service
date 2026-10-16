@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Site } from '@adobe/spacecat-shared-data-access';
+import { Site } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { triggerFromData } from './common/trigger.js';
 
 export default async function triggerAudit(context) {

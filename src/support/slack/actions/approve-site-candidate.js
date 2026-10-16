@@ -13,8 +13,8 @@
 import {
   Site as SiteModel,
   SiteCandidate as SiteCandidateModel,
-} from '@adobe/spacecat-shared-data-access';
-import { BaseSlackClient, SLACK_TARGETS } from '@adobe/spacecat-shared-slack-client';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
+import { BaseSlackClient, SLACK_TARGETS } from '@adobe-aem-sites/spacecat-shared-slack-client';
 import { Blocks, Elements, Message } from 'slack-block-builder';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { BUTTON_LABELS } from '../../../controllers/hooks.js';

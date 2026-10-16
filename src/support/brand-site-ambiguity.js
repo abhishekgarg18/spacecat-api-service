@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { createResponse } from '@adobe/spacecat-shared-http-utils';
+import { createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 
 import {

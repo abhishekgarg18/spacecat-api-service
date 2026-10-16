@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import PlgOnboardingModel from '@adobe/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js';
+import PlgOnboardingModel from '@adobe-aem-sites/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js';
 
 // isSafeDomain lives in src/support/ (shared SSRF guard) so lower-level probes can reuse it
 // without importing up into a controller. Re-exported here for onboarding callers that already

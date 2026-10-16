@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
+import { Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
@@ -146,7 +146,7 @@ describe('PlgOnboardingController (onboarding-flow-core)', function describePlgO
         '../../../../src/support/detect-auth-wall.js': {
           detectAuthWall: detectAuthWallStub,
         },
-        '@adobe/spacecat-shared-http-utils': {
+        '@adobe-aem-sites/spacecat-shared-http-utils': {
           badRequest: (msg) => ({ status: 400, value: msg }),
           createResponse: (body, status) => ({ status, value: body }),
           forbidden: (msg) => ({ status: 403, value: msg }),
@@ -154,26 +154,26 @@ describe('PlgOnboardingController (onboarding-flow-core)', function describePlgO
           notFound: (msg) => ({ status: 404, value: msg }),
           ok: (data) => ({ status: 200, value: data }),
         },
-        '@adobe/spacecat-shared-launchdarkly-client': {
+        '@adobe-aem-sites/spacecat-shared-launchdarkly-client': {
           default: ldCreateFromStub,
         },
-        '@adobe/spacecat-shared-rum-api-client': {
+        '@adobe-aem-sites/spacecat-shared-rum-api-client': {
           default: {
             createFrom: sandbox.stub().returns({
               retrieveDomainkey: rumRetrieveDomainkeyStub,
             }),
           },
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: {
             createForSite: tierClientCreateForSiteStub,
             createForOrg: tierClientCreateForOrgStub,
           },
         },
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: configToDynamoItemStub },
         },
-        '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
           Entitlement: {
             PRODUCT_CODES: { ASO: ASO_PRODUCT_CODE },
             TIERS: {
@@ -181,7 +181,7 @@ describe('PlgOnboardingController (onboarding-flow-core)', function describePlgO
             },
           },
         },
-        '@adobe/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js': {
           default: {
             ...PLG_MODEL_DOMAIN_HELPERS,
             STATUSES: {

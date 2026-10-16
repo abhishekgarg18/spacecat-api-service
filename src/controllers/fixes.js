@@ -18,7 +18,7 @@
  *   OpportunityCollection,
  *   SiteCollection,
  *   SuggestionCollection
- * } from "@adobe/spacecat-shared-data-access"
+ * } from "@adobe-aem-sites/spacecat-shared-data-access"
  */
 
 import {
@@ -29,9 +29,9 @@ import {
   noContent,
   notFound,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 // eslint-disable-next-line import/no-extraneous-dependencies -- listed in package.json dependencies
-import { ContentClient } from '@adobe/spacecat-shared-content-client';
+import { ContentClient } from '@adobe-aem-sites/spacecat-shared-content-client';
 import {
   hasText, isArray, isIsoDate, isNonEmptyObject, isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
@@ -39,7 +39,7 @@ import {
   FixEntity as FixEntityModel,
   Site as SiteModel,
   Suggestion as SuggestionModel,
-} from '@adobe/spacecat-shared-data-access';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../support/access-control-util.js';
 import { FixDto } from '../dto/fix.js';
 import { SuggestionDto } from '../dto/suggestion.js';
@@ -1430,7 +1430,7 @@ export class FixesController {
   /**
    * Checks deploy-style access for auto-fix and dispatcher revert operations.
    * @param {RequestContext} context
-   * @param {import('@adobe/spacecat-shared-data-access').Site} site
+   * @param {import('@adobe-aem-sites/spacecat-shared-data-access').Site} site
    * @returns {Promise<Response | null>}
    */
   async #checkAutoFixAccess(context, site) {
@@ -1573,7 +1573,7 @@ function getTriggeredBy(context) {
 
 /**
  * @param {SuggestionCollection} suggestionsCollection
- * @param {Array<import('@adobe/spacecat-shared-data-access').Suggestion>} suggestions
+ * @param {Array<import('@adobe-aem-sites/spacecat-shared-data-access').Suggestion>} suggestions
  * @param {Map<string, string>} previousStatuses
  * @param {Console} [log]
  * @returns {Promise<void>}

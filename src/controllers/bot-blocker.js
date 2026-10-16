@@ -15,7 +15,7 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   badRequest, internalServerError, notFound, ok, forbidden,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 
 /**
@@ -77,7 +77,7 @@ function BotBlockerController(ctx, log) {
       // a custom header (e.g. Akamai Bot Manager requiring `Accept-Language`)
       // probe as blocked even though scrapes succeed.
       // Defensive `?.` chain matches spacecat-scrape-job-manager — older
-      // `@adobe/spacecat-shared-data-access` versions without `getScraperConfig`
+      // `@adobe-aem-sites/spacecat-shared-data-access` versions without `getScraperConfig`
       // silently fall back to `{}`, preserving today's behavior.
       const customHeaders = site.getConfig()?.getScraperConfig?.()?.headers || {};
 

@@ -14,7 +14,7 @@ import { gunzipSync } from 'zlib';
 import {
   ok, created, badRequest, forbidden, createResponse, notFound, internalServerError,
   unauthorized,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isObject,
@@ -27,15 +27,15 @@ import {
   allHaveSamePathname,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 import crypto from 'crypto';
 import { getDomain, parse as parseDomain } from 'tldts';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import TokowakaClient, {
   calculateForwardedHost,
-} from '@adobe/spacecat-shared-tokowaka-client';
-import { ImsClient } from '@adobe/spacecat-shared-ims-client';
+} from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
+import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../../support/access-control-util.js';
 import { getBrandIdentity } from '../../support/brands-storage.js';
 import { requirePostgrest } from '../../support/postgrest-availability.js';
@@ -1358,7 +1358,7 @@ function LlmoController(ctx) {
         );
       };
       if (!dataAccess.AbvOnboardingClaim) {
-        claimInvalidationFailed('AbvOnboardingClaim model is not available (requires @adobe/spacecat-shared-data-access >= 4.36.0)');
+        claimInvalidationFailed('AbvOnboardingClaim model is not available (requires @adobe-aem-sites/spacecat-shared-data-access >= 4.36.0)');
       } else {
         try {
           const organization = await site.getOrganization();

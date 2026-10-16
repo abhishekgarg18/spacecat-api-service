@@ -12,7 +12,7 @@
 
 import {
   badRequest, createResponse, created, forbidden, internalServerError, noContent, notFound, ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   composeBaseURL,
   detectBotBlocker,
@@ -22,11 +22,11 @@ import {
   isValidUUID,
   resolveCanonicalUrl,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import RUMAPIClient from '@adobe/spacecat-shared-rum-api-client';
-import TierClient from '@adobe/spacecat-shared-tier-client';
-import LaunchDarklyClient from '@adobe/spacecat-shared-launchdarkly-client';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import RUMAPIClient from '@adobe-aem-sites/spacecat-shared-rum-api-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import LaunchDarklyClient from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 
 import { PlgOnboardingDto } from '../../dto/plg-onboarding.js';
 import AccessControlUtil from '../../support/access-control-util.js';

@@ -16,7 +16,7 @@ import {
   createResponse,
   internalServerError,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   PRODUCT_FEEDBACK_UUID_V4_RE,

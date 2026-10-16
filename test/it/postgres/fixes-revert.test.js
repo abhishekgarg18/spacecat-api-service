@@ -12,7 +12,7 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { createDataAccess, Suggestion } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess, Suggestion } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { FixesController } from '../../../src/controllers/fixes.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import {

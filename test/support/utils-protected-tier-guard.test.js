@@ -114,10 +114,10 @@ describe('onboardSingleSite — protected-tier preservation (SITES-49886)', func
         wwwUrlResolver: sandbox.stub().returns(SITE_URL),
         getLastNumberOfWeeks: sandbox.stub().returns([]),
       },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: { createForSite: tierCreateForSiteStub },
       },
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
         Config: { toDynamoItem: () => ({}) },
       },
       '../../src/support/rum-config-service.js': {

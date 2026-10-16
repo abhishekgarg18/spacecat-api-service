@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
+import { Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';

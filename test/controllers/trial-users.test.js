@@ -14,7 +14,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import esmock from 'esmock';
 import TrialUserController from '../../src/controllers/trial-users.js';
@@ -146,7 +146,7 @@ describe('Trial User Controller', () => {
 
     // Create mocked controller with all necessary mocks
     const MockedTrialUserController = await esmock('../../src/controllers/trial-users.js', {
-      '@adobe/spacecat-shared-ims-client': { ImsClient: mockImsClient },
+      '@adobe-aem-sites/spacecat-shared-ims-client': { ImsClient: mockImsClient },
       '../../src/support/access-control-util.js': {
         default: {
           fromContext: () => mockAccessControlUtilInstance,

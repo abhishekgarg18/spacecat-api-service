@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { ImsClient } from '@adobe/spacecat-shared-ims-client';
+import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 
 /**
  * Acquires an IMS service access token using email-specific credentials.

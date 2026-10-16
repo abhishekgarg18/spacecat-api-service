@@ -11,7 +11,7 @@
  */
 
 /**
- * @import { FixEntity, Suggestion } from "@adobe/spacecat-shared-data-access"
+ * @import { FixEntity, Suggestion } from "@adobe-aem-sites/spacecat-shared-data-access"
  */
 
 import { SuggestionDto } from './suggestion.js';

@@ -16,16 +16,16 @@ import {
   internalServerError,
   notFound,
   ok, forbidden,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText, isNonEmptyObject,
   isObject,
   isString,
   isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { Response } from '@adobe/fetch';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { OrganizationDto } from '../dto/organization.js';
 import { ProjectDto } from '../dto/project.js';
 import { SiteDto } from '../dto/site.js';
@@ -91,7 +91,8 @@ const isBlankExpiry = (value) => value === null
  * used by llmo-utils.js#applyFilters for sheet-row matching.
  *
  * Deliberately named differently from state-access-mappings.js's helper so the two are never
- * confused - if that one is ever swapped for the shared `@adobe/spacecat-shared-http-utils`
+ * confused - if that one is ever swapped for the shared
+ * `@adobe-aem-sites/spacecat-shared-http-utils`
  * import (see the TODO there), this one must NOT be swapped along with it, since the shared
  * helper does not lowercase.
  * @param {string|undefined|null} imsOrgId - Raw IMS org ID.

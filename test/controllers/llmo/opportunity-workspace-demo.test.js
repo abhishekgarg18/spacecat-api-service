@@ -34,7 +34,7 @@ describe('demo-fixtures', () => {
 
   before(async () => {
     const mod = await esmock('../../../src/controllers/llmo/opportunity-workspace-demo.js', {
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
     });
     handleDemoBrandPresence = mod.handleDemoBrandPresence;
     handleDemoRecommendations = mod.handleDemoRecommendations;

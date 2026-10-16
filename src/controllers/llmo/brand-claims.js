@@ -13,9 +13,9 @@
 import {
   badRequest, notFound, accepted, internalServerError, createResponse, forbidden,
   normalizeImsOrgId, FT_MAC_FACS_PERMISSIONS,
-} from '@adobe/spacecat-shared-http-utils';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
-import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { cachedOk } from '../../support/cached-response.js';

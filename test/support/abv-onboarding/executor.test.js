@@ -70,8 +70,8 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
   // Load the executor with EVERY consumed helper stubbed.
   async function loadWithStubs() {
     return esmock('../../../src/support/abv-onboarding/executor.js', {
-      '@adobe/spacecat-shared-tier-client': { default: TierClient },
-      '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': { default: TierClient },
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
         Entitlement: { PRODUCT_CODES: { LLMO: 'LLMO' } },
       },
       '../../../src/controllers/llmo/llmo-onboarding.js': {
@@ -103,8 +103,8 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
       '@adobe/spacecat-helix-content-sdk': sharePoint,
     });
     return esmock('../../../src/support/abv-onboarding/executor.js', {
-      '@adobe/spacecat-shared-tier-client': { default: TierClient },
-      '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': { default: TierClient },
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
         Entitlement: { PRODUCT_CODES: { LLMO: 'LLMO' } },
       },
       '../../../src/controllers/llmo/llmo-onboarding.js': { ...realLlmo, performLlmoOnboarding },

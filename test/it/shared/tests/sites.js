@@ -1033,14 +1033,14 @@ export default function siteTests(getHttpClient, resetData) {
       });
 
       // Cases that exercise the shared `siteConfig.updateScraperConfig(...)`
-      // are skipped until the `@adobe/spacecat-shared-data-access` dep is
+      // are skipped until the `@adobe-aem-sites/spacecat-shared-data-access` dep is
       // bumped to a version that includes the new getter/setter (introduced
       // in adobe/spacecat-shared#1618). With the currently-pinned shared
       // version the controller call resolves to `undefined`, throws a
       // TypeError, and the catch block re-throws it as 500. The other
       // cases below — 403, 404, missing-body, malformed-UUID — short-circuit
       // before reaching the shared method and pass on the current dep pin.
-      describe('cases requiring @adobe/spacecat-shared-data-access >= 3.71.0', () => {
+      describe('cases requiring @adobe-aem-sites/spacecat-shared-data-access >= 3.71.0', () => {
         it('user: persists scraperConfig.headers and returns the narrow shape', async () => {
           const http = getHttpClient();
           const payload = {

@@ -100,7 +100,7 @@ Request → AWS Lambda → Middleware Stack → Route Matcher → Controller →
 1. `s2sAuthWrapper` - S2S JWT bearer tokens; passes non-S2S through to `authWrapper`
 2. `authWrapper` - Authentication (JWT, IMS, API Keys, Scoped API Keys)
 3. `logWrapper` - Structured logging
-4. `dataAccess` - Data access layer (`@adobe/spacecat-shared-data-access`)
+4. `dataAccess` - Data access layer (`@adobe-aem-sites/spacecat-shared-data-access`)
 5. `bodyData` - Request body parsing
 6. `multipartFormData` - File upload handling
 7. `slackSignatureWrapper` - Slack request-signature verification for `/slack/events` (VULN-39365). Declared immediately before `enrichPathInfo` so it *runs* immediately after it (last `.with()` = outermost = runs first), which puts it after `pathInfo` is populated but before the body is consumed; it reads the body via `request.clone()`
@@ -166,7 +166,7 @@ function SitesController(ctx, log, env) {
 
 ### Data Access Layer
 
-Uses `@adobe/spacecat-shared-data-access` (external package) providing Active Record-style models:
+Uses `@adobe-aem-sites/spacecat-shared-data-access` (external package) providing Active Record-style models:
 
 **Core Models** (accessed via `context.dataAccess`):
 - `Site` - Websites being monitored (primary entity)
@@ -258,7 +258,7 @@ if (denied) {
 
 Capability constants live in `src/routes/capability-constants.js`. Both the route map (`required-capabilities.js`) and the controller must reference the **same constant** — the `capability-constants drift coverage` test enforces this. See `docs/s2s/READALL_CAPABILITY_DESIGN.md` for the full two-layer design.
 
-**FACS-native authorization (state-layer endpoints — exception to the above):** The `/state/access-mappings`, `/product/capabilities`, `/user/capabilities`, and `/organizations/:id/permission/audit-logs` endpoints (`src/controllers/state-access-mappings.js`) do **not** use `AccessControlUtil`. They implement the hybrid MAC/FACS permission model directly: authorization is evaluated from the JWT's `facs_permissions` (read via `authInfo.getFacsPermissions()`) **unioned** with state-layer `granted_capabilities` rows in `facs_access_mappings`. A caller is an org-wide FACS manager if the JWT carries `<product>/can_manage_users`; otherwise they are a resource-scoped state-layer manager whose authority is the set of resources where they hold a state `can_manage_users` binding (`resolveManageAuthority`). This is deliberate — these endpoints govern the ReBAC bindings themselves, so they predate/sit beneath the entitlement model `AccessControlUtil` checks. `facsWrapper` (from `@adobe/spacecat-shared-http-utils`) is attached as the innermost wrapper in `src/index.js` and fronts these routes using the `routeFacsCapabilities` map in `src/routes/facs-capabilities.js` (per-product LaunchDarkly flag-gated, default-off in prod, so non-enrolled orgs bypass). The state-layer management endpoints additionally remain restricted to `AWS_ENV === 'dev'` (a `devOnly` blocker in the controller; handlers 404 elsewhere) until they graduate to production — the controller's own `can_manage_users` / `can_view` gating is the permanent authorization layer beneath the wrapper.
+**FACS-native authorization (state-layer endpoints — exception to the above):** The `/state/access-mappings`, `/product/capabilities`, `/user/capabilities`, and `/organizations/:id/permission/audit-logs` endpoints (`src/controllers/state-access-mappings.js`) do **not** use `AccessControlUtil`. They implement the hybrid MAC/FACS permission model directly: authorization is evaluated from the JWT's `facs_permissions` (read via `authInfo.getFacsPermissions()`) **unioned** with state-layer `granted_capabilities` rows in `facs_access_mappings`. A caller is an org-wide FACS manager if the JWT carries `<product>/can_manage_users`; otherwise they are a resource-scoped state-layer manager whose authority is the set of resources where they hold a state `can_manage_users` binding (`resolveManageAuthority`). This is deliberate — these endpoints govern the ReBAC bindings themselves, so they predate/sit beneath the entitlement model `AccessControlUtil` checks. `facsWrapper` (from `@adobe-aem-sites/spacecat-shared-http-utils`) is attached as the innermost wrapper in `src/index.js` and fronts these routes using the `routeFacsCapabilities` map in `src/routes/facs-capabilities.js` (per-product LaunchDarkly flag-gated, default-off in prod, so non-enrolled orgs bypass). The state-layer management endpoints additionally remain restricted to `AWS_ENV === 'dev'` (a `devOnly` blocker in the controller; handlers 404 elsewhere) until they graduate to production — the controller's own `can_manage_users` / `can_view` gating is the permanent authorization layer beneath the wrapper.
 
 **Classifying route params when adding ANY endpoint (required):** Every dynamic `:param` in `src/routes/index.js` must be classified in `src/routes/facs-capabilities.js` so `facsWrapper` can resolve (or correctly ignore) the ReBAC resource for a route. The `routeFacsCapabilities` test suite (`test/routes/facs-capabilities.test.js`) **fails the build** if a param is unclassified, claimed by two buckets, or stale. When you add a route:
 
@@ -337,7 +337,7 @@ Agents in `src/agents/` use `@langchain/langgraph` for workflow orchestration.
 3. **Routing Consistency**: Add routes to `src/routes/index.js`. `src/index.js` only wires each domain's controller into context (e.g. `SerenityController(context, log, context.env)`) — it does not list individual routes, so it needs a change only when adding a new controller/pattern, not for a new route on an existing one.
 4. **Access Control**: Always use `AccessControlUtil` for tenant data
 5. **DTO Usage**: Transform all responses through DTOs
-6. **HTTP Helpers**: Use shared helpers from `@adobe/spacecat-shared-http-utils` (`ok`, `badRequest`, `notFound`, `forbidden`, `accepted`, etc.)
+6. **HTTP Helpers**: Use shared helpers from `@adobe-aem-sites/spacecat-shared-http-utils` (`ok`, `badRequest`, `notFound`, `forbidden`, `accepted`, etc.)
 7. **UUID Validation**: Validate UUID parameters with `isValidUUIDV4()`
 
 ### Brand Claims execution-feed exception
@@ -603,7 +603,7 @@ Use shared utilities from `@adobe-aem-sites/spacecat-shared-utils` instead of cu
 
 ### HTTP Response Helpers
 ```javascript
-import { ok, created, accepted, badRequest, notFound, forbidden, internalServerError } from '@adobe/spacecat-shared-http-utils';
+import { ok, created, accepted, badRequest, notFound, forbidden, internalServerError } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 return ok({ data: SiteDto.toJSON(site) });
 return created(SiteDto.toJSON(newSite));
@@ -696,7 +696,7 @@ The normal Git pre-commit hook must still run when the commit is created.
 
 ### Modifying Data Models
 
-Data models are defined in `@adobe/spacecat-shared-data-access` (external package).
+Data models are defined in `@adobe-aem-sites/spacecat-shared-data-access` (external package).
 
 For this repo:
 1. Update DTOs in `src/dto/` to handle new fields

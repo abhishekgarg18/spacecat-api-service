@@ -16,9 +16,9 @@ import sinonChai from 'sinon-chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon, { stub } from 'sinon';
 
-import { ImportJob, ImportUrl } from '@adobe/spacecat-shared-data-access';
-import ImportJobSchema from '@adobe/spacecat-shared-data-access/src/models/import-job/import-job.schema.js';
-import ImportUrlSchema from '@adobe/spacecat-shared-data-access/src/models/import-url/import-url.schema.js';
+import { ImportJob, ImportUrl } from '@adobe-aem-sites/spacecat-shared-data-access';
+import ImportJobSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/import-job/import-job.schema.js';
+import ImportUrlSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/import-url/import-url.schema.js';
 import ImportController from '../../src/controllers/import.js';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
 

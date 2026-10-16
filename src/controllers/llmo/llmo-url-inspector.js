@@ -12,7 +12,7 @@
 
 import {
   badRequest, forbidden, internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import {

@@ -52,7 +52,7 @@ export function buildEnv(publicKeyB64) {
     // as "internal" orgs (step 2), exactly as prod exempts Adobe-internal orgs.
     // This lets the controller-level authZ (hasAccess / delegation) be what the
     // IT suite exercises; facsWrapper's own allow/deny logic is unit-tested in
-    // @adobe/spacecat-shared-http-utils. Bare idents — facsWrapper normalizes.
+    // @adobe-aem-sites/spacecat-shared-http-utils. Bare idents — facsWrapper normalizes.
     FACS_EXCEPTION_INTERNAL_ORGS: 'AAAAAAAABBBBBBBBCCCCCCCC,GGGGGGGGHHHHHHHHIIIIIIII',
     AWS_ACCESS_KEY_ID: 'minioadmin',
     AWS_SECRET_ACCESS_KEY: 'minioadmin',

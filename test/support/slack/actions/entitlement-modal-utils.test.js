@@ -14,7 +14,7 @@ import { expect, use } from 'chai';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 use(sinonChai);
 
@@ -28,7 +28,7 @@ describe('Modal Utils', () => {
     };
 
     modalUtils = await esmock('../../../../src/support/slack/actions/entitlement-modal-utils.js', {
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: mockTierClient,
       },
     });

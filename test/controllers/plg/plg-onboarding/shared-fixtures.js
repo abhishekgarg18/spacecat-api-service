@@ -13,7 +13,7 @@
 // Import real PlgOnboarding model statics for esmock stubs: normalizeDomain and
 // isValidDomain are pure utilities that the controller now delegates to. Stubbing
 // them out would silently disable validation — use the real implementations.
-import RealPlgOnboardingModel from '@adobe/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js';
+import RealPlgOnboardingModel from '@adobe-aem-sites/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js';
 
 export const PLG_MODEL_DOMAIN_HELPERS = {
   normalizeDomain: RealPlgOnboardingModel.normalizeDomain,

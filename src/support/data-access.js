@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import dataAccessV3, { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import dataAccessV3, { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 /**
  * Creates a recovery-only primary reader using the supported internal ALB topology.

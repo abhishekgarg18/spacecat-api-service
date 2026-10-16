@@ -14,7 +14,7 @@
  * Shared constants used across the application (HTTP status codes, headers, and enums).
  */
 
-import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
+import { Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 export const STATUS_BAD_REQUEST = 400;
 export const STATUS_ACCEPTED = 202;

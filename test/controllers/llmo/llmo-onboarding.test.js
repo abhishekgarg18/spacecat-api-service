@@ -273,7 +273,7 @@ describe('LLMO Onboarding Functions', () => {
       || createMockCustomerConfigV2Storage();
 
     const deps = {
-      '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
         Entitlement: {
           PRODUCT_CODES: { LLMO: 'LLMO' },
           TIERS: { FREE_TRIAL: 'FREE_TRIAL', PAID: 'PAID' },
@@ -283,7 +283,7 @@ describe('LLMO Onboarding Functions', () => {
 
     // Default the tier client to a PAID reader so the recurring-schedule
     // prompt-suggestion path (tier gate) is exercised unless a test overrides it.
-    deps['@adobe/spacecat-shared-tier-client'] = {
+    deps['@adobe-aem-sites/spacecat-shared-tier-client'] = {
       default: mockTierClient || createMockTierClientForTier('PAID'),
     };
 
@@ -296,7 +296,7 @@ describe('LLMO Onboarding Functions', () => {
     }
 
     if (mockConfig) {
-      deps['@adobe/spacecat-shared-data-access/src/models/site/config.js'] = { Config: mockConfig };
+      deps['@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js'] = { Config: mockConfig };
     }
 
     if (mockTracingFetch || mockComposeBaseURL) {
@@ -310,7 +310,7 @@ describe('LLMO Onboarding Functions', () => {
     }
 
     if (mockDrsClient) {
-      deps['@adobe/spacecat-shared-drs-client'] = { default: mockDrsClient };
+      deps['@adobe-aem-sites/spacecat-shared-drs-client'] = { default: mockDrsClient };
     }
 
     deps['../../../src/support/customer-config-v2-storage.js'] = effectiveCustomerConfigV2Storage;
@@ -344,8 +344,8 @@ describe('LLMO Onboarding Functions', () => {
   // then inject that module as a local controller dependency. The real schedule
   // logic still runs without tree-wide global mocks accumulating between tests.
   const SHARED_SCHEDULES_MODULE = '../../../src/support/prompt-suggestion-schedules.js';
-  const TIER_CLIENT_MODULE = '@adobe/spacecat-shared-tier-client';
-  const ENTITLEMENT_MODULE = '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
+  const TIER_CLIENT_MODULE = '@adobe-aem-sites/spacecat-shared-tier-client';
+  const ENTITLEMENT_MODULE = '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
   const esmockOnboarding = async (deps, { mockGetBrandBySite } = {}) => {
     // Forward the tier/entitlement doubles to their shared-module boundary.
     const sharedDeps = {};
@@ -385,13 +385,13 @@ describe('LLMO Onboarding Functions', () => {
     } = options;
 
     return esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: mockTierClient,
       },
       '@adobe/spacecat-helix-content-sdk': {
         createFrom: sharePointClient,
       },
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
         Config: mockConfig,
       },
       '@adobe-aem-sites/spacecat-shared-utils': {
@@ -1370,13 +1370,13 @@ describe('LLMO Onboarding Functions', () => {
   describe('createOrFindOrganization', () => {
     it('should return existing organization when found', async () => {
       const { createOrFindOrganization } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
           Entitlement: {
             PRODUCT_CODES: { LLMO: 'LLMO' },
             TIERS: { FREE_TRIAL: 'FREE_TRIAL' },
           },
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: sinon.stub(),
         },
       });
@@ -1404,13 +1404,13 @@ describe('LLMO Onboarding Functions', () => {
   describe('createOrFindSite', () => {
     it('should update organization ID when existing site has different organization', async () => {
       const { createOrFindSite } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
           Entitlement: {
             PRODUCT_CODES: { LLMO: 'LLMO' },
             TIERS: { FREE_TRIAL: 'FREE_TRIAL' },
           },
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: sinon.stub(),
         },
       });
@@ -1441,13 +1441,13 @@ describe('LLMO Onboarding Functions', () => {
 
     it('should throw when existing site has different org and active enrollments', async () => {
       const { createOrFindSite } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
           Entitlement: {
             PRODUCT_CODES: { LLMO: 'LLMO' },
             TIERS: { FREE_TRIAL: 'FREE_TRIAL' },
           },
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: sinon.stub(),
         },
       });
@@ -1478,13 +1478,13 @@ describe('LLMO Onboarding Functions', () => {
 
     it('should throw when getSiteEnrollments returns non-array', async () => {
       const { createOrFindSite } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
           Entitlement: {
             PRODUCT_CODES: { LLMO: 'LLMO' },
             TIERS: { FREE_TRIAL: 'FREE_TRIAL' },
           },
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: sinon.stub(),
         },
       });
@@ -1511,13 +1511,13 @@ describe('LLMO Onboarding Functions', () => {
 
     it('should not update organization ID when existing site has same organization', async () => {
       const { createOrFindSite } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
           Entitlement: {
             PRODUCT_CODES: { LLMO: 'LLMO' },
             TIERS: { FREE_TRIAL: 'FREE_TRIAL' },
           },
         },
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: sinon.stub(),
         },
       });
@@ -4454,7 +4454,7 @@ describe('LLMO Onboarding Functions', () => {
             mockSharePointClient: sharePointClient,
             mockOctokit,
           }),
-          '@adobe/mysticat-shared-seo-client': {
+          '@adobe-aem-sites/mysticat-shared-seo-client': {
             default: {
               createFrom: sinon.stub().returns(mockSeoClient),
             },
@@ -4568,7 +4568,7 @@ describe('LLMO Onboarding Functions', () => {
             mockSharePointClient: sharePointClient,
             mockOctokit,
           }),
-          '@adobe/mysticat-shared-seo-client': {
+          '@adobe-aem-sites/mysticat-shared-seo-client': {
             default: {
               createFrom: sinon.stub().returns(mockSeoClient),
             },
@@ -4697,7 +4697,7 @@ describe('LLMO Onboarding Functions', () => {
             mockSharePointClient: sharePointClient,
             mockOctokit,
           }),
-          '@adobe/mysticat-shared-seo-client': {
+          '@adobe-aem-sites/mysticat-shared-seo-client': {
             default: {
               createFrom: sinon.stub().returns(mockSeoClient),
             },
@@ -4823,7 +4823,7 @@ describe('LLMO Onboarding Functions', () => {
             mockSharePointClient: sharePointClient,
             mockOctokit,
           }),
-          '@adobe/mysticat-shared-seo-client': {
+          '@adobe-aem-sites/mysticat-shared-seo-client': {
             default: {
               createFrom: sinon.stub().returns(mockSeoClient),
             },
@@ -4928,7 +4928,7 @@ describe('LLMO Onboarding Functions', () => {
             mockSharePointClient: sharePointClient,
             mockOctokit,
           }),
-          '@adobe/mysticat-shared-seo-client': {
+          '@adobe-aem-sites/mysticat-shared-seo-client': {
             default: {
               createFrom: sinon.stub().returns(mockSeoClient),
             },
@@ -5355,7 +5355,7 @@ describe('LLMO Onboarding Functions', () => {
       const {
         createEntitlementAndEnrollment: createEntitlementAndEnrollmentWithMocks,
       } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: mockTierClient,
         },
       });
@@ -5558,7 +5558,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Mock the module with failing TierClient
       const { revokeEnrollment: revokeEnrollmentWithMocks } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: mockTierClient,
         },
       });
@@ -5595,7 +5595,7 @@ describe('LLMO Onboarding Functions', () => {
 
       // Mock the module with failing revokeSiteEnrollment
       const { revokeEnrollment: revokeEnrollmentWithMocks } = await esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: mockTierClient,
         },
       });
@@ -6013,7 +6013,7 @@ describe('LLMO Onboarding Functions', () => {
       const { determineOverrideBaseURL } = await esmock(
         '../../../src/controllers/llmo/llmo-onboarding.js',
         {
-          '@adobe/mysticat-shared-seo-client': {
+          '@adobe-aem-sites/mysticat-shared-seo-client': {
             default: {
               createFrom: sinon.stub().returns(mockSeoClient),
             },
@@ -6676,7 +6676,7 @@ describe('LLMO Onboarding Functions', () => {
   });
 
   // Round-trip every token the shared Joi schema accepts. Anchored against
-  // `@adobe/spacecat-shared-data-access` >= 3.54.0, which aligned the enum
+  // `@adobe-aem-sites/spacecat-shared-data-access` >= 3.54.0, which aligned the enum
   // with the canonical CDN_TYPES vocabulary (10 tokens) plus the legacy
   // `other` token kept for back-compat with records written by the
   // original Phase-1-only detector. If the detector ever starts emitting a
@@ -6706,7 +6706,7 @@ describe('LLMO Onboarding Functions', () => {
     let validateConfiguration;
 
     before(async () => {
-      ({ validateConfiguration } = await import('@adobe/spacecat-shared-data-access/src/models/site/config.js'));
+      ({ validateConfiguration } = await import('@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js'));
     });
 
     ACCEPTED_TOKENS.forEach((token) => {

@@ -55,7 +55,7 @@ describe('content-api-access handler', () => {
         '@adobe-aem-sites/spacecat-shared-utils': {
           tracingFetch: fetchStub,
         },
-        '@adobe/spacecat-shared-data-access': {
+        '@adobe-aem-sites/spacecat-shared-data-access': {
           Site: { DELIVERY_TYPES: { AEM_CS: 'aem_cs', AEM_AMS: 'aem_ams' } },
         },
       },

@@ -14,7 +14,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import { EmbeddingUnavailableError } from '@adobe/spacecat-shared-data-access';
+import { EmbeddingUnavailableError } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 use(chaiAsPromised);
 
@@ -37,13 +37,13 @@ describe('lookup-by-topic support', () => {
 
   before(async () => {
     mod = await esmock('../../src/support/lookup-by-topic.js', {
-      '@adobe/spacecat-shared-data-access': {
+      '@adobe-aem-sites/spacecat-shared-data-access': {
         lookupOpportunitiesByTopic: (...args) => lookupByTopicStub(...args),
         lookupSuggestionsByTopic: (...args) => suggestionTopicSearchStub(...args),
         lookupSuggestionsByClaim: (...args) => suggestionClaimSearchStub(...args),
         embedQueries: (...args) => embedQueriesStub(...args),
       },
-      '@adobe/spacecat-shared-gpt-client': {
+      '@adobe-aem-sites/spacecat-shared-gpt-client': {
         AzureEmbeddingClient: { createFrom: (...args) => createFromStub(...args) },
       },
     });

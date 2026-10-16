@@ -33,7 +33,7 @@
 
 import {
   ok, badRequest, forbidden, notFound, internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil, { X_PRODUCT_HEADER } from '../../support/access-control-util.js';
 import { UnauthorizedProductError } from '../../support/errors.js';
 import { EntitlementDenialError } from '../../support/entitlement-denial-error.js';

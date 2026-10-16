@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { ScopedApiKeyHandler } from '@adobe/spacecat-shared-http-utils';
+import { ScopedApiKeyHandler } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isScopedApiKeyOrgAllowed } from './scoped-api-key-allowlist.js';
 
 const ADMIN_SCOPE_NAME = 'admin';

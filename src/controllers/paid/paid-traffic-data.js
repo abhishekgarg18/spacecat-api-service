@@ -17,7 +17,7 @@ import {
   TrafficDataWithCWVDto,
   getTrafficAnalysisQuery,
   getTrafficAnalysisQueryPlaceholdersFilled,
-} from '@adobe/spacecat-shared-athena-client';
+} from '@adobe-aem-sites/spacecat-shared-athena-client';
 import {
   fileExists,
   getCachedJsonData,

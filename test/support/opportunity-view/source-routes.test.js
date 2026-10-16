@@ -23,7 +23,7 @@
  */
 
 import { expect } from 'chai';
-import { findMatchedRouteKey, resolveRouteCapability } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
+import { findMatchedRouteKey, resolveRouteCapability } from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/route-utils.js';
 import { SOURCE_ROUTES } from '../../../src/support/opportunity-view/sources.js';
 import routeRequiredCapabilities, { INTERNAL_ROUTES } from '../../../src/routes/required-capabilities.js';
 import facsCapabilities from '../../../src/routes/facs-capabilities.js';

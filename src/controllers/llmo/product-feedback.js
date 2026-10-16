@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import {
   badRequest, createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { scrubDeep } from '../../support/feedback-redaction.js';
 import {
   PRODUCT_FEEDBACK_UUID_V4_RE,

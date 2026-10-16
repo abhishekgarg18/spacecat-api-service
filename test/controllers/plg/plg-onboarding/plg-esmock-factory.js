@@ -62,7 +62,7 @@ export async function createPlgEsmock(stubs, {
         isValidIMSOrgId: (val) => typeof val === 'string' && val.endsWith('@AdobeOrg'),
         resolveCanonicalUrl: resolveCanonicalUrlStub,
       },
-      '@adobe/spacecat-shared-http-utils': {
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
         badRequest: (msg) => ({ status: 400, value: msg }),
         created: (data) => ({ status: 201, value: data }),
         createResponse: (body, status) => ({ status, value: body }),
@@ -72,22 +72,22 @@ export async function createPlgEsmock(stubs, {
         notFound: (msg) => ({ status: 404, value: msg }),
         ok: (data) => ({ status: 200, value: data }),
       },
-      '@adobe/spacecat-shared-rum-api-client': {
+      '@adobe-aem-sites/spacecat-shared-rum-api-client': {
         default: {
           createFrom: rumApiClientCreateFromStub,
         },
       },
-      '@adobe/spacecat-shared-launchdarkly-client': { default: ldCreateFromStub },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-launchdarkly-client': { default: ldCreateFromStub },
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: {
           createForSite: tierClientCreateForSiteStub,
           createForOrg: tierClientCreateForOrgStub,
         },
       },
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
         Config: { toDynamoItem: configToDynamoItemStub },
       },
-      '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js': {
         Entitlement: {
           PRODUCT_CODES: { ASO: ASO_PRODUCT_CODE },
           TIERS: {
@@ -95,7 +95,7 @@ export async function createPlgEsmock(stubs, {
           },
         },
       },
-      '@adobe/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js': {
         default: {
           ...PLG_MODEL_DOMAIN_HELPERS,
           STATUSES: {

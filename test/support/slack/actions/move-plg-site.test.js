@@ -62,7 +62,7 @@ describe('openMovePlgSiteModal action', () => {
       '../../../../src/support/slack/actions/set-ims-org-modal.js': {
         reparentSiteProject: reparentSiteProjectStub,
       },
-      '@adobe/spacecat-shared-tier-client': { default: { createForOrg: tierClientCreateForOrgStub } },
+      '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForOrg: tierClientCreateForOrgStub } },
     })).default;
 
     lambdaContext = {

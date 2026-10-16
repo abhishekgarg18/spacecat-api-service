@@ -19,7 +19,7 @@ import {
   noContent,
   notFound,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import {
   hasText,
@@ -35,13 +35,13 @@ import {
   composeBaseURL,
   getBaseURLPathPrefix,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
+import { Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 
-import RUMAPIClient from '@adobe/spacecat-shared-rum-api-client';
-import SeoClient from '@adobe/mysticat-shared-seo-client';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import RUMAPIClient from '@adobe-aem-sites/spacecat-shared-rum-api-client';
+import SeoClient from '@adobe-aem-sites/mysticat-shared-seo-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { SiteDto } from '../dto/site.js';
 import { SiteIdentityDto } from '../dto/site-identity.js';
 import { OrganizationDto } from '../dto/organization.js';
@@ -394,7 +394,8 @@ const applyTopOrganicPagesFilter = async (metricsData, limit, options) => {
 };
 
 // pageTypes[].pattern is later spliced, unescaped, into an Athena SQL string literal
-// (REGEXP_LIKE(column, '<pattern>')) by @adobe/spacecat-shared-athena-client. Trino/Presto
+// (REGEXP_LIKE(column, '<pattern>')) by @adobe-aem-sites/spacecat-shared-athena-client.
+// Trino/Presto
 // string literals have no backslash-escape mode, so a bare single quote is the only
 // character that can terminate the literal early and inject SQL - reject it outright
 // rather than trying to escape/re-quote a value we don't control the eventual sink for.
@@ -2013,7 +2014,7 @@ function SitesController(ctx, log, env) {
    *
    * Header shape validation (RFC 7230 token names, no CR/LF in values,
    * length caps, reserved-name denylist) lives in the
-   * `@adobe/spacecat-shared-data-access` `scraperConfig` Joi schema.
+   * `@adobe-aem-sites/spacecat-shared-data-access` `scraperConfig` Joi schema.
    * Bad payloads surface as a `Configuration validation error` thrown
    * by `siteConfig.updateScraperConfig(...)`; we catch and return 400.
    */

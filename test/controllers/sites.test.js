@@ -10,12 +10,12 @@
  * governing permissions and limitations under the License.
  */
 
-import { Organization, Site } from '@adobe/spacecat-shared-data-access';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import OrganizationSchema from '@adobe/spacecat-shared-data-access/src/models/organization/organization.schema.js';
-import SiteSchema from '@adobe/spacecat-shared-data-access/src/models/site/site.schema.js';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import { Organization, Site } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/organization/organization.schema.js';
+import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/site.schema.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 
 import { fileURLToPath } from 'url';
 
@@ -2169,7 +2169,7 @@ describe('Sites Controller', () => {
 
     // ── tier / productCode (server-side enrollment filter) ──
     // When present, the filtered branch calls Site.allByEnrollmentFiltered
-    // (shipped in @adobe/spacecat-shared-data-access 4.21.0) instead of Site.all,
+    // (shipped in @adobe-aem-sites/spacecat-shared-data-access 4.21.0) instead of Site.all,
     // passing the SAME where/orderBy/limit/cursor the branch already builds.
 
     it('tier alone calls Site.allByEnrollmentFiltered (not Site.all), with the same opts, and echoes tier', async () => {
@@ -3985,7 +3985,7 @@ describe('Sites Controller', () => {
     const createFrom = sinon.stub().returns({ getOrganicKeywords });
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/mysticat-shared-seo-client': { default: { createFrom } },
+      '@adobe-aem-sites/mysticat-shared-seo-client': { default: { createFrom } },
     });
     const controller = sitesControllerMock.default(context, loggerStub, context.env);
 
@@ -4014,7 +4014,7 @@ describe('Sites Controller', () => {
     const createFrom = sinon.stub().returns({ getOrganicKeywords });
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/mysticat-shared-seo-client': { default: { createFrom } },
+      '@adobe-aem-sites/mysticat-shared-seo-client': { default: { createFrom } },
     });
     const controller = sitesControllerMock.default(context, loggerStub, context.env);
 
@@ -4030,7 +4030,7 @@ describe('Sites Controller', () => {
     const createFrom = sinon.stub().returns({ getOrganicKeywords });
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/mysticat-shared-seo-client': { default: { createFrom } },
+      '@adobe-aem-sites/mysticat-shared-seo-client': { default: { createFrom } },
     });
     const controller = sitesControllerMock.default(context, loggerStub, context.env);
 
@@ -4046,7 +4046,7 @@ describe('Sites Controller', () => {
     const createFrom = sinon.stub().returns({ getOrganicKeywords });
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/mysticat-shared-seo-client': { default: { createFrom } },
+      '@adobe-aem-sites/mysticat-shared-seo-client': { default: { createFrom } },
     });
     const controller = sitesControllerMock.default(context, loggerStub, context.env);
 
@@ -4064,7 +4064,7 @@ describe('Sites Controller', () => {
     const createFrom = sinon.stub().returns({ getOrganicKeywords });
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/mysticat-shared-seo-client': { default: { createFrom } },
+      '@adobe-aem-sites/mysticat-shared-seo-client': { default: { createFrom } },
     });
     const controller = sitesControllerMock.default(context, loggerStub, context.env);
 
@@ -4130,7 +4130,7 @@ describe('Sites Controller', () => {
     const createFrom = sinon.stub().returns({ getOrganicKeywords });
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/mysticat-shared-seo-client': { default: { createFrom } },
+      '@adobe-aem-sites/mysticat-shared-seo-client': { default: { createFrom } },
     });
     const controller = sitesControllerMock.default(context, loggerStub, context.env);
 
@@ -4180,7 +4180,7 @@ describe('Sites Controller', () => {
     const createFrom = sinon.stub().throws(new Error('SEO_API_KEY is required'));
 
     const sitesControllerMock = await esmock('../../src/controllers/sites.js', {
-      '@adobe/mysticat-shared-seo-client': { default: { createFrom } },
+      '@adobe-aem-sites/mysticat-shared-seo-client': { default: { createFrom } },
     });
     const controller = sitesControllerMock.default(context, loggerStub, context.env);
 

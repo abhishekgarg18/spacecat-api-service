@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
+import { ScrapeClient } from '@adobe-aem-sites/spacecat-shared-scrape-client';
 import {
   createResponse,
   ok,
@@ -18,7 +18,7 @@ import {
   notFound,
   badRequest,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
 } from '@adobe-aem-sites/spacecat-shared-utils';

@@ -53,7 +53,7 @@ describe('edge-routing-utils', () => {
         },
         tracingFetch: fetchStub,
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         calculateForwardedHost: calculateForwardedHostStub,
       },
     });
@@ -297,7 +297,7 @@ describe('edge-routing-utils', () => {
           },
           tracingFetch: sandbox.stub(),
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           calculateForwardedHost: sandbox.stub(),
         },
         '../../src/support/cdn-detection.js': {
@@ -451,7 +451,7 @@ describe('edge-routing-utils', () => {
           isValidUrl: () => true,
           tracingFetch: fetchStub,
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           calculateForwardedHost: calculateForwardedHostStub,
         },
       });

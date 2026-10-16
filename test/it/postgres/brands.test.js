@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { ctx } from './harness.js';
 import {
   resetPostgres,

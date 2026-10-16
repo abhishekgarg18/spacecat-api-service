@@ -14,7 +14,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
-import { ScopedApiKeyHandler } from '@adobe/spacecat-shared-http-utils';
+import { ScopedApiKeyHandler } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 import AccessControlUtil from '../../src/support/access-control-util.js';
 import AllowlistedScopedApiKeyHandler from '../../src/support/allowlisted-scoped-api-key-handler.js';

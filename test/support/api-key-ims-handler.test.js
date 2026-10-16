@@ -19,7 +19,7 @@ use(sinonChai);
 
 /**
  * The ApiKeyImsHandler subclass extends AdobeImsHandler from
- * @adobe/spacecat-shared-http-utils. To exercise just the path-scoping logic in
+ * @adobe-aem-sites/spacecat-shared-http-utils. To exercise just the path-scoping logic in
  * isolation, esmock replaces the imported AdobeImsHandler with a minimal stub
  * whose checkAuth() returns a recognizable value when called.
  */
@@ -27,7 +27,7 @@ async function loadHandler({ superCheckAuthStub } = {}) {
   return (await esmock(
     '../../src/support/api-key-ims-handler.js',
     {
-      '@adobe/spacecat-shared-http-utils': {
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
         AdobeImsHandler: class StubAdobeImsHandler {
           constructor(log) {
             this.name = 'ims';

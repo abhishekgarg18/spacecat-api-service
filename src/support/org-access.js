@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { forbidden, internalServerError, notFound } from '@adobe/spacecat-shared-http-utils';
+import { forbidden, internalServerError, notFound } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from './access-control-util.js';
 
 /**

@@ -13,7 +13,7 @@
 import { promisify } from 'node:util';
 import { gunzip, brotliDecompress } from 'node:zlib';
 import { Request } from '@adobe/fetch';
-import { compressResponse, createResponse, ok } from '@adobe/spacecat-shared-http-utils';
+import { compressResponse, createResponse, ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { expect } from 'chai';
 import sinon from 'sinon';
 

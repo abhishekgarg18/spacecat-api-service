@@ -94,7 +94,8 @@ describe('LlmoCloudFrontController', () => {
   let createCdnLogDeliveryStub;
   let buildDeliveryDestinationArnStub;
 
-  // The control-plane functions are imported from '@adobe/spacecat-shared-tokowaka-client';
+  // The control-plane functions are imported from
+  // '@adobe-aem-sites/spacecat-shared-tokowaka-client';
   // the wrappers read the mutable outer stubs so each test can reassign them in beforeEach.
   const getEdgeOptimizeStubs = () => {
     function CloudFrontEdgeClient({ credentials, region } = {}) {
@@ -207,12 +208,12 @@ describe('LlmoCloudFrontController', () => {
   };
 
   const cfClientMocks = (accessControlMock) => ({
-    '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+    '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
     '@adobe-aem-sites/spacecat-shared-utils': {
       hasText: (str) => typeof str === 'string' && str.trim().length > 0,
       composeBaseURL: (domain) => (domain.startsWith('http') ? domain : `https://${domain}`),
     },
-    '@adobe/spacecat-shared-tokowaka-client': {
+    '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
       default: { createFrom: () => mockTokowakaClient },
       calculateForwardedHost: calculateForwardedHostMock,
       ...getEdgeOptimizeStubs(),

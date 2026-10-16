@@ -44,7 +44,7 @@ describe('IdentifyRedirectsCommand', () => {
     IdentifyRedirectsCommand = (await esmock(
       '../../../../src/support/slack/commands/identify-redirects.js',
       {
-        '@adobe/spacecat-shared-data-access': { Site: SiteModelStub },
+        '@adobe-aem-sites/spacecat-shared-data-access': { Site: SiteModelStub },
         '../../../../src/utils/slack/base.js': {
           extractURLFromSlackInput: extractURLFromSlackInputStub,
           postErrorMessage: postErrorMessageStub,

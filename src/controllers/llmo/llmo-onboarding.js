@@ -10,14 +10,14 @@
  * governing permissions and limitations under the License.
  */
 
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 import { createFrom } from '@adobe/spacecat-helix-content-sdk';
 import { Octokit } from '@octokit/rest';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { composeBaseURL, tracingFetch as fetch, isNonEmptyArray } from '@adobe-aem-sites/spacecat-shared-utils';
-import SeoClient from '@adobe/mysticat-shared-seo-client';
-import DrsClient from '@adobe/spacecat-shared-drs-client';
+import SeoClient from '@adobe-aem-sites/mysticat-shared-seo-client';
+import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { parse as parseDomain } from 'tldts';
 import { postSlackMessage } from '../../utils/slack/base.js';
 import {

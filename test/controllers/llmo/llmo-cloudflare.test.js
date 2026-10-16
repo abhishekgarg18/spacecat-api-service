@@ -14,7 +14,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { calculateForwardedHost } from '@adobe/spacecat-shared-tokowaka-client';
+import { calculateForwardedHost } from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import { hasSubpath } from '../../../src/support/edge-routing-utils.js';
 
 use(sinonChai);
@@ -51,7 +51,7 @@ describe('LlmoCloudflareController', () => {
       '@adobe-aem-sites/spacecat-shared-cloudflare-client': {
         default: function CloudflareClientMock() { return mockCfClient; },
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
         },

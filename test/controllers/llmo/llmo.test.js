@@ -174,7 +174,7 @@ describe('LlmoController', () => {
 
   // Common mocks needed for all esmock instances
   const getCommonMocks = () => ({
-    '@adobe/spacecat-shared-tokowaka-client': {
+    '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
       default: {
         createFrom: () => ({
           fetchMetaconfig: sinon.stub(),
@@ -236,7 +236,7 @@ describe('LlmoController', () => {
       '../../../src/controllers/llmo/llmo-config-metadata.js': {
         updateModifiedByDetails: updateModifiedByDetailsStub,
       },
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/cached-response.js': mockCachedResponse,
       '@adobe-aem-sites/spacecat-shared-utils': {
         SPACECAT_USER_AGENT: TEST_USER_AGENT,
@@ -270,7 +270,7 @@ describe('LlmoController', () => {
         getImsTokenFromPromiseToken: (...args) => getImsTokenFromPromiseTokenStub(...args),
         authorizeEdgeCdnRouting: (...args) => authorizeEdgeCdnRoutingStub(...args),
       },
-      '@adobe/spacecat-shared-ims-client': {
+      '@adobe-aem-sites/spacecat-shared-ims-client': {
         ImsClient: function MockImsClient() {
           this.getServicePrincipalAccessToken = (...args) => (
             getServicePrincipalTokenStub(...args)
@@ -307,10 +307,10 @@ describe('LlmoController', () => {
           },
         },
       },
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
         Config: { toDynamoItem: sinon.stub().returnsArg(0) },
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
         },
@@ -379,12 +379,12 @@ describe('LlmoController', () => {
       '../../../src/support/access-control-util.js': {
         default: createMockAccessControlUtil(false),
       },
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/cached-response.js': mockCachedResponse,
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
         },
@@ -426,12 +426,12 @@ describe('LlmoController', () => {
           },
         },
       },
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/cached-response.js': mockCachedResponse,
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
         },
@@ -470,12 +470,12 @@ describe('LlmoController', () => {
           },
         },
       },
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       '../../../src/support/cached-response.js': mockCachedResponse,
       '../../../src/support/brand-profile-trigger.js': {
         triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: {
           createFrom: () => mockTokowakaClient,
         },
@@ -2319,7 +2319,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         '@adobe-aem-sites/spacecat-shared-utils': {
           isObject: (obj) => obj !== null && typeof obj === 'object' && !Array.isArray(obj),
@@ -2402,7 +2402,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -2451,7 +2451,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -2479,7 +2479,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -2614,7 +2614,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -2813,7 +2813,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not an administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, false, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -2881,7 +2881,7 @@ describe('LlmoController', () => {
       it('should return 403 when user is not an administrator', async () => {
         const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
           '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, false, false),
-          '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+          '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
           '../../../src/support/cached-response.js': mockCachedResponse,
           ...getCommonMocks(),
         });
@@ -2991,7 +2991,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3033,7 +3033,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3098,7 +3098,7 @@ describe('LlmoController', () => {
             generateDataFolder: () => 'dev/example-com',
           },
           '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-          '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+          '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
             Config: { toDynamoItem: sinon.stub().returnsArg(0) },
           },
           '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3133,7 +3133,7 @@ describe('LlmoController', () => {
           generateDataFolder: () => 'dev/example-com',
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3166,7 +3166,7 @@ describe('LlmoController', () => {
           generateDataFolder: () => 'dev/example-com',
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3204,7 +3204,7 @@ describe('LlmoController', () => {
           generateDataFolder: () => 'dev/example-com',
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3246,7 +3246,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3291,7 +3291,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3329,7 +3329,7 @@ describe('LlmoController', () => {
           generateDataFolder: () => 'dev/example-com',
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3368,7 +3368,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3406,7 +3406,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -3439,7 +3439,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3477,7 +3477,7 @@ describe('LlmoController', () => {
           generateDataFolder: () => 'dev/example-com',
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3529,7 +3529,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3579,7 +3579,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3636,7 +3636,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
         '@adobe-aem-sites/spacecat-shared-utils': {
@@ -3695,7 +3695,7 @@ describe('LlmoController', () => {
           },
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true),
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: {
             createForOrg: () => ({
               checkValidEntitlement: sinon.stub().resolves({
@@ -5551,7 +5551,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not owner of site', async () => {
       const LlmoControllerNotOwner = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -5683,7 +5683,7 @@ describe('LlmoController', () => {
             }),
           },
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -5814,7 +5814,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/llmo-config-metadata.js': {
           updateModifiedByDetails: updateModifiedByDetailsStub,
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
@@ -5848,10 +5848,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: {
             createFrom: () => mockTokowakaClient,
           },
@@ -5923,7 +5923,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/llmo-config-metadata.js': {
           updateModifiedByDetails: updateModifiedByDetailsStub,
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
@@ -5957,10 +5957,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: {
             createFrom: () => mockTokowakaClient,
           },
@@ -6061,12 +6061,12 @@ describe('LlmoController', () => {
       };
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: { createFrom: () => mockTokowakaClient },
           calculateForwardedHost: (url) => new URL(url).hostname,
           getEffectiveBaseURL: mockTokowakaGetEffectiveBaseURL,
@@ -6083,7 +6083,7 @@ describe('LlmoController', () => {
           getImsTokenFromPromiseToken: sinon.stub().resolves('test-ims-user-token'),
           authorizeEdgeCdnRouting: edgeRoutingAuthReal.authorizeEdgeCdnRouting,
         },
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           ImsClient: function MockImsClient() {
             this.getServicePrincipalAccessToken = (...args) => (
               getServicePrincipalTokenStub(...args)
@@ -6132,12 +6132,12 @@ describe('LlmoController', () => {
       };
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: { createFrom: () => mockTokowakaClient },
           calculateForwardedHost: (url) => new URL(url).hostname,
           getEffectiveBaseURL: mockTokowakaGetEffectiveBaseURL,
@@ -6154,7 +6154,7 @@ describe('LlmoController', () => {
           getImsTokenFromPromiseToken: sinon.stub().resolves('test-ims-user-token'),
           authorizeEdgeCdnRouting: edgeRoutingAuthReal.authorizeEdgeCdnRouting,
         },
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           ImsClient: function MockImsClient() {
             this.getServicePrincipalAccessToken = (...args) => (
               getServicePrincipalTokenStub(...args)
@@ -6200,12 +6200,12 @@ describe('LlmoController', () => {
       };
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: { createFrom: () => mockTokowakaClient },
           calculateForwardedHost: (url) => new URL(url).hostname,
           getEffectiveBaseURL: mockTokowakaGetEffectiveBaseURL,
@@ -6222,7 +6222,7 @@ describe('LlmoController', () => {
           getImsTokenFromPromiseToken: sinon.stub().resolves('test-ims-user-token'),
           authorizeEdgeCdnRouting: edgeRoutingAuthReal.authorizeEdgeCdnRouting,
         },
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           ImsClient: function MockImsClient() {
             this.getServicePrincipalAccessToken = (...args) => (
               getServicePrincipalTokenStub(...args)
@@ -6609,7 +6609,7 @@ describe('LlmoController', () => {
             }),
           },
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -6649,7 +6649,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/cdn-opt-in-notification.js': {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
@@ -6682,10 +6682,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: {
             createFrom: () => mockTokowakaClient,
           },
@@ -6765,7 +6765,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/cdn-opt-in-notification.js': {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
@@ -6798,10 +6798,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: {
             createFrom: () => mockTokowakaClient,
           },
@@ -6869,7 +6869,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/cdn-opt-in-notification.js': {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
@@ -6902,10 +6902,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: {
             createFrom: () => mockTokowakaClient,
           },
@@ -6968,7 +6968,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/cdn-opt-in-notification.js': {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
@@ -7001,10 +7001,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: { createFrom: () => mockTokowakaClient },
           calculateForwardedHost: (url) => {
             try {
@@ -7074,7 +7074,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/cdn-opt-in-notification.js': {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
@@ -7107,10 +7107,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: { createFrom: () => mockTokowakaClient },
           calculateForwardedHost: (url) => {
             try {
@@ -7175,7 +7175,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/cdn-opt-in-notification.js': {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
@@ -7208,10 +7208,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: { createFrom: () => mockTokowakaClient },
           calculateForwardedHost: (url) => {
             try {
@@ -7274,7 +7274,7 @@ describe('LlmoController', () => {
         '../../../src/controllers/llmo/cdn-opt-in-notification.js': {
           notifyOptInIfNeeded: (...args) => notifyOptInStub(...args),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '@adobe-aem-sites/spacecat-shared-utils': {
           SPACECAT_USER_AGENT: TEST_USER_AGENT,
           tracingFetch: (...args) => tracingFetchStub(...args),
@@ -7307,10 +7307,10 @@ describe('LlmoController', () => {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
         },
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, true),
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: sinon.stub().returnsArg(0) },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: {
             createFrom: () => mockTokowakaClient,
           },
@@ -7492,7 +7492,7 @@ describe('LlmoController', () => {
     it('should return 403 when not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -7666,7 +7666,7 @@ describe('LlmoController', () => {
             }),
           },
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         ...getCommonMocks(),
       });
@@ -7743,7 +7743,7 @@ describe('LlmoController', () => {
         '../../../src/support/access-control-util.js': {
           default: createMockAccessControlUtil(true, true, false),
         },
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         '../../../src/support/brand-profile-trigger.js': {
           triggerBrandProfileAgent: (...args) => triggerBrandProfileAgentStub(...args),
@@ -8104,7 +8104,7 @@ describe('LlmoController', () => {
     it('should return 403 when user is not LLMO administrator', async () => {
       const LlmoControllerNoAdmin = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/support/access-control-util.js': createMockAccessControlUtil(true, true, false),
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         '../../../src/support/cached-response.js': mockCachedResponse,
         '@adobe-aem-sites/spacecat-shared-utils': {
           isObject: (obj) => obj !== null && typeof obj === 'object' && !Array.isArray(obj),
@@ -8397,7 +8397,7 @@ describe('LlmoController', () => {
             reindexQueryIndexPaths: (...args) => reindexStub(...args),
             previewAndPublishQueryIndex: (...args) => previewAndPublishStub(...args),
           },
-          '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+          '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
           '../../../src/support/cached-response.js': mockCachedResponse,
           '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: sinon.stub(),
@@ -8408,7 +8408,7 @@ describe('LlmoController', () => {
           '../../../src/support/access-control-util.js': {
             default: createMockAccessControlUtil(true, true, true),
           },
-          '@adobe/spacecat-shared-tokowaka-client': {
+          '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
             default: { createFrom: () => mockTokowakaClient },
             calculateForwardedHost: () => 'www.example.com',
             getEffectiveBaseURL: mockTokowakaGetEffectiveBaseURL,
@@ -8453,7 +8453,7 @@ describe('LlmoController', () => {
             reindexQueryIndexPaths: sinon.stub(),
             previewAndPublishQueryIndex: sinon.stub(),
           },
-          '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+          '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
           '../../../src/support/cached-response.js': mockCachedResponse,
           '@adobe-aem-sites/spacecat-shared-utils': {
             tracingFetch: sinon.stub(),
@@ -8464,7 +8464,7 @@ describe('LlmoController', () => {
           '../../../src/support/access-control-util.js': {
             default: createMockAccessControlUtil(true, true, false),
           },
-          '@adobe/spacecat-shared-tokowaka-client': {
+          '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
             default: { createFrom: () => mockTokowakaClient },
             calculateForwardedHost: () => 'www.example.com',
             getEffectiveBaseURL: mockTokowakaGetEffectiveBaseURL,

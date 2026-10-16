@@ -12,7 +12,7 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 
 import { ConfigDto } from '../../src/dto/config.js';
 

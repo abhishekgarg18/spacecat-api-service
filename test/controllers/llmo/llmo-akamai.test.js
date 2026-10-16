@@ -73,11 +73,11 @@ describe('LlmoAkamaiController', () => {
     AkamaiClientMock.activationIdFromLink = (link) => (link || '').split('?')[0].replace(/\/+$/, '').split('/').pop();
 
     const mod = await esmock('../../../src/controllers/llmo/llmo-akamai.js', {
-      '@adobe/spacecat-shared-akamai-client': {
+      '@adobe-aem-sites/spacecat-shared-akamai-client': {
         default: AkamaiClientMock,
         normalizeDomain: (d) => String(d || '').trim().toLowerCase().replace(/\.$/, ''),
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: { createFrom: () => mockTokowakaClient },
       },
       '../../../src/support/access-control-util.js': {

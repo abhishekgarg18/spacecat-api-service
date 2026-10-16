@@ -12,7 +12,7 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import RunAuditCommand from '../../../../src/support/slack/commands/run-audit.js';
 import { triggerAuditForSite } from '../../../../src/support/utils.js';
 import { resolveLegacyOffsiteExecutionTarget } from '../../../../src/support/brand-execution-target.js';

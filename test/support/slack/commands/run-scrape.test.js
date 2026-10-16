@@ -69,7 +69,7 @@ describe('RunScrapeCommand', () => {
     };
 
     const RunScrapeCommandMocked = await esmock('../../../../src/support/slack/commands/run-scrape.js', {
-      '@adobe/spacecat-shared-scrape-client': {
+      '@adobe-aem-sites/spacecat-shared-scrape-client': {
         ScrapeClient: {
           createFrom: sandbox.stub().returns(mockScrapeClient),
         },

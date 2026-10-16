@@ -149,7 +149,7 @@ describe('EntitlementModals', () => {
         postEntitlementMessages: mockPostEntitlementMessages,
         updateMessageToProcessing: mockUpdateMessageToProcessing,
       },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: {
           createForSite: sinon.stub().resolves({
             revokeSiteEnrollment: sinon.stub().resolves(),
@@ -291,7 +291,7 @@ describe('EntitlementModals', () => {
       };
 
       const module = await esmock('../../../../src/support/slack/actions/entitlement-modals.js', {
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: {
             createForSite: sinon.stub().resolves(mockTierClient),
           },
@@ -403,7 +403,7 @@ describe('EntitlementModals', () => {
       };
 
       const module = await esmock('../../../../src/support/slack/actions/entitlement-modals.js', {
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: {
             createForOrg: sinon.stub().returns(mockTierClient),
           },
@@ -481,7 +481,7 @@ describe('EntitlementModals', () => {
       };
 
       const module = await esmock('../../../../src/support/slack/actions/entitlement-modals.js', {
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: {
             createForOrg: sinon.stub().returns(mockTierClient),
           },

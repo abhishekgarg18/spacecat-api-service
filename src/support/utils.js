@@ -9,10 +9,10 @@
  * OF ANY KIND, either express or implied. See the License for the specific language
  * governing permissions and limitations under the License.
  */
-import { Site as SiteModel } from '@adobe/spacecat-shared-data-access';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import { ImsPromiseClient } from '@adobe/spacecat-shared-ims-client';
+import { Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import URI from 'urijs';
 import {
@@ -29,8 +29,8 @@ import {
   getLastNumberOfWeeks,
   resolveCanonicalUrl,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import TierClient from '@adobe/spacecat-shared-tier-client';
-import RUMAPIClient, { RUM_BUNDLER_API_HOST } from '@adobe/spacecat-shared-rum-api-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import RUMAPIClient, { RUM_BUNDLER_API_HOST } from '@adobe-aem-sites/spacecat-shared-rum-api-client';
 import { iso6393 } from 'iso-639-3';
 import worldCountries from 'world-countries';
 

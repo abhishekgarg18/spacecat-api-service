@@ -11,7 +11,7 @@
  */
 
 import { buildAggregationKeyFromSuggestion } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Suggestion } from '@adobe/spacecat-shared-data-access';
+import { Suggestion } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 /**
  * Valid projection views for suggestions.

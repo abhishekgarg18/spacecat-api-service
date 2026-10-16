@@ -88,7 +88,7 @@ function resetAuthStubs() {
 }
 
 const authModuleMocks = () => ({
-  '@adobe/spacecat-shared-launchdarkly-client': {
+  '@adobe-aem-sites/spacecat-shared-launchdarkly-client': {
     LaunchDarklyClient: {
       createFrom: (...args) => authStubs.createLaunchDarklyClient(...args),
     },
@@ -155,7 +155,7 @@ describe('handleBrandClaims', () => {
   before(async function loadModule() {
     this.timeout(10000);
     const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       ...authModuleMocks(),
     });
     handleBrandClaims = (ctx, site = mockSite) => mod.handleBrandClaims(ctx, site);
@@ -1022,7 +1022,7 @@ describe('handleBrandClaims', () => {
     });
 
     it('inherits the shared disabled-policy fallback when SDK initialization fails', async () => {
-      const { LaunchDarklyClient } = await esmock('@adobe/spacecat-shared-launchdarkly-client', {}, {
+      const { LaunchDarklyClient } = await esmock('@adobe-aem-sites/spacecat-shared-launchdarkly-client', {}, {
         '@launchdarkly/node-server-sdk': {
           init: () => ({
             waitForInitialization: () => Promise.reject(new Error('SDK initialization unavailable')),
@@ -1030,9 +1030,9 @@ describe('handleBrandClaims', () => {
         },
       });
       const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-        '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
         ...authModuleMocks(),
-        '@adobe/spacecat-shared-launchdarkly-client': { LaunchDarklyClient },
+        '@adobe-aem-sites/spacecat-shared-launchdarkly-client': { LaunchDarklyClient },
       });
       authStubs.listResourceIdsWithCapability.resolves(new Set());
       const context = withAuth(facsAuthInfo(), {
@@ -1060,7 +1060,7 @@ describe('handleBrandClaims', () => {
     it('enforces FACS without a rollout lookup when the shared LLMO flag is retired', async () => {
       authStubs.listResourceIdsWithCapability.resolves(new Set());
       const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-        '@adobe/spacecat-shared-http-utils': {
+        '@adobe-aem-sites/spacecat-shared-http-utils': {
           ...mockHttpUtils,
           FT_MAC_FACS_PERMISSIONS: {},
         },
@@ -1587,7 +1587,7 @@ describe('handleBrandClaimsWeeks', () => {
   before(async function loadModule() {
     this.timeout(10000);
     const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
       ...authModuleMocks(),
     });
     handleBrandClaimsWeeks = (ctx, site = mockSite) => mod.handleBrandClaimsWeeks(ctx, site);
@@ -2021,7 +2021,7 @@ describe('handleRequestBrandClaims (on-demand, LLMO-7263)', () => {
     getLatestAudit = sandbox.stub().resolves(null);
 
     const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-      '@adobe/spacecat-shared-http-utils': httpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': httpUtils,
       '../../../src/utils/slack/base.js': { postSlackMessage },
     });
     handleRequestBrandClaims = mod.handleRequestBrandClaims;
@@ -2243,7 +2243,7 @@ describe('handleBrandClaimsFeedback', () => {
     });
 
     const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-      '@adobe/spacecat-shared-http-utils': httpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': httpUtils,
       '../../../src/support/brands-storage.js': { getBrandById },
     });
     handleBrandClaimsFeedback = mod.handleBrandClaimsFeedback;

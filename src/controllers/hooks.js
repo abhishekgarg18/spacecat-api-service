@@ -14,7 +14,7 @@ import wrap from '@adobe/helix-shared-wrap';
 import { Blocks, Elements, Message } from 'slack-block-builder';
 import {
   badRequest, internalServerError, notFound, ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   composeBaseURL,
   deepEqual,
@@ -27,8 +27,8 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import yaml from 'js-yaml';
 
-import { BaseSlackClient, SLACK_TARGETS } from '@adobe/spacecat-shared-slack-client';
-import { Site as SiteModel, SiteCandidate as SiteCandidateModel } from '@adobe/spacecat-shared-data-access';
+import { BaseSlackClient, SLACK_TARGETS } from '@adobe-aem-sites/spacecat-shared-slack-client';
+import { Site as SiteModel, SiteCandidate as SiteCandidateModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { deriveCodeFromHlxConfig, isHelixSite } from '../support/utils.js';
 import { getHlxConfigMessagePart } from '../utils/slack/base.js';
 

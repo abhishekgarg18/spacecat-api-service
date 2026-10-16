@@ -15,7 +15,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import { forbidden, notFound } from '@adobe/spacecat-shared-http-utils';
+import { forbidden, notFound } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 

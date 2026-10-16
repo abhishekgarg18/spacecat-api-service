@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import LaunchDarklyClient from '@adobe/spacecat-shared-launchdarkly-client';
+import LaunchDarklyClient from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 
 const LD_FF_PROJECT_NAME = 'experience-success-studio';
 const LD_API_TOKEN_ENV_VAR = 'LD_EXPERIENCE_SUCCESS_API_TOKEN';

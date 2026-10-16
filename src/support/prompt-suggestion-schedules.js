@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { getBrandBySite } from './brands-storage.js';
 
 const LLMO_PRODUCT_CODE = EntitlementModel.PRODUCT_CODES.LLMO;

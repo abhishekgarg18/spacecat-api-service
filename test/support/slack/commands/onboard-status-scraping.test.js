@@ -55,7 +55,7 @@ describe('onboard-status scraping helpers', () => {
         getScrapeJobUrlResults: sandbox.stub(),
       };
       const mod = await esmock('../../../../src/support/slack/commands/onboard-status-scraping.js', {
-        '@adobe/spacecat-shared-scrape-client': {
+        '@adobe-aem-sites/spacecat-shared-scrape-client': {
           ScrapeClient: { createFrom: () => scrapeClientStub },
         },
       });
@@ -152,7 +152,7 @@ describe('onboard-status scraping helpers', () => {
         getScrapeJobUrlResults: sandbox.stub(),
       };
       const mod = await esmock('../../../../src/support/slack/commands/onboard-status-scraping.js', {
-        '@adobe/spacecat-shared-scrape-client': {
+        '@adobe-aem-sites/spacecat-shared-scrape-client': {
           ScrapeClient: { createFrom: () => scrapeClientStub },
         },
       });

@@ -43,7 +43,8 @@
  *
  * Detection-before-creation: for each in-scope site this script first reads DRS's own
  * `GET /schedules?site_id=<id>` (a plain authenticated GET, no client-side library call needed —
- * @adobe/spacecat-shared-drs-client has no read method for this) to find which of the three
+ * @adobe-aem-sites/spacecat-shared-drs-client has no read method for this) to find which of the
+ * three
  * provider_ids already have a schedule row, and only calls the idempotent
  * registerPromptSuggestionSchedule() for pipelines confirmed missing. This makes --dry-run a
  * real read-only report (accurate down to which pipeline is missing per site) rather than a
@@ -76,8 +77,8 @@
  *     --query 'Environment.Variables.[POSTGREST_URL,DRS_API_URL,DRS_API_KEY]'
  */
 
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
-import DrsClient from '@adobe/spacecat-shared-drs-client';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
+import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { parseArgs } from 'node:util';
 import { env, exit } from 'node:process';
 import { getBrandBySite } from '../src/support/brands-storage.js';
@@ -182,7 +183,8 @@ const sleep = (ms) => new Promise((resolve) => {
  * Reads DRS's own schedule list for a site and returns the set of provider_ids that already
  * have a schedule row (any status), so callers can compute exactly which of the three
  * prompt-suggestion pipelines are missing without calling the (mutating) createSchedule path.
- * Not exposed by @adobe/spacecat-shared-drs-client, so this issues the same authenticated GET
+ * Not exposed by @adobe-aem-sites/spacecat-shared-drs-client, so this issues the same
+ * authenticated GET
  * the client's own private #request would (x-api-key header, JSON body) directly.
  * @param {string} siteId
  * @returns {Promise<Set<string>>}

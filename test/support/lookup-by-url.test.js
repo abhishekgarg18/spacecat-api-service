@@ -28,7 +28,7 @@ describe('lookup-by-url support', () => {
   beforeEach(async () => {
     lookupStub = sandbox.stub().resolves([]);
     mod = await esmock('../../src/support/lookup-by-url.js', {
-      '@adobe/spacecat-shared-data-access': { lookupEntityIdsByUrl: lookupStub },
+      '@adobe-aem-sites/spacecat-shared-data-access': { lookupEntityIdsByUrl: lookupStub },
     });
   });
 

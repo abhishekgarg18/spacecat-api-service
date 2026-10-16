@@ -14,9 +14,9 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { facsWrapper } from '@adobe/spacecat-shared-http-utils';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import { LaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
+import { facsWrapper } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 
 import routeFacsCapabilities from '../../src/routes/facs-capabilities.js';
 import { compositeResolvers } from '../../src/support/facs-composite-resolvers.js';
@@ -331,7 +331,7 @@ describe('resolveViewableSiteIds', () => {
 
     it('enforces without a flag evaluation once the product flag is retired, as the wrapper does', async () => {
       const { resolveViewableSiteIds: retired } = await esmock('../../src/support/facs-site-visibility.js', {
-        '@adobe/spacecat-shared-http-utils': { FT_MAC_FACS_PERMISSIONS: {} },
+        '@adobe-aem-sites/spacecat-shared-http-utils': { FT_MAC_FACS_PERMISSIONS: {} },
       });
       const result = await retired(contextFor(), orgWith('org1'), options);
       expect([...result].sort()).to.deep.equal(['site1', 'site2']);

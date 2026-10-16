@@ -17,7 +17,7 @@ import {
   ok,
   forbidden,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isValidUUID,
@@ -25,7 +25,7 @@ import {
   isArray,
   isInteger,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Audit } from '@adobe/spacecat-shared-data-access';
+import { Audit } from '@adobe-aem-sites/spacecat-shared-data-access';
 import AccessControlUtil from '../support/access-control-util.js';
 import { SentimentTopicDto } from '../dto/sentiment-topic.js';
 import { SentimentGuidelineDto } from '../dto/sentiment-guideline.js';

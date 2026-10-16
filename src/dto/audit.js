@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Audit } from '@adobe/spacecat-shared-data-access';
+import { Audit } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 /**
  * Data transfer object for Site.

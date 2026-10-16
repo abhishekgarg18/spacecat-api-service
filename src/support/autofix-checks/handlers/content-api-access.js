@@ -11,7 +11,7 @@
  */
 
 import { tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Site } from '@adobe/spacecat-shared-data-access';
+import { Site } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 const CHECK_TYPE = 'content-api-access';
 

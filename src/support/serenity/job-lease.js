@@ -25,7 +25,7 @@ import { randomUUID } from 'crypto';
  *
  * The `AsyncJob` Active-Record `save()` is an unconditional UPDATE by primary key
  * (no version column, no conditional write — verified against
- * `@adobe/spacecat-shared-data-access`), so it cannot express a compare-and-set.
+ * `@adobe-aem-sites/spacecat-shared-data-access`), so it cannot express a compare-and-set.
  * We therefore claim the lease with ONE conditional PostgREST `UPDATE` against the
  * `async_jobs` table, guarded so it matches only when the job is still
  * `IN_PROGRESS` AND no live lease is held (the `lease` sub-object is absent or its

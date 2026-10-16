@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import TierClient from '@adobe/spacecat-shared-tier-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
 import { isInternalOrg } from './internal-org.js';
 import { ASO_PRODUCT_CODE, ASO_TIER } from './constants.js';
 

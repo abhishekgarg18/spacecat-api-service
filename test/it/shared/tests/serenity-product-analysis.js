@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 import sinon from 'sinon';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
-import { ImsPromiseClient } from '@adobe/spacecat-shared-ims-client';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import {
   ORG_1_ID, ORG_2_ID, BRAND_1_ID, SERENITY_MOCK_WORKSPACE_ID,
   SERENITY_MOCK_PROJECT_ID, SERENITY_ORG_PARENT_WS_ID,
@@ -37,8 +37,8 @@ import { clearBrandWorkspaceCache, clearWorkspaceCache } from '../../../../src/s
 import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
 
 // FACS owns a separately pinned LD dependency. Stub its actual instance, not the root SDK.
-const httpUtilsRequire = createRequire(import.meta.resolve('@adobe/spacecat-shared-http-utils'));
-const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe/spacecat-shared-launchdarkly-client'));
+const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
 
 const modes = [
   ['filters', '', Object.values(F)],
@@ -164,7 +164,10 @@ export default function productAnalysisIntegrationTests(getHttpClient, resetData
       environment = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
       Object.assign(process.env, overrides);
       flag = sandbox.stub().resolves(true);
-      sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ isFlagEnabledForIMSOrg: flag });
+      sandbox.stub(LaunchDarklyClient, 'createFrom').returns({
+        init: async () => {},
+        isFlagEnabledForIMSOrg: flag,
+      });
       await resetData();
       await seedProject();
       clearBrandWorkspaceCache();

@@ -15,8 +15,8 @@ import {
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
   badRequest, internalServerError, ok, accepted,
-} from '@adobe/spacecat-shared-http-utils';
-import { AsyncJob } from '@adobe/spacecat-shared-data-access';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { AsyncJob } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { ErrorWithStatusCode } from '../support/utils.js';
 import { loadJobScopedToCaller } from '../support/async-job-access.js';
 import { getHeader } from '../support/http-headers.js';

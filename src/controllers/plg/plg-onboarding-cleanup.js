@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Suggestion as SuggestionModel } from '@adobe/spacecat-shared-data-access';
+import { Suggestion as SuggestionModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 /**
  * Opportunity types that participate in the PLG auto-fix lifecycle.

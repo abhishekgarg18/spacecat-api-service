@@ -592,7 +592,7 @@ Headers:
 
 - **Adobe Server-to-Server Authentication**: https://developer.adobe.com/developer-console/docs/guides/authentication/ServerToServerAuthentication/
 - **SpaceCat API Documentation**: https://opensource.adobe.com/spacecat-api-service/
-- **Data Model**: `@adobe/spacecat-shared-data-access` (Consumer model)
+- **Data Model**: `@adobe-aem-sites/spacecat-shared-data-access` (Consumer model)
 
 ---
 

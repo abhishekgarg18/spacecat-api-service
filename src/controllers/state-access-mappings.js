@@ -17,7 +17,7 @@ import {
   internalServerError,
   notFound,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 
@@ -39,7 +39,7 @@ import {
 } from '../support/state-access-mapping-utils.js';
 
 // Inlined deliberately: the shared `normalizeImsOrgId` ships in
-// `@adobe/spacecat-shared-http-utils` (spacecat-shared#1717) but is not yet in
+// `@adobe-aem-sites/spacecat-shared-http-utils` (spacecat-shared#1717) but is not yet in
 // the version this repo depends on. Swap to the import when http-utils is bumped.
 function normalizeImsOrgId(orgIdent, authSrc = 'AdobeOrg') {
   if (!orgIdent || typeof orgIdent !== 'string') {

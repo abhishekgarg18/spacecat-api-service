@@ -15,7 +15,7 @@ import {
   badRequest,
   notFound,
   forbidden,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { isValidUUID, isNonEmptyArray } from '@adobe-aem-sites/spacecat-shared-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 

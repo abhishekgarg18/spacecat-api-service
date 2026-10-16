@@ -51,7 +51,7 @@ describe('edge-routing-auth', () => {
       '@adobe-aem-sites/spacecat-shared-utils': {
         hasText: (str) => typeof str === 'string' && str.trim().length > 0,
       },
-      '@adobe/spacecat-shared-data-access': {
+      '@adobe-aem-sites/spacecat-shared-data-access': {
         Entitlement: {
           PRODUCT_CODES: { LLMO: 'LLMO' },
           TIERS: { PAID: 'PAID', FREE_TRIAL: 'FREE_TRIAL', PLG: 'PLG' },

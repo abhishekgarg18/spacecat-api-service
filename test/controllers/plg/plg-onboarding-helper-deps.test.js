@@ -48,7 +48,7 @@ describe('PLG onboarding helper dependency fallbacks', () => {
     const { ensureAsoEntitlement } = await esmock(
       '../../../src/controllers/plg/plg-onboarding/entitlement.js',
       {
-        '@adobe/spacecat-shared-tier-client': {
+        '@adobe-aem-sites/spacecat-shared-tier-client': {
           default: { createForOrg },
         },
       },
@@ -91,7 +91,7 @@ describe('PLG onboarding helper dependency fallbacks', () => {
     const { updateLaunchDarklyFlags, LD_AUTO_FIX_FLAGS } = await esmock(
       '../../../src/controllers/plg/plg-onboarding/launchdarkly.js',
       {
-        '@adobe/spacecat-shared-launchdarkly-client': {
+        '@adobe-aem-sites/spacecat-shared-launchdarkly-client': {
           default: MockLaunchDarklyClient,
         },
       },

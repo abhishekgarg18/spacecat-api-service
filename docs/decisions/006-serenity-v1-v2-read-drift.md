@@ -26,7 +26,7 @@ layers differently:
   `/v2`. A populated-but-unpublished draft reads **empty**. This is the source of
   every "201-but-count-0" symptom.
 - **Init status** (`aio/init_status`, an AIO-readiness boolean): moved from `/v1`
-  to `/v2` in `@adobe/spacecat-shared-project-engine-client` **1.2.0** (the v1
+  to `/v2` in `@adobe-aem-sites/spacecat-shared-project-engine-client` **1.2.0** (the v1
   route was removed from the generated contract). It is a readiness flag, not
   draft settings, so the v2 live-view carries no draft-faithfulness concern.
 

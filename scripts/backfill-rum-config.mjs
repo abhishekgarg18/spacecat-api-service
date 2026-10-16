@@ -40,7 +40,7 @@
  *     --query 'Environment.Variables.{POSTGREST_URL:POSTGREST_URL,RUM_ADMIN_KEY:RUM_ADMIN_KEY}'
  */
 
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { parseArgs } from 'node:util';
 import { env, exit } from 'node:process';
 import { updateRumConfig } from '../src/support/rum-config-service.js';

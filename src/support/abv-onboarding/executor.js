@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import TierClient from '@adobe/spacecat-shared-tier-client';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
 import {
   performLlmoOnboarding,
   validateSiteNotOnboarded,
@@ -184,7 +184,7 @@ export async function runOnboarding(fact, context) {
   const { log, env, dataAccess } = context;
   const { AbvOnboardingClaim, Site, Organization } = dataAccess;
   if (!AbvOnboardingClaim) {
-    throw new Error('ABV: AbvOnboardingClaim model is not available (requires @adobe/spacecat-shared-data-access >= 4.36.0)');
+    throw new Error('ABV: AbvOnboardingClaim model is not available (requires @adobe-aem-sites/spacecat-shared-data-access >= 4.36.0)');
   }
 
   // Vault gives numbers as strings. Fail fast + fail CLOSED: a non-numeric lease, or a

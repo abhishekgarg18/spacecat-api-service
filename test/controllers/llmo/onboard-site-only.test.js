@@ -93,8 +93,8 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
     triggerBrandProfileAgentStub = sinon.stub();
 
     LlmoController = await esmock('../../../src/controllers/llmo/llmo.js', {
-      '@adobe/spacecat-shared-http-utils': mockHttpUtils,
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: { createForOrg: (...a) => createForOrgStub(...a) },
       },
       '../../../src/support/access-control-util.js': {
@@ -121,7 +121,7 @@ describe('LlmoController — onboardSiteOnly (LLMO-5606)', () => {
       '../../../src/support/cached-response.js': {
         cachedOk: (data) => ({ status: 200, json: async () => data }),
       },
-      '@adobe/spacecat-shared-tokowaka-client': {
+      '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
         default: { createFrom: () => ({}) },
         calculateForwardedHost: () => 'www.example.com',
         getEffectiveBaseURL: (x) => (typeof x === 'string' ? x : x?.getBaseURL?.()),

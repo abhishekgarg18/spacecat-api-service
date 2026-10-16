@@ -76,7 +76,7 @@ describe('async-job-runner', () => {
       PROMISE_PAIR_SEMRUSH,
       NeedsReauthError,
     } = await esmock('../../../src/support/serenity/async-job-runner.js', {
-      '@adobe/spacecat-shared-ims-client': {
+      '@adobe-aem-sites/spacecat-shared-ims-client': {
         ImsPromiseClient: {
           createFrom: createFromStub,
           CLIENT_TYPE: { CONSUMER: 'consumer', EMITTER: 'emitter' },

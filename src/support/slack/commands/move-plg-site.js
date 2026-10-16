@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { isValidIMSOrgId } from '@adobe-aem-sites/spacecat-shared-utils';
 import { isInternalOrg } from '../../utils.js';
 import BaseCommand from './base.js';

@@ -17,7 +17,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { SFNClient } from '@aws-sdk/client-sfn';
-import { Config, DEFAULT_CONFIG } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
+import { Config, DEFAULT_CONFIG } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 import {
   resolvePayload,
   deltaEnableImports,
@@ -764,7 +764,7 @@ describe('ephemeral-run-service', () => {
 
       const { enqueueSiteJobs: enqueueSiteJobsWithMock } = await esmock(
         '../../src/support/ephemeral-run-service.js',
-        { '@adobe/spacecat-shared-scrape-client': { ScrapeClient: MockScrapeClient } },
+        { '@adobe-aem-sites/spacecat-shared-scrape-client': { ScrapeClient: MockScrapeClient } },
       );
 
       const ctx = createMockContext();

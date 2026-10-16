@@ -14,7 +14,7 @@
  * FACS (Federal Access Control Service) per-route required capability map,
  * organised by product.
  *
- * Consumed by `facsWrapper` from `@adobe/spacecat-shared-http-utils` to enforce
+ * Consumed by `facsWrapper` from `@adobe-aem-sites/spacecat-shared-http-utils` to enforce
  * the **hybrid permission model** for external customer users on a
  * route-by-route basis. See:
  *   - `mysticat-architecture/platform/decisions/rebac-hybrid-permission-model.md`

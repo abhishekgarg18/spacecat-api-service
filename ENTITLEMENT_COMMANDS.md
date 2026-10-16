@@ -141,7 +141,7 @@ Six new commands have been added to manage entitlements for sites and organizati
 - **Validation:** All commands validate URLs and IMS Org IDs before processing
 - **Error Handling:** Proper error messages for site/org not found
 - **Modal-based Product Selection:** Reuses existing `entitlement-modal-utils.js` for consistent UI
-- **TierClient Integration:** Uses `@adobe/spacecat-shared-tier-client` for all entitlement operations
+- **TierClient Integration:** Uses `@adobe-aem-sites/spacecat-shared-tier-client` for all entitlement operations
 - **Product Support:** Supports ASO, ACO and LLMO product codes
 - **Interactive UI:** Uses Slack buttons and modals for better user experience
 

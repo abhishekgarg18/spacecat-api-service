@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
+import { ScrapeClient } from '@adobe-aem-sites/spacecat-shared-scrape-client';
 import {
   createResponse,
   ok,
@@ -19,7 +19,7 @@ import {
   badRequest,
   forbidden,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   isValidUrl,
   isValidUUID,
@@ -27,7 +27,7 @@ import {
   hasText,
   DELIVERY_TYPES,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { retrievePageAuthentication } from '@adobe/spacecat-shared-ims-client';
+import { retrievePageAuthentication } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import AccessControlUtil from '../support/access-control-util.js';
 import { getCookieValue, getIMSPromiseToken, ErrorWithStatusCode } from '../support/utils.js';
@@ -93,7 +93,7 @@ function ScrapeJobController(context) {
     return 'ambiguous';
   }
 
-  // Mirrors `@adobe/spacecat-shared-ims-client/src/auth.js` (the promise-
+  // Mirrors `@adobe-aem-sites/spacecat-shared-ims-client/src/auth.js` (the promise-
   // exchange gate inside `retrievePageAuthentication`): the ims-client gates
   // promise-token exchange on `(promiseTypes.includes(authoringType) ||
   // deliveryType === AEM_CS) && authOptions.promiseToken`. Keeping this

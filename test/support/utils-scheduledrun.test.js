@@ -167,7 +167,7 @@ describe('onboardSingleSite — audit handler enable/disable gating', () => {
         wwwUrlResolver: sinon.stub().returns(SITE_URL),
         getLastNumberOfWeeks: sinon.stub().returns([]),
       },
-      '@adobe/spacecat-shared-tier-client': {
+      '@adobe-aem-sites/spacecat-shared-tier-client': {
         default: {
           createForSite: async () => ({
             createEntitlement: async () => ({

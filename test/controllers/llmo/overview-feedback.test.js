@@ -11,7 +11,7 @@
  */
 
 import { createHash, createHmac } from 'node:crypto';
-import { internalServerError, ok } from '@adobe/spacecat-shared-http-utils';
+import { internalServerError, ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
@@ -44,7 +44,7 @@ describe('handleOverviewRecommendationFeedback', () => {
 
   before(async () => {
     const mod = await esmock('../../../src/controllers/llmo/overview-feedback.js', {
-      '@adobe/spacecat-shared-http-utils': httpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': httpUtils,
     });
     handleOverviewRecommendationFeedback = (requestContext, requestSite) => (
       mod.handleOverviewRecommendationFeedback(requestContext, requestSite, brand)

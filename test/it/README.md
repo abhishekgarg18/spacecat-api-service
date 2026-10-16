@@ -2,7 +2,7 @@
 
 End-to-end integration tests that validate the full API request lifecycle - from HTTP request through middleware, routing, controllers, DTOs, and data access - against a real PostgreSQL database.
 
-Tests run against **PostgreSQL** via PostgREST (Docker Compose), using `@adobe/spacecat-shared-data-access` with `DATA_SERVICE_PROVIDER=postgres`.
+Tests run against **PostgreSQL** via PostgREST (Docker Compose), using `@adobe-aem-sites/spacecat-shared-data-access` with `DATA_SERVICE_PROVIDER=postgres`.
 
 ## Directory Structure
 

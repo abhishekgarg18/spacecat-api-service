@@ -11,7 +11,7 @@
  */
 
 import { createHmac } from 'node:crypto';
-import { internalServerError } from '@adobe/spacecat-shared-http-utils';
+import { internalServerError } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
@@ -54,7 +54,7 @@ describe('handlePromptStrategyFeedback', () => {
     };
 
     const mod = await esmock('../../../src/controllers/llmo/prompt-strategy-feedback.js', {
-      '@adobe/spacecat-shared-http-utils': httpUtils,
+      '@adobe-aem-sites/spacecat-shared-http-utils': httpUtils,
     });
     handlePromptStrategyFeedback = (requestContext, requestSite) => (
       mod.handlePromptStrategyFeedback(requestContext, requestSite, brand)

@@ -17,12 +17,12 @@ import {
   ok,
   created,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   isNonEmptyObject,
   isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { TrialUserActivity as TrialUserActivityModel, Entitlement as EntitlementModel, TrialUser as TrialUserModel } from '@adobe/spacecat-shared-data-access';
+import { TrialUserActivity as TrialUserActivityModel, Entitlement as EntitlementModel, TrialUser as TrialUserModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { UserActivityDto } from '../dto/user-activity.js';
 import AccessControlUtil from '../support/access-control-util.js';
 

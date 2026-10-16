@@ -15,8 +15,8 @@ import { SFNClient, StartExecutionCommand } from '@aws-sdk/client-sfn';
 import {
   getLastNumberOfWeeks, getDateRanges, composeBaseURL, getStoredMetrics,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import { ScrapeClient } from '@adobe/spacecat-shared-scrape-client';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import { ScrapeClient } from '@adobe-aem-sites/spacecat-shared-scrape-client';
 import {
   triggerImportRun,
   sendAuditMessage,

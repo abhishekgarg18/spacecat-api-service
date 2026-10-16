@@ -16,7 +16,7 @@ import { Request } from '@adobe/fetch';
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { s2sAuthWrapper } from '@adobe/spacecat-shared-http-utils';
+import { s2sAuthWrapper } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import routeRequiredCapabilities from '../src/routes/required-capabilities.js';
 
 use(sinonChai);

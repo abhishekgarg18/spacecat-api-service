@@ -12,7 +12,7 @@
 
 import {
   ok, badRequest, forbidden, notFound, internalServerError, createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import yaml from 'js-yaml';
@@ -21,7 +21,7 @@ import TokowakaClient, {
   assumeConnectorRole,
   verifyRouting as verifyAwsRouting,
   CloudFrontEdgeClient,
-} from '@adobe/spacecat-shared-tokowaka-client';
+} from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import AccessControlUtil from '../../support/access-control-util.js';
 import { createCdnLogDelivery, buildDeliveryDestinationArn } from '../../support/cdn-log-delivery.js';
 import { hasSubpath } from '../../support/edge-routing-utils.js';

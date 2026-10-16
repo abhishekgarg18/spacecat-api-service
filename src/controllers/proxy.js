@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { badRequest } from '@adobe/spacecat-shared-http-utils';
+import { badRequest } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 // Block requests to private/loopback/metadata addresses to prevent SSRF
 const BLOCKED_HOST_RE = /^(localhost$|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/;

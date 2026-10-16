@@ -18,12 +18,12 @@ import chaiAsPromised from 'chai-as-promised';
 import esmock from 'esmock';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import EntityRegistry from '@adobe/spacecat-shared-data-access/src/models/base/entity.registry.js';
+import EntityRegistry from '@adobe-aem-sites/spacecat-shared-data-access/src/models/base/entity.registry.js';
 // eslint-disable-next-line import/no-extraneous-dependencies -- snatched from shared-data-access
 import * as electrodb from 'electrodb';
 import * as crypto from 'crypto';
 
-import { FixEntity, Suggestion } from '@adobe/spacecat-shared-data-access';
+import { FixEntity, Suggestion } from '@adobe-aem-sites/spacecat-shared-data-access';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 import { DISPATCHER_REDIRECT_CHANGE_TYPE, FixesController } from '../../src/controllers/fixes.js';
 import { FixDto } from '../../src/dto/fix.js';
@@ -36,7 +36,7 @@ use(sinonChai);
  * @import type {
  *   FixEntityCollection,
  *   SuggestionCollection
- * } from '@adobe/spacecat-shared-data-access'
+ * } from '@adobe-aem-sites/spacecat-shared-data-access'
  *
  * @import type { RequestContext } from '../../src/controllers/fixes.js'
  */
@@ -63,7 +63,7 @@ describe('Fixes Controller', () => {
   let sqs;
   let opportunityGetStub;
   /**
-   * @type {import('@adobe/spacecat-shared-data-access').SiteCollection
+   * @type {import('@adobe-aem-sites/spacecat-shared-data-access').SiteCollection
    *   & { findById: sinon.SinonStub }}
    */
   let dataAccess;
@@ -2727,7 +2727,7 @@ describe('Fixes Controller', () => {
         const ContentClientStub = { createFrom: sinon.stub().resolves(mockContentClient) };
         const resolveDocumentPathStub = sinon.stub().resolves(EDIT_URL);
         const mod = await esmock('../../src/controllers/fixes.js', {
-          '@adobe/spacecat-shared-content-client': { ContentClient: ContentClientStub },
+          '@adobe-aem-sites/spacecat-shared-content-client': { ContentClient: ContentClientStub },
           '../../src/support/document-path-resolver.js': { resolveDocumentPath: resolveDocumentPathStub },
           '../../src/support/utils.js': {
             getIMSPromiseToken: sinon.stub().resolves({ promise_token: 'mock-promise-token' }),
@@ -3007,7 +3007,7 @@ describe('Fixes Controller', () => {
         const ContentClientStub = { createFrom: sinon.stub().rejects(new Error('ContentClient init failed')) };
         const resolveDocumentPathStub = sinon.stub().resolves(null);
         const mod = await esmock('../../src/controllers/fixes.js', {
-          '@adobe/spacecat-shared-content-client': { ContentClient: ContentClientStub },
+          '@adobe-aem-sites/spacecat-shared-content-client': { ContentClient: ContentClientStub },
           '../../src/support/document-path-resolver.js': { resolveDocumentPath: resolveDocumentPathStub },
           '../../src/support/utils.js': {
             getIMSPromiseToken: sinon.stub().resolves({ promise_token: 'mock-promise-token' }),

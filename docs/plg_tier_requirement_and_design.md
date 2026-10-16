@@ -494,7 +494,7 @@ After all changes are deployed end-to-end:
 |---|---|---|
 | 3.1 | Add `EntitlementModel.TIERS.PLG` to `CUSTOMER_VISIBLE_TIERS` in `utils.js` | Single-line change to allow-list |
 | 3.2 | Update `getIsSummitPlgEnabled` to check `PLG` instead of `FREE_TRIAL` | Single-line change. No data migration needed — no existing FREE_TRIAL PLG sites. |
-| 3.3 | Bump `@adobe/spacecat-shared-data-access` and `@adobe/spacecat-shared-tier-client` | Points to Phase 2 versions |
+| 3.3 | Bump `@adobe-aem-sites/spacecat-shared-data-access` and `@adobe-aem-sites/spacecat-shared-tier-client` | Points to Phase 2 versions |
 | 3.4 | Update unit tests for `getIsSummitPlgEnabled` | PLG → true; FREE_TRIAL → false; PRE_ONBOARD → false |
 | 3.5 | Update unit tests for `filterSitesForProductCode` | PLG → enrolled sites; PRE_ONBOARD → empty |
 | 3.6 | Update unit tests for `validateEntitlement` | PLG passes (no TrialUser); PRE_ONBOARD → 403 |

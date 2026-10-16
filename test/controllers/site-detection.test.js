@@ -13,7 +13,7 @@
 import { use, expect } from 'chai';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
-import { AsyncJob } from '@adobe/spacecat-shared-data-access';
+import { AsyncJob } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import SiteDetectionController from '../../src/controllers/site-detection.js';
 

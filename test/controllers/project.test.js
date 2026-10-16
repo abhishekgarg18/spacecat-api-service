@@ -15,14 +15,14 @@ import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon, { stub } from 'sinon';
 
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import TierClient from '@adobe/spacecat-shared-tier-client';
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
 
-import { Organization, Project, Site } from '@adobe/spacecat-shared-data-access';
-import SiteSchema from '@adobe/spacecat-shared-data-access/src/models/site/site.schema.js';
-import ProjectSchema from '@adobe/spacecat-shared-data-access/src/models/project/project.schema.js';
-import OrganizationSchema from '@adobe/spacecat-shared-data-access/src/models/organization/organization.schema.js';
+import { Organization, Project, Site } from '@adobe-aem-sites/spacecat-shared-data-access';
+import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/site.schema.js';
+import ProjectSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/project/project.schema.js';
+import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/organization/organization.schema.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 import ProjectsController from '../../src/controllers/project.js';
 

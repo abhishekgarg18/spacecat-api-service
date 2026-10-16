@@ -18,7 +18,7 @@
  *
  * After PR #92 (postgrest_writer role), DELETE and UPDATE operations require
  * JWT authentication. The dev server uses POSTGREST_API_KEY to authenticate
- * to PostgREST via @adobe/spacecat-shared-data-access.
+ * to PostgREST via @adobe-aem-sites/spacecat-shared-data-access.
  */
 
 import crypto from 'crypto';

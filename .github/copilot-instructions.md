@@ -89,7 +89,7 @@ Additionally:
 
 * A route entry in **both** `src/index.js` and `src/routes/index.js`.
 * Validation of all UUID parameters (e.g., `isValidUUIDV4`).
-* Use of shared HTTP helpers from `@adobe/spacecat-shared-http-utils` (`ok`, `badRequest`, `accepted`, …).
+* Use of shared HTTP helpers from `@adobe-aem-sites/spacecat-shared-http-utils` (`ok`, `badRequest`, `accepted`, …).
 
 **If a route exists in one file but not the other → Critical.**
 **If a route uses `:siteId` without UUID validation → Critical.**

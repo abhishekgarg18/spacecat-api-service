@@ -16,7 +16,7 @@ import {
   forbidden,
   notFound,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isNonEmptyObject,

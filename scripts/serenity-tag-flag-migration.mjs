@@ -140,7 +140,7 @@
  * sequence, including the independent curl verification to run before and after the deploy.
  */
 
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { parseArgs } from 'node:util';
 import { argv, env, exit } from 'node:process';
 import { pathToFileURL } from 'node:url';

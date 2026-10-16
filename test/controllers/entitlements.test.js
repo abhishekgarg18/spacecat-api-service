@@ -14,10 +14,10 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
-import TierClient from '@adobe/spacecat-shared-tier-client';
-import DrsClient from '@adobe/spacecat-shared-drs-client';
+import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import EntitlementsController from '../../src/controllers/entitlements.js';

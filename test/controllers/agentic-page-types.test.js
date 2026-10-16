@@ -13,7 +13,7 @@
 import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import AgenticPageTypesController from '../../src/controllers/agentic-page-types.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';

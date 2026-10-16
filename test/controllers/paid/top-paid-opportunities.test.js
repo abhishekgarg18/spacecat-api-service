@@ -14,7 +14,7 @@ import { expect, use } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
-import { AWSAthenaClient, TrafficDataWithCWVDto } from '@adobe/spacecat-shared-athena-client';
+import { AWSAthenaClient, TrafficDataWithCWVDto } from '@adobe-aem-sites/spacecat-shared-athena-client';
 import TopPaidOpportunitiesController from '../../../src/controllers/paid/top-paid-opportunities.js';
 import {
   matchOpportunitiesWithPaidUrls,

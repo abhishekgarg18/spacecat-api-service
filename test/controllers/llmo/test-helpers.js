@@ -38,7 +38,7 @@ export const createMockSeoClient = (responses = {}) => {
  * @returns {Promise<Object>} Mocked module
  */
 export const setupDetermineOverrideBaseURLTest = async (mockSeoClient) => esmock('../../../src/controllers/llmo/llmo-onboarding.js', {
-  '@adobe/mysticat-shared-seo-client': {
+  '@adobe-aem-sites/mysticat-shared-seo-client': {
     default: {
       createFrom: sinon.stub().returns(mockSeoClient),
     },

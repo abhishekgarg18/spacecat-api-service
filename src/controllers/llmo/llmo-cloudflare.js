@@ -12,9 +12,9 @@
 
 import {
   ok, badRequest, notFound, forbidden, unauthorized, internalServerError, createResponse,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, tracingFetch as fetch } from '@adobe-aem-sites/spacecat-shared-utils';
-import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
+import TokowakaClient from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import CloudflareClient from '@adobe-aem-sites/spacecat-shared-cloudflare-client';
 import AccessControlUtil from '../../support/access-control-util.js';
 import { hasSubpath, resolveCanonicalHost } from '../../support/edge-routing-utils.js';

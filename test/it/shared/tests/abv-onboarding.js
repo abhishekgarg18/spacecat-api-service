@@ -13,7 +13,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { LambdaClient } from '@aws-sdk/client-lambda';
-import { ImsClient } from '@adobe/spacecat-shared-ims-client';
+import { ImsClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 
 import { createS2SConsumerToken } from '../auth.js';
 import {

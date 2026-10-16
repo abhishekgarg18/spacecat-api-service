@@ -11,8 +11,8 @@
  */
 
 import crypto from 'crypto';
-import AbstractHandler from '@adobe/spacecat-shared-http-utils/src/auth/handlers/abstract.js';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AbstractHandler from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/handlers/abstract.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import { emitMetric, resolveEnvironment } from './metrics-emf.js';
 import {
   ASO_OVERLAY_NAMESPACE,

@@ -234,7 +234,7 @@ describe('Bot Blocker Controller', () => {
     });
 
     it('falls back to empty headers when site lacks getScraperConfig (old data-access)', async () => {
-      // Older @adobe/spacecat-shared-data-access versions don't define
+      // Older @adobe-aem-sites/spacecat-shared-data-access versions don't define
       // getScraperConfig on the Config object. The defensive `?.()` chain must
       // silently return {} so the probe still runs.
       const oldSiteConfig = {}; // no getScraperConfig

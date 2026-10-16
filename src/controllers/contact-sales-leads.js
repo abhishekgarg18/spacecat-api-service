@@ -18,14 +18,14 @@ import {
   internalServerError,
   notFound,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isNonEmptyObject,
   isValidEmail,
   isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { ContactSalesLead as ContactSalesLeadModel } from '@adobe/spacecat-shared-data-access';
+import { ContactSalesLead as ContactSalesLeadModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import { ContactSalesLeadDto } from '../dto/contact-sales-lead.js';
 import AccessControlUtil from '../support/access-control-util.js';

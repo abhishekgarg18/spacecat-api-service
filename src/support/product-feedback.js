@@ -15,8 +15,8 @@ import {
   accepted,
   internalServerError,
   notFound,
-} from '@adobe/spacecat-shared-http-utils';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { redactFeedbackContent, scrubDeep } from './feedback-redaction.js';
 import { resolveCallerImsUserId } from './utils.js';

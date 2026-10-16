@@ -14,21 +14,20 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import { createRequire } from 'node:module';
-import { facsWrapper } from '@adobe/spacecat-shared-http-utils';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import { LaunchDarklyClient as RepoLaunchDarklyClient } from '@adobe/spacecat-shared-launchdarkly-client';
+import { facsWrapper } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { LaunchDarklyClient as RepoLaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import routeFacsCapabilities from '../../../src/routes/facs-capabilities.js';
 import { secondaryResolvers } from '../../../src/support/facs-secondary-resolvers.js';
 import { compositeResolvers } from '../../../src/support/facs-composite-resolvers.js';
 import { hasOpportunityView } from '../../../src/controllers/opportunity-view.js';
 
-// facsWrapper resolves its own copy of the LaunchDarkly client (a nested dependency of
-// http-utils), whereas the controllers resolve the repository's. Both are stubbed so a single
-// flag decides the request for the wrapper and for any controller-side evaluation. The wrapper
-// only evaluates the flag; the controller-side mirror also initializes the SDK first, so a test
-// can fail the initialization of the repository's copy while the wrapper's still evaluates.
-const httpUtilsRequire = createRequire(import.meta.resolve('@adobe/spacecat-shared-http-utils'));
-const { LaunchDarklyClient: WrapperLaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe/spacecat-shared-launchdarkly-client'));
+// facsWrapper resolves the LaunchDarkly client through http-utils, the controllers through the
+// repository. Both resolve to one deduped package today, but both are stubbed so a single flag
+// decides the request for the wrapper and for any controller-side evaluation even if they diverge.
+// The wrapper (http-utils 1.38.2+) and the controller-side mirror each initialize the SDK first.
+const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+const { LaunchDarklyClient: WrapperLaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
 const LAUNCHDARKLY_CLIENTS = [...new Set([WrapperLaunchDarklyClient, RepoLaunchDarklyClient])];
 
 const ORG_ID = '019e0a31-6c20-7f10-9b2d-3a41d6c0e001';
@@ -640,16 +639,14 @@ describe('Org opportunity routes behind the installed FACS middleware', function
   });
 
   describe('LaunchDarkly failures on the brand index route', () => {
-    it('answers a bodyless 503 and never widens when only the repository client cannot initialize', async () => {
-      // The wrapper's own client evaluates and admits on the brand grant; the repository's copy, on
-      // which the controller-side mirror runs, cannot initialize (timeout, partial outage). It must
-      // not read that as "flag off" and fall back to every organization site.
+    it('answers 503 and never widens when LaunchDarkly cannot initialize', async () => {
+      // An SDK that cannot initialize (timeout, partial outage) must not read as "flag off" and
+      // fall back to every organization site. The wrapper initializes first, so it refuses.
       grant(BRAND_C);
       ldInit.rejects(new Error('LaunchDarkly initialization timed out'));
 
       const response = await callIndex(BRAND_C);
       expect(response.status).to.equal(503);
-      expect(response.headers.get('x-opportunity-view-failure')).to.equal('scope-unavailable');
       expect(opportunityReads).to.deep.equal([]);
 
       const withSite = await callIndex(BRAND_C, { siteId: SITE_1 });
@@ -657,13 +654,12 @@ describe('Org opportunity routes behind the installed FACS middleware', function
       expect(opportunityReads).to.deep.equal([]);
     });
 
-    it('is still served on the all-brands entry, whose marker the wrapper sets (no controller-side flag read)', async () => {
+    it('is served on the all-brands entry, whose marker the wrapper sets (no controller-side flag read)', async () => {
       grant(BRAND_A);
-      ldInit.rejects(new Error('LaunchDarkly initialization timed out'));
       const response = await callIndex('all');
       expect(response.status).to.equal(200);
       expect((await response.json()).scope.siteIds).to.deep.equal([SITE_1]);
-      expect(ldInit).to.not.have.been.called;
+      expect(ldInit, 'only the wrapper initializes').to.have.been.calledOnce;
     });
 
     it('is refused by the wrapper itself when its own client fails, before the controller', async () => {
@@ -676,7 +672,7 @@ describe('Org opportunity routes behind the installed FACS middleware', function
 
       expect(brand.status).to.equal(503);
       expect(all.status).to.equal(503);
-      expect(ldInit, 'the controller is never reached').to.not.have.been.called;
+      expect(ldInit, 'the controller is never reached').to.have.been.calledTwice;
       expect(opportunityReads).to.deep.equal([]);
     });
   });
@@ -697,13 +693,13 @@ describe('Org opportunity routes behind the installed FACS middleware', function
     let retired;
 
     before(async () => {
-      const { facsWrapper: retiredWrapper } = await esmock('@adobe/spacecat-shared-http-utils/src/auth/facs-wrapper.js', {
-        '@adobe/spacecat-shared-http-utils/src/auth/constants.js': {
+      const { facsWrapper: retiredWrapper } = await esmock('@adobe-aem-sites/spacecat-shared-http-utils/src/auth/facs-wrapper.js', {
+        '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/constants.js': {
           FT_MAC_FACS_PERMISSIONS: Object.freeze({}),
         },
       });
       const retiredVisibility = await esmock('../../../src/support/facs-site-visibility.js', {
-        '@adobe/spacecat-shared-http-utils': { FT_MAC_FACS_PERMISSIONS: {} },
+        '@adobe-aem-sites/spacecat-shared-http-utils': { FT_MAC_FACS_PERMISSIONS: {} },
       });
       retired = {
         wrapper: retiredWrapper,

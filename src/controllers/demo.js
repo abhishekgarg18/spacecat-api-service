@@ -11,7 +11,7 @@
  */
 
 import { composeBaseURL, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
-import { badRequest, notFound, ok } from '@adobe/spacecat-shared-http-utils';
+import { badRequest, notFound, ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { HeadObjectCommand } from '@aws-sdk/client-s3';
 
 function getKey(siteId, pathname, variant) {

@@ -17,7 +17,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
-import { forbidden, internalServerError, notFound } from '@adobe/spacecat-shared-http-utils';
+import { forbidden, internalServerError, notFound } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
 import { SEO_ELEMENT_IDS as IDS } from '../../src/support/seo/element-ids.js';
 import { PROMISE_TOKEN_REQUIRED_ERROR_CODE } from '../../src/utils/constants.js';

@@ -22,9 +22,9 @@ import {
   MAX_TYPE_FILTER_ITEMS,
   MAX_MATCH_FIELD_TYPE_LENGTH,
   MAX_ENTITY_TYPE_LENGTH,
-} from '@adobe/spacecat-shared-data-access';
-import { AzureEmbeddingClient } from '@adobe/spacecat-shared-gpt-client';
-import { badRequest, createResponse, ok } from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
+import { AzureEmbeddingClient } from '@adobe-aem-sites/spacecat-shared-gpt-client';
+import { badRequest, createResponse, ok } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { parseFields } from '../utils/field-projection.js';
 import {
   MAX_LOOKUP_MATCHES, MAX_LOOKUP_PAGE_SIZE, parseLookupStatus, projectLookup,

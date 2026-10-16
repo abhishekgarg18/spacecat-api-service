@@ -14,7 +14,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { expect } from 'chai';
-import { findMatchedRouteKey } from '@adobe/spacecat-shared-http-utils/src/auth/route-utils.js';
+import { findMatchedRouteKey } from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/route-utils.js';
 import routeRequiredCapabilities, { INTERNAL_ROUTES } from '../../src/routes/required-capabilities.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));

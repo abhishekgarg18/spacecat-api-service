@@ -146,7 +146,7 @@ invocation for retry rather than sending a completion prematurely.
 
 The executor cases (b/c/d in `test/it/shared/tests/abv-onboarding.js`) are `it.skip`-ped
 **pending the IT DB image bump**. The `AbvOnboardingClaim` model is available
-(`@adobe/spacecat-shared-data-access` 4.36.0, spacecat-shared PR #1954), and the
+(`@adobe-aem-sites/spacecat-shared-data-access` 4.36.0, spacecat-shared PR #1954), and the
 `abv_onboarding_claims` table + `wrpc_acquire` / `wrpc_finalize` / `wrpc_invalidate` RPCs
 shipped in mysticat-data-service v5.145.0 (PR #1106), but the pinned IT DB image predates it.
 

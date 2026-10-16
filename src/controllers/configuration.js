@@ -17,13 +17,13 @@ import {
   ok,
   created,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isNonEmptyArray,
   isNonEmptyObject,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { checkConfiguration } from '@adobe/spacecat-shared-data-access';
+import { checkConfiguration } from '@adobe-aem-sites/spacecat-shared-data-access';
 
 import { ConfigurationDto } from '../dto/configuration.js';
 import AccessControlUtil from '../support/access-control-util.js';

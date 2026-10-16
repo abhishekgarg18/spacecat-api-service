@@ -15,8 +15,8 @@ import chaiAsPromised from 'chai-as-promised';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import { ValidationError } from '@adobe/spacecat-shared-data-access';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { ValidationError } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { canonicalizeUrl } from '@adobe-aem-sites/spacecat-shared-utils';
 import esmock from 'esmock';
 import OpportunitiesController from '../../src/controllers/opportunities.js';

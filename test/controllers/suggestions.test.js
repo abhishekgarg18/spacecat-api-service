@@ -18,17 +18,17 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
-import { ImsPromiseClient } from '@adobe/spacecat-shared-ims-client';
+import { ImsPromiseClient } from '@adobe-aem-sites/spacecat-shared-ims-client';
 
 import {
   ValidationError,
   Site as SiteModel,
   GeoExperiment as GeoExperimentModel,
-} from '@adobe/spacecat-shared-data-access';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+} from '@adobe-aem-sites/spacecat-shared-data-access';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import { canonicalizeUrl } from '@adobe-aem-sites/spacecat-shared-utils';
-import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
-import DrsClient from '@adobe/spacecat-shared-drs-client';
+import TokowakaClient from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
+import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import SuggestionsController from '../../src/controllers/suggestions.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
 
@@ -6572,7 +6572,7 @@ describe('Suggestions Controller', () => {
         }),
       };
       const ControllerWithPlgTier = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
       });
       const controllerWithPlgTier = ControllerWithPlgTier({
         dataAccess: mockSuggestionDataAccess,
@@ -6602,7 +6602,7 @@ describe('Suggestions Controller', () => {
         }),
       };
       const ControllerWithFreeTrial = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
       });
       const controllerWithFreeTrial = ControllerWithFreeTrial({
         dataAccess: mockSuggestionDataAccess,
@@ -6631,7 +6631,7 @@ describe('Suggestions Controller', () => {
         }),
       };
       const ControllerWithPlgTier = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
       });
       const controllerWithPlgTier = ControllerWithPlgTier({
         dataAccess: mockSuggestionDataAccess,
@@ -6657,7 +6657,7 @@ describe('Suggestions Controller', () => {
       };
       const isImsGroupMemberStub = sandbox.stub().resolves(true);
       const ControllerWithGroupMember = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
         '../../src/support/ims-group.js': { isImsGroupMember: isImsGroupMemberStub },
       });
       const controllerWithGroupMember = ControllerWithGroupMember({
@@ -6687,7 +6687,7 @@ describe('Suggestions Controller', () => {
         }),
       };
       const ControllerWithNonMember = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
         '../../src/support/ims-group.js': { isImsGroupMember: sandbox.stub().resolves(false) },
       });
       const controllerWithNonMember = ControllerWithNonMember({
@@ -6720,7 +6720,7 @@ describe('Suggestions Controller', () => {
       };
       const isImsGroupMemberStub = sandbox.stub().resolves(false);
       const Controller = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
         '../../src/support/ims-group.js': { isImsGroupMember: isImsGroupMemberStub },
       });
       const controller = Controller({
@@ -6750,7 +6750,7 @@ describe('Suggestions Controller', () => {
       };
       const isImsGroupMemberStub = sandbox.stub().resolves(false);
       const Controller = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
         '../../src/support/ims-group.js': { isImsGroupMember: isImsGroupMemberStub },
       });
       const controller = Controller({
@@ -6784,7 +6784,7 @@ describe('Suggestions Controller', () => {
       };
       const isImsGroupMemberStub = sandbox.stub().resolves(false);
       const Controller = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
         '../../src/support/ims-group.js': { isImsGroupMember: isImsGroupMemberStub },
       });
       const controller = Controller({
@@ -6813,7 +6813,7 @@ describe('Suggestions Controller', () => {
         }),
       };
       const Controller = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
         '../../src/support/ims-group.js': { isImsGroupMember: sandbox.stub().resolves(false) },
       });
       const controller = Controller({
@@ -6842,7 +6842,7 @@ describe('Suggestions Controller', () => {
       // throws — the gate must deny, not fall through the outer fail-open catch.
       site.getOrganization.rejects(new Error('transient org lookup failure'));
       const ControllerWithGateError = await esmock('../../src/controllers/suggestions.js', {
-        '@adobe/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
+        '@adobe-aem-sites/spacecat-shared-tier-client': { default: { createForSite: sandbox.stub().resolves(mockTierClient) } },
       });
       const controllerWithGateError = ControllerWithGateError({
         dataAccess: mockSuggestionDataAccess,
@@ -16557,7 +16557,7 @@ describe('Suggestions Controller', () => {
             }),
           },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: {
             createFrom: sandbox.stub().returns(tokowakaClientStub),
           },
@@ -16582,7 +16582,7 @@ describe('Suggestions Controller', () => {
             }
           },
         },
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: {
             toDynamoItem: (cfg) => cfg,
           },

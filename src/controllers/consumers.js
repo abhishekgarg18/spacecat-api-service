@@ -16,11 +16,11 @@ import {
   forbidden,
   notFound,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, isNonEmptyObject } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Consumer as ConsumerModel } from '@adobe/spacecat-shared-data-access';
+import { Consumer as ConsumerModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 
-import { BaseSlackClient, SLACK_TARGETS } from '@adobe/spacecat-shared-slack-client';
+import { BaseSlackClient, SLACK_TARGETS } from '@adobe-aem-sites/spacecat-shared-slack-client';
 import {
   STATUS_BAD_REQUEST,
   STATUS_CREATED,

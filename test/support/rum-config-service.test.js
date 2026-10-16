@@ -32,10 +32,10 @@ describe('rum-config-service', () => {
     toDynamoItemStub = sandbox.stub().returns({});
 
     ({ updateRumConfig } = await esmock('../../src/support/rum-config-service.js', {
-      '@adobe/spacecat-shared-rum-api-client': {
+      '@adobe-aem-sites/spacecat-shared-rum-api-client': {
         resolveRumDomainKey: resolveRumDomainKeyStub,
       },
-      '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+      '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
         Config: { toDynamoItem: toDynamoItemStub },
       },
     }));

@@ -11,7 +11,7 @@
  */
 
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
-import { notFound } from '@adobe/spacecat-shared-http-utils';
+import { notFound } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from './access-control-util.js';
 
 /**

@@ -278,7 +278,7 @@ and a listing endpoint `GET /sites/:siteId/tokens/:tokenId/grants`
 - **`view=minimal` on suggestions hides real data — don't use it to judge
   completeness.** `SuggestionDto.toJSON()` (`src/dto/suggestion.js`) applies
   a schema-driven minimal projection
-  (`suggestion.data-schemas.js` in `@adobe/spacecat-shared-data-access`).
+  (`suggestion.data-schemas.js` in `@adobe-aem-sites/spacecat-shared-data-access`).
   For `broken-backlinks` specifically, the minimal projection's field list
   is `['url_from', 'url_to', 'urlFrom', 'urlTo']` — it drops `urlsSuggested`,
   `aiRationale`, `title`, and `traffic_domain` even though the Joi schema

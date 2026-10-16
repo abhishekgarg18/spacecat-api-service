@@ -14,8 +14,8 @@ import { expect, use } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import nock from 'nock';
-import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
-import { EDGE_OPTIMIZE_PROXY_BASE_URL_DEFAULT } from '@adobe/spacecat-shared-tokowaka-client/src/utils/waf-probe-utils.js';
+import TokowakaClient from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
+import { EDGE_OPTIMIZE_PROXY_BASE_URL_DEFAULT } from '@adobe-aem-sites/spacecat-shared-tokowaka-client/src/utils/waf-probe-utils.js';
 
 use(chaiAsPromised);
 

@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import { createResponse } from '@adobe/spacecat-shared-http-utils';
+import { createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
 
 const MAX_REPORT_BYTES = 4 * 1024;
 const REPORT_PATH = '/serenity/prompts/import-reports';

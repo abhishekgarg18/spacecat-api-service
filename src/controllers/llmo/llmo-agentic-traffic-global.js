@@ -16,7 +16,7 @@ import {
   forbidden,
   internalServerError,
   ok,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { AgenticTrafficGlobalDto } from '../../dto/agentic-traffic-global.js';
 import { cachedOk } from '../../support/cached-response.js';
 

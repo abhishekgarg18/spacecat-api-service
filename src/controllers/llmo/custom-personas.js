@@ -11,7 +11,7 @@
  */
 
 import crypto from 'crypto';
-import { badRequest, createResponse } from '@adobe/spacecat-shared-http-utils';
+import { badRequest, createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   appendSheetRow,
   sharepointPathFor,

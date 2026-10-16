@@ -12,7 +12,7 @@
 
 // @ts-check
 
-import * as imsClientPkg from '@adobe/spacecat-shared-ims-client';
+import * as imsClientPkg from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { getIMSPromiseToken, resolvePromisePair } from '../utils.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from './job-types.js';
 
@@ -29,7 +29,7 @@ import { CLASSIFY_PROMPTS_JOB_TYPE } from './job-types.js';
 // `ImsPromiseClient` is a runtime value (`src/index.js` exports the class), but the
 // package's `src/index.d.ts` re-exports it via `import type` / `export { ImsPromiseClient }`,
 // which TS treats as a type-only export — the same upstream declaration gap noted for
-// `@adobe/spacecat-shared-data-access` models (see this dir's CLAUDE.md). Reach the value
+// `@adobe-aem-sites/spacecat-shared-data-access` models (see this dir's CLAUDE.md). Reach the value
 // through a namespace import rather than widening anything shared.
 /**
  * @typedef {object} TypedImsPromiseClient
@@ -89,7 +89,7 @@ export function assertTypedPromiseToken(token) {
  * dead promise token (needs a human to re-mint, per the runner's ops `recover` command)
  * from an ordinary transient/retryable job failure.
  *
- * TODO: replace with `NeedsReauthError` from `@adobe/spacecat-shared-ims-client` once
+ * TODO: replace with `NeedsReauthError` from `@adobe-aem-sites/spacecat-shared-ims-client` once
  * adobe/spacecat-shared#1843 (PromiseTokenSession) is merged and published — that PR
  * adds the same typed error upstream, keyed on the real HTTP status rather than this
  * message-parsing workaround. That PR is not yet published, so the message-parsing

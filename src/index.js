@@ -26,14 +26,14 @@ import {
   s2sAuthWrapper,
   readOnlyAdminWrapper,
   facsWrapper,
-} from '@adobe/spacecat-shared-http-utils';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
-import AbstractHandler from '@adobe/spacecat-shared-http-utils/src/auth/handlers/abstract.js';
-import { imsClientWrapper } from '@adobe/spacecat-shared-ims-client';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AbstractHandler from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/handlers/abstract.js';
+import { imsClientWrapper } from '@adobe-aem-sites/spacecat-shared-ims-client';
 import {
   elevatedSlackClientWrapper,
   SLACK_TARGETS,
-} from '@adobe/spacecat-shared-slack-client';
+} from '@adobe-aem-sites/spacecat-shared-slack-client';
 import { hasText, isValidUUID, logWrapper } from '@adobe-aem-sites/spacecat-shared-utils';
 import { traceIdResponseWrapper } from './support/trace-id-response-wrapper.js';
 import { ensureFetchResponseWrapper } from './support/ensure-fetch-response-wrapper.js';

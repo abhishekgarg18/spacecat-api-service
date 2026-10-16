@@ -10,9 +10,9 @@
  * governing permissions and limitations under the License.
  */
 
-import { Experiment } from '@adobe/spacecat-shared-data-access';
-import ExperimentSchema from '@adobe/spacecat-shared-data-access/src/models/experiment/experiment.schema.js';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import { Experiment } from '@adobe-aem-sites/spacecat-shared-data-access';
+import ExperimentSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/experiment/experiment.schema.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 
 import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';

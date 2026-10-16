@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-// transitive dep via @adobe/spacecat-shared-data-access
+// transitive dep via @adobe-aem-sites/spacecat-shared-data-access
 // eslint-disable-next-line import/no-extraneous-dependencies
 import { PostgrestClient } from '@supabase/postgrest-js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';

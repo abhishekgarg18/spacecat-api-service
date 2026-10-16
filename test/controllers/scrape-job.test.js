@@ -17,9 +17,9 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon, { stub } from 'sinon';
 import esmock from 'esmock';
 
-import { ScrapeJob, ScrapeUrl, Site as SiteModel } from '@adobe/spacecat-shared-data-access';
-import ScrapeJobSchema from '@adobe/spacecat-shared-data-access/src/models/scrape-job/scrape-job.schema.js';
-import ScrapeUrlSchema from '@adobe/spacecat-shared-data-access/src/models/scrape-url/scrape-url.schema.js';
+import { ScrapeJob, ScrapeUrl, Site as SiteModel } from '@adobe-aem-sites/spacecat-shared-data-access';
+import ScrapeJobSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/scrape-job/scrape-job.schema.js';
+import ScrapeUrlSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/scrape-url/scrape-url.schema.js';
 import ScrapeJobController from '../../src/controllers/scrapeJob.js';
 import * as utils from '../../src/support/utils.js';
 import { ErrorWithStatusCode } from '../../src/support/utils.js';
@@ -883,7 +883,7 @@ describe('ScrapeJobController tests', () => {
         '../../src/support/access-control-util.js': {
           default: { fromContext: () => mockAccessControl },
         },
-        '@adobe/spacecat-shared-ims-client': {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
           retrievePageAuthentication: overrides.retrievePageAuthentication
             || (async () => 'static-page-auth-token'),
         },

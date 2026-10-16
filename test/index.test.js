@@ -16,7 +16,7 @@ import { expect, use } from 'chai';
 import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
-import AuthInfo from '@adobe/spacecat-shared-http-utils/src/auth/auth-info.js';
+import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import AccessControlUtil from '../src/support/access-control-util.js';
 
 use(sinonChai);
@@ -51,13 +51,13 @@ const tokowakaTestShim = {
 const { main } = await esmock(
   '../src/index.js',
   {
-    '@adobe/spacecat-shared-http-utils': {
+    '@adobe-aem-sites/spacecat-shared-http-utils': {
       s2sAuthWrapper: s2sAuthWrapperStub,
       authWrapper: authWrapperStub,
     },
   },
   {
-    '@adobe/spacecat-shared-tokowaka-client': tokowakaTestShim,
+    '@adobe-aem-sites/spacecat-shared-tokowaka-client': tokowakaTestShim,
   },
 );
 
@@ -581,7 +581,7 @@ describe('Index Tests', () => {
   it('wires readOnlyAdminWrapper with routeCapabilities and internalRoutes', async () => {
     let capturedOpts;
     const { main: testMain } = await esmock('../src/index.js', {
-      '@adobe/spacecat-shared-http-utils': {
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
         readOnlyAdminWrapper: (fn, opts) => {
           capturedOpts = opts;
           return fn;
@@ -608,7 +608,7 @@ describe('Index Tests', () => {
   it('wires facsWrapper with routeFacsCapabilities (PRODUCTS_ROUTES present)', async () => {
     let capturedOpts;
     const { main: testMain } = await esmock('../src/index.js', {
-      '@adobe/spacecat-shared-http-utils': {
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
         facsWrapper: (fn, opts) => {
           capturedOpts = opts;
           return fn;

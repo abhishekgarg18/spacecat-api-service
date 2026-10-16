@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { createDataAccess } from '@adobe/spacecat-shared-data-access';
+import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { acceptPromptImport } from '../../../src/support/serenity/prompt-import.js';
 import { persistPromptImportTerminal } from '../../../src/support/serenity/async-job-runner.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';

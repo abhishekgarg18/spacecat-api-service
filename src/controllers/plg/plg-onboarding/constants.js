@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access/src/models/entitlement/index.js';
-import PlgOnboardingModel from '@adobe/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/entitlement/index.js';
+import PlgOnboardingModel from '@adobe-aem-sites/spacecat-shared-data-access/src/models/plg-onboarding/plg-onboarding.model.js';
 
 export const { STATUSES, REVIEW_DECISIONS } = PlgOnboardingModel;
 

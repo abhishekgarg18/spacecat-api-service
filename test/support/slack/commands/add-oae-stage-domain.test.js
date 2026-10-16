@@ -45,10 +45,10 @@ describe('AddOaeStageDomainCommand', () => {
     AddOaeStageDomainCommand = await esmock(
       '../../../../src/support/slack/commands/add-oae-stage-domain.js',
       {
-        '@adobe/spacecat-shared-data-access/src/models/site/config.js': {
+        '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js': {
           Config: { toDynamoItem: toDynamoItemStub },
         },
-        '@adobe/spacecat-shared-tokowaka-client': {
+        '@adobe-aem-sites/spacecat-shared-tokowaka-client': {
           default: { createFrom: () => tokowakaClientStub },
           calculateForwardedHost: sinon.stub(),
         },

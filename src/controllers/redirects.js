@@ -15,8 +15,8 @@ import {
   badRequest,
   notFound,
   internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
-import { Entitlement as EntitlementModel } from '@adobe/spacecat-shared-data-access';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import {
   AUTHORING_TYPES, DELIVERY_TYPES, isNonEmptyObject,
 } from '@adobe-aem-sites/spacecat-shared-utils';

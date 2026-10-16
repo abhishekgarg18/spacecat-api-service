@@ -17,7 +17,7 @@ import {
   createResponse,
   noContent,
   forbidden,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import {
   hasText,
   isObject,
@@ -25,7 +25,7 @@ import {
   arrayEquals,
   isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
-import { Opportunity as OpportunityModel } from '@adobe/spacecat-shared-data-access';
+import { Opportunity as OpportunityModel } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { OpportunityDto } from '../dto/opportunity.js';
 import { isValidLocale } from '../utils/validations.js';
 import { applyFieldProjection } from '../utils/field-projection.js';

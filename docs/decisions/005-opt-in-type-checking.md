@@ -9,7 +9,7 @@ type-checking at all**: no `tsconfig.json`, no `typescript` dependency, no
 ADR is the place that records the shift.
 
 The trigger is `src/support/serenity/**`, which now talks to Semrush through the
-typed `@adobe/spacecat-shared-project-engine-client` (`openapi-fetch` over a
+typed `@adobe-aem-sites/spacecat-shared-project-engine-client` (`openapi-fetch` over a
 generated `paths` contract — see
 https://github.com/adobe/spacecat-api-service/pull/2643 and
 https://github.com/adobe/spacecat-shared/pull/1706 ). A generated contract is
@@ -160,7 +160,7 @@ The probe reported **50 errors** (serenity 26, brands 24 — matching the issue'
 ~49 estimate). The notable class — another instance of "the published types are
 wrong, not our code":
 
-- **Over-narrow http-utils `ok()`.** `@adobe/spacecat-shared-http-utils`'s
+- **Over-narrow http-utils `ok()`.** `@adobe-aem-sites/spacecat-shared-http-utils`'s
   `index.d.ts` types `ok(body?: string)`, but at runtime `ok` delegates to
   `createResponse`, whose own JSDoc is `@param {object|string|Buffer} body` (it
   JSON-stringifies). The controllers' dominant idiom — `ok({ ... })` — was

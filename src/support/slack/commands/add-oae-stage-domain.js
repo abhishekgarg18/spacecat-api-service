@@ -10,8 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
-import { Config } from '@adobe/spacecat-shared-data-access/src/models/site/config.js';
-import TokowakaClient from '@adobe/spacecat-shared-tokowaka-client';
+import { Config } from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/config.js';
+import TokowakaClient from '@adobe-aem-sites/spacecat-shared-tokowaka-client';
 import { hasSamePathname } from '@adobe-aem-sites/spacecat-shared-utils';
 import BaseCommand from './base.js';
 import {

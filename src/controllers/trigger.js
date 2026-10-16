@@ -12,7 +12,7 @@
 
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
-import { badRequest } from '@adobe/spacecat-shared-http-utils';
+import { badRequest } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import apex from './trigger/apex.js';
 import cwv from './trigger/cwv.js';
 import canonical from './trigger/canonical.js';

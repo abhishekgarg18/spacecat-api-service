@@ -12,7 +12,7 @@
 
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { GeoExperiment } from '@adobe/spacecat-shared-data-access';
+import { GeoExperiment } from '@adobe-aem-sites/spacecat-shared-data-access';
 import {
   parseScheduleConfig,
   getScheduleParams,

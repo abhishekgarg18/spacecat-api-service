@@ -17,7 +17,7 @@
 
 import {
   accepted, noContent, badRequest, internalServerError,
-} from '@adobe/spacecat-shared-http-utils';
+} from '@adobe-aem-sites/spacecat-shared-http-utils';
 import wrap from '@adobe/helix-shared-wrap';
 import {
   getSkipReason, EVENT_JOB_MAP, isMysticatTargetedSkip, skipReasonLabel,
