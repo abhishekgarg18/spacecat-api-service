@@ -1,3 +1,12 @@
+## [1.866.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.866.0...v1.866.1) (2026-10-16)
+
+
+### Bug Fixes
+
+* enforce selected-brand Claims access at FACS seam ([#198](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/198)) ([d68a5bd](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d68a5bd058e8ba7e5d4fb2f3d6c0b2b249f78caf)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **llmo:** guard Claims enrichment targets (LLMO-8403) ([#192](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/192)) ([6460be8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6460be8ca11ec690c9b1951cd54ba886ec1943fe)), closes [Adobe-AEM-Sites/spacecat-api-service#173](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/173) [Hi#level](https://github.com/Hi/issues/level)
+* support one-time conditional creation of custom views ([#202](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/202)) ([ddfd539](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ddfd5399e37c20d36a6ce13747c5086d28fdb3d9)), closes [#201](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/201)
+
 # [1.866.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.865.1...v1.866.0) (2026-10-16)
 
 
