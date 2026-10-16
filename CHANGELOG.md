@@ -1,3 +1,10 @@
+# [1.868.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.867.1...v1.868.0) (2026-10-16)
+
+
+### Features
+
+* Serenity apis - filter parameter enhacements ([#203](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/203)) ([d8ed24c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/d8ed24cfd021b2f379a63ed386aa45c12fb5db40))
+
 ## [1.867.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.867.0...v1.867.1) (2026-10-16)
 
 
