@@ -22,6 +22,7 @@ import { Blocks } from 'slack-block-builder';
 import {
   extractURLFromSlackInput,
   FALLBACK_SLACK_CHANNEL,
+  getSlackErrorCategory,
   getSlackContext,
   postErrorMessage, sendFile,
   sendMessageBlocks,
@@ -130,6 +131,79 @@ describe('Base Slack Utils', () => {
       expect(extractURLFromSlackInput('set imsorg https://example.com/en-ge/* 908936ED5D35CC220A495CD4@AdobeOrg')).to.equal(expected);
       expect(extractURLFromSlackInput('set imsorg <https://example.com/en-ge/*> 908936ED5D35CC220A495CD4@AdobeOrg')).to.equal(expected);
       expect(extractURLFromSlackInput('https://example.com/en-ge/*')).to.equal(expected);
+    });
+  });
+
+  describe('getSlackErrorCategory', () => {
+    [
+      'slack_webapi_rate_limited_error',
+      'slack_webapi_request_error',
+      'slack_webapi_http_error',
+      'slack_webapi_platform_error',
+      'ratelimited',
+      'invalid_auth',
+      'token_revoked',
+      'channel_not_found',
+    ].forEach((code) => {
+      it(`retains the allowlisted code ${code}`, () => {
+        expect(getSlackErrorCategory({ code })).to.equal(code);
+      });
+    });
+
+    it('prefers an allowlisted platform error over an allowlisted SDK code', () => {
+      expect(getSlackErrorCategory({
+        data: { error: 'invalid_auth' }, code: 'slack_webapi_platform_error',
+      })).to.equal('invalid_auth');
+    });
+
+    it('falls back from an unallowlisted platform error to an allowlisted SDK code', () => {
+      expect(getSlackErrorCategory({
+        data: { error: 'private Slack detail\noutcome=success' },
+        code: 'slack_webapi_http_error',
+      })).to.equal('slack_webapi_http_error');
+    });
+
+    it('retains the mapping for an error-like function', () => {
+      const error = Object.assign(() => {}, { code: 'ratelimited' });
+      expect(getSlackErrorCategory(error)).to.equal('ratelimited');
+    });
+
+    ['data', 'code'].forEach((property) => {
+      it(`contains a throwing ${property} getter`, () => {
+        const error = Object.defineProperty({}, property, {
+          get() { throw new Error('private getter detail'); },
+        });
+        expect(getSlackErrorCategory(error)).to.equal('unknown');
+      });
+    });
+
+    it('contains a throwing nested platform-error getter', () => {
+      const data = Object.defineProperty({}, 'error', {
+        get() { throw new Error('private getter detail'); },
+      });
+      expect(getSlackErrorCategory({ data })).to.equal('unknown');
+    });
+
+    it('contains a throwing proxy', () => {
+      const error = new Proxy({}, {
+        get() { throw new Error('private proxy detail'); },
+      });
+      expect(getSlackErrorCategory(error)).to.equal('unknown');
+    });
+
+    [
+      undefined, null, false, 42, 'private Slack detail',
+      new Error('private Slack detail'),
+      { code: '__proto__' },
+      { code: 42 },
+      { code: { private: 'Slack detail' } },
+      { data: null },
+      { data: { error: { private: 'Slack detail' } } },
+      { data: { error: 'private Slack detail\noutcome=success' } },
+    ].forEach((error, index) => {
+      it(`uses fixed unknown for an absent or unallowlisted category (${index})`, () => {
+        expect(getSlackErrorCategory(error)).to.equal('unknown');
+      });
     });
   });
 

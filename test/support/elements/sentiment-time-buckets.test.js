@@ -43,15 +43,20 @@ describe('sentiment-time-buckets', () => {
       const end = Date.UTC(2400, 0, 1);
       const dayMs = 24 * 60 * 60 * 1000;
       let maxMonths = 0;
+      let worstStart = start;
 
       for (let current = start; current < end; current += dayMs) {
         const first = new Date(current);
         const last = new Date(current + (1826 - 1) * dayMs);
         const months = (last.getUTCFullYear() - first.getUTCFullYear()) * 12
           + last.getUTCMonth() - first.getUTCMonth() + 1;
-        maxMonths = Math.max(maxMonths, months);
+        if (months > maxMonths) {
+          maxMonths = months;
+          worstStart = current;
+        }
       }
-      expect(maxMonths).to.be.at.most(MAX_MONTH_BUCKETS);
+      expect(maxMonths, `window starting ${new Date(worstStart).toISOString().slice(0, 10)}`)
+        .to.be.at.most(MAX_MONTH_BUCKETS);
     });
   });
 

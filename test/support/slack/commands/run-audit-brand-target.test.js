@@ -172,6 +172,26 @@ describe('run audit offsite-brand-presence target admission', () => {
     expect(JSON.parse(payload.data)).to.deep.equal({ brandId: A });
   });
 
+  it('contains a throwing Slack diagnostic getter without retrying the error reply', async () => {
+    rows = [];
+    const replyError = Object.defineProperty(new Error('private Slack detail'), 'data', {
+      get() { throw new Error('private getter detail'); },
+    });
+    slack.say.onSecondCall().rejects(replyError);
+
+    await execute();
+
+    sinon.assert.notCalled(context.sqs.sendMessage);
+    sinon.assert.calledOnce(context.log.warn);
+    sinon.assert.calledOnceWithExactly(
+      context.log.error,
+      `Failed to report offsite audit error domain=offsite audit=brand-presence event=audit_orchestration_slack_reply outcome=failure siteId=${SITE} reason=slack_reply_failed errorCategory=unknown`,
+    );
+    sinon.assert.calledTwice(slack.say);
+    expect(slack.say.firstCall.args[0]).to.include('Triggering');
+    expect(slack.say.secondCall.args[0]).to.include('Implicit execution requires');
+  });
+
   it('reuses the checked client while still rereading the binding', async () => {
     const client = context.dataAccess.services.postgrestClient;
     const clientRead = sandbox.stub().onFirstCall().returns(client);

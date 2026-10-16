@@ -10,6 +10,11 @@
  * governing permissions and limitations under the License.
  */
 
+const BRAND_LOOKUP_ERROR_CATEGORIES = new Set(['postgrest_failure', 'incomplete_binding']);
+const BRAND_LOOKUP_CAUSE_NAMES = new Set([
+  'Error', 'TypeError', 'ReferenceError', 'RangeError', 'SyntaxError',
+]);
+
 /**
  * @param {string} message
  * @param {number} status
@@ -26,4 +31,21 @@ export function createBrandTargetError(message, status, code, cause) {
 export function isBrandTargetError(error) {
   return error !== null && typeof error === 'object'
     && Reflect.get(error, 'brandTargetError') === true;
+}
+
+/**
+ * @param {ReturnType<typeof createBrandTargetError>} error
+ * @returns {string} Brand-free allowlisted lookup diagnostics, or empty for terminal errors.
+ */
+export function getBrandTargetErrorDiagnostic(error) {
+  if (!error.retryable) {
+    return '';
+  }
+  const { cause } = error;
+  const isObject = cause !== null && (typeof cause === 'object' || typeof cause === 'function');
+  const category = isObject
+    ? Reflect.get(cause, 'brandLookupCategory') : undefined;
+  const name = isObject
+    ? Reflect.get(cause, 'name') : undefined;
+  return ` errorCategory=${BRAND_LOOKUP_ERROR_CATEGORIES.has(category) ? category : 'unknown'} causeName=${BRAND_LOOKUP_CAUSE_NAMES.has(name) ? name : 'unknown'}`;
 }

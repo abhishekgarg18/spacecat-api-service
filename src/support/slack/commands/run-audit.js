@@ -21,6 +21,7 @@ import BaseCommand from './base.js';
 
 import {
   extractURLFromSlackInput,
+  getSlackErrorCategory,
   parseCSV,
   postErrorMessage,
   postSiteNotFoundMessage,
@@ -29,7 +30,7 @@ import {
 import { isOffsiteAuditType, triggerAuditForSite } from '../../utils.js';
 import { isRetiredAudit } from '../../retired-audits.js';
 import { resolveLegacyOffsiteExecutionTarget } from '../../brand-execution-target.js';
-import { isBrandTargetError } from '../../brand-target-error.js';
+import { getBrandTargetErrorDiagnostic, isBrandTargetError } from '../../brand-target-error.js';
 
 const PHRASES = ['run audit'];
 const LHS_MOBILE = 'lhs-mobile';
@@ -40,20 +41,6 @@ const PRERENDER = 'prerender';
 // own audit-type strings to the short taxonomy values used across the doc/runbooks and
 // by spacecat-audit-worker's own AUDIT enum (offsite-logging.js) — match those exactly.
 const OFFSITE_DOMAIN = 'offsite';
-const BRAND_LOOKUP_ERROR_CATEGORIES = new Set(['postgrest_failure', 'incomplete_binding']);
-const BRAND_LOOKUP_CAUSE_NAMES = new Set([
-  'Error', 'TypeError', 'ReferenceError', 'RangeError', 'SyntaxError',
-]);
-const OFFSITE_SLACK_ERROR_CATEGORIES = new Set([
-  'slack_webapi_rate_limited_error',
-  'slack_webapi_request_error',
-  'slack_webapi_http_error',
-  'slack_webapi_platform_error',
-  'ratelimited',
-  'invalid_auth',
-  'token_revoked',
-  'channel_not_found',
-]);
 const OFFSITE_AUDIT_LOG_TYPE = {
   'offsite-brand-presence': 'brand-presence',
   'cited-analysis': 'cited',
@@ -198,8 +185,7 @@ function RunAuditCommand(context) {
     try {
       await postErrorMessage(say, error);
     } catch (replyError) {
-      const errorCategory = [replyError?.data?.error, replyError?.code]
-        .find((code) => OFFSITE_SLACK_ERROR_CATEGORIES.has(code)) ?? 'unknown';
+      const errorCategory = getSlackErrorCategory(replyError);
       log.error(`Failed to report offsite audit error domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_slack_reply outcome=failure siteId=${siteId} reason=slack_reply_failed errorCategory=${errorCategory}`);
     }
   };
@@ -364,11 +350,7 @@ function RunAuditCommand(context) {
             if (isBrandTargetError(error)) {
               const level = error.retryable ? 'error' : 'warn';
               const outcome = error.retryable ? 'failure' : 'skip';
-              const causeCategory = error.cause?.brandLookupCategory;
-              const causeName = error.cause?.name;
-              const diagnostic = error.retryable
-                ? ` errorCategory=${BRAND_LOOKUP_ERROR_CATEGORIES.has(causeCategory) ? causeCategory : 'unknown'} causeName=${BRAND_LOOKUP_CAUSE_NAMES.has(causeName) ? causeName : 'unknown'}`
-                : '';
+              const diagnostic = getBrandTargetErrorDiagnostic(error);
               log[level](`Brand target rejected domain=${OFFSITE_DOMAIN} audit=${toOffsiteAuditLogType(auditType)} event=audit_orchestration_start outcome=${outcome} siteId=${site.getId()} reason=${error.code}${diagnostic}`);
               await postOffsiteErrorMessage(say, error, auditType, site.getId());
               return;

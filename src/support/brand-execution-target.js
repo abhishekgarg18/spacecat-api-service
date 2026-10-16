@@ -37,8 +37,8 @@ async function readIdentity(read) {
  * Resolve one execution target, never a list of work to fan out over.
  * Offsite linked-site work requires an explicit UUID; implicit legacy execution
  * is admitted only for a unique active primary owner.
- * Only legacy offsite admission is wired; primary/classic policy is staged.
- * Valid offsite links still cannot dispatch through the legacy consumer.
+ * Offsite and Claims primary admission use the legacy consumer guard below;
+ * classic policy is staged. Shared/linked targets remain guarded.
  * https://jira.corp.adobe.com/browse/LLMO-8403 owns guard removal and wiring or
  * trimming staged policies, after LLMO-8337 admission and LLMO-8352 deployed proof.
  * https://jira.corp.adobe.com/browse/LLMO-8439 tracks staged-policy cleanup.
@@ -132,21 +132,20 @@ export async function resolveBrandExecutionTarget(context, site, options = {}) {
 /**
  * Retain legacy unique-primary admission until UUID-aware deployed-consumer
  * compatibility is proven. A source merge alone does not open sibling/link runs.
+ * Every operation still undergoes the unique-active-primary recheck.
+ *
+ * @param {object} context - Data access context.
+ * @param {Site} site - Canonical execution site.
+ * @param {object} [options={}] - Brand selection and admission operation.
+ * @param {string} [options.brandId] - Explicit brand UUID.
+ * @param {'primary'|'offsite'|'classic'} [options.operation='primary'] - Admission policy;
+ * classic is staged, not supported for production callers before policy/cutover approval.
+ * @throws {Error} Brand-target error with code, status and retryable when
+ * admission, lookup or the unique-primary recheck fails.
  */
-export async function resolveLegacyOffsiteExecutionTarget(context, site, auditData) {
-  let data;
-  try {
-    data = auditData === undefined ? {} : JSON.parse(auditData);
-    if (!isObject(data) || Array.isArray(data)) {
-      throw new Error('Invalid audit data');
-    }
-  } catch {
-    throw targetError('Audit data must be a JSON object.', 422, 'brand_target_invalid');
-  }
+export async function resolveLegacyBrandExecutionTarget(context, site, options = {}) {
   const client = context?.dataAccess?.services?.postgrestClient;
-  const target = await resolveTarget(site, {
-    brandId: data.brandId, operation: 'offsite',
-  }, client);
+  const target = await resolveTarget(site, options, client);
   // Recheck sharing and lifecycle before dispatch, even after implicit resolution.
   const binding = await readIdentity(() => readPrimarySiteExecutionBinding(
     target.organizationId,
@@ -161,5 +160,21 @@ export async function resolveLegacyOffsiteExecutionTarget(context, site, auditDa
       'brand_target_consumer_unsupported',
     );
   }
+  return target;
+}
+
+export async function resolveLegacyOffsiteExecutionTarget(context, site, auditData) {
+  let data;
+  try {
+    data = auditData === undefined ? {} : JSON.parse(auditData);
+    if (!isObject(data) || Array.isArray(data)) {
+      throw new Error('Invalid audit data');
+    }
+  } catch {
+    throw targetError('Audit data must be a JSON object.', 422, 'brand_target_invalid');
+  }
+  const target = await resolveLegacyBrandExecutionTarget(context, site, {
+    brandId: data.brandId, operation: 'offsite',
+  });
   return { ...target, data };
 }

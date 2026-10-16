@@ -37,6 +37,16 @@ export const PROFILE_CONFIG_PATH = path.resolve(process.cwd(), 'static/onboard/p
 const SLACK_URL_FORMAT_REGEX = /(?:https?:\/\/)?(?:www\.)?([a-zA-Z0-9.-]+)\.([a-zA-Z]{2,})([/\w.*-]*\/?)/;
 const MAX_TEXT_CHUNK_SIZE = 3000;
 const MAX_CHUNK_SIZE = 25;
+const SLACK_ERROR_CATEGORIES = new Set([
+  'slack_webapi_rate_limited_error',
+  'slack_webapi_request_error',
+  'slack_webapi_http_error',
+  'slack_webapi_platform_error',
+  'ratelimited',
+  'invalid_auth',
+  'token_revoked',
+  'channel_not_found',
+]);
 
 /**
  * Extracts a URL from a given input string. The input can be in a Slack message
@@ -92,6 +102,25 @@ function extractURLFromSlackInput(input, domainOnly = false, includeScheme = tru
 
   return null;
 }
+
+/**
+ * @param {unknown} error
+ * @returns {string} Allowlisted platform error, SDK code, or 'unknown', including
+ * when a diagnostic property cannot be read.
+ */
+const getSlackErrorCategory = (error) => {
+  if ((typeof error !== 'object' || error === null) && typeof error !== 'function') {
+    return 'unknown';
+  }
+  try {
+    const data = Reflect.get(error, 'data');
+    return [data?.error, Reflect.get(error, 'code')]
+      .find((code) => typeof code === 'string' && SLACK_ERROR_CATEGORIES.has(code)) ?? 'unknown';
+  } catch {
+    // Error getters/proxies must not turn diagnostic classification into a delivery failure.
+    return 'unknown';
+  }
+};
 
 /**
  * Sends an error message to the user and logs the error.
@@ -462,6 +491,7 @@ const loadProfileConfig = (profileKey) => {
 
 export {
   extractURLFromSlackInput,
+  getSlackErrorCategory,
   getQueryParams,
   postErrorMessage,
   postSiteNotFoundMessage,

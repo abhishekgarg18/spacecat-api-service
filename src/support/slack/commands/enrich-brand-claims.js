@@ -10,19 +10,21 @@
  * governing permissions and limitations under the License.
  */
 
-import { isValidUrl } from '@adobe-aem-sites/spacecat-shared-utils';
+import { isValidUrl, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import BaseCommand from './base.js';
 import {
   extractURLFromSlackInput,
+  getSlackErrorCategory,
   postErrorMessage,
   postSiteNotFoundMessage,
 } from '../../../utils/slack/base.js';
-import { triggerBrandClaimsEnrich } from '../../utils.js';
+import { triggerBrandClaimsEnrich } from '../../brand-claims-enrichment.js';
+import { getBrandTargetErrorDiagnostic, isBrandTargetError } from '../../brand-target-error.js';
 
 const PHRASE = 'enrich-brand-claims';
 
 /**
- * `enrich-brand-claims {site}` — triggers a cache-safe off-site opportunity link
+ * `enrich-brand-claims {site} [brandId:UUID]` — triggers a cache-safe off-site opportunity link
  * refresh for a site's existing Brand Claims (LLMO-7312). It fires the `brand-claims`
  * audit with `mode: 'enrich'`; the audit worker forwards that onto its ready-signal
  * and mystique's BP consumer force-recomputes only the citation matcher + delivery,
@@ -39,17 +41,29 @@ function EnrichBrandClaimsCommand(context) {
     name: 'Enrich Brand Claims',
     description: 'Refreshes off-site opportunity links for a site\'s existing Brand Claims (cache-safe; no full recompute).',
     phrases: [PHRASE],
-    usageText: `${PHRASE} {site}`,
+    usageText: `${PHRASE} {site} [brandId:UUID]\nThe option name brandId: is case-sensitive; UUID letters may be uppercase.`,
   });
 
   const { dataAccess, log } = context;
   const { Site } = dataAccess;
 
+  const logSlackReplyFailure = (replyError, siteId) => {
+    const errorCategory = getSlackErrorCategory(replyError);
+    log.error(`enrich-brand-claims: event=audit_orchestration_slack_reply outcome=failure siteId=${siteId} reason=slack_reply_failed errorCategory=${errorCategory}`);
+  };
+
   const execute = async (message, slackContext) => {
     const { say } = slackContext;
+    let siteId = 'unknown';
+    let failureReason = 'command_failed';
 
     try {
-      const target = message.trim().slice(PHRASE.length).trim().split(/\s+/)[0];
+      const [target, brandArg, ...extra] = message.trim().slice(PHRASE.length).trim()
+        .match(/<[^>]+>|\S+/g) ?? [];
+      if (extra.length > 0 || (brandArg !== undefined && !brandArg.startsWith('brandId:'))) {
+        await say(`:warning: ${baseCommand.usage()}`);
+        return;
+      }
       const baseURL = extractURLFromSlackInput(target);
 
       if (!baseURL || !isValidUrl(baseURL)) {
@@ -57,18 +71,42 @@ function EnrichBrandClaimsCommand(context) {
         return;
       }
 
+      failureReason = 'site_lookup_failed';
       const site = await Site.findByBaseURL(baseURL);
+      failureReason = 'command_failed';
       if (!site) {
         await postSiteNotFoundMessage(say, baseURL);
         return;
       }
+      const resolvedSiteId = site.getId();
+      siteId = isValidUUID(resolvedSiteId) ? resolvedSiteId.toLowerCase() : 'unknown';
 
-      await triggerBrandClaimsEnrich(site, slackContext, context);
-      log.info(`enrich-brand-claims: triggered off-site opportunity enrich for site ${site.getId()} (${baseURL})`);
-      await say(`:adobe-run: Triggering Brand Claims off-site opportunity *enrich* for ${baseURL} (cache-safe link refresh).`);
+      const brandId = brandArg?.slice('brandId:'.length);
+      failureReason = 'sqs_send_failed';
+      const queuedBrandId = await triggerBrandClaimsEnrich(site, slackContext, context, brandId);
+      failureReason = 'command_failed';
+      log.info(`enrich-brand-claims: outcome=success siteId=${siteId} brandId=${queuedBrandId}`);
+      try {
+        await say(`:adobe-run: Triggering Brand Claims off-site opportunity *enrich* for ${baseURL} (cache-safe link refresh).`);
+      } catch (replyError) {
+        logSlackReplyFailure(replyError, siteId);
+      }
     } catch (error) {
-      log.error(error);
-      await postErrorMessage(say, error);
+      const brandTargetError = isBrandTargetError(error);
+      if (brandTargetError) {
+        const outcome = error.retryable ? 'failure' : 'skip';
+        const diagnostic = getBrandTargetErrorDiagnostic(error);
+        log[error.retryable ? 'error' : 'warn'](`enrich-brand-claims: outcome=${outcome} siteId=${siteId} reason=${error.code} retryable=${error.retryable}${diagnostic}`);
+      } else {
+        log.error(`enrich-brand-claims: outcome=failure siteId=${siteId} reason=${failureReason}`);
+      }
+      try {
+        await postErrorMessage(say, brandTargetError
+          ? error
+          : new Error('Claims enrichment could not be confirmed. Check service logs before retrying.'));
+      } catch (replyError) {
+        logSlackReplyFailure(replyError, siteId);
+      }
     }
   };
 
