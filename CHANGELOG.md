@@ -1,3 +1,10 @@
+## [1.867.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.867.0...v1.867.1) (2026-10-16)
+
+
+### Bug Fixes
+
+* require competitor URLs before brand write side effects ([#205](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/205)) ([94cdbcc](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/94cdbcc72eaa555afbdaf4cc34329e1777440c96)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.867.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.866.1...v1.867.0) (2026-10-16)
 
 
