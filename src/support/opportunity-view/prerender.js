@@ -361,7 +361,7 @@ function computeHighImpactScore(row, traffic, ceiling) {
   return tier + 0.5 * trafficTerm + 0.5 * gain;
 }
 
-function presentRow(enrichedRow, metrics, highImpactScore) {
+function presentRow(enrichedRow, metrics, highImpactScore, { excludeAiSummary = false } = {}) {
   const cls = rowClass(enrichedRow);
   // Version-agnostic on purpose: persisted suggestion ids are UUID v7, and a version-restricted
   // check would null the mutation target of every real page row. Synthetic ids stay null.
@@ -399,7 +399,10 @@ function presentRow(enrichedRow, metrics, highImpactScore) {
     // Raw per-page metrics the client export consumes live on page rows only.
     row.wordCountBefore = enrichedRow.wordCountBefore;
     row.wordCountAfter = enrichedRow.wordCountAfter;
-    row.aiSummary = enrichedRow.aiSummary;
+    // Absent, not null, when the caller opted out: null already means "this page has no summary".
+    if (!excludeAiSummary) {
+      row.aiSummary = enrichedRow.aiSummary;
+    }
     row.covered = enrichedRow.unknown ? null : enrichedRow.covered;
     row.valuable = enrichedRow.valuable;
   }
@@ -485,6 +488,8 @@ export function buildPrerenderView(input) {
   const { opportunity } = input;
   const suggestions = Array.isArray(input.suggestions) ? input.suggestions : [];
   const sources = sourceState(input);
+  // The query carries validated strings (`parameters.js`), so only the literal 'true' opts out.
+  const excludeAiSummary = input.query?.excludeAiSummary === 'true';
   const canonical = canonicalSuggestions(suggestions);
   const enriched = enrich(canonical, sources);
   // The reconciled status, marker and membership are what the rows and the tab badges show. The
@@ -534,7 +539,7 @@ export function buildPrerenderView(input) {
     const scorable = sources.hitsOk && !row.isDomainWide
       && metrics.traffic !== null && metrics.traffic >= 20;
     const score = scorable ? computeHighImpactScore(row, metrics.traffic, ceiling) : null;
-    return presentRow(row, metrics, score);
+    return presentRow(row, metrics, score, { excludeAiSummary });
   });
 
   const { report, summaryExtras } = buildReport(opportunity, enriched, sources, perUrls);

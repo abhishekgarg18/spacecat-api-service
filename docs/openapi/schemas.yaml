@@ -22374,7 +22374,6 @@ LeanOpportunityPrerenderPageRow:
     - highImpactScore
     - wordCountBefore
     - wordCountAfter
-    - aiSummary
     - buckets
     - covered
     - valuable
@@ -22422,6 +22421,13 @@ LeanOpportunityPrerenderPageRow:
       type: [number, 'null']
     aiSummary:
       type: [string, 'null']
+      description: |
+        The stored per-page AI summary, passed through unchanged; null when the page has
+        none. Present on every page row unless the request sends `excludeAiSummary=true`,
+        in which case the key is absent (never null). A client that needs it for specific
+        rows then reads `data.aiSummary` from
+        `GET /sites/{siteId}/opportunities/{opportunityId}/suggestions/{suggestionId}`,
+        keyed by the row's `suggestionId`.
     buckets:
       oneOf:
         - type: array

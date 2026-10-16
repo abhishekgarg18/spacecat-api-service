@@ -98,6 +98,21 @@ site-opportunity-view:
       schema:
         type: string
         enum: [last-4-weeks]
+    # Prerender only: opt-out of the heavy per-page field.
+    - name: excludeAiSummary
+      in: query
+      required: false
+      description: |
+        Prerender only. `true` omits the `aiSummary` key from every page row, which keeps
+        the largest views under the 6 MB Lambda response limit. `false` (the default)
+        returns the view unchanged. Any other value, a blank or a repeated value returns
+        400, and so does the parameter on any other type. Read `aiSummary` for specific
+        rows from `GET /sites/{siteId}/opportunities/{opportunityId}/suggestions/{suggestionId}`
+        (`data.aiSummary`), keyed by the row's `suggestionId`.
+      schema:
+        type: string
+        enum: ['true', 'false']
+        default: 'false'
   get:
     operationId: getSiteOpportunityView
     summary: Retrieve the curated view of an opportunity
@@ -125,8 +140,10 @@ site-opportunity-view:
       the repeated string lists `period`, `agentType`, `userAgent`, `category`,
       `country`, which re-attribute hits per matching week and agent. The commerce
       page-enrichment types accept the scalar `storeView`. Summarization accepts the
-      scalars `platform`, `category`, `region`, `channel`, `citationWindow`. No other
-      type accepts server parameters: tabs, search, sort, selectors, the high-impact
+      scalars `platform`, `category`, `region`, `channel`, `citationWindow`. Prerender
+      accepts the scalar `excludeAiSummary` (`true` or `false`), which omits the
+      `aiSummary` key from page rows; this is an opt-out the client asks for, not a
+      truncation. No other type accepts server parameters: tabs, search, sort, selectors, the high-impact
       view, and export are client-side over the returned body. There is no
       `q`/`bucket`/`mode`/`sort`/`limit`/`cursor`/`representation` server control and
       no pagination; every row of every family is returned.
@@ -216,6 +233,8 @@ site-opportunity-view:
                 $ref: './examples.yaml#/lean-opportunity-agentic-404'
               prerender:
                 $ref: './examples.yaml#/lean-opportunity-prerender'
+              prerenderExcludeAiSummary:
+                $ref: './examples.yaml#/lean-opportunity-prerender-exclude-ai-summary'
               robotsBlocking:
                 $ref: './examples.yaml#/lean-opportunity-robots'
               citedV1:

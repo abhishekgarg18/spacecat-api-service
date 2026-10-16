@@ -1,7 +1,7 @@
 ---
 title: Lean Opportunity View API
 status: implemented
-last_verified: 2026-10-12
+last_verified: 2026-10-16
 ---
 
 # Lean Opportunity View API
@@ -57,7 +57,7 @@ pins that name and the route's LLMO-only gating.
   through, so a consumer never renders a `javascript:` value this view handed it. Raw internal
   data, localization maps, source versions, and telemetry do not escape through the body.
 
-No pagination in the first contract version: return the complete view dataset. Info Gain's terminal top-ten list is a domain slice, not pagination. Never silently truncate a response to satisfy transport size. Later opt-in pagination can be additive; changing the full-set default requires a consumer-contract decision.
+No pagination in the first contract version: return the complete view dataset. Info Gain's terminal top-ten list is a domain slice, not pagination. Never silently truncate a response to satisfy transport size. Later opt-in pagination can be additive; changing the full-set default requires a consumer-contract decision. A field the client explicitly asks to leave out (Prerender's `excludeAiSummary`, see "Prerender: `excludeAiSummary`") is not truncation: every row is still returned, and the default response is unchanged.
 
 ## Authorization and input loading
 
@@ -81,7 +81,7 @@ Stored opportunity content is independent of the suggestion feed. Suggestion-der
 
 Each family owns its domain calculations. The shell does not summarize returned rows or impose a universal project/filter/facet/sort pipeline.
 
-Clients own tabs, presentation sorting, free-text search, and CSV formatting when those operations are expressible from the emitted data. Server parameters remain only for domain arithmetic or input selection, such as Agentic period/agent attribution, Commerce store scope, and Summarization citation context.
+Clients own tabs, presentation sorting, free-text search, and CSV formatting when those operations are expressible from the emitted data. Server parameters remain only for domain arithmetic or input selection, such as Agentic period/agent attribution, Commerce store scope, and Summarization citation context. The one exception is Prerender's `excludeAiSummary`: it selects no rows and changes no arithmetic, it only leaves one heavy field out of the body (see "Prerender: `excludeAiSummary`").
 
 ### Identity and grouped actions
 
@@ -125,6 +125,41 @@ normalization. That is deliberate, and it is not the same question as the traili
 normalization that decides whether a suggestion URL sits under a scope: a consumer echoing a
 value this view published always matches, and a value it never published is rejected rather than
 guessed at. Nothing is both rejected here and matched there.
+
+### Prerender: `excludeAiSummary`
+
+`prerender` declares one query parameter, `excludeAiSummary`. It exists because the largest
+prerender views exceed the 6 MB Lambda response limit (see "Response size" below).
+
+- Accepted values: exactly `true` and `false`. The default is `false`.
+- Any other value, a blank value or a repeated parameter is 400
+  `Invalid opportunity view parameter: excludeAiSummary`. The check runs before any read.
+- Any other type that receives it is 400, as for every undeclared parameter.
+- `false` or absent: the view is exactly the default view. Every page row carries `aiSummary`.
+- `true`: no page row carries the `aiSummary` key. The key is absent, never `null`, because
+  `null` already means "this page has no summary". Domain and path rows never carry it.
+- Nothing else changes. The rows, their order, `summary`, `report` and `warnings` are the same as
+  in the default view.
+
+**The second read path.** A client that needs `aiSummary` for specific rows reads it from the
+native suggestion route, keyed by the row's `suggestionId`:
+
+```http
+GET /sites/{siteId}/opportunities/{opportunityId}/suggestions/{suggestionId}
+```
+
+- The value is `data.aiSummary`. The view passes that field through unchanged when it is a string
+  (`flatten` in `prerender.js`), so both paths give the same value. The view reports a non-string
+  value as `null`; the native route returns it as stored.
+- The route requires `suggestion:read`, which every caller of a prerender view already holds (see
+  "Authorization and input loading").
+- A row with a `null` `suggestionId` has no suggestion to read.
+- The native route applies its own rules, which the view does not (for example the ASO Summit PLG
+  suggestion grant). It can therefore answer 404 for a row the view returns. Treat that as "no
+  summary available" for that row, not as a failure of the view.
+- No consumer needs the summary of every row at once: the UI expanded row needs one, the gated
+  preview up to three, and the MCP only the rows it returns. UI free-text search over the summary
+  text is the one exception; it is decided with pagination (RFC #109, Leg 3, Phase 5).
 
 `PENDING_VALIDATION` is part of the default set: a suggestion awaiting validation is pending
 work, and it tiers directly after `NEW`. Families that read every status always included it.
@@ -353,15 +388,40 @@ have.
 the data is. On the committed production fixtures a page-suggestion view runs about 0.5 KiB per row,
 agentic about 0.4, prerender about 1.1, and Cited Platforms about 16, because its rows carry
 per-platform analysis prose. Every response goes through the shared `compressResponse` wrapper
-(`src/index.js`), which these payloads compress well under, and the handler logs `responseBytes` per
-request, so the real distribution is observable rather than guessed. If a response ever exceeds what
-the platform will carry the request fails; it is never silently trimmed.
+(`src/index.js`), and the handler logs `responseBytes` per request, so the real distribution is
+observable rather than guessed. If a response exceeds what the platform will carry the request
+fails; it is never silently trimmed.
 
-There is no agreed size threshold for adding pagination, and inventing one from fixtures would be a
-guess: that is what the logged distribution is for. The trigger and the shape are agreed. Prerender
-is the family to watch, because it has one row per scraped page and so is the one that can grow
-without bound, and pagination arrives as an opt-in parameter, because the full set is the current
-contract and a client that does not ask for pages must keep getting all of them.
+Prerender reached that limit first, as predicted (LLMO-8459). Measured in production on 2026-10-15:
+
+- `compressResponse` compresses inside the Lambda, so the 6 MB Lambda response limit applies to the
+  compressed body. A view of about 19 MB raw and 3 MB gzip still answers 200.
+- Three of the five largest `isElmo` prerender opportunities sampled (about 9,000 to 26,000
+  suggestions each) answered 413 with
+  `x-error: Response payload size exceeded maximum allowed payload size (6000000 bytes)`.
+- The two that answered took 9 to 14 s for about 12,000 to 19,000 rows, at 2.8 to 3.1 MB gzip.
+- On the largest sample that answered, `aiSummary` was 45% of the JSON and 56% of the gzip size.
+  Without it, the rows compressed to 1.24 MB instead of 2.82 MB. A page row without it is about
+  570 bytes. The summary length was median 213 characters, p90 1,244 and max 2,804.
+- Every row was in the `current` bucket, so a tab or bucket filter alone would not help.
+
+The fix for now is `excludeAiSummary` plus the per-suggestion read path (see "Prerender:
+`excludeAiSummary`"). A client that sends the flag gets these views under the limit. A client that
+does not send it still gets 413 on the largest views; that is accepted, because the default response
+does not change.
+
+Pagination is the general fix. It is planned for RFC #109, Leg 3, Phase 5, together with server-side
+filter and sort, and it arrives as an opt-in parameter, because the full set is the current contract
+and a client that does not ask for pages must keep getting all of them. It is not a quick add-on,
+for three reasons:
+
+- `summary.buckets`, the global high-impact ceiling, `report` and `segments` are computed over all
+  rows, so each page request would still read every suggestion and source.
+- Rows sort by live traffic, which changes between calls, so an offset or keyset cursor can skip or
+  repeat rows unless the server keeps a snapshot.
+- The UI needs every row today for tabs, search, sort, the top-100 high-impact selection and CSV
+  export. With pagination either the UI fetches every page, or the server takes over those
+  operations.
 
 **Whether a failure is worth retrying.** 503 yes, 500 no, and the two are now distinct (see the
 table above). There is no `Retry-After`: the failures behind a 503 are an opportunity read, a feed

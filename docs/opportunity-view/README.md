@@ -13,6 +13,11 @@ summary, report?, rows?, facets?, warnings? }`. No envelope, no pagination, no `
 projects rows). It is LLMO-only: the route is absent from the ASO and ACO capability maps, and
 carries no product-tier filtering of any kind.
 
+**Large prerender views.** The largest prerender views exceed the 6 MB Lambda response limit and
+answer 413. Send `?excludeAiSummary=true` to leave the heavy `aiSummary` field out of the page rows,
+and read it per row from the native suggestion route when needed. See "Prerender:
+`excludeAiSummary`" and "Response size" in [`CONTRACT.md`](CONTRACT.md).
+
 Its collection sibling is the **opportunity index**, one row per eligible LLMO opportunity of an
 organization or brand, flagged with whether a view exists and with its active-suggestion count:
 

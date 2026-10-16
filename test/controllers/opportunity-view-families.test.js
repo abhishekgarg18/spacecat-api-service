@@ -607,6 +607,67 @@ describe('Opportunities Controller: lean view family dispatch', function () {
     });
   });
 
+  describe('prerender excludeAiSummary', () => {
+    const withSummary = () => ({
+      suggestions: [{
+        id: 's-pre',
+        status: 'NEW',
+        data: {
+          url: 'https://www.example.com/p',
+          wordCountBefore: 100,
+          wordCountAfter: 500,
+          contentGainRatio: 5,
+          aiSummary: 'A long stored summary',
+        },
+      }],
+    });
+
+    it('keeps aiSummary on page rows when the flag is absent or false', async () => {
+      for (const data of [undefined, { excludeAiSummary: 'false' }]) {
+        arrangeFamily('prerender', withSummary());
+        context.data = data;
+        // eslint-disable-next-line no-await-in-loop
+        const response = await get();
+        expect(response.status).to.equal(200);
+        // eslint-disable-next-line no-await-in-loop
+        const body = await response.json();
+        expect(body.rows).to.have.lengthOf(1);
+        expect(body.rows[0]).to.include({ class: 'page', aiSummary: 'A long stored summary' });
+      }
+    });
+
+    it('omits the aiSummary key from page rows when excludeAiSummary=true', async () => {
+      arrangeFamily('prerender', withSummary());
+      context.data = { excludeAiSummary: 'true' };
+      const response = await get();
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.rows).to.have.lengthOf(1);
+      expect(body.rows[0].class).to.equal('page');
+      expect(body.rows[0]).to.not.have.property('aiSummary');
+      expect(JSON.stringify(body)).to.not.include('A long stored summary');
+    });
+
+    it('answers 400 for an invalid value, and on any other type, before reading suggestions', async () => {
+      const cases = [
+        ['prerender', { excludeAiSummary: 'yes' }],
+        ['prerender', { excludeAiSummary: ['true', 'true'] }],
+        ['summarization', { excludeAiSummary: 'true' }],
+        ['llm-blocked', { excludeAiSummary: 'false' }],
+      ];
+      for (const [type, data] of cases) {
+        arrangeFamily(type);
+        context.data = data;
+        // eslint-disable-next-line no-await-in-loop
+        const response = await get();
+        expect(response.status, type).to.equal(400);
+        expect(context.dataAccess.Suggestion.allByOpportunityId.called, type).to.equal(false);
+        expect(context.dataAccess.Suggestion.allByOpportunityIdAndStatus.called, type)
+          .to.equal(false);
+      }
+    });
+  });
+
   describe('agentic hits start beside the sources', () => {
     /** The sources and the lookup, both held open until the test settles them. */
     async function hold(type, options) {

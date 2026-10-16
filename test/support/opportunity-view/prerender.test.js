@@ -170,6 +170,49 @@ describe('lean Prerender view', () => {
     expect(path).to.have.property('highImpactScore');
   });
 
+  describe('excludeAiSummary', () => {
+    const feed = () => [
+      suggestion('domain', { url: 'https://www.example.com', isDomainWide: true }),
+      suggestion('path', { url: 'https://www.example.com/blog', allowedRegexPatterns: ['/blog/*'] }),
+      suggestion('a', { url: 'https://www.example.com/blog/a', aiSummary: 'summary a' }),
+      suggestion('b', { url: 'https://www.example.com/b', aiSummary: 42 }),
+      suggestion('c', { url: 'https://www.example.com/c' }, 'FIXED'),
+    ];
+    const classes = (view) => view.rows.map((row) => row.class).sort();
+
+    it('keeps aiSummary on every page row by default and with excludeAiSummary=false', () => {
+      [{ locale: null }, { excludeAiSummary: 'false' }].forEach((query) => {
+        const result = build(input({ suggestions: feed(), query }));
+        expect(classes(result)).to.deep.equal(['domain', 'page', 'page', 'page', 'path']);
+        expect(pageRow(result, '/blog/a').aiSummary).to.equal('summary a');
+        // null keeps meaning "this page has no summary".
+        expect(pageRow(result, '/b')).to.have.property('aiSummary', null);
+        expect(pageRow(result, '/c')).to.have.property('aiSummary', null);
+      });
+    });
+
+    it('omits the aiSummary key from every page row with excludeAiSummary=true', () => {
+      const result = build(input({ suggestions: feed(), query: { excludeAiSummary: 'true' } }));
+      expect(classes(result)).to.deep.equal(['domain', 'page', 'page', 'page', 'path']);
+      result.rows.forEach((row) => expect(row, row.id).to.not.have.property('aiSummary'));
+      expect(JSON.stringify(result)).to.not.include('summary a');
+    });
+
+    it('changes nothing but the aiSummary key', () => {
+      const full = build(input({ suggestions: feed() }));
+      const lean = build(input({ suggestions: feed(), query: { excludeAiSummary: 'true' } }));
+      const strip = (view) => ({
+        ...view,
+        rows: view.rows.map((row) => {
+          const { aiSummary: _, ...rest } = row;
+          return rest;
+        }),
+      });
+      expect(lean).to.deep.equal(strip(full));
+      expect(lean.rows.map((row) => row.id)).to.deep.equal(full.rows.map((row) => row.id));
+    });
+  });
+
   it('reports an empty-feed opportunity purely from the independent status.json plane', () => {
     const result = build(withSources({
       prerenderStatus: {

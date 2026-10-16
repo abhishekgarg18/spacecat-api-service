@@ -2375,6 +2375,50 @@ lean-opportunity-prerender:
         valuable: null
     warnings: [traffic-unavailable]
 
+lean-opportunity-prerender-exclude-ai-summary:
+  summary: Prerender view requested with excludeAiSummary=true, so page rows carry no aiSummary key
+  value:
+    type: prerender
+    opportunityId: 019ee602-7c1b-7b52-8a4f-3c8d9e0a1b2c
+    asOf: '2026-10-05T14:40:12.000Z'
+    opportunityUpdatedAt: '2026-10-05T14:40:12.000Z'
+    opportunityStatus: NEW
+    summary:
+      avgLlmVisibilityScore: 22
+      affectedPages: 1
+      estimatedContentGain: 4.5
+      buckets:
+        current: 1
+        fixed: 0
+        ignored: 0
+      covered: 0
+      isDomainWideDeployed: false
+      scrapeForbidden: false
+      scrapingErrorRateHigh: false
+    report:
+      segments: []
+      optimizedUrls: 0
+    rows:
+      - id: page:https://www.example.com/a
+        class: page
+        url: https://www.example.com/a
+        suggestionId: 019ee602-aaaa-7b52-8a4f-000000000003
+        status: NEW
+        traffic: 120
+        visibility: 22
+        contentGain: 4.5
+        edgeDeployed: false
+        derivedFixedFrom: []
+        dateDeployed: null
+        deployed: false
+        edgeStatus: null
+        highImpactScore: 2.69
+        wordCountBefore: 120
+        wordCountAfter: 540
+        buckets: [current]
+        covered: false
+        valuable: true
+
 lean-opportunity-robots:
   summary: Robots blocking recommendations with per-agent impact
   value:

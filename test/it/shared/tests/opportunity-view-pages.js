@@ -231,6 +231,38 @@ export default function opportunityViewPageTests(getHttpClient, seeders) {
         expect(row.buckets).to.deep.equal(['fixed']);
       });
 
+      it('omits aiSummary from page rows with excludeAiSummary=true and changes nothing else', async () => {
+        const full = await getHttpClient().admin.get(PRERENDER_PATH);
+        const lean = await getHttpClient().admin.get(`${PRERENDER_PATH}?excludeAiSummary=true`);
+        expect(full.status).to.equal(200);
+        expect(lean.status).to.equal(200);
+        const fullPages = full.body.rows.filter((row) => row.class === 'page');
+        expect(fullPages).to.not.be.empty;
+        fullPages.forEach((row) => expect(row, row.id).to.have.property('aiSummary'));
+        expect(fullPages.some((row) => typeof row.aiSummary === 'string' && row.aiSummary.length > 0))
+          .to.equal(true);
+        lean.body.rows.forEach((row) => expect(row, row.id).to.not.have.property('aiSummary'));
+        const strip = (row) => {
+          const { aiSummary: _, ...rest } = row;
+          return rest;
+        };
+        expect(lean.body.rows).to.deep.equal(full.body.rows.map(strip));
+        expect(lean.body.summary).to.deep.equal(full.body.summary);
+        expect(lean.body.report).to.deep.equal(full.body.report);
+      });
+
+      it('keeps the default view with excludeAiSummary=false and rejects any other value', async () => {
+        const full = await getHttpClient().admin.get(PRERENDER_PATH);
+        const explicit = await getHttpClient().admin.get(`${PRERENDER_PATH}?excludeAiSummary=false`);
+        expect(explicit.status).to.equal(200);
+        expect(explicit.body.rows).to.deep.equal(full.body.rows);
+        for (const query of ['excludeAiSummary=yes', 'excludeAiSummary=', 'excludeAiSummary=true&excludeAiSummary=true']) {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await getHttpClient().admin.get(`${PRERENDER_PATH}?${query}`);
+          expect(res.status, query).to.equal(400);
+        }
+      });
+
       it('nulls the score when the scrape has not run, rather than inventing a zero', async () => {
         await client.send(new DeleteObjectCommand({ Bucket: SCRAPER_BUCKET, Key: STATUS_KEY }));
         const res = await getHttpClient().admin.get(PRERENDER_PATH);

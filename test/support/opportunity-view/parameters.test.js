@@ -73,6 +73,44 @@ describe('lean view parameters', () => {
     invalid(() => readViewQuery({ storeView: ['store'] }));
   });
 
+  it('accepts excludeAiSummary as a literal true or false, for prerender only', () => {
+    ['true', 'false'].forEach((value) => {
+      const query = readViewQuery({ excludeAiSummary: value });
+      expect(query).to.deep.equal({ excludeAiSummary: value });
+      expect(queryForType('prerender', query)).to.deep.equal({ excludeAiSummary: value });
+      expect(queryForType('prerender', readViewQuery({ excludeAiSummary: value, locale: 'fr_fr' })))
+        .to.deep.equal({ excludeAiSummary: value, locale: 'fr_fr' });
+    });
+  });
+
+  it('rejects an invalid, blank or repeated excludeAiSummary before any lookup', () => {
+    ['TRUE', 'True', '1', '0', 'yes', 'on', 'null', ' true', 'true '].forEach((value) => {
+      invalid(() => readViewQuery({ excludeAiSummary: value }));
+    });
+    ['', '  ', null, undefined, true, 1, [], ['true'], ['true', 'true'], ['true', 'false']]
+      .forEach((value) => {
+        invalid(() => readViewQuery({ excludeAiSummary: value }));
+      });
+    let error;
+    try {
+      readViewQuery({ excludeAiSummary: 'yes' });
+    } catch (e) {
+      error = e;
+    }
+    expect(error.parameter).to.equal('excludeAiSummary');
+    expect(error.message).to.equal('Invalid opportunity view parameter: excludeAiSummary');
+  });
+
+  it('rejects excludeAiSummary on every type but prerender', () => {
+    [AGENTIC, 'info-gain', 'wikipedia-analysis', 'llm-blocked', 'cited-analysis',
+      'generic-opportunity', 'offsite-competitor-analysis', 'toc', 'summarization',
+      'commerce-product-page-enrichment'].forEach((type) => {
+      ['true', 'false'].forEach((value) => {
+        invalid(() => queryForType(type, readViewQuery({ excludeAiSummary: value })));
+      });
+    });
+  });
+
   it('does not turn client-side tabs or selectors into generic family parameters', () => {
     ['prerender', 'info-gain', 'wikipedia-analysis', 'llm-blocked', 'cited-analysis',
       'generic-opportunity', 'offsite-competitor-analysis', 'toc', 'content-freshness']

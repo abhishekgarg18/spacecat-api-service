@@ -15,14 +15,23 @@ import { isValidLocale } from '../../utils/validations.js';
 
 const AGENTIC = ['period', 'agentType', 'userAgent', 'category', 'country'];
 const CITATIONS = ['platform', 'category', 'region', 'channel', 'citationWindow'];
-const PARAMETERS = new Set(['locale', 'storeView', ...AGENTIC, ...CITATIONS]);
+/*
+ * Prerender only. An opt-out of the one heavy row field: the largest prerender views exceed the
+ * 6 MB Lambda response limit with it (LLMO-8459). See "Response size" in CONTRACT.md.
+ */
+const PRERENDER = ['excludeAiSummary'];
+const PARAMETERS = new Set(['locale', 'storeView', ...AGENTIC, ...CITATIONS, ...PRERENDER]);
 const PLATFORMS = new Set([
   'all', 'openai', 'chatgpt', 'google-ai-overview', 'google-ai-mode',
   'gemini', 'perplexity', 'copilot',
 ]);
 /** Parameters that are a single selection for every family that accepts them. */
-const SCALARS = new Set(['locale', 'storeView', 'platform', 'channel', 'citationWindow']);
+const SCALARS = new Set([
+  'locale', 'storeView', 'platform', 'channel', 'citationWindow', 'excludeAiSummary',
+]);
 const CITATION_WINDOW = 'last-4-weeks';
+/** The two literal values a boolean flag accepts; anything else is a 400, not a guess. */
+const BOOLEANS = new Set(['true', 'false']);
 
 function invalid(parameter, subject = 'view') {
   const error = new Error(`Invalid opportunity ${subject} parameter: ${parameter}`);
@@ -63,6 +72,9 @@ export function readViewQuery(data) {
       throw invalid(key);
     }
     if (key === 'citationWindow' && value !== CITATION_WINDOW) {
+      throw invalid(key);
+    }
+    if (key === 'excludeAiSummary' && !BOOLEANS.has(value)) {
       throw invalid(key);
     }
     query[key] = Array.isArray(value) ? [...value] : value;
@@ -121,6 +133,8 @@ export function queryForType(type, query) {
     parameters = ['storeView'];
   } else if (type === 'summarization') {
     parameters = CITATIONS;
+  } else if (type === 'prerender') {
+    parameters = PRERENDER;
   }
   const selected = {};
   Object.entries(query).forEach(([key, value]) => {

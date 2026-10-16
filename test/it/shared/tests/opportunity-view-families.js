@@ -267,7 +267,7 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
 
     ['bucket=current', 'mode=full', 'sort=rank', 'limit=10', 'cursor=abc', 'q=sofa',
       'representation=table', 'includePendingValidation=true', 'filter[status]=NEW',
-      'platform=chatgpt', 'storeView=store', 'period=2026-W40',
+      'platform=chatgpt', 'storeView=store', 'period=2026-W40', 'excludeAiSummary=true',
     ].forEach((query) => {
       it(`returns 400 for ${query}`, async () => {
         const res = await getHttpClient().user.get(`${path(ID.cited)}?${query}`);
