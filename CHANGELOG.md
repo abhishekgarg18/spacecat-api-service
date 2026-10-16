@@ -1,3 +1,19 @@
+# [1.865.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.864.0...v1.865.0) (2026-10-16)
+
+
+### Bug Fixes
+
+* **deps:** adopt [@adobe-aem-sites](https://github.com/adobe-aem-sites) waves 2-4 spacecat-shared packages ([#188](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/188)) ([6e38aba](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6e38abaf2e076de2258254874a49ae4caa70e370)), closes [#172](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/172)
+* **deps:** use [@adobe-aem-sites](https://github.com/adobe-aem-sites) imports in code merged alongside [#188](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/188) ([#206](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/206)) ([f732bfb](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f732bfb28bb9047f4353399a178aa68e6105f676))
+* **page-relationships:** honor fetchConfig.overrideBaseURL when resolving page IDs (SITES-54110) ([#207](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/207)) ([34e3499](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/34e349973f28845ec023375399412a6b8afa3b8a)), closes [#2399](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/2399)
+
+
+### Features
+
+* **feature-flags:** support exact brand scopes ([#166](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/166)) ([17a3ac8](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/17a3ac886f0b3c504965afa89da1fdac2e960011)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **market-discovery:** read the Brand24 project id from brands.brand24_project_id ([#152](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/152)) ([0fdbe03](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/0fdbe03761c2ab3ba9821d11a5ac61e9082e8dc3))
+* **opportunity-view:** add excludeAiSummary to the prerender view to stay under the Lambda response limit (LLMO-8459) ([#204](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/204)) ([4aa8781](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4aa878108db1d6761f5fc3cb3329af0e7c235777)), closes [Hi#level](https://github.com/Hi/issues/level) [adobe-rnd/aem-sites-content-service#836](https://github.com/adobe-rnd/aem-sites-content-service/issues/836)
+
 # [1.864.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.863.1...v1.864.0) (2026-10-16)
 
 
