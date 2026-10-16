@@ -13,7 +13,9 @@
 import { buildAdvancedFilters, buildModelFilter } from '../constants.js';
 import { dateToIsoWeek } from '../week-utils.js';
 import { capTrendPoints, toAutoBucketing } from '../granularity.js';
-import { buildFacetedTagFilters } from './prompts.js';
+import {
+  buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
+} from './prompts.js';
 
 // Legacy default window is a rolling 28 days (see defaultDateRange in
 // llmo-brand-presence.js). Kept inline here so this definition stays pure and does
@@ -90,11 +92,14 @@ function defaultDateRange() {
  * @param {string} [params.platform] - Legacy alias for `model`; `model` takes precedence.
  * @param {string} [params.startDate] - ISO date (YYYY-MM-DD). Defaults to 28 days ago.
  * @param {string} [params.endDate] - ISO date (YYYY-MM-DD). Defaults to today.
- * @param {string} [params.category] - Full `category__<label>` tag value, sent
- *   as-is (callers already include the `category__` prefix).
+ * @param {string|string[]} [params.category] - Full category/subcategory tag paths;
+ *   arrays match exact `CBF_tags` values in one OR group.
  * @param {string} [params.projectId] - Single Semrush project id to scope to (`CBF_project`).
  * @param {string[]} [params.projectIds] - Multiple Semrush project ids to OR together
  *   (`CBF_project`); takes precedence over `projectId` when both are given.
+ * @param {string|string[]} [params.topic] - Topic names ORed in an independent `CBF_topic` filter.
+ * @param {string} [params.intent] - Raw intent value (e.g. `commercial`) on `CBF_intent`.
+ * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
  * @param {string} [params.brandName] - Brand display name to scope the sentiment counts to
  *   this brand (`CBF_brand`). Omitted, blank or whitespace-only → brand-agnostic, which
  *   blends the sub-workspace's tracked competitors into the result (see the module header).
@@ -105,8 +110,8 @@ function defaultDateRange() {
  *   falls back to brand-agnostic rather than sending a value that cannot match.
  */
 export function buildSentimentOverviewPayload({
-  model, platform, startDate, endDate, category, tagPaths, projectId, projectIds, brandName,
-  granularity = 'week',
+  model, platform, startDate, endDate, category, tagPaths, projectId, projectIds, brandName, topic,
+  intent, type, origin, source, granularity = 'week',
 } = {}) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -145,6 +150,9 @@ export function buildSentimentOverviewPayload({
     });
   }
   advancedFilters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  advancedFilters.push(...buildTopicFilters(topic));
+  advancedFilters.push(...buildIntentFilters(intent));
+  advancedFilters.push(...buildPromptTagFilters(type, origin, source));
 
   return {
     // `week` by default (the original contract); `granularity` day/month → `date`/`month`.

@@ -15,7 +15,9 @@ import { addDaysToDate } from '../week-utils.js';
 import {
   capTrendPoints, MAX_TREND_POINTS, toAutoBucketing, toPeriod,
 } from '../granularity.js';
-import { buildFacetedTagFilters } from './prompts.js';
+import {
+  buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
+} from './prompts.js';
 
 /**
  * Payload builders + response transform for the Overview-SR KPI headline cards
@@ -66,13 +68,18 @@ export function derivePreviousPeriod(startDate, endDate) {
  * @param {string} [params.model] / [params.platform] - AI model filter.
  * @param {string} params.startDate / params.endDate - YYYY-MM-DD (main period).
  * @param {string[]} [params.projectIds] - Semrush project UUIDs to OR together.
- * @param {string} [params.category] - Full `category__<label>` tag value (caller
- *   includes the `category__` prefix), sent as-is.
+ * @param {string|string[]} [params.topic] - Topic names ORed in an independent `CBF_topic` filter.
+ * @param {string} [params.intent] - Raw intent value (e.g. `commercial`) on `CBF_intent`.
+ * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
+ * @param {string} [params.origin] - Full authorship tag path (e.g. `origin__human`).
+ * @param {string} [params.source] - Full producing-system tag path (e.g. `source__semrush`).
+ * @param {string|string[]} [params.category] - Full category/subcategory tag paths;
+ *   arrays match exact `CBF_tags` values in one OR group.
  * @param {string} [params.granularity='day'] - `day` | `week` | `month` line bucketing.
  */
 export function buildKpiHeadlinePayload({
-  brandName, model, platform, startDate, endDate, projectIds = [], category, tagPaths,
-  granularity = 'day',
+  brandName, model, platform, startDate, endDate, projectIds = [], category, tagPaths, topic,
+  intent, type, origin, source, granularity = 'day',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -88,6 +95,9 @@ export function buildKpiHeadlinePayload({
     filters.push(orFilter('CBF_project', projectIds));
   }
   filters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  filters.push(...buildTopicFilters(topic));
+  filters.push(...buildIntentFilters(intent));
+  filters.push(...buildPromptTagFilters(type, origin, source));
   return {
     comparison_data_formatting: 'union',
     // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket
@@ -148,13 +158,18 @@ export function transformBrandUrlsResponse(raw) {
  * @param {string} [params.model] / [params.platform] - AI model filter.
  * @param {string} params.startDate / params.endDate - YYYY-MM-DD (main period).
  * @param {string[]} [params.projectIds] - Semrush project UUIDs to OR together.
- * @param {string} [params.category] - Full `category__<label>` tag value (caller
- *   includes the `category__` prefix), sent as-is.
+ * @param {string|string[]} [params.topic] - Topic names ORed in an independent `CBF_topic` filter.
+ * @param {string} [params.intent] - Raw intent value (e.g. `commercial`) on `CBF_intent`.
+ * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
+ * @param {string} [params.origin] - Full authorship tag path (e.g. `origin__human`).
+ * @param {string} [params.source] - Full producing-system tag path (e.g. `source__semrush`).
+ * @param {string|string[]} [params.category] - Full category/subcategory tag paths;
+ *   arrays match exact `CBF_tags` values in one OR group.
  * @param {string} [params.granularity='day'] - `day` | `week` | `month` line bucketing.
  */
 export function buildSourceVisibilityPayload({
-  brandUrls, model, platform, startDate, endDate, projectIds = [], category, tagPaths,
-  granularity = 'day',
+  brandUrls, model, platform, startDate, endDate, projectIds = [], category, tagPaths, topic,
+  intent, type, origin, source, granularity = 'day',
 }) {
   // "All platforms" (param absent or 'all') → omit CBF_model so Semrush aggregates across
   // every model that produced data; otherwise scope to the single resolved model (LLMO-7093).
@@ -173,6 +188,9 @@ export function buildSourceVisibilityPayload({
     filters.push(orFilter('CBF_project', projectIds));
   }
   filters.push(...buildFacetedTagFilters({ tagPaths, category }));
+  filters.push(...buildTopicFilters(topic));
+  filters.push(...buildIntentFilters(intent));
+  filters.push(...buildPromptTagFilters(type, origin, source));
   return {
     comparison_data_formatting: 'union',
     // `date` (day) by default — the MFE's own value; `granularity` week/month re-bucket

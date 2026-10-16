@@ -967,6 +967,121 @@ describe('createElementsService', () => {
     },
   });
 
+  describe('brand-presence topic and intent propagation', () => {
+    [
+      ['getKpiHeadlines', [ELEMENT_IDS.KPI_SHARE_OF_VOICE, ELEMENT_IDS.KPI_BRAND_VISIBILITY]],
+      ['getSourceVisibilityHeadline', [ELEMENT_IDS.KPI_SOURCE_VISIBILITY]],
+      ['getSentimentOverview', [ELEMENT_IDS.SENTIMENT]],
+      ['getTopics', [ELEMENT_IDS.PROMPTS_BY_TOPIC]],
+    ].forEach(([method, elementIds]) => {
+      [undefined, 'Tables, Chairs & More', ['Sofas', 'Tables, Chairs & More']].forEach((topic) => {
+        it(`${method} forwards ${JSON.stringify(topic)} without losing other filters`, async () => {
+          transport.fetchElement.callsFake(async (workspaceId, elementId) => (
+            elementId === ELEMENT_IDS.BRAND_URLS
+              ? { blocks: { value: [{ value: 'lovesac.com' }] } }
+              : { blocks: { lines: [], data: [] } }
+          ));
+          await service[method]('ws-1', {
+            topic,
+            intent: 'commercial',
+            model: 'gpt-5',
+            brandName: 'Lovesac',
+            projectIds: ['project-a'],
+            category: 'category__Furniture',
+            startDate: '2026-09-01',
+            endDate: '2026-09-07',
+            granularity: 'day',
+          });
+          const calls = transport.fetchElement.getCalls()
+            .filter((call) => elementIds.includes(call.args[1]));
+          expect(calls.map((call) => call.args[1])).to.have.members(elementIds);
+          calls.forEach((call) => {
+            const { filters } = call.args[2].filters.advanced;
+            expect(filters).to.deep.include({
+              op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }],
+            });
+            const topics = Array.isArray(topic) ? topic : [topic].filter(Boolean);
+            expect(filters.filter((filter) => filter.filters?.some((f) => f.col === 'CBF_topic')))
+              .to.deep.equal(topics.length ? [{
+                op: 'or', filters: topics.map((val) => ({ op: 'eq', val, col: 'CBF_topic' })),
+              }] : []);
+            expect(filters).to.deep.include({
+              op: 'or', filters: [{ op: 'eq', val: 'project-a', col: 'CBF_project' }],
+            });
+            expect(filters).to.deep.include({ op: 'eq', val: 'category__Furniture', col: 'CBF_tags' });
+          });
+          if (method === 'getSourceVisibilityHeadline') {
+            const lookup = transport.fetchElement.getCalls()
+              .find((call) => call.args[1] === ELEMENT_IDS.BRAND_URLS);
+            expect(JSON.stringify(lookup.args[2])).to.not.include('CBF_topic');
+            expect(JSON.stringify(lookup.args[2])).to.not.include('CBF_intent');
+          }
+        });
+      });
+    });
+  });
+
+  describe('prompt tags across metric services', () => {
+    [
+      ['getKpiHeadlines', [ELEMENT_IDS.KPI_SHARE_OF_VOICE, ELEMENT_IDS.KPI_BRAND_VISIBILITY]],
+      ['getSourceVisibilityHeadline', [ELEMENT_IDS.KPI_SOURCE_VISIBILITY]],
+      ['getSentimentOverview', [ELEMENT_IDS.SENTIMENT]],
+      ['getTopics', [ELEMENT_IDS.PROMPTS_BY_TOPIC]],
+    ].forEach(([method, expectedElements]) => {
+      [
+        {},
+        { type: 'type__branded' },
+        { type: 'type__non-branded' },
+        { origin: 'origin__human' },
+        { origin: 'origin__ai' },
+        { source: 'source__semrush' },
+        { source: 'source__gsc' },
+        { origin: 'all' },
+        { source: ' ' },
+      ].forEach((facet) => {
+        it(`${method} forwards prompt tags ${JSON.stringify(facet)} to every metric element`, async () => {
+          transport.fetchElement.callsFake(async (workspaceId, elementId) => (
+            elementId === ELEMENT_IDS.BRAND_URLS
+              ? { blocks: { value: [{ value: 'lovesac.com' }] } }
+              : { blocks: {} }
+          ));
+          await service[method]('ws-1', {
+            brandName: 'Lovesac',
+            startDate: '2026-09-01',
+            endDate: '2026-09-07',
+            projectIds: ['project-a', 'project-b'],
+            topic: ['Sofas', 'Tables, Chairs'],
+            intent: 'commercial',
+            ...facet,
+          });
+          const calls = transport.fetchElement.getCalls()
+            .filter((call) => call.args[1] !== ELEMENT_IDS.BRAND_URLS);
+          expect(calls.map((call) => call.args[1])).to.have.members(expectedElements);
+          calls.forEach((call) => {
+            const { filters } = call.args[2].filters.advanced;
+            const tagFilters = filters.filter((filter) => filter.filters
+              ?.some((f) => f.col === 'CBF_tags'));
+            const tag = Object.values(facet)[0]?.trim();
+            expect(tagFilters).to.deep.equal(tag && tag !== 'all' ? [{
+              op: 'or', filters: [{ op: 'eq', val: tag, col: 'CBF_tags' }],
+            }] : []);
+            expect(filters).to.deep.include({
+              op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }],
+            });
+            expect(call.args[2].filters.simple).to.include({
+              start_date: '2026-09-01', end_date: '2026-09-07',
+            });
+          });
+          const lookup = transport.fetchElement.getCalls()
+            .find((call) => call.args[1] === ELEMENT_IDS.BRAND_URLS);
+          if (lookup) {
+            expect(JSON.stringify(lookup.args[2])).not.to.include('CBF_tags');
+          }
+        });
+      });
+    });
+  });
+
   describe('getKpiHeadlines', () => {
     it('fetches Share of Voice + Brand Visibility in parallel and extracts mainValue/secondaryValue', async () => {
       transport.fetchElement.callsFake(async (workspaceId, elementId) => {
@@ -1192,6 +1307,23 @@ describe('createElementsService', () => {
       transport.fetchElement.resolves({ blocks: { lines: [] } });
       expect(await service.getMarketTrackingTrends('ws-1', range)).to.deep.equal({ weeklyTrends: [] });
       expect(transport.fetchElement.firstCall.args[2].auto_bucketing).to.equal('week');
+    });
+
+    [undefined, 'day'].forEach((granularity) => {
+      it(`getMarketTrackingTrends forwards every topic to both elements (${granularity || 'legacy'})`, async () => {
+        transport.fetchElement.resolves({ blocks: { lines: [] } });
+        const topic = ['Living Room Furniture and Sofas', 'Tables, Chairs & More'];
+        await service.getMarketTrackingTrends('ws-1', { ...range, topic, granularity });
+        expect(transport.fetchElement).to.have.been.calledTwice;
+        expect(transport.fetchElement.getCalls().map((call) => call.args[1]))
+          .to.have.members([ELEMENT_IDS.TRENDS_MV, ELEMENT_IDS.MARKET_CITATIONS_TREND]);
+        for (const call of transport.fetchElement.getCalls()) {
+          expect(call.args[2].filters.advanced.filters).to.deep.include({
+            op: 'or',
+            filters: topic.map((val) => ({ op: 'eq', val, col: 'CBF_topic' })),
+          });
+        }
+      });
     });
 
     it('getMarketTrackingTrends returns exactly { granularity, trends, point meta } for any explicit granularity', async () => {

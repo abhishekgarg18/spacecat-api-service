@@ -691,12 +691,34 @@ fail a still-running job, and the status cannot flip to `COMPLETED`.
 Before enabling the 3,000-row ceiling in production, run the linked spec's
 maximum-size acceptance-to-live load gate in dev and stage.
 
-Elements analytics uses root-first `tagPath` values rather than native tag ids.
-Those routes require `tagFilterMode=elements-faceted-v1`; the distinct token
-prevents clients from treating the incompatible native and Elements filter
-engines as the same contract.
-
 The above are prefixed with `/v2/orgs/:spaceCatId/brands/:brandId`.
+
+Legacy Elements analytics tag filtering uses root-first `tagPath` values rather
+than native tag ids. The following routes still accept `tagPath` and require
+`tagFilterMode=elements-faceted-v1` when it is supplied. All paths below are under
+`/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/`:
+
+- `prompts`
+- `topics/:topicId/prompts`
+- `stats`
+- `competitor-summary`
+- `prompt-rankings`
+- `url-inspector/cited-domains`
+- `url-inspector/url-prompts`
+- `url-inspector/owned-urls`
+- `url-inspector/domain-urls`
+- `url-inspector/stats`
+- `url-inspector/prompts/count`
+
+The distinct mode token prevents clients from treating the incompatible native
+and Elements filter engines as the same contract. Source Analysis and Sentiment
+Analysis have their own tag filtering contracts.
+
+The five metric routes `market-tracking-trends`, `kpi-headlines`,
+`source-visibility-headline`, `sentiment-overview` and `topics` reject either
+`tagPath` or `tagFilterMode` with HTTP 400 (`Unsupported query parameter: <name>`),
+even if empty. Use their dedicated `category`, `type`, `origin` and `source`
+filters instead; multiple categories are matched with OR semantics.
 
 Two **org-level** catalogue routes are brand-independent (prefixed with `/v2/orgs/:spaceCatId`, no `:brandId`) and are used to populate UI selectors before any brand/market exists:
 

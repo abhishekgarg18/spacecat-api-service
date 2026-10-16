@@ -90,12 +90,13 @@ const PROMPT_RANKINGS_QUERY_KEYS = new Set([
   'siteId', 'site_id', 'category', 'categoryId', 'tagPath', 'tagFilterMode',
   'intent', 'topic', 'rowModel', 'search', 'sortBy', 'sortOrder', 'page', 'pageSize',
 ]);
+const RETIRED_METRIC_TAG_QUERY_KEYS = ['tagPath', 'tagFilterMode'];
 
 // Point-count metadata for an empty explicit-granularity `trends` (see capTrendPoints).
 const EMPTY_TREND_META = Object.freeze({ pointsTotal: 0, pointsReturned: 0, truncated: false });
 
-function firstUnsupportedQueryKey(query, allowed) {
-  return Object.keys(query).find((key) => !allowed.has(key));
+function firstUnsupportedQueryKey(query, allowed, keys = Object.keys(query)) {
+  return keys.find((key) => Object.hasOwn(query, key) && !allowed.has(key));
 }
 
 /**
@@ -297,7 +298,7 @@ function mapError(e, log, reqCtx, onMappedError) {
 /**
  * Extracts query parameters from the request URL as a plain object.
  */
-function extractQuery(context) {
+function extractQuery(context, multiValueParams = []) {
   if (context?.request?.url) {
     try {
       const u = new URL(context.request.url);
@@ -307,9 +308,11 @@ function extractQuery(context) {
           out[k] = v;
         }
       }
-      const tagPaths = u.searchParams.getAll('tagPath');
-      if (tagPaths.length > 0) {
-        out.tagPath = tagPaths;
+      for (const name of ['tagPath', ...multiValueParams]) {
+        const values = u.searchParams.getAll(name);
+        if (values.length > 0) {
+          out[name] = name === 'tagPath' || values.length > 1 ? values : values[0];
+        }
       }
       return out;
     } catch { /* fall through */ }
@@ -372,7 +375,7 @@ function tagFilterParams(query) {
 }
 
 /**
- * Single-value "shared facet" query params for `getMarketTrackingTrends` and
+ * "Shared facet" query params for `getMarketTrackingTrends` and
  * `getCompetitorSummary` — `category`/`origin`/`source`/`type` (LLMO-7xxx). Each is a
  * client-supplied, already fully-qualified `CBF_tags` value (e.g. `category__Foo__Foo`,
  * `origin__human`, `source__semrush`, `type__branded`) forwarded to the element payload
@@ -394,18 +397,23 @@ function tagFilterParams(query) {
  * rather than erroring, which is misleading, so this is rejected outright until that
  * upstream gap is closed.
  *
- * `intent`/`topic` are independent single values forwarded as-is to their own
- * `CBF_intent`/`CBF_topic` filters — no mutual-exclusion constraint with each other
- * or with the four facets above.
+ * `intent` and `topic` have independent `CBF_intent`/`CBF_topic` filters — no
+ * mutual-exclusion constraint with each other or with the four facets above.
+ * Market Tracking accepts repeated `topic` and `category` values, each dimension
+ * matched in its own OR block. Repeated categories still count as ONE facet.
  *
  * @param {object} query - Extracted query params.
- * @returns {{ categories?: string[], intent?: string, topic?: string }}
+ * @returns {{ categories?: string[], intent?: string, topic?: string|string[] }}
  * @throws {ErrorWithStatusCode} 400 (`code: 'multipleFacetFilters'`) when more than
  *   one of `category`/`origin`/`source`/`type` is supplied.
  */
 function facetFilterParams(query) {
+  const categories = [...new Set((Array.isArray(query?.category)
+    ? query.category : [query?.category])
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim()).filter((value) => value && value !== 'all'))];
   const facets = ['category', 'origin', 'source', 'type']
-    .filter((key) => hasText(query?.[key]));
+    .filter((key) => (key === 'category' ? categories.length > 0 : hasText(query?.[key])));
   if (facets.length > 1) {
     const error = new ErrorWithStatusCode(
       `Only one of category, origin, source, type may be provided at a time (received: ${facets.join(', ')})`,
@@ -417,12 +425,14 @@ function facetFilterParams(query) {
 
   const out = {};
   if (facets.length === 1) {
-    out.categories = [String(query[facets[0]]).trim()];
+    out.categories = facets[0] === 'category' ? categories : [String(query[facets[0]]).trim()];
   }
   if (hasText(query?.intent)) {
     out.intent = String(query.intent).trim();
   }
-  if (hasText(query?.topic)) {
+  if (Array.isArray(query?.topic)) {
+    out.topic = query.topic;
+  } else if (hasText(query?.topic)) {
     out.topic = String(query.topic).trim();
   }
   return out;
@@ -2063,7 +2073,11 @@ export default function ElementsController(context, log, env) {
         return auth.error;
       }
       const { workspaceId, brand } = auth;
-      const query = extractQuery(ctx);
+      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
+      const unsupported = firstUnsupportedQueryKey(query, new Set(), RETIRED_METRIC_TAG_QUERY_KEYS);
+      if (unsupported) {
+        return badRequest(`Unsupported query parameter: ${unsupported}`);
+      }
       // No fallback: absent → legacy `{ metric, weeklyTrends }`; explicit → neutral trends.
       const granularityResult = resolveGranularity(query);
       if (granularityResult.error) {
@@ -2113,8 +2127,12 @@ export default function ElementsController(context, log, env) {
         category: query.categoryId || query.category,
         brandName: resolveBrandFilterName(brand, log, 'listSentimentOverview'),
         metric: parseSentimentMetric(query),
+        topic: query.topic,
+        intent: query.intent,
+        type: query.type,
+        origin: query.origin,
+        source: query.source,
         granularity: granularityResult.granularity,
-        ...tagFilterParams(query),
       };
 
       const result = await service.getSentimentOverview(workspaceId, params);
@@ -2149,7 +2167,7 @@ export default function ElementsController(context, log, env) {
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/topics
    * Data Insights per-topic table. Backed by the rich PROMPTS_BY_TOPIC element
-   * (78864493) fetched across ALL topics, grouped by topic and aggregated
+   * (78864493) fetched across selected topics (all when omitted), grouped and aggregated
    * server-side (promptCount, brandMentions/citations, avg visibility/position/sentiment).
    *
    * Brand-scoped by the brand's Semrush **sub-workspace** AND a `CBF_brand` filter on the
@@ -2160,7 +2178,8 @@ export default function ElementsController(context, log, env) {
    * Returns the full topic list (`{ topics, totalCount }`); the table paginates client-side.
    *
    * Query params (all optional): `model`/`platform` (default search-gpt), `projectId`
-   * (CSV of Semrush project UUIDs), `startDate`/`endDate` (YYYY-MM-DD).
+   * (CSV of Semrush project UUIDs), `startDate`/`endDate` (YYYY-MM-DD), repeated
+   * `topic` names (OR semantics; omitted selects all topics).
    */
   /* c8 ignore start -- LLMO-6418 POC endpoint; unit tests intentionally deferred */
   const listTopics = async (ctx) => {
@@ -2171,7 +2190,11 @@ export default function ElementsController(context, log, env) {
       }
       const { brandId } = ctx?.params ?? {};
       const { workspaceId, brand } = auth;
-      const query = extractQuery(ctx);
+      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
+      const unsupported = firstUnsupportedQueryKey(query, new Set(), RETIRED_METRIC_TAG_QUERY_KEYS);
+      if (unsupported) {
+        return badRequest(`Unsupported query parameter: ${unsupported}`);
+      }
 
       // Date range is optional; when present it must be a valid, ordered YYYY-MM-DD pair.
       const startDate = query.startDate || query.start_date;
@@ -2204,11 +2227,16 @@ export default function ElementsController(context, log, env) {
       // Brand-scope the element to this brand's mentions (CBF_brand); without it the
       // per-topic aggregates count any tracked brand in the topic's responses.
       const topics = await service.getTopics(workspaceId, {
+        topic: query.topic,
+        intent: query.intent,
+        type: query.type,
+        origin: query.origin,
+        source: query.source,
+        category: query.categoryId || query.category,
         model: query.model || query.platform,
         startDate: hasText(startDate) ? startDate : undefined,
         endDate: hasText(endDate) ? endDate : undefined,
         projectIds,
-        ...tagFilterParams(query),
         brandName: resolveBrandFilterName(brand, log, 'listTopics'),
       });
 
@@ -2675,7 +2703,7 @@ export default function ElementsController(context, log, env) {
    * `category`/`origin`/`source`/`type` (each a full, pre-formatted `CBF_tags` value,
    * e.g. `category__Foo__Foo`, `origin__human` — forwarded verbatim; 400
    * `multipleFacetFilters` if more than one is supplied), plus independent single
-   * values `intent` (→ `CBF_intent`) and `topic` (→ `CBF_topic`). See
+   * value `intent` (→ `CBF_intent`) and repeatable `topic` (→ `CBF_topic`, OR). See
    * {@link facetFilterParams}.
    */
   /* c8 ignore start -- market-tracking-trends POC endpoint; unit tests intentionally deferred */
@@ -2686,7 +2714,11 @@ export default function ElementsController(context, log, env) {
         return auth.error;
       }
       const { workspaceId, brand } = auth;
-      const query = extractQuery(ctx);
+      const query = extractQuery(ctx, ['topic', 'category']);
+      const unsupported = firstUnsupportedQueryKey(query, new Set(), RETIRED_METRIC_TAG_QUERY_KEYS);
+      if (unsupported) {
+        return badRequest(`Unsupported query parameter: ${unsupported}`);
+      }
       // No fallback: absent → legacy weekly `{ weeklyTrends }`; an explicit value (e.g. MCP
       // sends `day`) opts into the neutral `{ granularity, trends }` shape.
       const granularityResult = resolveGranularity(query);
@@ -2773,7 +2805,6 @@ export default function ElementsController(context, log, env) {
         projectIds,
         brandName: brand.name,
         granularity,
-        ...tagFilterParams(query),
         ...facetFilterParams(query),
       });
       return cachedOk(result);
@@ -3122,7 +3153,11 @@ export default function ElementsController(context, log, env) {
         return auth.error;
       }
       const { workspaceId, brand } = auth;
-      const query = extractQuery(ctx);
+      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
+      const unsupported = firstUnsupportedQueryKey(query, new Set(), RETIRED_METRIC_TAG_QUERY_KEYS);
+      if (unsupported) {
+        return badRequest(`Unsupported query parameter: ${unsupported}`);
+      }
       // No fallback: absent → legacy `{ value, comparisonValue }` with daily
       // (`auto_bucketing: date`) payloads; explicit → also `granularity` + `trends`
       // (+ pointsTotal/pointsReturned/truncated); headline values stay window aggregates.
@@ -3188,6 +3223,11 @@ export default function ElementsController(context, log, env) {
       }
 
       const result = await service.getKpiHeadlines(workspaceId, {
+        topic: query.topic,
+        intent: query.intent,
+        type: query.type,
+        origin: query.origin,
+        source: query.source,
         model: query.model,
         platform: query.platform,
         startDate,
@@ -3198,7 +3238,6 @@ export default function ElementsController(context, log, env) {
         // Already carries the `category__<label>` prefix from the caller; sent
         // through as-is, not re-prefixed (see PR #2912).
         category: query.categoryId || query.category,
-        ...tagFilterParams(query),
       });
       return cachedOk(result);
     } catch (e) {
@@ -3223,7 +3262,11 @@ export default function ElementsController(context, log, env) {
         return auth.error;
       }
       const { workspaceId, brand } = auth;
-      const query = extractQuery(ctx);
+      const query = extractQuery(ctx, ['topic', 'category', 'categoryId']);
+      const unsupported = firstUnsupportedQueryKey(query, new Set(), RETIRED_METRIC_TAG_QUERY_KEYS);
+      if (unsupported) {
+        return badRequest(`Unsupported query parameter: ${unsupported}`);
+      }
       // No fallback: absent → legacy `{ value, comparisonValue }` with daily
       // (`auto_bucketing: date`) payloads; explicit → also `granularity` + `trends`
       // (+ pointsTotal/pointsReturned/truncated); headline values stay window aggregates.
@@ -3288,6 +3331,11 @@ export default function ElementsController(context, log, env) {
       }
 
       const result = await service.getSourceVisibilityHeadline(workspaceId, {
+        topic: query.topic,
+        intent: query.intent,
+        type: query.type,
+        origin: query.origin,
+        source: query.source,
         model: query.model,
         platform: query.platform,
         startDate,
@@ -3298,7 +3346,6 @@ export default function ElementsController(context, log, env) {
         // Already carries the `category__<label>` prefix from the caller; sent
         // through as-is, not re-prefixed (see PR #2912).
         category: query.categoryId || query.category,
-        ...tagFilterParams(query),
       });
       return cachedOk(result);
     } catch (e) {

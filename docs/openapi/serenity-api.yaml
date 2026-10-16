@@ -2328,15 +2328,48 @@ v2-serenity-brand-presence-sentiment-overview:
 
       Brand-scoped via the brand's Semrush sub-workspace (resolved from `:brandId`);
       `projectId` (CSV of Semrush project UUIDs) scopes directly to those
-      projects via a `CBF_project` filter, `category` becomes a
-      `category__<label>` tag, and `model`/`platform` are translated to a
+      projects via a `CBF_project` filter, `category` supplies full category or
+      subcategory tag paths, and `model`/`platform` are translated to a
       Semrush model server-side.
+
+      Legacy `tagPath` and `tagFilterMode` parameters are rejected with HTTP 400
+      (`Unsupported query parameter: <name>`), even if empty. Use the dedicated
+      `category`, `type`, `origin` and `source` filters instead.
     operationId: listSerenityBrandPresenceSentimentOverview
     security:
       - session_token: []
     parameters:
-      - *tagPathParameter
-      - *tagFilterModeParameter
+      - &brandPresenceIntentParameter
+        name: intent
+        in: query
+        required: false
+        description: |
+          Single raw intent value, for example `?intent=commercial` (not an
+          `intent__` or `$abv_tags$intent__` tag ID). Use the exact casing returned
+          by Semrush. Leading and trailing whitespace is trimmed; casing is
+          preserved. Applied as one independent `CBF_intent` OR-filter, ANDed with
+          the existing brand, model, project, topic and tag filters. Omitted,
+          blank or `all` (case-insensitive) adds no intent filter. KPI main and
+          comparison periods share this filter.
+        schema: { type: string }
+        example: commercial
+      - &brandPresenceTopicParameter
+        name: topic
+        in: query
+        required: false
+        description: |
+          Topic names matched with OR semantics in one independent `CBF_topic`
+          filter, ANDed with the existing brand, model, project and tag filters.
+          Repeat the parameter (`topic=Sofas&topic=Tables%2C%20Chairs`) for multiple
+          topics; a single `topic` remains supported. Commas belong to the topic
+          name and are not separators. Blank values are ignored and duplicate
+          names are deduplicated. Omitted or empty selects all topics.
+        style: form
+        explode: true
+        schema:
+          type: array
+          items: { type: string }
+        example: [Sofas, 'Tables, Chairs']
       - name: granularity
         in: query
         required: false
@@ -2407,15 +2440,68 @@ v2-serenity-brand-presence-sentiment-overview:
         required: false
         description: Snake_case alias for `projectId`.
         schema: { type: string }
-      - name: categoryId
+      - &brandPresenceCategoryParameter
+        name: category
         in: query
         required: false
         description: |
-          Full `category__<label>` tag value (caller includes the `category__`
-          prefix), sent to Semrush as-is. `category` is accepted as an alias
-          query-param name; separately, both the current root-name spelling
-          and the bare `category` slug are recognized for the tag prefix
-          itself (tag-display-names.md §1 item 6).
+          Full category or subcategory tag paths, matched with exact equality
+          on `CBF_tags` and OR semantics across the selection. Repeat `category`
+          for multiple paths, for example
+          `category=category__Furniture&category=category__Furniture__Sofas`.
+          A single value remains supported. Commas are part of a name, never
+          separators. Paths retain their spelling and case; no prefix or
+          `begins_with` filter is added. Blank, duplicate and `all` values are
+          ignored for repeated selections. Omitted or empty means no category filter.
+          Existing model, date, project, topic, intent and brand filters still apply;
+          KPI main and comparison periods share the same category selection.
+        style: form
+        explode: true
+        schema:
+          type: array
+          items: { type: string }
+      - &brandPresenceCategoryIdParameter
+        name: categoryId
+        in: query
+        required: false
+        description: Legacy alias for `category`, also repeatable. Takes precedence when both names are supplied.
+        style: form
+        explode: true
+        schema:
+          type: array
+          items: { type: string }
+      - &brandPresenceTypeParameter
+        name: type
+        in: query
+        required: false
+        description: |
+          Single full prompt branding tag path, for example `type__branded`
+          or `type__non-branded`. Forwarded without adding or stripping the
+          prefix and matched with exact `CBF_tags` equality in a one-item OR
+          group. Omitted, blank or `all` means no branding filter. Existing
+          model, date, project, topic, intent and brand filters still apply.
+          KPI main and comparison periods share the same branding filter.
+        schema: { type: string }
+      - &brandPresenceOriginParameter
+        name: origin
+        in: query
+        required: false
+        description: |
+          Single full authorship tag path, for example `origin__human` or
+          `origin__ai`. Forwarded verbatim as exact `CBF_tags` equality in a
+          one-item OR group. Omitted, blank or `all` means no authorship filter.
+          KPI main and comparison periods share this filter.
+        schema: { type: string }
+      - &brandPresenceSourceParameter
+        name: source
+        in: query
+        required: false
+        description: |
+          Single full producing-system tag path, for example `source__semrush`
+          or `source__gsc`. Forwarded verbatim as exact `CBF_tags` equality in a
+          one-item OR group. Omitted, blank or `all` means no source filter.
+          KPI main and comparison periods share this filter; the source-visibility
+          brand-URL lookup remains unfiltered. The UI selects either origin or source.
         schema: { type: string }
       - name: metric
         in: query
@@ -3086,12 +3172,21 @@ v2-serenity-brand-presence-topics:
       projects via a `CBF_project` filter, and `model`/`platform` translate to
       a Semrush model server-side. Returns the full topic list (no
       server-side pagination); the table paginates client-side.
+
+      Legacy `tagPath` and `tagFilterMode` parameters are rejected with HTTP 400
+      (`Unsupported query parameter: <name>`), even if empty. Use the dedicated
+      `category`, `type`, `origin` and `source` filters instead.
     operationId: listSerenityBrandPresenceTopics
     security:
       - session_token: []
     parameters:
-      - *tagPathParameter
-      - *tagFilterModeParameter
+      - *brandPresenceTopicParameter
+      - *brandPresenceIntentParameter
+      - *brandPresenceCategoryParameter
+      - *brandPresenceCategoryIdParameter
+      - *brandPresenceTypeParameter
+      - *brandPresenceOriginParameter
+      - *brandPresenceSourceParameter
       - name: startDate
         in: query
         required: false
@@ -4602,15 +4697,17 @@ v2-serenity-market-tracking-trends:
 
       Optional facet filters: at most ONE of `category`/`origin`/`source`/`type`
       (full, pre-formatted `CBF_tags` values forwarded verbatim; more than one is
-      a 400 `multipleFacetFilters`), plus independent single values `intent`
-      (`CBF_intent`) and `topic` (`CBF_topic`). See the parameter descriptions
-      below.
+      a 400 `multipleFacetFilters`), plus independent `intent` (`CBF_intent`)
+      and `topic` (`CBF_topic`) filters. Repeat `topic` to match any selected
+      topic (OR semantics). See the parameter descriptions below.
+
+      Legacy `tagPath` and `tagFilterMode` parameters are rejected with HTTP 400
+      (`Unsupported query parameter: <name>`), even if empty. Use the dedicated
+      `category`, `type`, `origin` and `source` filters instead.
     operationId: listSerenityMarketTrackingTrends
     security:
       - session_token: []
     parameters:
-      - *tagPathParameter
-      - *tagFilterModeParameter
       - name: granularity
         in: query
         required: false
@@ -4699,14 +4796,21 @@ v2-serenity-market-tracking-trends:
         in: query
         required: false
         description: |
-          Full, pre-formatted `CBF_tags` category path (e.g.
-          `category__Furniture and Home Goods Retailers__Furniture and Home Goods
-          Retailers`), forwarded verbatim. At most ONE of `category`/`origin`/
+          Full, pre-formatted `CBF_tags` category or subcategory paths, matched
+          with exact equality in one OR group. Repeat `category` for multiple
+          selections; commas remain part of the path, not separators. Blank,
+          duplicate and `all` values are ignored. Omitted or empty means no
+          category filter. No `begins_with` filter is added.
+          At most ONE of `category`/`origin`/
           `source`/`type` may be supplied — Semrush cannot yet AND these facets
           independently against this element, so more than one is a 400
           (`multipleFacetFilters`) naming the params received, rather than
           silently ORing them together.
-        schema: { type: string }
+        style: form
+        explode: true
+        schema:
+          type: array
+          items: { type: string }
       - name: origin
         in: query
         required: false
@@ -4731,23 +4835,24 @@ v2-serenity-market-tracking-trends:
           forwarded verbatim. See `category` for the mutual-exclusion rule shared
           by `category`/`origin`/`source`/`type`.
         schema: { type: string }
-      - name: intent
-        in: query
-        required: false
-        description: |
-          Single value (e.g. `commercial`) forwarded verbatim to its own
-          `CBF_intent` filter. Independent of `category`/`origin`/`source`/`type`
-          and of `topic` — no mutual exclusion.
-        schema: { type: string }
+      - *brandPresenceIntentParameter
       - name: topic
         in: query
         required: false
         description: |
-          Single value (e.g. `Furniture and Home Goods Retailers`) forwarded
-          verbatim to its own `CBF_topic` filter. Independent of
-          `category`/`origin`/`source`/`type` and of `intent` — no mutual
-          exclusion.
-        schema: { type: string }
+          Topic names matched with OR semantics in one `CBF_topic` filter.
+          Repeat the query parameter for multiple topics:
+          `topic=Living%20Room%20Furniture&topic=Black%20Friday%20Deals`.
+          A single `topic` remains supported. Commas inside a topic name are
+          preserved, not treated as separators. Blank values are ignored and
+          duplicate names are deduplicated. Independent of
+          `category`/`origin`/`source`/`type` and of `intent` — no mutual exclusion.
+        style: form
+        explode: true
+        schema:
+          type: array
+          items:
+            type: string
     responses:
       '200':
         description: Market tracking trends retrieved (legacy or enriched shape).
@@ -4859,12 +4964,16 @@ v2-serenity-kpi-headlines:
       half-supplied range falls back to the full default as a unit. The resolved
       span is capped at 366 days (400 otherwise). The comparison period is
       derived automatically as the immediately preceding period of equal length.
+
+      Legacy `tagPath` and `tagFilterMode` parameters are rejected with HTTP 400
+      (`Unsupported query parameter: <name>`), even if empty. Use the dedicated
+      `category`, `type`, `origin` and `source` filters instead.
     operationId: listSerenityKpiHeadlines
     security:
       - session_token: []
     parameters:
-      - *tagPathParameter
-      - *tagFilterModeParameter
+      - *brandPresenceTopicParameter
+      - *brandPresenceIntentParameter
       - name: granularity
         in: query
         required: false
@@ -4951,16 +5060,11 @@ v2-serenity-kpi-headlines:
           Shared bindings require LLMO-8301's authoritative policy rollout and
           uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
-      - name: categoryId
-        in: query
-        required: false
-        description: Full `category__<label>` tag value (caller includes the prefix), sent as-is. Both the current root-name spelling and the bare `category` slug are recognized for the prefix (tag-display-names.md §1 item 6).
-        schema: { type: string }
-      - name: category
-        in: query
-        required: false
-        description: Alias for `categoryId`.
-        schema: { type: string }
+      - *brandPresenceCategoryParameter
+      - *brandPresenceCategoryIdParameter
+      - *brandPresenceTypeParameter
+      - *brandPresenceOriginParameter
+      - *brandPresenceSourceParameter
     responses:
       '200':
         description: KPI headlines retrieved (legacy or enriched cards).
@@ -5053,12 +5157,16 @@ v2-serenity-source-visibility-headline:
       half-supplied range falls back to the full default as a unit. The resolved
       span is capped at 366 days (400 otherwise). The comparison period is
       derived automatically as the immediately preceding period of equal length.
+
+      Legacy `tagPath` and `tagFilterMode` parameters are rejected with HTTP 400
+      (`Unsupported query parameter: <name>`), even if empty. Use the dedicated
+      `category`, `type`, `origin` and `source` filters instead.
     operationId: listSerenitySourceVisibilityHeadline
     security:
       - session_token: []
     parameters:
-      - *tagPathParameter
-      - *tagFilterModeParameter
+      - *brandPresenceTopicParameter
+      - *brandPresenceIntentParameter
       - name: granularity
         in: query
         required: false
@@ -5145,16 +5253,11 @@ v2-serenity-source-visibility-headline:
           Shared bindings require LLMO-8301's authoritative policy rollout and
           uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
-      - name: categoryId
-        in: query
-        required: false
-        description: Full `category__<label>` tag value (caller includes the prefix), sent as-is. Both the current root-name spelling and the bare `category` slug are recognized for the prefix (tag-display-names.md §1 item 6).
-        schema: { type: string }
-      - name: category
-        in: query
-        required: false
-        description: Alias for `categoryId`.
-        schema: { type: string }
+      - *brandPresenceCategoryParameter
+      - *brandPresenceCategoryIdParameter
+      - *brandPresenceTypeParameter
+      - *brandPresenceOriginParameter
+      - *brandPresenceSourceParameter
     responses:
       '200':
         description: Source Visibility headline retrieved (legacy or enriched card).

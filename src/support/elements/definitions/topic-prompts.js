@@ -11,7 +11,9 @@
  */
 
 import { resolveElementModel } from '../constants.js';
-import { buildFacetedTagFilters } from './prompts.js';
+import {
+  buildFacetedTagFilters, buildIntentFilters, buildTopicFilters, buildPromptTagFilters,
+} from './prompts.js';
 
 /**
  * Definitions for the Data Insights "Prompts by Topic" element
@@ -67,11 +69,17 @@ function toNumberOrNull(value) {
  * Builds the payload for the PROMPTS_BY_TOPIC element (78864493).
  *
  * @param {object} [params]
- * @param {string} [params.topic] - Topic NAME to scope to (`CBF_topic`). When omitted,
+ * @param {string|string[]} [params.topic] - Topic names ORed on `CBF_topic`. When omitted,
  *   the element returns prompts across ALL topics (used by topics-insights.js to group).
  * @param {string} [params.model] - AI model filter (Semrush engine name or UI platform
  *   code). Translated + validated via {@link resolveElementModel}.
  * @param {string} [params.platform] - Legacy alias for `model`; `model` takes precedence.
+ * @param {string} [params.intent] - Raw intent value (e.g. `commercial`) on `CBF_intent`.
+ * @param {string} [params.type] - Full branding tag path (e.g. `type__branded`) on `CBF_tags`.
+ * @param {string} [params.origin] - Full authorship tag path (e.g. `origin__human`).
+ * @param {string} [params.source] - Full producing-system tag path (e.g. `source__semrush`).
+ * @param {string|string[]} [params.category] - Full category/subcategory tag paths;
+ *   arrays match exact `CBF_tags` values in one OR group.
  * @param {string} [params.startDate] - ISO date (YYYY-MM-DD). Optional.
  * @param {string} [params.endDate] - ISO date (YYYY-MM-DD). Optional.
  * @param {string} [params.projectId] - Single Semrush project id to scope to (`CBF_project`).
@@ -92,7 +100,7 @@ function toNumberOrNull(value) {
  */
 export function buildTopicPromptsPayload({
   topic, model, platform, startDate, endDate, tagPaths, category, projectId, projectIds,
-  brandName,
+  brandName, intent, type, origin, source,
 } = {}) {
   const resolvedModel = resolveElementModel(model || platform);
 
@@ -116,9 +124,9 @@ export function buildTopicPromptsPayload({
     advancedFilters.push({ op: 'or', filters: [{ op: 'eq', val: scopedBrand, col: 'CBF_brand' }] });
   }
   // Topic scoping: the bare topic name on CBF_topic (verified live). Absent → all topics.
-  if (topic) {
-    advancedFilters.push({ op: 'or', filters: [{ op: 'eq', val: topic, col: 'CBF_topic' }] });
-  }
+  advancedFilters.push(...buildTopicFilters(topic));
+  advancedFilters.push(...buildIntentFilters(intent));
+  advancedFilters.push(...buildPromptTagFilters(type, origin, source));
   // Project scoping: CBF_project (one or more Semrush project ids), inside its own `or` block.
   const ids = Array.isArray(projectIds) && projectIds.length > 0
     ? projectIds

@@ -20,8 +20,220 @@ import {
   transformKpiHeadlineResponse,
   MAX_KPI_SERIES_POINTS,
 } from '../../../../src/support/elements/definitions/kpi-headlines.js';
+import { buildSentimentOverviewPayload } from '../../../../src/support/elements/definitions/sentiment-overview.js';
+import { buildTopicPromptsPayload } from '../../../../src/support/elements/definitions/topic-prompts.js';
+import {
+  buildMarketMentionsTrendPayload,
+  buildMarketCitationsTrendPayload,
+} from '../../../../src/support/elements/definitions/market-tracking-trends.js';
 
 describe('kpi-headlines definitions', () => {
+  describe('shared prompt tag filtering', () => {
+    const builders = {
+      headlines: buildKpiHeadlinePayload,
+      source: buildSourceVisibilityPayload,
+      sentiment: buildSentimentOverviewPayload,
+      topics: buildTopicPromptsPayload,
+    };
+    const params = {
+      brandName: 'Lovesac',
+      brandUrls: ['lovesac.com'],
+      model: 'gpt-5',
+      projectIds: ['project-a', 'project-b'],
+      tagPaths: ['tag__Source__Manual'],
+      topic: ['Sofas', 'Tables'],
+      intent: 'commercial',
+      startDate: '2026-09-01',
+      endDate: '2026-09-07',
+    };
+    Object.entries(builders).forEach(([name, build]) => {
+      Object.entries({
+        type: ['type__branded', ' type__non-branded '],
+        origin: ['origin__human', ' origin__ai '],
+        source: ['source__semrush', ' source__gsc ', 'source__custom-system'],
+      }).forEach(([facet, values]) => {
+        [undefined, null, '', '  ', 'all', ...values].forEach((value) => {
+          it(`${name} applies the full ${facet} tag ${JSON.stringify(value)} without changing other filters`, () => {
+            const expected = value?.trim();
+            const payload = build({ ...params, [facet]: value });
+            const baseline = build(params);
+            const { filters, op } = payload.filters.advanced;
+            expect(op).to.equal('and');
+            const isFacet = (filter) => filter.filters?.some(
+              (f) => f.col === 'CBF_tags' && f.val.startsWith(`${facet}__`),
+            );
+            expect(filters.filter(isFacet)).to.deep.equal(expected && expected !== 'all' ? [{
+              op: 'or', filters: [{ op: 'eq', val: expected, col: 'CBF_tags' }],
+            }] : []);
+            expect(filters.filter((filter) => !isFacet(filter)))
+              .to.deep.equal(baseline.filters.advanced.filters);
+            expect(payload.filters.simple).to.deep.equal(baseline.filters.simple);
+          });
+        });
+      });
+    });
+  });
+
+  describe('shared multi-category filtering', () => {
+    const builders = {
+      headlines: buildKpiHeadlinePayload,
+      source: buildSourceVisibilityPayload,
+      sentiment: buildSentimentOverviewPayload,
+      topics: buildTopicPromptsPayload,
+    };
+    const params = {
+      brandName: 'Lovesac',
+      brandUrls: ['lovesac.com'],
+      model: 'gpt-5',
+      projectIds: ['project-a', 'project-b'],
+      topic: ['Sofas', 'Tables'],
+      intent: 'commercial',
+      startDate: '2026-09-01',
+      endDate: '2026-09-07',
+    };
+    Object.entries(builders).forEach(([name, build]) => {
+      [
+        { category: [], expected: [] },
+        { category: ['', '  ', 'all'], expected: [] },
+        { category: ['category__Furniture'], expected: ['category__Furniture'] },
+        {
+          category: [
+            ' category__Furniture ', 'category__Furniture__Sofas, Chairs',
+            'category__Outdoor', 'category__Furniture', '', 'all', null,
+          ],
+          expected: ['category__Furniture', 'category__Furniture__Sofas, Chairs', 'category__Outdoor'],
+        },
+      ].forEach(({ category, expected }) => {
+        it(`${name} ORs category paths without changing other filters: ${JSON.stringify(category)}`, () => {
+          const payload = build({ ...params, category });
+          const baseline = build(params);
+          const { filters, op } = payload.filters.advanced;
+          expect(op).to.equal('and');
+          const isCategory = (filter) => filter.filters?.some((f) => f.col === 'CBF_tags');
+          expect(filters.filter(isCategory)).to.deep.equal(expected.length ? [{
+            op: 'or', filters: expected.map((val) => ({ op: 'eq', val, col: 'CBF_tags' })),
+          }] : []);
+          expect(filters.filter((filter) => !isCategory(filter)))
+            .to.deep.equal(baseline.filters.advanced.filters);
+          expect(payload.filters.simple).to.deep.equal(baseline.filters.simple);
+        });
+      });
+
+      it(`${name} keeps legacy tagPath families separate from a multi-category OR group`, () => {
+        const category = ['category__Furniture', 'category__Outdoor__Patio'];
+        const tagPaths = ['tag__Source__Search', 'tag__Source__Manual', 'category__Legacy__Child'];
+        const payload = build({ ...params, tagPaths, category });
+        const baseline = build({ ...params, tagPaths });
+        const { filters } = payload.filters.advanced;
+        expect(filters).to.deep.include({
+          op: 'or', filters: category.map((val) => ({ op: 'eq', val, col: 'CBF_tags' })),
+        });
+        expect(filters.filter((filter) => !filter.filters?.some(
+          (f) => f.col === 'CBF_tags' && category.includes(f.val),
+        ))).to.deep.equal(baseline.filters.advanced.filters);
+      });
+    });
+  });
+
+  describe('shared intent filtering', () => {
+    const builders = {
+      headlines: buildKpiHeadlinePayload,
+      source: buildSourceVisibilityPayload,
+      sentiment: buildSentimentOverviewPayload,
+      topics: buildTopicPromptsPayload,
+      marketMentions: buildMarketMentionsTrendPayload,
+      marketCitations: buildMarketCitationsTrendPayload,
+    };
+    const params = {
+      brandName: 'Lovesac',
+      brandUrls: ['lovesac.com'],
+      model: 'gpt-5',
+      projectIds: ['project-a', 'project-b'],
+      tagPaths: ['category__Furniture'],
+      topic: ['Sofas', 'Tables'],
+      startDate: '2026-09-01',
+      endDate: '2026-09-07',
+    };
+    Object.entries(builders).forEach(([name, build]) => {
+      [
+        { intent: undefined },
+        { intent: '' },
+        { intent: '  ' },
+        { intent: 'all' },
+        { intent: ' ALL ' },
+        { intent: 'commercial', expected: 'commercial' },
+        { intent: 'Commercial', expected: 'Commercial' },
+        { intent: ' Commercial ', expected: 'Commercial' },
+        { intent: 'COMMERCIAL', expected: 'COMMERCIAL' },
+        { intent: 'MixedCase Intent', expected: 'MixedCase Intent' },
+        { intent: 'transactional', expected: 'transactional' },
+      ].forEach(({ intent, expected }) => {
+        it(`${name} applies raw intent ${JSON.stringify(intent)} independently`, () => {
+          const payload = build({ ...params, intent });
+          const baseline = build(params);
+          const { filters, op } = payload.filters.advanced;
+          expect(op).to.equal('and');
+          const isIntent = (filter) => filter.filters?.some((f) => f.col === 'CBF_intent');
+          expect(filters.filter(isIntent)).to.deep.equal(expected ? [{
+            op: 'or', filters: [{ op: 'eq', val: expected, col: 'CBF_intent' }],
+          }] : []);
+          expect(filters.filter((filter) => !isIntent(filter)))
+            .to.deep.equal(baseline.filters.advanced.filters);
+          expect(payload.filters.simple).to.deep.equal(baseline.filters.simple);
+        });
+      });
+    });
+  });
+
+  describe('shared topic filtering', () => {
+    const builders = {
+      headlines: buildKpiHeadlinePayload,
+      source: buildSourceVisibilityPayload,
+      sentiment: buildSentimentOverviewPayload,
+      topics: buildTopicPromptsPayload,
+    };
+    const params = {
+      brandName: 'Lovesac',
+      brandUrls: ['lovesac.com'],
+      model: 'gpt-5',
+      projectIds: ['project-a', 'project-b'],
+      category: 'category__Furniture',
+      startDate: '2026-09-01',
+      endDate: '2026-09-07',
+    };
+    Object.entries(builders).forEach(([name, build]) => {
+      [
+        { topic: undefined, expected: [] },
+        { topic: 'Tables, Chairs & More', expected: ['Tables, Chairs & More'] },
+        {
+          topic: [' Sofas ', 'Tables, Chairs & More', 'Sofas', '', '  ', null],
+          expected: ['Sofas', 'Tables, Chairs & More'],
+        },
+        { topic: ['', '  '], expected: [] },
+        { topic: [], expected: [] },
+        { topic: ['One', 'Two', 'Three', 'Four', 'Five'], expected: ['One', 'Two', 'Three', 'Four', 'Five'] },
+      ].forEach(({ topic, expected }) => {
+        it(`${name} preserves topic OR semantics for ${JSON.stringify(topic)}`, () => {
+          const payload = build({ ...params, topic });
+          const { filters, op } = payload.filters.advanced;
+          expect(op).to.equal('and');
+          expect(filters.filter((filter) => filter.filters?.some((f) => f.col === 'CBF_topic')))
+            .to.deep.equal(expected.length ? [{
+              op: 'or', filters: expected.map((val) => ({ op: 'eq', val, col: 'CBF_topic' })),
+            }] : []);
+          expect(filters).to.deep.include({
+            op: 'or',
+            filters: params.projectIds.map((val) => ({ op: 'eq', val, col: 'CBF_project' })),
+          });
+          expect(filters).to.deep.include({ op: 'eq', val: params.category, col: 'CBF_tags' });
+          expect(payload.filters.simple).to.include({
+            start_date: params.startDate, end_date: params.endDate,
+          });
+        });
+      });
+    });
+  });
+
   describe('derivePreviousPeriod', () => {
     it('derives the immediately preceding period of equal length', () => {
       expect(derivePreviousPeriod('2026-06-25', '2026-07-24')).to.deep.equal({

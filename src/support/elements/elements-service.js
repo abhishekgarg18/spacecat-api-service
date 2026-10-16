@@ -364,7 +364,7 @@ export function createElementsService(transport, log) {
     const raw = await transport.fetchElement(
       workspaceId,
       ELEMENT_IDS.PROMPTS_BY_TOPIC,
-      buildTopicPromptsPayload({ ...params, topic: undefined }),
+      buildTopicPromptsPayload(params),
     );
     return aggregateTopicsFromPrompts(transformTopicPromptsResponse(raw));
   }
@@ -1092,7 +1092,7 @@ export function createElementsService(transport, log) {
      * @param {string} [params.type] - Single value (e.g. `branded`), merged as above. Not
      *   yet reachable from the controller — see `origin` note above.
      * @param {string} [params.intent] - Single value → its own independent `CBF_intent` filter.
-     * @param {string} [params.topic] - Single value → its own independent `CBF_topic` filter.
+     * @param {string|string[]} [params.topic] - Topic names matched in one `CBF_topic` OR-filter.
      * @param {'day'|'week'|'month'} [params.granularity] - Bucket size. Absent → legacy
      *   weekly payload + exactly `{ weeklyTrends }`; present (including `week`) →
      *   exactly `{ granularity, trends, pointsTotal, pointsReturned, truncated }` with the
@@ -1557,8 +1557,8 @@ export function createElementsService(transport, log) {
      * @param {string} params.startDate / params.endDate - Required YYYY-MM-DD (main period).
      * @param {string} [params.projectId] - Single Semrush project UUID (one region).
      * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
-     * @param {string} [params.category] - Full `category__<label>` tag value (caller
-     *   includes the `category__` prefix), sent as-is.
+     * @param {string|string[]} [params.category] - Full category/subcategory paths;
+     *   arrays are ORed together without changing the project, topic or intent scope.
      * @param {'day'|'week'|'month'} [params.granularity] - `auto_bucketing` of the line
      *   trend. Absent → legacy `date` payload + exactly `{value, comparisonValue}` cards;
      *   present → each card also carries `granularity` + a bounded `trends` with
@@ -1571,7 +1571,7 @@ export function createElementsService(transport, log) {
      */
     async getKpiHeadlines(workspaceId, {
       brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
-      granularity,
+      topic, intent, type, origin, source, granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const [sov, brandVis] = await Promise.all([
@@ -1587,6 +1587,11 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             category,
             tagPaths,
+            topic,
+            intent,
+            type,
+            origin,
+            source,
             granularity: granularity || 'day',
           }),
         ),
@@ -1602,6 +1607,11 @@ export function createElementsService(transport, log) {
             projectIds: resolvedProjectIds,
             category,
             tagPaths,
+            topic,
+            intent,
+            type,
+            origin,
+            source,
             granularity: granularity || 'day',
           }),
         ),
@@ -1640,14 +1650,14 @@ export function createElementsService(transport, log) {
      * @param {string} params.startDate / params.endDate - Required YYYY-MM-DD (main period).
      * @param {string} [params.projectId] - Single Semrush project UUID (one region).
      * @param {string[]} [params.projectIds] - All the brand's project UUIDs (aggregate).
-     * @param {string} [params.category] - Full `category__<label>` tag value (caller
-     *   includes the `category__` prefix), sent as-is.
+     * @param {string|string[]} [params.category] - Full category/subcategory paths;
+     *   arrays are ORed together without changing the project, topic or intent scope.
      * @param {'day'|'week'|'month'} [params.granularity] - See {@link getKpiHeadlines}.
      * @returns {Promise<{value: number, comparisonValue: number | null}>}
      */
     async getSourceVisibilityHeadline(workspaceId, {
       brandName, model, platform, startDate, endDate, projectId, projectIds, category, tagPaths,
-      granularity,
+      topic, intent, type, origin, source, granularity,
     }) {
       const resolvedProjectIds = projectId ? [projectId] : (projectIds ?? []);
       const callOpts = {
@@ -1680,6 +1690,11 @@ export function createElementsService(transport, log) {
           projectIds: resolvedProjectIds,
           category,
           tagPaths,
+          topic,
+          intent,
+          type,
+          origin,
+          source,
           granularity: granularity || 'day',
         }),
         callOpts,

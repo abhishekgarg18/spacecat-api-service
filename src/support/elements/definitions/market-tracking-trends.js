@@ -14,7 +14,7 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { buildAdvancedFilters, buildModelFilter } from '../constants.js';
 import { dateToIsoWeek } from '../week-utils.js';
 import { toAutoBucketing, toPeriod } from '../granularity.js';
-import { buildFacetedTagFilters } from './prompts.js';
+import { buildFacetedTagFilters, buildIntentFilters, buildTopicFilters } from './prompts.js';
 
 /**
  * Payload builders + response transformer backing
@@ -128,7 +128,7 @@ function buildSharedFacetFilter({
  * @param {string} [params.source] - Single value → `source__<val>` (merged, see above).
  * @param {string} [params.type] - Single value → `type__<val>` (merged, see above).
  * @param {string} [params.intent] - Single value → its own independent `CBF_intent` OR-block.
- * @param {string} [params.topic] - Single value → its own independent `CBF_topic` OR-block.
+ * @param {string|string[]} [params.topic] - Topic names in one independent `CBF_topic` OR-block.
  * @param {string} [params.granularity='week'] - `day` | `week` | `month`.
  * @returns {object} Elements API request payload.
  */
@@ -157,12 +157,8 @@ function buildMarketTrendPayload({
   if (sharedFacetFilter) {
     advancedFilters.push(sharedFacetFilter);
   }
-  if (hasText(intent)) {
-    advancedFilters.push({ op: 'or', filters: [{ op: 'eq', val: intent, col: 'CBF_intent' }] });
-  }
-  if (hasText(topic)) {
-    advancedFilters.push({ op: 'or', filters: [{ op: 'eq', val: topic, col: 'CBF_topic' }] });
-  }
+  advancedFilters.push(...buildIntentFilters(intent));
+  advancedFilters.push(...buildTopicFilters(topic));
   return {
     auto_bucketing: toAutoBucketing(granularity),
     filters: {

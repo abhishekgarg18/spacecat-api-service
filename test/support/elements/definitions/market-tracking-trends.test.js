@@ -148,6 +148,36 @@ describe('market-tracking-trends definitions', () => {
         ]);
       });
 
+      [buildMarketMentionsTrendPayload, buildMarketCitationsTrendPayload].forEach((build) => {
+        it(`${build.name} ORs topics without splitting commas or changing other filters`, () => {
+          const payload = build({
+            ...range,
+            projectIds: ['p1'],
+            intent: 'commercial',
+            topic: ['Living Room Furniture and Sofas', 'Tables, Chairs & More',
+              'Living Room Furniture and Sofas', '', '   '],
+          });
+          expect(payload.filters.advanced.filters).to.deep.equal([
+            { op: 'or', filters: [{ op: 'eq', val: 'p1', col: 'CBF_project' }] },
+            { op: 'or', filters: [{ op: 'eq', val: 'commercial', col: 'CBF_intent' }] },
+            {
+              op: 'or',
+              filters: [
+                { op: 'eq', val: 'Living Room Furniture and Sofas', col: 'CBF_topic' },
+                { op: 'eq', val: 'Tables, Chairs & More', col: 'CBF_topic' },
+              ],
+            },
+          ]);
+        });
+
+        it(`${build.name} omits topic filters for an empty selection`, () => {
+          for (const topic of [[], ['', '   ']]) {
+            const payload = build({ ...range, topic });
+            expect(payload.filters).to.not.have.property('advanced');
+          }
+        });
+      });
+
       it('keeps the legacy tagPaths/category faceted filter and the new categories '
         + 'shared facet block as separate AND members', () => {
         const payload = buildMarketMentionsTrendPayload({

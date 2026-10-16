@@ -2505,14 +2505,12 @@ describe('ElementsController', () => {
     });
 
     it('passes the brand display name to getTopics as brandName (CBF_brand)', async () => {
-      const ctx = topicsCtx({
-        url: topicsUrl('?tagPath=tag__Campaign__Q1&tagFilterMode=elements-faceted-v1'),
-      });
+      const ctx = topicsCtx();
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       await ctrl.listTopics(ctx);
       const [, params] = serviceStub.getTopics.firstCall.args;
       expect(params.brandName).to.equal('Adobe Brand');
-      expect(params.tagPaths).to.deep.equal(['tag__Campaign__Q1']);
+      expect(params).not.to.have.property('tagPaths');
     });
 
     it('passes the brand display name to getTopicPrompts as brandName (CBF_brand)', async () => {
@@ -2578,6 +2576,175 @@ describe('ElementsController', () => {
     ];
 
     describe('existing routes keep their legacy shape without granularity', () => {
+      [
+        ['kpi-headlines', 'getKpiHeadlines', 'getKpiHeadlines'],
+        ['source-visibility-headline', 'getSourceVisibilityHeadline', 'getSourceVisibilityHeadline'],
+        ['sentiment-overview', 'listSentimentOverview', 'getSentimentOverview'],
+        ['topics', 'listTopics', 'getTopics'],
+      ].forEach(([route, handler, method]) => {
+        [
+          ['origin', 'origin__human'],
+          ['origin', 'origin__ai'],
+          ['source', 'source__semrush'],
+          ['source', 'source__gsc'],
+        ].forEach(([facet, value]) => {
+          [undefined, 'day'].forEach((granularity) => {
+            it(`${route} forwards ${facet}=${value} (${granularity || 'legacy'})`, async () => {
+              const query = new URLSearchParams({
+                startDate: '2026-09-03',
+                endDate: '2026-10-02',
+                projectId: PROJECT_ID_A,
+                platform: 'openai',
+                intent: 'commercial',
+                [facet]: value,
+              });
+              if (granularity) {
+                query.set('granularity', granularity);
+              }
+              ['Sofas', 'Tables, Chairs'].forEach((topic) => query.append('topic', topic));
+              const ctx = bpCtx(route, `?${query}`);
+              const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+              expect(response.status).to.equal(200);
+              expect(serviceStub[method]).to.have.been.calledOnce;
+              const params = serviceStub[method].firstCall.args[1];
+              expect(params[facet]).to.equal(value);
+              expect(params[facet === 'origin' ? 'source' : 'origin']).to.equal(undefined);
+              expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+              expect(params.intent).to.equal('commercial');
+              expect(params.topic).to.deep.equal(['Sofas', 'Tables, Chairs']);
+            });
+          });
+        });
+      });
+
+      [
+        ['market-tracking-trends', 'getMarketTrackingTrends', 'getMarketTrackingTrends'],
+        ['kpi-headlines', 'getKpiHeadlines', 'getKpiHeadlines'],
+        ['source-visibility-headline', 'getSourceVisibilityHeadline', 'getSourceVisibilityHeadline'],
+        ['sentiment-overview', 'listSentimentOverview', 'getSentimentOverview'],
+        ['topics', 'listTopics', 'getTopics'],
+      ].forEach(([route, handler, method]) => {
+        [undefined, 'type__branded', 'type__non-branded'].forEach((type) => {
+          [undefined, 'day'].forEach((granularity) => {
+            it(`${route} forwards branding ${type || 'All'} (${granularity || 'legacy'})`, async () => {
+              const query = new URLSearchParams({
+                startDate: '2026-09-03',
+                endDate: '2026-10-02',
+                projectId: PROJECT_ID_A,
+                platform: 'openai',
+                intent: 'commercial',
+              });
+              if (type) {
+                query.set('type', type);
+              }
+              if (granularity) {
+                query.set('granularity', granularity);
+              }
+              ['Sofas', 'Tables, Chairs'].forEach((topic) => query.append('topic', topic));
+              const ctx = bpCtx(route, `?${query}`);
+              const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+              expect(response.status).to.equal(200);
+              expect(serviceStub[method]).to.have.been.calledOnce;
+              const params = serviceStub[method].firstCall.args[1];
+              expect(params[route === 'market-tracking-trends' ? 'categories' : 'type'])
+                .to.deep.equal(route === 'market-tracking-trends' && type ? [type] : type);
+              expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+              expect(params.intent).to.equal('commercial');
+              expect(params.topic).to.deep.equal(['Sofas', 'Tables, Chairs']);
+            });
+          });
+        });
+      });
+
+      [
+        ['market-tracking-trends', 'getMarketTrackingTrends', 'getMarketTrackingTrends'],
+        ['kpi-headlines', 'getKpiHeadlines', 'getKpiHeadlines'],
+        ['source-visibility-headline', 'getSourceVisibilityHeadline', 'getSourceVisibilityHeadline'],
+        ['sentiment-overview', 'listSentimentOverview', 'getSentimentOverview'],
+        ['topics', 'listTopics', 'getTopics'],
+      ].forEach(([route, handler, method]) => {
+        const categories = ['category__Furniture', 'category__Furniture__Sofas, Chairs', 'category__Outdoor'];
+        [
+          ['single', ['category__Furniture__Sofas'], undefined],
+          ['single with mode', ['category__Furniture__Sofas'], 'elements-faceted-v1'],
+          ['repeated', ['category__Furniture__Sofas', 'tag__Campaign'], 'elements-faceted-v1'],
+          ['invalid', ['invalid-tag-path'], 'faceted-v1'],
+          ['oversized', Array.from({ length: 51 }, (_, index) => `tag__Retired${index}`), 'elements-faceted-v1'],
+          ['empty tagPath', [''], undefined],
+          ['mode-only', [], 'elements-faceted-v1'],
+          ['invalid mode-only', [], 'faceted-v1'],
+          ['empty mode-only', [], ''],
+        ].forEach(([label, tagPaths, mode]) => {
+          it(`${route} rejects ${label} legacy tag filters with 400`, async () => {
+            const query = new URLSearchParams({
+              startDate: '2026-09-03',
+              endDate: '2026-10-02',
+              projectId: PROJECT_ID_A,
+              platform: 'openai',
+              intent: 'commercial',
+              topic: 'Tables',
+              category: 'category__Furniture',
+            });
+            tagPaths.forEach((path) => query.append('tagPath', path));
+            if (mode !== undefined) {
+              query.set('tagFilterMode', mode);
+            }
+            const ctx = bpCtx(route, `?${query}`);
+            const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+            expect(response.status).to.equal(400);
+            const unsupported = tagPaths.length ? 'tagPath' : 'tagFilterMode';
+            expect((await readBody(response)).message)
+              .to.equal(`Unsupported query parameter: ${unsupported}`);
+            expect(serviceStub[method]).not.to.have.been.called;
+          });
+        });
+        const names = route === 'market-tracking-trends' ? ['category'] : ['category', 'categoryId'];
+        names.forEach((paramName) => {
+          [categories.slice(0, 1), categories].forEach((selected) => {
+            it(`${route} preserves ${selected.length} selected paths via ${paramName}`, async () => {
+              const query = new URLSearchParams({
+                startDate: '2026-09-03',
+                endDate: '2026-10-02',
+                projectId: PROJECT_ID_A,
+                intent: 'commercial',
+              });
+              selected.forEach((category) => query.append(paramName, category));
+              ['Sofas', 'Tables, Chairs'].forEach((topic) => query.append('topic', topic));
+              const ctx = bpCtx(route, `?${query}`);
+              const response = await ElementsController(ctx, fakeLog(), ENV)[handler](ctx);
+              expect(response.status).to.equal(200);
+              expect(serviceStub[method]).to.have.been.calledOnce;
+              const params = serviceStub[method].firstCall.args[1];
+              expect(params).not.to.have.property('tagPaths');
+              expect(params[route === 'market-tracking-trends' ? 'categories' : 'category'])
+                .to.deep.equal(route === 'market-tracking-trends' || selected.length > 1
+                  ? selected : selected[0]);
+              expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+              expect(params.intent).to.equal('commercial');
+              expect(params.topic).to.deep.equal(['Sofas', 'Tables, Chairs']);
+            });
+          });
+        });
+      });
+
+      it('market-tracking-trends normalizes repeated categories and still rejects competing facets', async () => {
+        const query = new URLSearchParams();
+        [' category__Furniture ', 'category__Outdoor', 'category__Furniture', '', 'all']
+          .forEach((category) => query.append('category', category));
+        const ctx = bpCtx('market-tracking-trends', `?${query}`);
+        const res = await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
+        expect(res.status).to.equal(200);
+        expect(serviceStub.getMarketTrackingTrends.firstCall.args[1].categories)
+          .to.deep.equal(['category__Furniture', 'category__Outdoor']);
+
+        query.set('origin', 'origin__human');
+        const bad = bpCtx('market-tracking-trends', `?${query}`);
+        const rejected = await ElementsController(bad, fakeLog(), ENV).getMarketTrackingTrends(bad);
+        expect(rejected.status).to.equal(400);
+        expect((await readBody(rejected)).error).to.equal('multipleFacetFilters');
+        expect(serviceStub.getMarketTrackingTrends).to.have.been.calledOnce;
+      });
+
       it('market-tracking-trends omits granularity when absent and rejects an unknown value', async () => {
         const ctx = bpCtx('market-tracking-trends', '?startDate=2026-09-03&endDate=2026-10-02');
         const ctrl = ElementsController(ctx, fakeLog(), ENV);
@@ -2597,6 +2764,33 @@ describe('ElementsController', () => {
         const ctx = bpCtx('market-tracking-trends', '?startDate=2026-09-03&endDate=2026-10-02&granularity=DAY');
         await ElementsController(ctx, fakeLog(), ENV).getMarketTrackingTrends(ctx);
         expect(serviceStub.getMarketTrackingTrends.firstCall.args[1].granularity).to.equal('day');
+      });
+
+      [
+        ['single topic', ['Tables, Chairs & More']],
+        ['multiple topics', ['Living Room Furniture and Sofas', 'Tables, Chairs & More']],
+      ].forEach(([label, topics]) => {
+        it(`market-tracking-trends preserves ${label} from repeated query parameters`, async () => {
+          const query = new URLSearchParams({
+            startDate: '2026-09-03',
+            endDate: '2026-10-02',
+            granularity: 'day',
+            intent: 'commercial',
+            projectId: PROJECT_ID_A,
+          });
+          topics.forEach((topic) => query.append('topic', topic));
+          const ctx = bpCtx('market-tracking-trends', `?${query}`);
+          const response = await ElementsController(ctx, fakeLog(), ENV)
+            .getMarketTrackingTrends(ctx);
+          expect(response.status).to.equal(200);
+          expect(serviceStub.getMarketTrackingTrends).to.have.been.calledOnce;
+          expect(serviceStub.getMarketTrackingTrends.firstCall.args[1]).to.include({
+            intent: 'commercial', granularity: 'day',
+          });
+          const params = serviceStub.getMarketTrackingTrends.firstCall.args[1];
+          expect(params.topic).to.deep.equal(topics.length === 1 ? topics[0] : topics);
+          expect(params.projectIds).to.deep.equal([PROJECT_ID_A]);
+        });
       });
 
       it('market-tracking-trends returns the neutral empty shape for an explicit granularity on a project-less brand', async () => {

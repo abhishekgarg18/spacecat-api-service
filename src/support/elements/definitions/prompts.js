@@ -17,18 +17,58 @@ import {
 /** Max parallel intent-filtered PROMPTS calls when enriching `userIntent`. */
 export const INTENT_ENRICH_CONCURRENCY = 5;
 
+/** Topic names are repeated query values, never CSV: a name may itself contain commas. */
+export function buildTopicFilters(topic) {
+  const topics = [...new Set((Array.isArray(topic) ? topic : [topic])
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim()).filter(Boolean))];
+  return topics.length > 0 ? [{
+    op: 'or',
+    filters: topics.map((val) => ({ op: 'eq', val, col: 'CBF_topic' })),
+  }] : [];
+}
+
+/** Intent is an independent raw-value filter, not a CBF_tags path. */
+export function buildIntentFilters(intent) {
+  const value = typeof intent === 'string' ? intent.trim() : '';
+  return value && value.toLowerCase() !== 'all' ? [{
+    op: 'or',
+    filters: [{ op: 'eq', val: value, col: 'CBF_intent' }],
+  }] : [];
+}
+
+/** Branding, authorship and producing-system filters carry fully-qualified CBF_tags values. */
+export function buildPromptTagFilters(...values) {
+  return values.flatMap((value) => {
+    const tag = typeof value === 'string' ? value.trim() : '';
+    return tag && tag !== 'all' ? [{
+      op: 'or',
+      filters: [{ op: 'eq', val: tag, col: 'CBF_tags' }],
+    }] : [];
+  });
+}
+
 export function buildFacetedTagFilters({
   tagPaths = [],
   category,
   column = 'CBF_tags',
   operator = 'eq',
 } = {}) {
-  if ((!Array.isArray(tagPaths) || tagPaths.length === 0) && category) {
-    return [{ op: operator, val: category, col: column }];
+  // Dedicated multi-category selections OR across parents, unlike legacy tagPath families.
+  const categoryValues = Array.isArray(category) ? [...new Set(category
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim()).filter((value) => value && value !== 'all'))] : [];
+  const categoryFilters = categoryValues.length > 0 ? [{
+    op: 'or',
+    filters: categoryValues.map((val) => ({ op: operator, val, col: column })),
+  }] : [];
+  const singleCategory = Array.isArray(category) ? undefined : category;
+  if ((!Array.isArray(tagPaths) || tagPaths.length === 0) && singleCategory) {
+    return [{ op: operator, val: singleCategory, col: column }];
   }
   const paths = [
     ...(Array.isArray(tagPaths) ? tagPaths : []),
-    ...(category ? [category] : []),
+    ...(singleCategory ? [singleCategory] : []),
   ];
   const families = new Map();
   for (const path of [...new Set(paths)]) {
@@ -41,10 +81,10 @@ export function buildFacetedTagFilters({
       families.get(family).push(path);
     }
   }
-  return [...families.values()].map((values) => ({
+  return [...categoryFilters, ...[...families.values()].map((values) => ({
     op: 'or',
     filters: values.map((value) => ({ op: operator, val: value, col: column })),
-  }));
+  }))];
 }
 
 /**
