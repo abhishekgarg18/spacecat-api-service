@@ -1,3 +1,10 @@
+## [1.865.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.865.0...v1.865.1) (2026-10-16)
+
+
+### Bug Fixes
+
+* **serenity:** recover transient tag pagination overlap ([#191](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/191)) ([4a6f439](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/4a6f439ba120e25c1b81a3fb8027fcca4c23b3eb))
+
 # [1.865.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.864.0...v1.865.0) (2026-10-16)
 
 
