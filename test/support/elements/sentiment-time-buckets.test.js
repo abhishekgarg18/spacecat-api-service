@@ -42,14 +42,16 @@ describe('sentiment-time-buckets', () => {
       const start = Date.UTC(2000, 0, 1);
       const end = Date.UTC(2400, 0, 1);
       const dayMs = 24 * 60 * 60 * 1000;
+      let maxMonths = 0;
 
       for (let current = start; current < end; current += dayMs) {
         const first = new Date(current);
         const last = new Date(current + (1826 - 1) * dayMs);
         const months = (last.getUTCFullYear() - first.getUTCFullYear()) * 12
           + last.getUTCMonth() - first.getUTCMonth() + 1;
-        expect(months).to.be.at.most(MAX_MONTH_BUCKETS);
+        maxMonths = Math.max(maxMonths, months);
       }
+      expect(maxMonths).to.be.at.most(MAX_MONTH_BUCKETS);
     });
   });
 

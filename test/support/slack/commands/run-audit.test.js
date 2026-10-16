@@ -777,6 +777,85 @@ describe('RunAuditCommand', () => {
     });
   });
 
+  describe('Guidance audit brand propagation (LLMO-8452)', () => {
+    const brandId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    // Slack keyword values stay strings on the wire; the worker parses 'true'/'false'.
+    const triggerCases = [
+      { label: 'with brandId, prompts=true', data: { brandId, generatePrompts: 'true' } },
+      { label: 'with brandId, prompts=false', data: { brandId, generatePrompts: 'false' } },
+      { label: 'without brandId, prompts=true', data: { generatePrompts: 'true' } },
+      { label: 'without brandId, prompts=false', data: { generatePrompts: 'false' } },
+    ];
+    [
+      { auditType: 'toc', modeData: { mode: 'ai-only' } },
+      // Adobe-AEM-Sites/spacecat-audit-worker#55: summarization has no AI-only mode.
+      { auditType: 'summarization', modeData: {} },
+      { auditType: 'prerender', modeData: {} },
+      { auditType: 'prerender', modeData: { mode: 'ai-only' } },
+    ].forEach(({ auditType, modeData }) => {
+      triggerCases.forEach(({ label, data }) => {
+        it(`forwards explicit trigger data for ${auditType} (${modeData.mode || 'default mode'}) ${label}`, async () => {
+          dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'siteId' });
+          dataAccessStub.Configuration.findLatest.resolves(
+            createDefaultConfigurationMock(auditType, ['LLMO']),
+          );
+          const expectedData = { ...data, ...modeData };
+          const args = [
+            'site.com',
+            `audit:${auditType}`,
+            ...Object.entries(expectedData).map(([key, value]) => `${key}:${value}`),
+          ];
+
+          await RunAuditCommand(context).handleExecution(args, slackContext);
+
+          expect(sqsStub.sendMessage).to.have.been.calledOnce;
+          const [queue, message] = sqsStub.sendMessage.firstCall.args;
+          expect(queue).to.equal('testQueueUrl');
+          expect(message).to.include({ type: auditType, siteId: 'siteId' });
+          expect(JSON.parse(message.data)).to.deep.equal(expectedData);
+        });
+      });
+    });
+
+    [{}, { mode: 'ai-only' }].forEach((modeData) => {
+      it(`preserves brandId and prompt data for prerender with a CSV of page URLs (${modeData.mode || 'default mode'})`, async () => {
+        dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'siteId' });
+        dataAccessStub.Configuration.findLatest.resolves(
+          createDefaultConfigurationMock('prerender', ['LLMO']),
+        );
+        slackContext.files = [{
+          name: 'urls.csv',
+          url_private: 'https://files.slack.com/urls.csv',
+        }];
+        nock('https://files.slack.com')
+          .get('/urls.csv')
+          .reply(200, 'https://site.com/page-1\nhttps://site.com/page-2');
+
+        await RunAuditCommand(context).handleExecution([
+          'site.com',
+          'audit:prerender',
+          `brandId:${brandId}`,
+          'generatePrompts:true',
+          ...Object.entries(modeData).map(([key, value]) => `${key}:${value}`),
+        ], slackContext);
+
+        expect(sqsStub.sendMessage).to.have.been.calledOnce;
+        const [queue, message] = sqsStub.sendMessage.firstCall.args;
+        expect(queue).to.equal('testQueueUrl');
+        expect(message).to.include({ type: 'prerender', siteId: 'siteId' });
+        expect(JSON.parse(message.data)).to.deep.equal({
+          brandId,
+          generatePrompts: 'true',
+          ...modeData,
+        });
+        expect(message.auditContext.urls).to.deep.equal([
+          'https://site.com/page-1',
+          'https://site.com/page-2',
+        ]);
+      });
+    });
+  });
+
   describe('Prerender Modes', () => {
     beforeEach(() => {
       dataAccessStub.Site.findByBaseURL.resolves({ getId: () => 'siteId' });
