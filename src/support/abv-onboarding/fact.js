@@ -17,21 +17,22 @@ import { parse as parseDomain } from 'tldts';
 
 /**
  * The BEP provisioning-fact envelope this route accepts (contract A1). A fact whose
- * `type` or `specVersion` is not one of these is rejected with a 400 (a permanent
- * bad-request BEP must not re-send).
+ * `type` differs, or whose `specVersion` is not a minor of major 1, is rejected with a
+ * 400 (a permanent bad-request BEP must not re-send). Within major 1 the reader is
+ * tolerant: unknown fields are ignored (BEP fact contract; `brandName` since 1.1).
  */
 const TYPE = 'com.adobe.bep.org-provisioned';
-const SUPPORTED_SPEC_VERSIONS = new Set(['1.0']);
+const SUPPORTED_SPEC_VERSION = /^1\.(0|[1-9][0-9]*)$/;
 
 // Accepted in any case; canonicalised to the stored form (uppercase id, literal
 // `@AdobeOrg`) because the claim, org and offboard lookups match exactly.
 const IMS_ORG = /^([a-z0-9]{24})@AdobeOrg$/i;
-// RFC 1035 caps a hostname at 253 chars; companyName becomes the brand name.
+// RFC 1035 caps a hostname at 253 chars; the brand name is brandName, else companyName.
 const MAX_DOMAIN_LENGTH = 253;
 const MAX_COMPANY_NAME_LENGTH = 256;
 // factId and subject flow into logs, the claim row and IMS: printable ASCII, no spaces.
 const TOKEN = /^[\x21-\x7E]{1,256}$/;
-// companyName becomes the brand name and reaches Slack alerts: no C0/C1 control
+// The brand name (brandName, else companyName) reaches Slack alerts: no C0/C1 control
 // characters and no angle brackets (Slack mrkdwn control sequences like `<!channel>`).
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
 const UNSAFE_NAME_CHARS = /[\u0000-\u001F\u007F-\u009F<>]/;
@@ -53,7 +54,7 @@ export function validateFact(b = {}) {
   if (b.type !== TYPE) {
     return { ok: false, code: 400, message: 'unsupported type' };
   }
-  if (!SUPPORTED_SPEC_VERSIONS.has(b.specVersion)) {
+  if (typeof b.specVersion !== 'string' || !SUPPORTED_SPEC_VERSION.test(b.specVersion)) {
     return { ok: false, code: 400, message: 'unsupported specVersion' };
   }
   if (!hasText(b.factId)) {
@@ -94,6 +95,22 @@ export function validateFact(b = {}) {
   if (UNSAFE_NAME_CHARS.test(companyName)) {
     return { ok: false, code: 400, message: 'bad companyName' };
   }
+  // Since fact 1.1 the subscriber's brand travels as `brandName`; a 1.0 fact, or a
+  // legacy 1.1 fact whose companyName could not fill it, has none and keeps the
+  // company name as the brand. BEP applies at least these rules at `:complete`.
+  let brandName = companyName;
+  // `null` counts as absent (tolerant reader): a serializer may write an unset field as null.
+  if (b.brandName !== undefined && b.brandName !== null) {
+    if (typeof b.brandName !== 'string') {
+      return { ok: false, code: 400, message: 'bad brandName' };
+    }
+    // trim() removes every JavaScript whitespace character, U+FEFF included.
+    brandName = b.brandName.trim();
+    if (brandName === '' || brandName.length > MAX_COMPANY_NAME_LENGTH
+      || UNSAFE_NAME_CHARS.test(brandName)) {
+      return { ok: false, code: 400, message: 'bad brandName' };
+    }
+  }
   // Only a bare host: a port, path, query, fragment or credentials would change the
   // site key or reach the ops Slack alerts (e.g. `example.com/<!channel>`).
   if (!BARE_HOST.test(domain) || !isValidUrl(composeBaseURL(domain))) {
@@ -125,7 +142,7 @@ export function validateFact(b = {}) {
       subject: b.subject,
       domain,
       baseURL,
-      brandName: companyName,
+      brandName,
     },
   };
 }

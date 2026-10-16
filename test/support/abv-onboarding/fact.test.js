@@ -193,6 +193,78 @@ describe('ABV onboarding - validateFact', () => {
     expect(r.message).to.match(/specVersion/);
   });
 
+  ['1.0', '1.1', '1.10'].forEach((specVersion) => {
+    it(`accepts any minor of major 1 (${specVersion})`, () => {
+      const r = validateFact({ ...GOOD, specVersion });
+      expect(r.ok).to.be.true;
+      expect(r.fact.specVersion).to.equal(specVersion);
+    });
+  });
+
+  ['2.0', '1', '1.01', '01.0', '1.0.0', ' 1.0', '1.0\n', 1.1].forEach((specVersion) => {
+    it(`rejects a specVersion outside major 1 (${JSON.stringify(specVersion)})`, () => {
+      const r = validateFact({ ...GOOD, specVersion });
+      expect(r.code).to.equal(400);
+      expect(r.message).to.match(/specVersion/);
+    });
+  });
+
+  it('ignores an unknown field (tolerant reader within major 1)', () => {
+    const r = validateFact({ ...GOOD, specVersion: '1.2', somethingNew: { a: 1 } });
+    expect(r.ok).to.be.true;
+    expect(r.fact).to.not.have.property('somethingNew');
+  });
+
+  describe('brandName (fact 1.1)', () => {
+    const v11 = { ...GOOD, specVersion: '1.1', companyName: 'Example Inc.' };
+
+    it('uses brandName as the brand while companyName stays the organization name', () => {
+      const r = validateFact({ ...v11, brandName: 'Example Brand' });
+      expect(r.ok).to.be.true;
+      expect(r.fact.brandName).to.equal('Example Brand');
+    });
+
+    it('trims brandName as JavaScript trim() does (incl. U+FEFF and U+00A0)', () => {
+      const r = validateFact({ ...v11, brandName: '\uFEFF\u00A0 Example Brand \n' });
+      expect(r.ok).to.be.true;
+      expect(r.fact.brandName).to.equal('Example Brand');
+    });
+
+    it('falls back to companyName when a 1.1 fact has no brandName (legacy omit)', () => {
+      const r = validateFact(v11);
+      expect(r.ok).to.be.true;
+      expect(r.fact.brandName).to.equal('Example Inc.');
+    });
+
+    it('treats a null brandName as absent and falls back to companyName', () => {
+      const r = validateFact({ ...v11, brandName: null });
+      expect(r.ok).to.be.true;
+      expect(r.fact.brandName).to.equal('Example Inc.');
+    });
+
+    it('keeps companyName as the brand for a 1.0 fact', () => {
+      const r = validateFact({ ...GOOD, companyName: ' Example ' });
+      expect(r.fact.brandName).to.equal('Example');
+    });
+
+    it('accepts a brandName of exactly 256 characters and non-ASCII letters', () => {
+      expect(validateFact({ ...v11, brandName: 'x'.repeat(256) }).ok).to.be.true;
+      expect(validateFact({ ...v11, brandName: 'Müller & Söhne' }).fact.brandName)
+        .to.equal('Müller & Söhne');
+    });
+
+    ['', ' \t', '\uFEFF', '\u00A0\uFEFF', 'x'.repeat(257), 'Ex\u0000ample',
+      'Ex\u0005ample', 'Ex\u007Fample', 'Ex\u0085ample', '<b>', 'a>b', 42,
+    ].forEach((brandName) => {
+      it(`rejects a bad brandName (${JSON.stringify(brandName)})`, () => {
+        const r = validateFact({ ...v11, brandName });
+        expect(r.ok).to.be.false;
+        expect(r.code).to.equal(400);
+        expect(r.message).to.equal('bad brandName');
+      });
+    });
+  });
+
   it('rejects a missing factId', () => {
     const r = validateFact(without('factId'));
     expect(r.code).to.equal(400);

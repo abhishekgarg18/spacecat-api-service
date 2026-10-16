@@ -65,7 +65,12 @@ intake-abv-onboarding:
             properties:
               specVersion:
                 type: string
-                example: '1.0'
+                pattern: '^1\.(0|[1-9][0-9]*)$'
+                example: '1.1'
+                description: |
+                  Any minor of major 1 (the BEP fact contract's tolerant-reader rule);
+                  another major is rejected with `400`. Unknown fields are ignored.
+                  `brandName` travels since `1.1`.
               type:
                 type: string
                 example: com.adobe.bep.org-provisioned
@@ -109,8 +114,20 @@ intake-abv-onboarding:
                 maxLength: 256
                 example: Example
                 description: |
-                  Becomes the brand name. Trimmed; control characters and `<` / `>`
-                  are rejected with `400`.
+                  BEP's organization name (BEP names the IMS org with it, and the
+                  SpaceCat org takes the IMS org's name). This service uses it only as
+                  the brand when the fact has no `brandName`. Trimmed; control
+                  characters and `<` / `>` are rejected with `400`.
+              brandName:
+                type: string
+                maxLength: 256
+                example: Example Brand
+                description: |
+                  Since fact `1.1`: the brand the subscriber typed at sign-up, used as
+                  the onboarding brand (`site.config.llmo.brand`, the upserted brand and
+                  the DRS Brandalf job). Trimmed; empty after trimming, control
+                  characters or `<`/`>` are rejected with `400`. Absent (a `1.0` fact, or
+                  a legacy `1.1` fact) or `null`, `companyName` is the brand.
     responses:
       '202':
         description: Accepted for asynchronous onboarding

@@ -15,7 +15,7 @@ pushes one completion back to BEP. There is no separate executor Lambda.
 | Surface | Where |
 |---|---|
 | Intake API (OpenAPI) | [`docs/openapi/event-api.yaml`](openapi/event-api.yaml) → `intake-abv-onboarding` |
-| Fact envelope (A1) — `com.adobe.bep.org-provisioned`, `specVersion` `1.0` | [`src/support/abv-onboarding/fact.js`](../src/support/abv-onboarding/fact.js) |
+| Fact envelope (A1) — `com.adobe.bep.org-provisioned`, `specVersion` any `1.x` (`brandName` since `1.1`) | [`src/support/abv-onboarding/fact.js`](../src/support/abv-onboarding/fact.js) |
 | Completion signal (A4) — `POST {BEP_ONBOARDING_COMPLETE_URL}/provisioning/onboarding-complete` | [`src/support/abv-onboarding/completion.js`](../src/support/abv-onboarding/completion.js) |
 | A5 admin re-verification (spec §7) | [`src/support/abv-onboarding/a5.js`](../src/support/abv-onboarding/a5.js) |
 
@@ -34,7 +34,11 @@ pushes one completion back to BEP. There is no separate executor Lambda.
    `localhost` and single-label hosts are rejected, like the site-only onboarding path), and the
    site is always keyed as `https://<host>`. `factId`/`subject` are printable ASCII (≤ 256),
    `companyName` has no control characters or `<`/`>`, and `occurredAt` (optional) must be an
-   RFC 3339 date-time.
+   RFC 3339 date-time. `specVersion` may be any minor of major 1; unknown fields are ignored.
+   Since `1.1` an optional `brandName` is the onboarding brand (trimmed; empty, over 256
+   characters, control characters or `<`/`>` → `400`); without it (or `null`) the brand is
+   `companyName`. The SpaceCat org is named from the IMS org (which BEP names with `companyName`),
+   and `customer.customerName` follows the brand.
 4. **A5** — re-verify `subject` is an admin of the fact's `imsOrgId`
    (`imsClient.getImsAdminOrganizations`). Role evidence of non-admin → **`400`**; org not yet
    visible / lookup failure → **`503`** (transient; BEP re-sends and absorbs IMS creation lag).
