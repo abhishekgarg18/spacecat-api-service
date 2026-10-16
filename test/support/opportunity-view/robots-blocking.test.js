@@ -99,6 +99,7 @@ describe('lean Robots blocking view', () => {
     expect(result.summary).to.deep.equal({
       blockedRecommendations: 3,
       byStatus: { NEW: 1, SKIPPED: 1, PENDING_VALIDATION: 1 },
+      newSuggestions: 2,
       affectedUrls: 4,
       blockedAgents: 3,
       impactByAgent: [
@@ -166,12 +167,45 @@ describe('lean Robots blocking view', () => {
     const empty = build(input({ suggestions: [] }));
     expect(empty.report).to.deep.equal({ title: 'Safe title', robotsTxt: ROBOTS_TXT, processedUrls: 200 });
     expect(empty.summary).to.deep.equal({
-      blockedRecommendations: 0, byStatus: {}, affectedUrls: 0, blockedAgents: 0, impactByAgent: [],
+      blockedRecommendations: 0,
+      byStatus: {},
+      newSuggestions: 0,
+      affectedUrls: 0,
+      blockedAgents: 0,
+      impactByAgent: [],
     });
     expect(empty.rows).to.deep.equal([]);
     const request = input({ suggestions: [] });
     request.opportunity.data = null;
     expect(build(request).report).to.deep.equal({ title: 'Safe title', robotsTxt: null, processedUrls: null });
+  });
+
+  it('counts NEW and PENDING_VALIDATION, and only those, in the newSuggestions headline', () => {
+    const line = (id, status, lineNumber) => suggestion(id, status, lineNumber, ['GPTBot/1.0'], [
+      { url: `https://ex.com/${id}`, agent: 'GPTBot/1.0' },
+    ]);
+    const result = build(input({
+      suggestions: [
+        line('n1', 'NEW', 2),
+        line('n2', 'NEW', 3),
+        line('pv', 'PENDING_VALIDATION', 4),
+        line('sk', 'SKIPPED', 5),
+        line('fx', 'FIXED', 6),
+        line('ou', 'OUTDATED', 7),
+        line('ip', 'IN_PROGRESS', 8),
+      ],
+    }));
+    expect(result.summary.newSuggestions).to.equal(3);
+    expect(result.summary.blockedRecommendations).to.equal(7);
+    // Rows keep every status: the headline narrows the count, never the feed.
+    expect(result.rows).to.have.length(7);
+
+    expect(build(input({ suggestions: [line('pv', 'PENDING_VALIDATION', 4)] }))
+      .summary.newSuggestions).to.equal(1);
+    expect(build(input({ suggestions: [line('n1', 'NEW', 2)] }))
+      .summary.newSuggestions).to.equal(1);
+    expect(build(input({ suggestions: [line('sk', 'SKIPPED', 5)] }))
+      .summary.newSuggestions).to.equal(0);
   });
 
   it('preserves every visible suggestion on a shared line without fabricating a group id', () => {
@@ -275,5 +309,8 @@ describe('lean Robots blocking view', () => {
     const lowerStatus = structuredClone(result);
     lowerStatus.summary.byStatus = { new: 1 };
     expect(validate(lowerStatus)).to.equal(false);
+    const noHeadline = structuredClone(result);
+    delete noHeadline.summary.newSuggestions;
+    expect(validate(noHeadline)).to.equal(false);
   });
 });

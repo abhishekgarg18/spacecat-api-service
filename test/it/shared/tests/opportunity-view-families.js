@@ -163,6 +163,8 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       // Unlike the agentic family, nothing is filtered out by status here.
       expect(res.body.summary.byStatus).to.deep.equal({ NEW: 8, OUTDATED: 2 });
       expect(res.body.summary.blockedRecommendations).to.equal(10);
+      // The page headline counts NEW and PENDING_VALIDATION only, so OUTDATED stays out of it.
+      expect(res.body.summary.newSuggestions).to.equal(8);
       expect(res.body.rows.map((row) => row.status)).to.include('OUTDATED');
     });
 

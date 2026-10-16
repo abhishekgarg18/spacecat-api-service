@@ -163,12 +163,25 @@ GET /sites/{siteId}/opportunities/{opportunityId}/suggestions/{suggestionId}
 
 `PENDING_VALIDATION` is part of the default set: a suggestion awaiting validation is pending
 work, and it tiers directly after `NEW`. Families that read every status always included it.
-Rows carry `status`, so a consumer that wants a narrower set filters on it.
 
-Two consequences of that are customer-visible and intended. A consumer that does not filter shows
-rows the UI hides while its own rollout flag is off. And on `commerce-product-page-enrichment`,
-whose buckets are exclusive, such a suggestion appears under `current`, where that UI gives it no
-tab at all.
+This matches the app. The app loads `PENDING_VALIDATION` only behind `FT_LLMO-1102`, and that
+flag is fully released:
+
+- In LaunchDarkly production it is on for every organization, with no targets, no rules and no
+  prerequisites. It has not changed since 2025-11-10 (checked 2026-10-16, LLMO-8460).
+- So the view evaluates no flag for it. A consumer shows the rows and counts as returned. It
+  does not filter `PENDING_VALIDATION` out.
+- LLMO-8495 removes the flag from the app.
+- If the flag ever gets targeting again, that is a contract change. The view must then evaluate
+  it for the site's organization (RFC #109, decision 2).
+
+The Robots Blocking headline follows the same rule. `summary.newSuggestions` is the page's
+"N new suggestions": `byStatus.NEW` plus `byStatus.PENDING_VALIDATION`. Rows and `byStatus` keep
+every status.
+
+One consequence is customer-visible and intended. On `commerce-product-page-enrichment`, whose
+buckets are exclusive, a `PENDING_VALIDATION` suggestion appears under `current`, where that UI
+gives it no tab at all.
 
 ### The opportunity's title travels in the report
 

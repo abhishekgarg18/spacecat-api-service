@@ -117,6 +117,9 @@ export function buildRobotsBlockingView({ opportunity, suggestions = [] }) {
     summary: {
       blockedRecommendations: rows.length,
       byStatus,
+      // The page headline "N new suggestions": NEW plus PENDING_VALIDATION, as the app counts it
+      // with FT_LLMO-1102 on, which it is for every organization.
+      newSuggestions: (byStatus.NEW ?? 0) + (byStatus.PENDING_VALIDATION ?? 0),
       affectedUrls: new Set(rows.flatMap((row) => row.urls.map((pair) => pair.url))).size,
       blockedAgents: agents.length,
       impactByAgent,

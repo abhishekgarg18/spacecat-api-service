@@ -26,7 +26,8 @@ import { parse } from 'tldts';
  * counts and buckets alike -- while `prerender` and `agentic-errors`, which read every status,
  * did include it, and page-suggestions' own meta-tags config already declared
  * `currentStatusFilter: ['NEW', 'PENDING_VALIDATION']`, a second value that could never match.
- * Rows carry `status`, so a consumer that wants the narrower set filters on it.
+ * The app loads it behind `FT_LLMO-1102`, which is on for every organization, so the view
+ * evaluates no flag for it (see CONTRACT.md, "`PENDING_VALIDATION` is part of the default set").
  */
 export const DEFAULT_SUGGESTION_STATUSES = Object.freeze([
   'NEW', 'PENDING_VALIDATION', 'SKIPPED', 'FIXED',
