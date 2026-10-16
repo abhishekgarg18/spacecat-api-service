@@ -602,10 +602,14 @@ describe('remaining plain-tags regression coverage', () => {
           expect(error.status).to.equal(503);
           expect(error.code).to.equal('tagTreeReadIncomplete');
         });
-      expect(listProjectTags).to.have.been.calledTwice;
+      expect(listProjectTags.callCount).to.equal(4);
+      const pages = listProjectTags.getCalls().map((call) => call.args[2].page);
+      expect(pages).to.deep.equal([1, 2, 1, 2]);
       expect(log.warn).to.have.been.calledWith(
         'listProjectTagTree: incomplete tag level',
-        sinon.match({ reason: 'repeatedTagId' }),
+        sinon.match({
+          reason: 'repeatedTagId', pagesRead: 4, uniqueTags: 100, tagId: 'root-0',
+        }),
       );
     });
 

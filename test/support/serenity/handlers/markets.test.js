@@ -1553,6 +1553,138 @@ describe('handlers/markets.js — handleListTags / handleListModels', () => {
     );
   });
 
+  it('listProjectTagTree restarts an overlapping level once and discards the first sweep', async () => {
+    const firstPage = (prefix) => Array.from({ length: 100 }, (_, i) => ({
+      id: `${prefix}-${i}`, name: `Tag ${i}`, parent_id: null, children_count: 0,
+    }));
+    const fresh = firstPage('fresh');
+    const listProjectTags = sinon.stub();
+    listProjectTags.onCall(0).resolves({ page: 1, total: 101, items: firstPage('old') });
+    listProjectTags.onCall(1).resolves({ page: 2, total: 101, items: [firstPage('old')[99]] });
+    listProjectTags.onCall(2).resolves({ page: 1, total: 102, items: fresh });
+    listProjectTags.onCall(3).resolves({
+      page: 2, total: 102, items: [{ id: 'last-1' }, { id: 'last-2' }],
+    });
+    const onBeforePage = sinon.stub();
+    const { signal } = new AbortController();
+    const log = fakeLog();
+
+    const result = await listProjectTagTree(
+      { listProjectTags },
+      WORKSPACE,
+      'proj-tree',
+      'parent',
+      log,
+      undefined,
+      { onBeforePage, signal },
+    );
+
+    expect(result.complete).to.equal(true);
+    expect(result.total).to.equal(102);
+    expect(result.items.map((item) => item.id)).to.deep.equal([
+      ...fresh.map((item) => item.id), 'last-1', 'last-2',
+    ]);
+    expect(listProjectTags.getCalls().map((call) => call.args[2].page)).to.deep.equal([1, 2, 1, 2]);
+    expect(onBeforePage.callCount).to.equal(4);
+    for (const call of listProjectTags.getCalls()) {
+      expect(call.args[2]).to.include({ parentId: 'parent', draft: true, signal });
+    }
+    expect(log.warn).to.have.been.calledOnceWith(
+      'listProjectTagTree: restarting overlapping tag level',
+      sinon.match({
+        page: 2, tagId: 'old-99', expectedTotal: 101, uniqueTags: 100,
+      }),
+    );
+  });
+
+  it('listProjectTagTree refuses a restart when overlap consumes the last budgeted page', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ id: `tag-${i}` }));
+    const listProjectTags = sinon.stub().callsFake((_ws, _project, options) => ({
+      page: options.page, total: 101, items: fullPage,
+    }));
+    const log = fakeLog();
+
+    await expect(listProjectTagTree({ listProjectTags }, WORKSPACE, 'proj-tree', '', log, undefined, { maxPages: 2 })).to.be.rejected.then((error) => {
+      expect(error.status).to.equal(503);
+      expect(error.code).to.equal('tagTreeReadIncomplete');
+    });
+    expect(listProjectTags).to.have.been.calledTwice;
+    expect(log.warn).to.have.been.calledOnceWith(
+      'listProjectTagTree: incomplete tag level',
+      sinon.match({
+        reason: 'repeatedTagId', pagesRead: 2, restarted: false, page: 2,
+      }),
+    );
+  });
+
+  it('listProjectTagTree does not recover overlap when the advertised total changes', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ id: `tag-${i}` }));
+    const listProjectTags = sinon.stub();
+    listProjectTags.onCall(0).resolves({ page: 1, total: 101, items: fullPage });
+    listProjectTags.onCall(1).resolves({ page: 2, total: 102, items: [fullPage[99]] });
+    const log = fakeLog();
+
+    await expect(listProjectTagTree({ listProjectTags }, WORKSPACE, 'proj-tree', '', log)).to.be.rejected.then((error) => {
+      expect(error.status).to.equal(503);
+      expect(error.code).to.equal('tagTreeReadIncomplete');
+    });
+    expect(listProjectTags).to.have.been.calledTwice;
+    expect(log.warn).to.have.been.calledOnceWith(
+      'listProjectTagTree: incomplete tag level',
+      sinon.match({ reason: 'inconsistentTotal', restarted: false }),
+    );
+  });
+
+  it('listProjectTagTree keeps the original page budget across an overlap restart', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ id: `tag-${i}` }));
+    const listProjectTags = sinon.stub().callsFake((_ws, _project, options) => ({
+      page: options.page, total: 101, items: fullPage,
+    }));
+
+    await expect(listProjectTagTree({ listProjectTags }, WORKSPACE, 'proj-tree', '', fakeLog(), undefined, { maxPages: 3 })).to.be.rejected.then((error) => {
+      expect(error.code).to.equal('tagTreeLimitExceeded');
+    });
+    expect(listProjectTags.getCalls().map((call) => call.args[2].page)).to.deep.equal([1, 2, 1]);
+  });
+
+  it('listProjectTagTree checks the caller deadline before restarting an overlapping level', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ id: `tag-${i}` }));
+    const listProjectTags = sinon.stub().callsFake((_ws, _project, options) => ({
+      page: options.page, total: 101, items: fullPage,
+    }));
+    const deadlineError = new Error('deadline exceeded');
+    const onBeforePage = sinon.stub();
+    const log = fakeLog();
+    onBeforePage.onCall(2).callsFake(() => {
+      expect(log.warn).to.have.been.calledOnceWith(
+        'listProjectTagTree: restarting overlapping tag level',
+        sinon.match({ page: 2, pagesRead: 2 }),
+      );
+      throw deadlineError;
+    });
+
+    await expect(listProjectTagTree({ listProjectTags }, WORKSPACE, 'proj-tree', '', log, undefined, { onBeforePage })).to.be.rejectedWith('deadline exceeded');
+    expect(listProjectTags).to.have.been.calledTwice;
+    expect(onBeforePage).to.have.been.calledThrice;
+  });
+
+  it('listProjectTagTree does not retry duplicate IDs within a single page', async () => {
+    const listProjectTags = sinon.stub().resolves({
+      page: 1, total: 2, items: [{ id: 'duplicate' }, { id: 'duplicate' }],
+    });
+
+    const log = fakeLog();
+    await expect(listProjectTagTree({ listProjectTags }, WORKSPACE, 'proj-tree', '', log)).to.be.rejected.then((error) => {
+      expect(error.status).to.equal(503);
+      expect(error.code).to.equal('tagTreeReadIncomplete');
+    });
+    expect(listProjectTags).to.have.been.calledOnce;
+    expect(log.warn).to.have.been.calledOnceWith(
+      'listProjectTagTree: incomplete tag level',
+      sinon.match({ reason: 'repeatedTagId', restarted: false }),
+    );
+  });
+
   it('listProjectTagTree invokes onBeforePage before every page of the accumulate loop, '
     + 'stopping further pages once it throws', async () => {
     const fullPage = (page) => Array.from({ length: 100 }, (_, i) => ({

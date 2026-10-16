@@ -886,7 +886,10 @@ export async function listTagsForProject(transport, semrushWorkspaceId, projectI
  *   supplied, is forwarded to EVERY upstream `transport.listProjectTags` call
  *   this issues (same pages as `onBeforePage`) so an already-in-flight page
  *   request — not just the next one — is itself abortable; `onBeforePage`
- *   alone cannot cancel a request that has already gone out.
+ *   alone cannot cancel a request that has already gone out. Accumulated reads
+ *   may restart once on cross-page overlap with consistent totals. `maxPages`
+ *   caps all page requests, including the discarded sweep; `onBeforePage` and
+ *   `signal` apply to restarted requests as well.
  * @returns {Promise<{ items: Array<{
  *   id: string, name: string, parentId: string | null,
  *   childrenCount: number, promptsCount: number,
@@ -945,21 +948,28 @@ export async function listProjectTagTree(
   const PAGE_LIMIT = configuredMaxPages
     ?? MAX_TREE_PAGES_PER_PARENT;
   let page = 1;
+  let pagesRead = 0;
+  let restarted = false;
   let expectedTotal;
   let stoppedEarly = false;
-  const failIncomplete = (reason) => {
+  const failIncomplete = (reason, details = {}) => {
     log?.warn?.('listProjectTagTree: incomplete tag level', {
       semrushWorkspaceId,
       projectId,
       parentId,
       page,
       reason,
+      pagesRead,
+      restarted,
+      expectedTotal,
+      uniqueTags: seenIds.size,
+      ...details,
     });
     const error = new ErrorWithStatusCode('Unable to read the complete tag tree level', 503);
     error.code = ERROR_CODES.TAG_TREE_READ_INCOMPLETE;
     throw error;
   };
-  while (page <= PAGE_LIMIT) {
+  while (pagesRead < PAGE_LIMIT) {
     onBeforePage?.();
     // eslint-disable-next-line no-await-in-loop
     const resp = await transport.listProjectTags(semrushWorkspaceId, projectId, {
@@ -969,6 +979,7 @@ export async function listProjectTagTree(
       ...(draft ? { draft: true } : {}),
       ...(signal ? { signal } : {}),
     });
+    pagesRead += 1;
     if (!resp || !Array.isArray(resp.items)) {
       failIncomplete('malformedPage');
     }
@@ -987,11 +998,38 @@ export async function listProjectTagTree(
     if (batch.some((item) => !item || typeof item.id !== 'string' || !item.id)) {
       failIncomplete('malformedItem');
     }
+    const batchIds = new Set(batch.map((item) => item.id));
+    if (batchIds.size !== batch.length) {
+      failIncomplete('repeatedTagId', { pageItems: batch.length });
+    }
+    const overlap = batch.find((item) => seenIds.has(item.id));
+    if (overlap) {
+      const details = { tagId: overlap.id, pageItems: batch.length };
+      if (restarted || pagesRead >= PAGE_LIMIT) {
+        failIncomplete('repeatedTagId', details);
+      }
+      // Recover overlap only with consistent pagination metadata. Changed totals
+      // still fail closed above. Discard the partial level instead of deduping it.
+      log?.warn?.('listProjectTagTree: restarting overlapping tag level', {
+        semrushWorkspaceId,
+        projectId,
+        parentId,
+        page,
+        pagesRead,
+        expectedTotal,
+        uniqueTags: seenIds.size,
+        ...details,
+      });
+      restarted = true;
+      page = 1;
+      expectedTotal = undefined;
+      items.length = 0;
+      seenIds.clear();
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     let matched = false;
     for (const t of batch) {
-      if (seenIds.has(t.id)) {
-        failIncomplete('repeatedTagId');
-      }
       seenIds.add(t.id);
       // eslint-disable-next-line no-use-before-define
       const [item] = normalizeTreeItems([t]);
@@ -1015,12 +1053,18 @@ export async function listProjectTagTree(
     } else if (batch.length < LIMIT) {
       break;
     }
-    if (page === PAGE_LIMIT) {
+    if (pagesRead >= PAGE_LIMIT) {
       // Ceiling reached with a still-full last page: at least one more page went
       // unread, so this tag level may be truncated. A missing category in the UI
       // is a real symptom, so log it rather than stop silently.
       log?.warn?.('listProjectTagTree: page ceiling hit; tag level may be truncated', {
-        semrushWorkspaceId, projectId, parentId, pages: PAGE_LIMIT, limit: LIMIT,
+        semrushWorkspaceId,
+        projectId,
+        parentId,
+        pages: PAGE_LIMIT,
+        limit: LIMIT,
+        pagesRead,
+        restarted,
       });
       const error = new ErrorWithStatusCode('Unable to read the complete tag tree level', 503);
       if (configuredMaxPages !== undefined) {
