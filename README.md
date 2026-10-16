@@ -48,8 +48,8 @@ owner / 1,000 per org. Names allow 200 JSON-encoded UTF-8 bytes and descriptions
 entries to 384 bytes, so both count limits fit below the 5 MiB catalog ceiling.
 Unreferenced staged revisions are not automatically deleted.
 
-Deploy this API before enabling the UI organization's
-`custom_views_server_storage` feature flag (absent/off retains browser-local storage).
+Deploy and configure this API before using the UI. The UI always persists Custom
+Views through this backend; there is no storage-selection flag or browser-local fallback.
 There is no automatic upload, deletion, or conversion of existing local or
 prototype-dashboard data. Shared organization views are read-only to non-owners;
 named-recipient sharing is not supported. Personal JWT sessions and org-wide LLMO
