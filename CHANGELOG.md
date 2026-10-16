@@ -1,3 +1,10 @@
+# [1.864.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.863.1...v1.864.0) (2026-10-16)
+
+
+### Features
+
+* **llmo:** serve site-level brand claims history to the site's primary brand (LLMO-8457) ([#193](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/193)) ([9354313](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9354313641b5e34b17e5129c21dd7fd288fe84e1)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.863.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.863.0...v1.863.1) (2026-10-16)
 
 
