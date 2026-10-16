@@ -28,4 +28,33 @@ export const FeatureFlagDto = {
     updatedAt: row.updated_at,
     updatedBy: row.updated_by ?? null,
   }),
+
+  /**
+   * Serializes one exact scope for the brand-enrollment gate read.
+   * @param {object|null} row - Snake_case PostgREST row, or null when unset
+   * @param {object} scope - Requested row identity
+   * @param {string} scope.organizationId
+   * @param {'ASO'|'LLMO'} scope.product
+   * @param {string} scope.flagName
+   * @param {string|null} scope.brandId
+   * @returns {object}
+   */
+  toScopeJSON: (row, {
+    organizationId,
+    product,
+    flagName,
+    brandId,
+  }) => (row
+    ? { ...FeatureFlagDto.toJSON(row), brandId: row.brand_id ?? null }
+    : {
+      id: null,
+      organizationId,
+      product,
+      flagName,
+      flagValue: null,
+      createdAt: null,
+      updatedAt: null,
+      updatedBy: null,
+      brandId,
+    }),
 };

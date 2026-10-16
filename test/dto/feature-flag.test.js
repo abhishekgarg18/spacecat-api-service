@@ -50,4 +50,55 @@ describe('FeatureFlagDto', () => {
     });
     expect(json.updatedBy).to.be.null;
   });
+
+  it('serializes exact scoped rows without changing the legacy DTO', () => {
+    const row = {
+      id: 'brand-flag',
+      organization_id: 'org',
+      product: 'LLMO',
+      flag_name: 'prompt_preference_filtering',
+      flag_value: true,
+      created_at: 'c',
+      updated_at: 'u',
+      updated_by: 'admin',
+      brand_id: 'brand',
+    };
+
+    expect(FeatureFlagDto.toJSON(row)).to.not.have.property('brandId');
+    expect(FeatureFlagDto.toScopeJSON(row, {
+      organizationId: 'org',
+      product: 'LLMO',
+      flagName: 'prompt_preference_filtering',
+      brandId: 'brand',
+    })).to.deep.equal({
+      id: 'brand-flag',
+      organizationId: 'org',
+      product: 'LLMO',
+      flagName: 'prompt_preference_filtering',
+      flagValue: true,
+      createdAt: 'c',
+      updatedAt: 'u',
+      updatedBy: 'admin',
+      brandId: 'brand',
+    });
+  });
+
+  it('serializes an unset scope with explicit null fields', () => {
+    expect(FeatureFlagDto.toScopeJSON(null, {
+      organizationId: 'org',
+      product: 'LLMO',
+      flagName: 'prompt_preference_filtering',
+      brandId: null,
+    })).to.deep.equal({
+      id: null,
+      organizationId: 'org',
+      product: 'LLMO',
+      flagName: 'prompt_preference_filtering',
+      flagValue: null,
+      createdAt: null,
+      updatedAt: null,
+      updatedBy: null,
+      brandId: null,
+    });
+  });
 });

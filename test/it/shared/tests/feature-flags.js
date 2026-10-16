@@ -391,6 +391,56 @@ export default function featureFlagsTests(
         expect(serenityEntries[0].flagValue).to.equal(true);
       });
 
+      it('reads independent pilot master and exact brand enrollment states', async () => {
+        const { baseUrl, adminToken } = getServerInfo();
+        const orgWrite = await putFlag(
+          baseUrl,
+          adminToken,
+          `/organizations/${ORG_1_ID}/feature-flags/llmo/prompt_preference_filtering`,
+          { value: false },
+        );
+        const brandWrite = await putFlag(
+          baseUrl,
+          adminToken,
+          `/organizations/${ORG_1_ID}/feature-flags/llmo/prompt_preference_filtering?brandId=${BRAND_1_ID}`,
+          { value: true },
+        );
+        expect(orgWrite.status).to.equal(200);
+        expect(brandWrite.status).to.equal(200);
+        expect(brandWrite.body.brandId).to.equal(BRAND_1_ID);
+
+        const http = getHttpClient();
+        const scoped = await http.admin.get(
+          `/organizations/${ORG_1_ID}/feature-flags?product=LLMO&brandId=${BRAND_1_ID}&flagName=prompt_preference_filtering`,
+        );
+        expect(scoped.status).to.equal(200);
+        expect(scoped.body.organization.flagValue).to.equal(false);
+        expect(scoped.body.organization.brandId).to.be.null;
+        expect(scoped.body.brand.flagValue).to.equal(true);
+        expect(scoped.body.brand.brandId).to.equal(BRAND_1_ID);
+
+        const legacy = await http.admin.get(
+          `/organizations/${ORG_1_ID}/feature-flags?product=LLMO`,
+        );
+        expect(legacy.status).to.equal(200);
+        expect(legacy.body).to.be.an('array');
+        expect(legacy.body.some((flag) => flag.brandId === BRAND_1_ID)).to.equal(false);
+        expect(legacy.body.some((flag) => (
+          flag.flagName === 'prompt_preference_filtering'
+        ))).to.equal(false);
+      });
+
+      it('refuses to write a brand enrollment outside the organization', async () => {
+        const { baseUrl, adminToken } = getServerInfo();
+        const res = await putFlag(
+          baseUrl,
+          adminToken,
+          `/organizations/${ORG_2_ID}/feature-flags/llmo/prompt_preference_filtering?brandId=${BRAND_1_ID}`,
+          { value: true },
+        );
+        expect(res.status).to.equal(404);
+      });
+
       it('surfaces the resolved state on the brand payload (serenityActive)', async () => {
         // End-to-end through real PostgREST: the brand read issues its own
         // feature_flags query, and the wildcard projection has to bring `brand_id`

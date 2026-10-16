@@ -25,7 +25,11 @@ use(sinonChai);
 describe('FeatureFlagsController', () => {
   const sandbox = sinon.createSandbox();
   const organizationId = '123e4567-e89b-42d3-a456-426614174000';
-  const mockOrganization = { getId: () => organizationId };
+  const brandId = '223e4567-e89b-42d3-a456-426614174001';
+  const mockOrganization = {
+    getId: () => organizationId,
+    getImsOrgId: () => 'test-org@AdobeOrg',
+  };
 
   let mockDataAccess;
   let controller;
@@ -95,6 +99,15 @@ describe('FeatureFlagsController', () => {
   });
 
   describe('listByOrganization', () => {
+    function filteredQuery(result) {
+      const query = {
+        eq: sandbox.stub().returnsThis(),
+        limit: sandbox.stub().resolves(result),
+        then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
+      };
+      return query;
+    }
+
     it('returns 503 when PostgREST unavailable', async () => {
       mockDataAccess.services.postgrestClient = {};
       const res = await controller.listByOrganization({
@@ -177,6 +190,318 @@ describe('FeatureFlagsController', () => {
       const body = await res.json();
       expect(body).to.have.length(1);
       expect(body[0].flagName).to.equal('beta');
+      expect(body[0]).to.not.have.property('brandId');
+    });
+
+    it('returns independent exact organization and brand states', async () => {
+      const organizationRow = {
+        id: 'org-flag',
+        organization_id: organizationId,
+        product: 'LLMO',
+        flag_name: 'prompt_preference_filtering',
+        flag_value: false,
+        created_at: 'org-created',
+        updated_at: 'org-updated',
+        updated_by: 'admin',
+        brand_id: null,
+      };
+      const brandRow = {
+        ...organizationRow,
+        id: 'brand-flag',
+        flag_value: true,
+        created_at: 'brand-created',
+        updated_at: 'brand-updated',
+        brand_id: brandId,
+      };
+      const brandQuery = filteredQuery({ data: [{ id: brandId }], error: null });
+      const flagsQuery = filteredQuery({
+        data: [brandRow, organizationRow],
+        error: null,
+      });
+      const from = sandbox.stub().callsFake((table) => ({
+        select: sandbox.stub().returns(table === 'brands' ? brandQuery : flagsQuery),
+      }));
+      mockDataAccess.services.postgrestClient.from = from;
+
+      const res = await controller.listByOrganization({
+        params: { organizationId },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        invocation: {
+          event: {
+            rawQueryString: `product=LLMO&brandId=${brandId.toUpperCase()}&flagName=prompt_preference_filtering`,
+          },
+        },
+      });
+
+      expect(res.status).to.equal(200);
+      expect(await res.json()).to.deep.equal({
+        organization: {
+          id: 'org-flag',
+          organizationId,
+          product: 'LLMO',
+          flagName: 'prompt_preference_filtering',
+          flagValue: false,
+          createdAt: 'org-created',
+          updatedAt: 'org-updated',
+          updatedBy: 'admin',
+          brandId: null,
+        },
+        brand: {
+          id: 'brand-flag',
+          organizationId,
+          product: 'LLMO',
+          flagName: 'prompt_preference_filtering',
+          flagValue: true,
+          createdAt: 'brand-created',
+          updatedAt: 'brand-updated',
+          updatedBy: 'admin',
+          brandId,
+        },
+      });
+      expect(from.firstCall.args).to.deep.equal(['brands']);
+      expect(brandQuery.eq.getCalls().map((call) => call.args)).to.deep.equal([
+        ['id', brandId],
+        ['organization_id', organizationId],
+      ]);
+    });
+
+    it('returns an explicit unset state and false brand row', async () => {
+      const brandRow = {
+        id: 'brand-flag',
+        organization_id: organizationId,
+        product: 'LLMO',
+        flag_name: 'prompt_preference_filtering',
+        flag_value: false,
+        created_at: 'c',
+        updated_at: 'u',
+        updated_by: 'admin',
+        brand_id: brandId,
+      };
+      const brandQuery = filteredQuery({ data: [{ id: brandId }], error: null });
+      const flagsQuery = filteredQuery({ data: [brandRow], error: null });
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => ({
+        select: sandbox.stub().returns(table === 'brands' ? brandQuery : flagsQuery),
+      }));
+
+      const res = await controller.listByOrganization({
+        params: { organizationId },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        invocation: {
+          event: {
+            rawQueryString: `product=LLMO&brandId=${brandId.replace('e', 'E')}&flagName=prompt_preference_filtering`,
+          },
+        },
+      });
+
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.organization).to.deep.equal({
+        id: null,
+        organizationId,
+        product: 'LLMO',
+        flagName: 'prompt_preference_filtering',
+        flagValue: null,
+        createdAt: null,
+        updatedAt: null,
+        updatedBy: null,
+        brandId: null,
+      });
+      expect(body.brand.flagValue).to.equal(false);
+      expect(body.brand.brandId).to.equal(brandId);
+    });
+
+    it('does not inherit enrollment from the organization or another brand', async () => {
+      const organizationRow = {
+        id: 'org-flag',
+        organization_id: organizationId,
+        product: 'LLMO',
+        flag_name: 'prompt_preference_filtering',
+        flag_value: true,
+        brand_id: null,
+      };
+      const anotherBrandRow = {
+        ...organizationRow,
+        id: 'another-brand-flag',
+        brand_id: '323e4567-e89b-42d3-a456-426614174002',
+      };
+      const brandQuery = filteredQuery({ data: [{ id: brandId }], error: null });
+      const flagQuery = filteredQuery({
+        data: [organizationRow, anotherBrandRow],
+        error: null,
+      });
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => ({
+        select: sandbox.stub().returns(table === 'brands' ? brandQuery : flagQuery),
+      }));
+      const res = await controller.listByOrganization({
+        ...baseCtx,
+        params: { organizationId },
+        invocation: {
+          event: {
+            rawQueryString: `product=LLMO&brandId=${brandId}&flagName=prompt_preference_filtering`,
+          },
+        },
+      });
+
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      expect(body.organization.flagValue).to.equal(true);
+      expect(body.brand.flagValue).to.equal(null);
+      expect(body.brand.id).to.equal(null);
+      expect(body.brand.brandId).to.equal(brandId);
+    });
+
+    ['brands', 'feature_flags'].forEach((failedTable) => {
+      it(`returns an error, not off, when scoped ${failedTable} storage is unavailable`, async () => {
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => ({
+          select: sandbox.stub().returns(filteredQuery({
+            data: table === 'brands' ? [{ id: brandId }] : [],
+            error: table === failedTable ? { message: 'database unavailable' } : null,
+          })),
+        }));
+        const res = await controller.listByOrganization({
+          ...baseCtx,
+          params: { organizationId },
+          invocation: {
+            event: {
+              rawQueryString: `product=LLMO&brandId=${brandId}&flagName=prompt_preference_filtering`,
+            },
+          },
+        });
+
+        expect(res.status).to.equal(500);
+        expect(baseCtx.log.error).to.have.been.calledOnce;
+      });
+    });
+
+    it('returns 400 for malformed or incomplete scoped reads', async () => {
+      const malformed = await controller.listByOrganization({
+        params: { organizationId },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        invocation: { event: { rawQueryString: 'product=LLMO&brandId=bad&flagName=x' } },
+      });
+      const missingFlag = await controller.listByOrganization({
+        params: { organizationId },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        invocation: { event: { rawQueryString: `product=LLMO&brandId=${brandId}` } },
+      });
+      const emptyBrand = await controller.listByOrganization({
+        params: { organizationId },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        invocation: {
+          event: { rawQueryString: 'product=LLMO&brandId=&flagName=prompt_preference_filtering' },
+        },
+      });
+
+      expect(malformed.status).to.equal(400);
+      expect(missingFlag.status).to.equal(400);
+      expect(emptyBrand.status).to.equal(400);
+    });
+
+    it('returns 404 when brand does not belong to the organization', async () => {
+      const brandQuery = filteredQuery({ data: [], error: null });
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().returns({
+        select: sandbox.stub().returns(brandQuery),
+      });
+
+      const res = await controller.listByOrganization({
+        params: { organizationId },
+        dataAccess: mockDataAccess,
+        log: { error: sandbox.stub() },
+        invocation: {
+          event: {
+            rawQueryString: `product=LLMO&brandId=${brandId}&flagName=prompt_preference_filtering`,
+          },
+        },
+      });
+
+      expect(res.status).to.equal(404);
+      expect(mockHasAccess).to.have.been.calledOnceWith(mockOrganization);
+    });
+
+    [
+      ['the requested brand', brandId, 200],
+      ['another brand', '323e4567-e89b-42d3-a456-426614174002', 403],
+      ['no brand', null, 403],
+    ].forEach(([label, resourceId, status]) => {
+      it(`checks case-insensitive resource-scoped access when the caller can view ${label}`, async () => {
+        mockHasAdmin.returns(false);
+        const brandQuery = filteredQuery({ data: [{ id: brandId }], error: null });
+        const flagQuery = filteredQuery({ data: [], error: null });
+        const mappingQuery = {
+          eq: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          range: sandbox.stub().returnsThis(),
+          then: (resolve, reject) => Promise.resolve({
+            data: resourceId ? [{
+              resource_id: resourceId,
+              granted_capabilities: ['llmo/can_view'],
+            }] : [],
+            error: null,
+          }).then(resolve, reject),
+        };
+        const queries = {
+          brands: brandQuery,
+          feature_flags: flagQuery,
+          facs_access_mappings: mappingQuery,
+        };
+        const from = sandbox.stub().callsFake((table) => ({
+          select: sandbox.stub().returns(queries[table]),
+        }));
+        mockDataAccess.services.postgrestClient.from = from;
+        const res = await controller.listByOrganization({
+          ...baseCtx,
+          params: { organizationId },
+          attributes: {
+            facs: { enabled: true, product: 'LLMO', subjectId: 'user-1' },
+            authInfo: { hasFacsPermission: () => false },
+          },
+          invocation: {
+            event: {
+              rawQueryString: `product=LLMO&brandId=${brandId.toUpperCase()}&flagName=prompt_preference_filtering`,
+            },
+          },
+        });
+
+        expect(res.status).to.equal(status);
+        expect(mappingQuery.eq).to.have.been.calledWith('ims_org_id', 'test-org@AdobeOrg');
+        expect(mappingQuery.eq).to.have.been.calledWith('product', 'LLMO');
+        expect(mappingQuery.eq).to.have.been.calledWith('resource_type', 'brand');
+        expect(mappingQuery.eq).to.have.been.calledWith('subject_id', 'user-1');
+        expect(from.calledWith('feature_flags')).to.equal(status === 200);
+      });
+    });
+
+    it('returns an error instead of off when brand authorization storage fails', async () => {
+      const brandQuery = filteredQuery({ data: [{ id: brandId }], error: null });
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+        if (table === 'facs_access_mappings') {
+          throw new Error('authorization database unavailable');
+        }
+        return { select: sandbox.stub().returns(brandQuery) };
+      });
+      const res = await controller.listByOrganization({
+        ...baseCtx,
+        params: { organizationId },
+        attributes: {
+          facs: { enabled: true, product: 'LLMO', subjectId: 'user-1' },
+          authInfo: { hasFacsPermission: () => false },
+        },
+        invocation: {
+          event: {
+            rawQueryString: `product=LLMO&brandId=${brandId}&flagName=prompt_preference_filtering`,
+          },
+        },
+      });
+
+      expect(res.status).to.equal(500);
+      expect(baseCtx.log.error).to.have.been.calledOnce;
+      expect(mockDataAccess.services.postgrestClient.from).not.to.have.been.calledWith('feature_flags');
     });
 
     it('returns 500 when list throws', async () => {
@@ -227,6 +552,41 @@ describe('FeatureFlagsController', () => {
   });
 
   const writeParams = { organizationId, product: 'LLMO', flagName: 'beta' };
+
+  [
+    ['putByOrganizationProductAndName', true],
+    ['deleteByOrganizationProductAndName', false],
+  ].forEach(([method, value]) => {
+    [brandId.toUpperCase(), brandId.replace('e', 'E')].forEach((requestedBrandId) => {
+      it(`${method} writes a canonical brand scope for ${requestedBrandId}`, async () => {
+        const row = {
+          id: 'brand-flag',
+          organization_id: organizationId,
+          product: 'LLMO',
+          flag_name: 'beta',
+          flag_value: value,
+          brand_id: brandId,
+        };
+        const insert = stubFlagWrite(row);
+        const ownership = {
+          eq: sandbox.stub().returnsThis(),
+          limit: sandbox.stub().resolves({ data: [{ id: brandId }], error: null }),
+        };
+        mockDataAccess.services.postgrestClient.from.withArgs('brands')
+          .returns({ select: sandbox.stub().returns(ownership) });
+        const res = await controller[method]({
+          ...baseCtx,
+          params: { organizationId, product: 'LLMO', flagName: 'beta' },
+          invocation: { event: { rawQueryString: `brandId=${requestedBrandId}` } },
+        });
+
+        expect(res.status).to.equal(200);
+        expect((await res.json()).brandId).to.equal(brandId);
+        expect(ownership.eq).to.have.been.calledWith('id', brandId);
+        expect(insert.firstCall.args[0]).to.include({ brand_id: brandId, flag_value: value });
+      });
+    });
+  });
 
   describe('putByOrganizationProductAndName', () => {
     it('returns 403 for non-admin', async () => {
@@ -279,6 +639,15 @@ describe('FeatureFlagsController', () => {
       expect(res.status).to.equal(400);
     });
 
+    it('returns 400 for a malformed brand scope', async () => {
+      const res = await controller.putByOrganizationProductAndName({
+        ...baseCtx,
+        params: writeParams,
+        invocation: { event: { rawQueryString: 'brandId=bad' } },
+      });
+      expect(res.status).to.equal(400);
+    });
+
     it('returns 404 when organization not found', async () => {
       mockDataAccess.Organization.findById.resolves(null);
       const res = await controller.putByOrganizationProductAndName({
@@ -286,6 +655,24 @@ describe('FeatureFlagsController', () => {
         params: writeParams,
       });
       expect(res.status).to.equal(404);
+    });
+
+    it('returns 404 when brand is not owned by the organization', async () => {
+      const limit = sandbox.stub().resolves({ data: [], error: null });
+      const eq2 = sandbox.stub().returns({ limit });
+      const eq1 = sandbox.stub().returns({ eq: eq2 });
+      const select = sandbox.stub().returns({ eq: eq1 });
+      mockDataAccess.services.postgrestClient.from = sandbox.stub().returns({ select });
+
+      const res = await controller.putByOrganizationProductAndName({
+        ...baseCtx,
+        params: writeParams,
+        invocation: { event: { rawQueryString: `brandId=${brandId}` } },
+      });
+
+      expect(res.status).to.equal(404);
+      expect(eq1).to.have.been.calledWith('id', brandId);
+      expect(eq2).to.have.been.calledWith('organization_id', organizationId);
     });
 
     it('returns 200 and sets flag_value true', async () => {

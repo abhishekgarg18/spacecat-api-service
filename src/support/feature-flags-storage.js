@@ -163,7 +163,7 @@ export async function readFeatureFlagScopes({
  *   that brand.
  */
 export function resolveFlagRowForBrand(scopes, brandId) {
-  return scopes.brandRows.get(brandId) ?? scopes.orgRow ?? null;
+  return scopes.brandRows.get(brandId?.toLowerCase()) ?? scopes.orgRow ?? null;
 }
 
 /**
@@ -184,6 +184,7 @@ export function resolveFlagRowForBrand(scopes, brandId) {
  * @param {string} params.flagName
  * @param {boolean} params.value
  * @param {string} params.updatedBy
+ * @param {string} [params.brandId] - Exact brand row to write instead of the org row.
  * @param {object} params.postgrestClient
  * @returns {Promise<object>} Raw PostgREST row (snake_case)
  */
@@ -193,6 +194,7 @@ export async function upsertFeatureFlag({
   flagName,
   value,
   updatedBy,
+  brandId,
   postgrestClient,
 }) {
   const { data: existing, error: readError } = await fetchFeatureFlagRows({
@@ -206,7 +208,10 @@ export async function upsertFeatureFlag({
     throw new Error(`Failed to upsert feature flag: ${readError.message}`);
   }
 
-  const current = (existing ?? []).find(isOrgRow);
+  const canonicalBrandId = brandId?.toLowerCase();
+  const current = (existing ?? []).find((row) => (
+    canonicalBrandId ? row.brand_id === canonicalBrandId : isOrgRow(row)
+  ));
   const { data, error } = current
     ? await postgrestClient
       .from('feature_flags')
@@ -222,6 +227,7 @@ export async function upsertFeatureFlag({
         flag_name: flagName,
         flag_value: value,
         updated_by: updatedBy,
+        ...(canonicalBrandId ? { brand_id: canonicalBrandId } : {}),
       })
       .select()
       .single();

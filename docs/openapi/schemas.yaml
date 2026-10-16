@@ -6398,7 +6398,7 @@ FeatureFlagProduct:
 
 FeatureFlag:
   type: object
-  description: Org-scoped boolean feature flag (mysticat `feature_flags`)
+  description: Organization- or brand-scoped boolean feature flag (mysticat `feature_flags`)
   properties:
     id:
       description: Row id (UUIDv7)
@@ -6423,6 +6423,57 @@ FeatureFlag:
       oneOf:
         - type: string
         - type: 'null'
+    brandId:
+      description: Exact brand scope, or null for the organization row
+      oneOf:
+        - $ref: '#/Id'
+        - type: 'null'
+
+FeatureFlagScope:
+  type: object
+  description: Exact organization or brand row state; unset rows have null identity and value fields.
+  required: [id, organizationId, product, flagName, flagValue, createdAt, updatedAt, updatedBy, brandId]
+  properties:
+    id:
+      oneOf:
+        - $ref: '#/Id'
+        - type: 'null'
+    organizationId:
+      $ref: '#/Id'
+    product:
+      $ref: '#/FeatureFlagProduct'
+    flagName:
+      type: string
+    flagValue:
+      oneOf:
+        - type: boolean
+        - type: 'null'
+    createdAt:
+      oneOf:
+        - $ref: '#/DateTime'
+        - type: 'null'
+    updatedAt:
+      oneOf:
+        - $ref: '#/DateTime'
+        - type: 'null'
+    updatedBy:
+      oneOf:
+        - type: string
+        - type: 'null'
+    brandId:
+      oneOf:
+        - $ref: '#/Id'
+        - type: 'null'
+
+FeatureFlagScopePair:
+  type: object
+  description: Independent organization master and exact brand enrollment states; neither scope inherits from the other.
+  required: [organization, brand]
+  properties:
+    organization:
+      $ref: '#/FeatureFlagScope'
+    brand:
+      $ref: '#/FeatureFlagScope'
 
 FeatureFlagList:
   type: array

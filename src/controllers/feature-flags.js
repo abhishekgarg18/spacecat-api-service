@@ -25,10 +25,13 @@ import {
 
 import { FeatureFlagDto } from '../dto/feature-flag.js';
 import AccessControlUtil from '../support/access-control-util.js';
+import { isFacsRebacResource } from '../routes/facs-capabilities.js';
+import { listViewableResourceIds } from '../support/state-access-mapping-utils.js';
 import {
   isValidFeatureFlagName,
   listFeatureFlagsByOrgAndProduct,
   normalizeFeatureFlagProduct,
+  readFeatureFlagScopes,
   upsertFeatureFlag,
 } from '../support/feature-flags-storage.js';
 
@@ -46,9 +49,15 @@ function getQueryParams(context) {
   rawQueryString.split('&').forEach((param) => {
     const [key, value] = param.split('=');
     if (key) {
-      params[decodeURIComponent(key)] = value !== undefined
-        ? decodeURIComponent(value)
-        : '';
+      let decodedKey = key;
+      let decodedValue = value ?? '';
+      try {
+        decodedKey = decodeURIComponent(key);
+        decodedValue = decodeURIComponent(decodedValue);
+      } catch {
+        // Preserve malformed values for the endpoint's normal validation response.
+      }
+      params[decodedKey] = decodedValue;
     }
   });
   return params;
@@ -148,6 +157,38 @@ function FeatureFlagsController(ctx) {
     if (!product) {
       return badRequest('Query parameter "product" is required and must be ASO or LLMO');
     }
+    const brandScoped = Object.prototype.hasOwnProperty.call(query, 'brandId');
+    if (!brandScoped) {
+      // Keep the existing list response and behavior unchanged for unscoped reads.
+      try {
+        const organization = await Organization.findById(organizationId);
+        if (!organization) {
+          return notFound('Organization not found');
+        }
+        if (!await accessControlUtil.hasAccess(organization)) {
+          return forbidden('Only users belonging to the organization can view feature flags');
+        }
+
+        const { postgrestClient } = context.dataAccess.services;
+        const rows = await listFeatureFlagsByOrgAndProduct({
+          organizationId,
+          product,
+          postgrestClient,
+        });
+        return ok(rows.map((r) => FeatureFlagDto.toJSON(r)));
+      } catch (e) {
+        context.log.error(`Error listing feature flags for org ${organizationId}: ${e.message}`);
+        return internalServerError('Failed to list feature flags');
+      }
+    }
+
+    if (!isValidUUID(query.brandId)) {
+      return badRequest('Brand ID is invalid');
+    }
+    if (!isValidFeatureFlagName(query.flagName)) {
+      return badRequest('Query parameter "flagName" is required and must be a valid flag name');
+    }
+    const brandId = query.brandId.toLowerCase();
 
     try {
       const organization = await Organization.findById(organizationId);
@@ -159,15 +200,57 @@ function FeatureFlagsController(ctx) {
       }
 
       const { postgrestClient } = context.dataAccess.services;
-      const rows = await listFeatureFlagsByOrgAndProduct({
+      const { data: brands, error: brandError } = await postgrestClient
+        .from('brands')
+        .select('id')
+        .eq('id', brandId)
+        .eq('organization_id', organizationId)
+        .limit(1);
+      if (brandError) {
+        throw new Error(`Failed to verify brand ownership: ${brandError.message}`);
+      }
+      if (!brands?.length) {
+        return notFound('Brand not found in organization');
+      }
+
+      const facs = context.attributes?.facs;
+      const hasFACSCapability = facs?.enabled
+        && context.attributes?.authInfo?.hasFacsPermission?.(`${facs.product.toLowerCase()}/can_view`);
+      if (facs?.enabled && !hasFACSCapability && isFacsRebacResource(facs.product, 'brand')) {
+        const viewable = await listViewableResourceIds(postgrestClient, {
+          imsOrgId: organization.getImsOrgId(),
+          product: facs.product,
+          resourceType: 'brand',
+          subjectId: facs.subjectId,
+        });
+        if (!viewable.has(brandId)) {
+          return forbidden('User does not have access to this brand');
+        }
+      }
+
+      const scopes = await readFeatureFlagScopes({
         organizationId,
         product,
+        flagName: query.flagName,
         postgrestClient,
       });
-      return ok(rows.map((r) => FeatureFlagDto.toJSON(r)));
+      return ok({
+        organization: FeatureFlagDto.toScopeJSON(scopes.orgRow, {
+          organizationId,
+          product,
+          flagName: query.flagName,
+          brandId: null,
+        }),
+        brand: FeatureFlagDto.toScopeJSON(scopes.brandRows.get(brandId) ?? null, {
+          organizationId,
+          product,
+          flagName: query.flagName,
+          brandId,
+        }),
+      });
     } catch (e) {
-      context.log.error(`Error listing feature flags for org ${organizationId}: ${e.message}`);
-      return internalServerError('Failed to list feature flags');
+      context.log.error(`Error reading scoped feature flag for org ${organizationId}: ${e.message}`);
+      return internalServerError('Failed to read scoped feature flag');
     }
   };
 
@@ -185,6 +268,12 @@ function FeatureFlagsController(ctx) {
       return target;
     }
     const { organizationId, pathProductNorm, flagName } = target;
+    const query = getQueryParams(context);
+    const brandScoped = Object.prototype.hasOwnProperty.call(query, 'brandId');
+    if (brandScoped && !isValidUUID(query.brandId)) {
+      return badRequest('Brand ID is invalid');
+    }
+    const brandId = query.brandId?.toLowerCase();
 
     try {
       const organization = await Organization.findById(organizationId);
@@ -193,6 +282,20 @@ function FeatureFlagsController(ctx) {
       }
 
       const { postgrestClient } = context.dataAccess.services;
+      if (brandScoped) {
+        const { data: brands, error: brandError } = await postgrestClient
+          .from('brands')
+          .select('id')
+          .eq('id', brandId)
+          .eq('organization_id', organizationId)
+          .limit(1);
+        if (brandError) {
+          throw new Error(`Failed to verify brand ownership: ${brandError.message}`);
+        }
+        if (!brands?.length) {
+          return notFound('Brand not found in organization');
+        }
+      }
       const updatedBy = resolveUpdatedBy(context);
       const row = await upsertFeatureFlag({
         organizationId,
@@ -200,9 +303,17 @@ function FeatureFlagsController(ctx) {
         flagName,
         value,
         updatedBy,
+        ...(brandScoped ? { brandId } : {}),
         postgrestClient,
       });
-      return ok(FeatureFlagDto.toJSON(row));
+      return ok(brandScoped
+        ? FeatureFlagDto.toScopeJSON(row, {
+          organizationId,
+          product: pathProductNorm,
+          flagName,
+          brandId,
+        })
+        : FeatureFlagDto.toJSON(row));
     } catch (e) {
       context.log.error(`Error ${logVerb} feature flag for org ${organizationId}: ${e.message}`);
       return internalServerError('Failed to update feature flag');

@@ -1146,6 +1146,30 @@ FeatureFlagListExample:
       updatedAt: "2026-03-26T12:30:00Z"
       updatedBy: "admin@AdobeID"
 
+FeatureFlagScopePairExample:
+  description: Organization master off while the exact brand remains enrolled
+  value:
+    organization:
+      id: "018f3a1e-0000-7b2c-b000-000000000001"
+      organizationId: "987fcdeb-51a2-43d7-9876-543210987654"
+      product: LLMO
+      flagName: prompt_preference_filtering
+      flagValue: false
+      createdAt: "2026-10-13T12:00:00Z"
+      updatedAt: "2026-10-13T12:30:00Z"
+      updatedBy: "admin-user-id"
+      brandId: null
+    brand:
+      id: "018f3a1e-0000-7b2c-b000-000000000002"
+      organizationId: "987fcdeb-51a2-43d7-9876-543210987654"
+      product: LLMO
+      flagName: prompt_preference_filtering
+      flagValue: true
+      createdAt: "2026-10-13T12:05:00Z"
+      updatedAt: "2026-10-13T12:05:00Z"
+      updatedBy: "admin-user-id"
+      brandId: "018f3a1e-0000-7b2c-b000-000000000003"
+
 page-relationships-search-request:
   description: Example request body for on-demand page relationship search
   value:

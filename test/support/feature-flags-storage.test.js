@@ -234,6 +234,56 @@ describe('feature-flags-storage', () => {
       expect(updateEq).to.have.been.calledOnceWith('id', 'row-org');
     });
 
+    it('inserts an exact brand row without changing the organization row', async () => {
+      const { client, insert, update } = makeClient([
+        { id: 'row-org', brand_id: null, flag_value: false },
+      ]);
+
+      await upsertFeatureFlag({
+        organizationId: ORG,
+        product: 'LLMO',
+        flagName: 'beta',
+        value: true,
+        updatedBy: 'admin',
+        brandId: BRAND.toUpperCase(),
+        postgrestClient: client,
+      });
+
+      expect(insert.firstCall.args[0]).to.deep.equal({
+        organization_id: ORG,
+        product: 'LLMO',
+        flag_name: 'beta',
+        flag_value: true,
+        updated_by: 'admin',
+        brand_id: BRAND,
+      });
+      expect(update).to.not.have.been.called;
+    });
+
+    it('updates only the exact brand row when organization and sibling rows exist', async () => {
+      const {
+        client, update, updateEq, insert,
+      } = makeClient([
+        { id: 'row-org', brand_id: null, flag_value: true },
+        { id: 'row-sibling', brand_id: '323e4567-e89b-42d3-a456-426614174002' },
+        { id: 'row-brand', brand_id: BRAND, flag_value: false },
+      ]);
+
+      await upsertFeatureFlag({
+        organizationId: ORG,
+        product: 'LLMO',
+        flagName: 'beta',
+        value: true,
+        updatedBy: 'admin',
+        brandId: BRAND.toUpperCase(),
+        postgrestClient: client,
+      });
+
+      expect(update).to.have.been.calledOnce;
+      expect(updateEq).to.have.been.calledOnceWith('id', 'row-brand');
+      expect(insert).to.not.have.been.called;
+    });
+
     it('throws when the org-row lookup fails', async () => {
       const { client } = makeClient([], { readError: { message: 'read boom' } });
 
@@ -557,6 +607,7 @@ describe('feature-flags-storage', () => {
     it('prefers the brand override over the org row', () => {
       const scopes = { orgRow, brandRows: new Map([[BRAND, brandRow]]) };
       expect(resolveFlagRowForBrand(scopes, BRAND)).to.equal(brandRow);
+      expect(resolveFlagRowForBrand(scopes, BRAND.toUpperCase())).to.equal(brandRow);
     });
 
     it('falls back to the org row for a brand with no override', () => {
