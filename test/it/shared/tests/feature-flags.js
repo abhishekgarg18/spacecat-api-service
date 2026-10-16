@@ -393,11 +393,10 @@ export default function featureFlagsTests(
 
       it('reads independent pilot master and exact brand enrollment states', async () => {
         const { baseUrl, adminToken } = getServerInfo();
-        const orgWrite = await putFlag(
-          baseUrl,
-          adminToken,
-          `/organizations/${ORG_1_ID}/feature-flags/llmo/prompt_preference_filtering`,
-          { value: false },
+        // PUT always writes true and ignores the body; DELETE writes false.
+        const orgWrite = await fetch(
+          `${baseUrl}/organizations/${ORG_1_ID}/feature-flags/llmo/prompt_preference_filtering`,
+          { method: 'DELETE', headers: { Authorization: `Bearer ${adminToken}`, 'x-product': 'ASO' } },
         );
         const brandWrite = await putFlag(
           baseUrl,
