@@ -26,7 +26,6 @@ const ENV = {
   // origin lives in Vault and is never committed.
   BRAND24_BASE_URL: 'https://brand24.example.test',
   BRAND24_API_KEY: 'test-api-key',
-  BRAND24_PROJECT_IDS: JSON.stringify({ [BRAND_ID]: PROJECT_ID }),
 };
 
 const BASE_PATH = `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/market-discovery`;
@@ -38,13 +37,13 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-/** Stubs the one brand read the controller makes: `resolveBrandUuid`'s org-scoped id lookup. */
-function postgrestFor({ brandRow }) {
+/** Stubs the one brand read the controller makes: the org-scoped brand and its project id. */
+function postgrestFor({ brandRow, error = null }) {
   const builder = {
     select: () => builder,
     eq: () => builder,
     ilike: () => builder,
-    maybeSingle: () => Promise.resolve({ data: brandRow, error: null }),
+    maybeSingle: () => Promise.resolve({ data: error ? null : brandRow, error }),
   };
   return { from: () => builder };
 }
@@ -78,7 +77,9 @@ describe('Market Discovery Controller', () => {
     const dataAccess = {
       Organization: { findById: sandbox.stub().resolves({ getId: () => ORG_ID }) },
       services: {
-        postgrestClient: postgrestFor({ brandRow: { id: BRAND_ID } }),
+        postgrestClient: postgrestFor({
+          brandRow: { id: BRAND_ID, brand24_project_id: PROJECT_ID },
+        }),
       },
     };
 
@@ -166,17 +167,27 @@ describe('Market Discovery Controller', () => {
 
     it('returns 404 without calling upstream when the brand has no configured project', async () => {
       fetchStub = sandbox.stub(globalThis, 'fetch');
-      const unmapped = MarketDiscoveryController(baseCtx, log, {
-        ...ENV,
-        BRAND24_PROJECT_IDS: '{}',
+      reqCtx.dataAccess.services.postgrestClient = postgrestFor({
+        brandRow: { id: BRAND_ID, brand24_project_id: null },
       });
-      const response = await unmapped.getMentions(requestFor('mentions'));
+      const response = await controller.getMentions(requestFor('mentions'));
       expect(response.status).to.equal(404);
       expect(fetchStub).to.not.have.been.called;
     });
   });
 
   describe('unexpected failures', () => {
+    it('does not call upstream when the brand lookup fails', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      reqCtx.dataAccess.services.postgrestClient = postgrestFor({
+        error: new Error('private DB details'),
+      });
+      const response = await controller.getMentions(requestFor('mentions'));
+      expect(response.status).to.equal(500);
+      expect(JSON.stringify(await response.json())).not.to.include('private DB details');
+      expect(fetchStub).to.not.have.been.called;
+    });
+
     it('returns 500 with Market Discovery context when the data layer throws', async () => {
       reqCtx.dataAccess.Organization.findById.rejects(new Error('postgrest exploded'));
 
@@ -191,9 +202,7 @@ describe('Market Discovery Controller', () => {
   describe('upstream call and response mapping (shared by all five actions)', () => {
     it('returns 500 when Brand24 credentials are not configured', async () => {
       // The brand is mapped, so this gets past project resolution and fails on the credentials.
-      const unconfigured = MarketDiscoveryController(baseCtx, log, {
-        BRAND24_PROJECT_IDS: ENV.BRAND24_PROJECT_IDS,
-      });
+      const unconfigured = MarketDiscoveryController(baseCtx, log, {});
       const response = await unconfigured.getMentions(requestFor('mentions'));
       expect(response.status).to.equal(500);
     });

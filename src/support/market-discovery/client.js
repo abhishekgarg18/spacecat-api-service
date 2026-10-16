@@ -37,9 +37,9 @@ export const UPSTREAM_TIMEOUT_MS = 8_000;
  * error — a bad API key or a vendor outage surfacing as 400 both misdirects the caller and hides
  * the incident from any alerting that watches 5xx.
  *
- * 404 is ours too: the project id comes from `BRAND24_PROJECT_IDS`, so "no such project" means
- * that map is stale, which is the expected drift mode of config-held mappings. Reporting it as
- * 400 would blame the caller and keep the condition out of every 5xx alarm.
+ * 404 is ours too: the project id comes from `brands.brand24_project_id`, so "no such
+ * project" means that value is stale (for example the project was deleted in Brand24).
+ * Reporting it as 400 would blame the caller and keep the condition out of every 5xx alarm.
  */
 function statusForUpstream(httpStatus) {
   if (httpStatus === 429) {
@@ -156,8 +156,8 @@ export async function callBrand24Endpoint({
     ? upstreamBody.message
     : 'The Market Discovery data provider rejected the request';
   const status = statusForUpstream(upstreamResponse.status);
-  // A 400 here on a well-formed request usually means the project id in `BRAND24_PROJECT_IDS`
-  // is stale or mistyped — log it so that is diagnosable without reproducing the request.
+  // A 400 here on a well-formed request usually means the stored project id is stale or
+  // mistyped — log it so that is diagnosable without reproducing the request.
   log?.warn(`[market-discovery] endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status} status=${status} message=${upstreamMessage}`);
   // The upstream message is echoed only when the caller can act on it. For our own failures
   // (credentials, rate limit, vendor outage) it describes Brand24's internals, so it stays in

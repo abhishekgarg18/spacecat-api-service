@@ -51,12 +51,11 @@ import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spaceca
 import AccessControlUtil from '../support/access-control-util.js';
 import { cachedOk } from '../support/cached-response.js';
 import { requirePostgrest } from '../support/postgrest-availability.js';
-import { resolveBrandUuid } from '../support/prompts-storage.js';
-import { getBrandIdentity } from '../support/brands-storage.js';
 import { callBrand24Endpoint } from '../support/market-discovery/client.js';
+import { lookupBrand24Project } from '../support/market-discovery/project-resolver.js';
+import { getBrandIdentity } from '../support/brands-storage.js';
 import { getBrand24Endpoint } from '../support/market-discovery/endpoints.js';
 import { validateLimit } from '../support/market-discovery/validation.js';
-import { resolveBrand24ProjectId } from '../support/market-discovery/project-resolver.js';
 import { createEventsRelevanceFilter } from '../support/market-discovery/events-relevance-filter.js';
 import {
   normalizeMarketDiscoveryData,
@@ -151,24 +150,11 @@ function MarketDiscoveryController(context, log, env) {
     }
 
     const { postgrestClient } = reqContext.dataAccess.services;
-    const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
-    if (!brandUuid) {
-      // Also the shape a PostgREST fault takes, since `resolveBrandUuid` returns null for both a
-      // missing row and a failed query. Logged so the two are distinguishable in an incident.
-      log.info(`[market-discovery] brand not resolved org=${spaceCatId} brand=${brandId}`);
-      return { response: notFound(`Brand not found: ${brandId}`) };
-    }
-
-    const projectResult = await resolveBrand24ProjectId(brandUuid, { env, log });
+    const projectResult = await lookupBrand24Project(spaceCatId, brandId, { postgrestClient, log });
     if (!projectResult.ok) {
-      if (projectResult.status === 404) {
-        // The likeliest real-world failure of this feature: a brand missing from
-        // BRAND24_PROJECT_IDS. Logged with the brand so "customer sees no data" is greppable.
-        log.warn(`[market-discovery] no configured project for brand=${brandUuid} org=${spaceCatId}`);
-      }
       return { response: toErrorResponse(projectResult) };
     }
-    return { projectId: projectResult.projectId, brandUuid };
+    return { projectId: projectResult.projectId, brandUuid: projectResult.brandUuid };
   };
 
   /** The hostname of a site base URL, or undefined when there is none or it does not parse. */

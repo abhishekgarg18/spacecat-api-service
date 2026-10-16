@@ -11,7 +11,6 @@
  */
 
 import { POSTGREST_WRITER_JWT } from './shared/postgrest-jwt.js';
-import { BRAND_1_ID } from './shared/seed-ids.js';
 
 // Market Discovery — vendor mock (test/it/shared/helpers/market-discovery-mock.js). The project id
 // is configuration, so the IT suite maps BRAND_1 to one; every other seeded brand is deliberately
@@ -171,6 +170,5 @@ export function buildEnv(publicKeyB64) {
     // BRAND24_BASE_URL like any other environment.
     BRAND24_BASE_URL: `http://localhost:${process.env.IT_BRAND24_MOCK_PORT || '8445'}`,
     BRAND24_API_KEY: IT_BRAND24_API_KEY,
-    BRAND24_PROJECT_IDS: JSON.stringify({ [BRAND_1_ID]: IT_BRAND24_PROJECT_ID }),
   };
 }

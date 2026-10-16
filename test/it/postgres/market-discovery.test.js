@@ -11,7 +11,7 @@
  */
 
 import { ctx } from './harness.js';
-import { resetPostgres } from './seed.js';
+import { resetPostgres, seedMarketDiscoveryFixture } from './seed.js';
 import { startBrand24Mock } from '../shared/helpers/market-discovery-mock.js';
 import { IT_BRAND24_PROJECT_ID, IT_BRAND24_API_KEY } from '../env.js';
 import marketDiscoveryTests from '../shared/tests/market-discovery.js';
@@ -39,5 +39,8 @@ describe('Market Discovery (postgres)', () => {
     }
   });
 
-  marketDiscoveryTests(() => ctx.httpClient, resetPostgres, () => brand24Mock);
+  marketDiscoveryTests(() => ctx.httpClient, async () => {
+    await resetPostgres();
+    await seedMarketDiscoveryFixture();
+  }, () => brand24Mock);
 });

@@ -335,7 +335,7 @@ service at a mock rather than the vendor, but keeps the request real:
 | Mock server | `shared/helpers/market-discovery-mock.js` — plain `node:http` on `127.0.0.1` |
 | Port | `IT_BRAND24_MOCK_PORT`, default `8445` (8443/8444 belong to the Semrush mocks) |
 | Lifecycle | `postgres/market-discovery.test.js` `before`/`after` — this is the only suite that needs it, so the harness doesn't own it |
-| Service config | `env.js`: `BRAND24_BASE_URL` → the mock, `BRAND24_API_KEY`, and `BRAND24_PROJECT_IDS` mapping `BRAND_1` to a project id |
+| Service config | `env.js`: `BRAND24_BASE_URL` points at the mock and `BRAND24_API_KEY` authenticates requests. `seedMarketDiscoveryFixture()` sets `brands.brand24_project_id` for `BRAND_1`. |
 
 Unlike the Semrush mocks this needs no container and no TLS — it is a few dozen lines in-repo,
 because Brand24's surface here is five read-only GETs.
@@ -353,8 +353,9 @@ Two things make it worth being a real server rather than an in-process stub:
 
 `failWith(status, body)` drives the upstream-failure paths, which is how the suite pins the
 status split: vendor 401 → 502, 429 → 503, 5xx → 502, and `200` + `{status:"error"}` → 400 with
-the vendor's message. **A brand's project id is configuration** (`BRAND24_PROJECT_IDS`), so a
-brand absent from the map is asserted to 404 with no upstream call at all.
+the vendor's message. **A brand's project id is persisted** in `brands.brand24_project_id`, so a
+brand without one is asserted to 404 with no upstream call at all. The data-service image must
+include the migration that adds the column.
 
 ## Running Locally
 
@@ -434,7 +435,6 @@ The test harness auto-configures all environment variables. No `.env` file is ne
 | `POSTGREST_API_KEY` | Writer JWT for mutations |
 | `AUTH_PUBLIC_KEY_B64` | Ephemeral ES256 public key |
 | `BRAND24_BASE_URL` | `http://localhost:8445` (the Brand24 mock) |
-| `BRAND24_PROJECT_IDS` | `{"<BRAND_1_ID>":"9876543"}` — brand → vendor project map |
 
 ## CI Pipeline
 

@@ -295,7 +295,7 @@ export default function getRouteHandlers(
     // Brand-independent global model catalog (add-brand wizard, before a brand exists).
     'GET /v2/orgs/:spaceCatId/serenity/models': serenityController.listOrgModels,
     // Market Discovery (Brand24-backed). Brand-scoped so the routes carry a ReBAC resource; the
-    // vendor project id is read server-side from BRAND24_PROJECT_IDS, keyed by brand uuid, and is
+    // vendor project id is read server-side from `brands.brand24_project_id` and is
     // never part of the URL.
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/ai-summary': marketDiscoveryController.getAiSummary,

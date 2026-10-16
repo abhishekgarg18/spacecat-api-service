@@ -14,6 +14,7 @@
 import { execFileSync, execSync, spawn } from 'child_process';
 
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
+import { IT_BRAND24_PROJECT_ID } from '../env.js';
 import {
   ABV_CONSUMER_ID,
   ABV_CONSUMER_CLIENT_ID,
@@ -369,6 +370,21 @@ export async function seedBrandMarketsFixture() {
   // brand_to_semrush_projects does not grant INSERT to postgrest_anon, so seed
   // with the writer JWT (same as feature_flags above).
   await insertRows('brand_to_semrush_projects', brandSemrushProjects, { asWriter: true });
+}
+
+// BRAND_1 starts without a Brand24 project; only the Market Discovery suite opts in.
+export async function seedMarketDiscoveryFixture() {
+  const res = await fetch(`${POSTGREST_URL}/brands?id=eq.${BRAND_1_ID}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${POSTGREST_WRITER_JWT}`,
+    },
+    body: JSON.stringify({ brand24_project_id: IT_BRAND24_PROJECT_ID }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to seed brands.brand24_project_id: ${res.status} ${await res.text()}`);
+  }
 }
 
 export async function seedBrandClaimsHeadFixture() {
