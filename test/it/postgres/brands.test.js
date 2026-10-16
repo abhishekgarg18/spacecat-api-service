@@ -39,6 +39,118 @@ brandsTests(() => ctx.httpClient, resetPostgres, {
   withCompetitorWriteBlocked,
 });
 
+describe('Brands v2 competitor URL validation boundaries', () => {
+  const client = () => createWriterPostgrestClient({
+    env: {
+      POSTGREST_URL: `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`,
+      POSTGREST_API_KEY: POSTGREST_WRITER_JWT,
+    },
+  });
+  before(() => resetPostgres());
+
+  it('retains competitor identity and URL on HTTP re-upsert and omitted-collection PATCH', async () => {
+    const path = `/v2/orgs/${ORG_1_ID}/brands`;
+    const created = await ctx.httpClient.admin.post(path, {
+      name: 'HTTP competitor URL identity',
+      status: 'pending',
+      competitors: [{
+        name: 'Rival', url: ' HTTPS://RIVAL.EXAMPLE:0443/A?Q=%2f#Frag ', aliases: ['Original'],
+      }],
+    });
+    expect(created.status).to.equal(201);
+    const stored = () => client().from('competitors').select('id,url,aliases')
+      .eq('brand_id', created.body.id)
+      .single();
+    const before = await stored();
+    expect(before.error).to.equal(null);
+    const upserted = await ctx.httpClient.admin.post(path, {
+      name: created.body.name,
+      status: 'pending',
+      competitors: [{ name: 'Rival' }],
+    });
+    expect(upserted.status).to.equal(201);
+    expect(upserted.body.id).to.equal(created.body.id);
+    const patched = await ctx.httpClient.admin.patch(`${path}/${created.body.id}`, {
+      description: 'Collection omitted',
+    });
+    expect(patched.status).to.equal(200);
+    expect(patched.body.description).to.equal('Collection omitted');
+    expect(patched.body.competitors).to.deep.equal(created.body.competitors);
+    const after = await stored();
+    expect(after.error).to.equal(null);
+    expect(after.data).to.deep.equal(before.data);
+    expect(after.data.url).to.equal('https://rival.example:0443/A?Q=%2f#Frag');
+  });
+
+  it('rejects invalid active-create competitors before provisioning or brand persistence', async () => {
+    const path = `/v2/orgs/${ORG_1_ID}/brands`;
+    for (const url of [null, '', 'https://user:password@rival.example']) {
+      // eslint-disable-next-line no-await-in-loop
+      const rejected = await ctx.httpClient.admin.post(path, {
+        name: 'Invalid active competitor URL',
+        status: 'active',
+        urls: [{ value: 'https://brand.example' }],
+        semrushMarket: { location: 'US', language: 'en' },
+        competitors: [{ name: 'Invalid Rival', url }],
+      });
+      expect(rejected.status).to.equal(400);
+      expect(rejected.body.message).to.include('Competitor "Invalid Rival"');
+    }
+    const listed = await ctx.httpClient.admin.get(path);
+    expect(listed.status).to.equal(200);
+    expect(listed.body.brands.map((brand) => brand.name))
+      .not.to.include('Invalid active competitor URL');
+  });
+
+  it('rejects approval of URL-less historical candidates but still permits rejection', async () => {
+    const path = `/v2/orgs/${ORG_1_ID}/brands`;
+    const created = await ctx.httpClient.admin.post(path, {
+      name: 'Historical competitor URL review', status: 'pending',
+    });
+    expect(created.status).to.equal(201);
+    const brandId = created.body.id;
+    const writer = client();
+    const candidates = [
+      { name: 'Null URL Rival', url: null },
+      { name: 'Blank URL Rival', url: '' },
+    ];
+    const { error } = await writer.from('competitors').insert(candidates.map((candidate) => ({
+      ...candidate,
+      organization_id: ORG_1_ID,
+      brand_id: brandId,
+      source: 'discovered',
+      status: 'pending',
+    })));
+    expect(error).to.equal(null);
+    const brandPath = `${path}/${brandId}`;
+    for (const { name } of candidates) {
+      // eslint-disable-next-line no-await-in-loop
+      const approved = await ctx.httpClient.admin.patch(`${brandPath}/competitors/status`, {
+        name, status: 'active',
+      });
+      expect(approved.status).to.equal(400);
+      expect(approved.body.message).to.include(name);
+      // eslint-disable-next-line no-await-in-loop
+      const unchanged = await writer.from('competitors').select('url,status')
+        .eq('brand_id', brandId)
+        .eq('name', name)
+        .single();
+      expect(unchanged.error).to.equal(null);
+      expect(unchanged.data.status).to.equal('pending');
+      // eslint-disable-next-line no-await-in-loop
+      const rejected = await ctx.httpClient.admin.patch(`${brandPath}/competitors/status`, {
+        name, status: 'ignored',
+      });
+      expect(rejected.status).to.equal(200);
+      expect(rejected.body).to.include({ name, status: 'ignored' });
+    }
+    const after = await ctx.httpClient.admin.get(brandPath);
+    expect(after.status).to.equal(200);
+    expect(after.body.updatedAt).to.equal(created.body.updatedAt);
+    expect(after.body.competitors).to.deep.equal([]);
+  });
+});
+
 describe('Brand configuration writer predicates', () => {
   const baseUrl = `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`;
   const PostgrestClient = createDataAccess({ postgrestUrl: baseUrl })
@@ -64,6 +176,113 @@ describe('Brand configuration writer predicates', () => {
       semrushSubWorkspaceId: 'writer-predicate-workspace',
       postgrestClient: client(),
     });
+  });
+
+  it('competitor URL re-upserts retain identity and omitted URLs while aliases remain editable', async () => {
+    const brand = await upsertBrand({
+      organizationId: ORG_1_ID,
+      brand: {
+        name: 'Competitor URL identity',
+        status: 'pending',
+        competitors: [{
+          name: 'Rival',
+          url: ' HTTPS://RIVAL.EXAMPLE:0443/A/../B?Q=X#Frag ',
+          regions: ['US'],
+          aliases: ['Rival alias'],
+        }],
+      },
+      postgrestClient: client(),
+    });
+    const stored = () => client().from('competitors').select('*')
+      .eq('organization_id', ORG_1_ID)
+      .eq('brand_id', brand.id)
+      .single();
+    const { data: before, error: beforeError } = await stored();
+    expect(beforeError).to.equal(null);
+    await upsertBrand({
+      organizationId: ORG_1_ID,
+      brand: {
+        name: brand.name, status: 'pending', competitors: [{ name: 'Rival', regions: ['GB'] }],
+      },
+      postgrestClient: client(),
+    });
+    const { data: retained, error: retainedError } = await stored();
+    expect(retainedError).to.equal(null);
+    expect(retained.id).to.equal(before.id);
+    expect(retained.url).to.equal('https://rival.example:0443/A/../B?Q=X#Frag');
+    expect(retained.source).to.equal('customer');
+    expect(retained.status).to.equal('active');
+    expect(retained.regions).to.deep.equal(['GB']);
+    expect(retained.aliases).to.deep.equal(['Rival alias']);
+    await updateBrand({
+      organizationId: ORG_1_ID,
+      brandId: brand.id,
+      updates: { competitors: [{ name: 'Rival', aliases: [] }] },
+      postgrestClient: client(),
+    });
+    const { data: cleared, error: clearedError } = await stored();
+    expect(clearedError).to.equal(null);
+    expect(cleared.id).to.equal(before.id);
+    expect(cleared.url).to.equal(retained.url);
+    expect(cleared.aliases).to.deep.equal([]);
+  });
+
+  it('competitor URL validation rejects explicit invalid duplicates before the parent mutation', async () => {
+    const before = await getBrandById(ORG_1_ID, winner.id, client());
+    await expect(updateBrand({
+      organizationId: ORG_1_ID,
+      brandId: winner.id,
+      updates: {
+        description: 'Must not be persisted',
+        competitors: [
+          { name: 'Rival', url: 'https://rival.example' },
+          { name: 'Rival', url: null },
+        ],
+      },
+      postgrestClient: client(),
+    })).to.be.rejected.and.eventually.include({ status: 400, code: 'invalid_competitor_url' });
+    const after = await getBrandById(ORG_1_ID, winner.id, client());
+    expect(after.updatedAt).to.equal(before.updatedAt);
+    expect(after.description).to.equal(before.description);
+  });
+
+  it('competitor URL omission cannot overwrite a concurrent URL change', async () => {
+    const brand = await upsertBrand({
+      organizationId: ORG_1_ID,
+      brand: {
+        name: 'Competitor URL race',
+        status: 'pending',
+        competitors: [{ name: 'Rival', url: 'https://rival.example', aliases: ['Original'] }],
+      },
+      postgrestClient: client(),
+    });
+    let changed = false;
+    const racing = client(async (url, options) => {
+      if (!changed && options.method === 'PATCH' && new URL(url).pathname.endsWith('/competitors')) {
+        changed = true;
+        expect(JSON.parse(options.body)).not.to.have.property('url');
+        const { error } = await client().from('competitors')
+          .update({ url: 'https://rival.example/concurrent' })
+          .eq('organization_id', ORG_1_ID)
+          .eq('brand_id', brand.id);
+        expect(error).to.equal(null);
+      }
+      return fetch(url, options);
+    });
+    await expect(updateBrand({
+      organizationId: ORG_1_ID,
+      brandId: brand.id,
+      updates: { competitors: [{ name: 'Rival', aliases: ['Losing edit'] }] },
+      postgrestClient: racing,
+    })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_stale_write' });
+    expect(changed).to.equal(true);
+    const { data: retained, error } = await client().from('competitors').select('url,aliases')
+      .eq('organization_id', ORG_1_ID)
+      .eq('brand_id', brand.id)
+      .single();
+    expect(error).to.equal(null);
+    expect(retained.url).to.equal('https://rival.example/concurrent');
+    expect(retained.aliases).to.deep.equal(['Original']);
   });
 
   it('keeps the winning save token usable after two primary recovery snapshots', async () => {

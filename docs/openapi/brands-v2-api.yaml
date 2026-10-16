@@ -110,6 +110,35 @@ v2-brands-for-org:
       their review lifecycle. Supplied brand and child configuration scopes are
       preserved regardless of Semrush binding; explicit empty arrays remain empty.
 
+      Every new competitor requires a valid absolute HTTP(S) URL with a hostname.
+      Surrounding whitespace is trimmed and only scheme and hostname are lowercased.
+      Explicit ports and path/query/fragment bytes are preserved. Credentials,
+      malformed authority, internal whitespace/control characters and backslashes
+      are rejected; DNS and reachability are not checked. An exact existing name
+      may omit its URL only when its stored URL is valid; omission never rewrites
+      that URL. Explicit null, blank or invalid URLs return `400` identifying the
+      competitor before provisioning, vendor/configuration writes or self-filtering.
+      Existing competitor identities and review lifecycle are retained on re-upsert.
+      Pending or ignored discoveries are not promoted by re-upsert. Parent and
+      child writes are independent transactions: a concurrent competitor change can
+      cause an error after committed parent, sibling or earlier competitor writes. POST does
+      not return PATCH's partial-save recovery metadata; reload the brand before
+      retrying rather than assuming the request rolled every write back.
+
+      Preliminary validation and review reads are snapshots. A recently created
+      or reviewed competitor may not yet be visible in that snapshot, producing a
+      fail-closed `400` for URL omission, `404` for a missing review candidate, or
+      `409` for a changed candidate. Reload and retry after the saved state becomes
+      visible; approval and reconciliation retain their conditional writer guards.
+
+      Legacy configuration imports use the singular `url` when present, otherwise
+      the first historical `urls` entry. When neither field is present, the URL
+      remains omitted and requires a valid exact-name stored URL. Explicit invalid
+      values are rejected, not dropped or replaced by another URL. Existing rows
+      without a valid URL require
+      identity-scoped repair before a save that includes them or review approval;
+      reads continue to expose historical nullable URLs.
+
       An active anchored brand without a workspace uses its persisted UUID and
       primary site for the pre-vendor occupancy check before first provisioning.
       Its own binding is not a conflict. Another owner returns 409 siteUrlTaken
@@ -278,6 +307,16 @@ v2-brand-for-org:
       Nested arrays use full-replace semantics, except competitors are reconciled
       by exact, case-sensitive name within the brand. Retained active competitors
       keep their identity, source and status while URL, regions and aliases are editable.
+      Every new competitor requires a valid absolute HTTP(S) URL without credentials.
+      An existing exact name may omit URL only when its stored URL is valid; the
+      guarded update excludes the URL field on omission, rather than copying a
+      potentially stale value. Explicit null, blank and invalid URLs return `400`
+      identifying the competitor before vendor or configuration mutations and before
+      self-filtering. Validation applies to every submitted entry, including
+      duplicates and protected review candidates. Scheme and hostname are lowercased
+      after surrounding whitespace is trimmed; explicit ports and the complete
+      path/query/fragment suffix are preserved. No DNS or reachability check is made.
+      Omitted or null collections are untouched. `[]` removes active customer rows.
       Omitting aliases on a retained competitor preserves them; `[]` clears them;
       a supplied string array replaces them after trimming and case-insensitive deduplication.
       New competitors are customer-authored and active regardless of supplied provenance.
@@ -1186,6 +1225,11 @@ v2-brand-competitor-status-for-org:
       Only review candidates (entries with a non-customer `source`) can be
       updated; customer-configured entries are edited through the brand
       PATCH instead and return 404 here.
+      Approval requires a valid stored absolute HTTP(S) URL and returns `400`
+      identifying the competitor when its URL is missing or invalid. Rejection
+      remains available for historical candidates without a URL. Approval uses
+      guarded identity, URL and lifecycle predicates; a candidate that changes
+      between the read and write returns `409 brand_stale_write`, not `404`.
     operationId: setBrandCompetitorStatusForOrgV2
     security:
       - session_token: []
@@ -1227,6 +1271,23 @@ v2-brand-competitor-status-for-org:
         description: |
           Organization or brand not found, or the competitor (`name`) is not a
           review candidate of this brand.
+      '409':
+        description: >-
+          The approval candidate changed concurrently (code: brand_stale_write).
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - message
+                - code
+              properties:
+                message:
+                  type: string
+                code:
+                  type: string
+                  enum:
+                    - brand_stale_write
       '500':
         $ref: './responses.yaml#/500'
       '503':

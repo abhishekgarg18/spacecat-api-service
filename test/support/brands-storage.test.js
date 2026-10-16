@@ -81,6 +81,20 @@ describe('brands-storage', () => {
   const BRAND_ID = '22222222-2222-4222-8222-222222222222';
   const PRODUCT_SITE_ID = '33333333-3333-4333-8333-333333333333';
 
+  describe('prepareBrandCompetitors', () => {
+    it('fails closed when an omitted URL cannot be checked against stored identity', async () => {
+      const client = {
+        from: () => createChainableQuery({ data: null, error: { message: 'reader unavailable' } }),
+      };
+      await expect(brandsStorage.prepareBrandCompetitors({
+        competitors: [{ name: 'Rival' }],
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        postgrestClient: client,
+      })).to.be.rejectedWith('Failed to validate competitors: reader unavailable');
+    });
+  });
+
   describe('brandBelongsToSite', () => {
     ['primary', 'linked'].forEach((membership) => {
       [false, true].forEach((uppercaseRequest) => {
@@ -649,6 +663,26 @@ describe('brands-storage', () => {
   });
 
   describe('setBrandCompetitorStatus', () => {
+    [null, '', 'https://user:password@rival.example'].forEach((url) => {
+      it(`rejects approval of an invalid stored URL ${JSON.stringify(url)} without writing`, async () => {
+        const query = {
+          select: sinon.stub().returnsThis(),
+          eq: sinon.stub().returnsThis(),
+          neq: sinon.stub().returnsThis(),
+          in: sinon.stub().returnsThis(),
+          update: sinon.spy(),
+          maybeSingle: sinon.stub().resolves({
+            data: {
+              id: 'rival', url, source: 'discovered', status: 'pending',
+            },
+            error: null,
+          }),
+        };
+        await expect(setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', { from: () => query }, 'reviewer')).to.be.rejectedWith('Competitor "Rival"');
+        expect(query.update).not.to.have.been.called;
+      });
+    });
+
     it('returns null without a client or name', async () => {
       expect(await setBrandCompetitorStatus(BRAND_ID, 'La-Z-Boy', 'active', null, 'a@b.co')).to.be.null;
       expect(await setBrandCompetitorStatus(BRAND_ID, '', 'active', { from: () => {} }, 'a@b.co')).to.be.null;
@@ -656,6 +690,8 @@ describe('brands-storage', () => {
 
     it('updates the row status (approve) and returns the mapped entry', async () => {
       const row = {
+        id: '44444444-4444-4444-8444-444444444444',
+        updated_at: '2026-10-16T08:00:00Z',
         name: 'La-Z-Boy',
         url: 'https://la-z-boy.com',
         aliases: [],
@@ -675,10 +711,13 @@ describe('brands-storage', () => {
       const client = { from: sinon.stub().returns(query) };
       const result = await setBrandCompetitorStatus(BRAND_ID, row.name, 'active', client, 'a@b.co');
       expect(query.update.firstCall.args[0]).to.include({ status: 'active' });
+      expect(query.eq).to.have.been.calledWithExactly('updated_at', row.updated_at);
       // Candidate-scoped: customer-authored rows are never approved/rejected.
-      expect(query.neq).to.have.been.calledOnceWithExactly('source', 'customer');
+      expect(query.neq).to.have.been.calledTwice;
+      expect(query.neq).to.have.been.calledWithExactly('source', 'customer');
       // Lifecycle-scoped: a soft-deleted or expired row is never revived by a review decision.
-      expect(query.in).to.have.been.calledOnceWithExactly('status', ['pending', 'active', 'ignored']);
+      expect(query.in).to.have.been.calledTwice;
+      expect(query.in).to.have.been.calledWithExactly('status', ['pending', 'active', 'ignored']);
       expect(result).to.deep.equal({
         name: row.name, url: row.url, aliases: [], regions: ['US'], source: 'discovered', status: 'active',
       });
@@ -697,6 +736,37 @@ describe('brands-storage', () => {
       expect(await setBrandCompetitorStatus(BRAND_ID, 'Nope', 'ignored', client, 'a@b.co')).to.be.null;
     });
 
+    it('distinguishes a missing approval candidate from a lost guarded approval', async () => {
+      const candidate = {
+        id: '44444444-4444-4444-8444-444444444444',
+        url: 'https://rival.example',
+        source: 'discovered',
+        status: 'pending',
+        updated_at: '2026-10-16T08:00:00Z',
+      };
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        neq: sinon.stub().returnsThis(),
+        in: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub(),
+      };
+      const client = { from: () => query };
+      query.maybeSingle.onCall(0).resolves({ data: null, error: null });
+      expect(await setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer')).to.be.null;
+      expect(query.update).not.to.have.been.called;
+      query.maybeSingle.onCall(1).resolves({ data: candidate, error: null });
+      query.maybeSingle.onCall(2).resolves({ data: null, error: null });
+      const error = await setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer')
+        .then(() => null, (caught) => caught);
+      expect(error).to.include({ status: 409, code: 'brand_stale_write' });
+      expect(query.update).to.have.been.calledOnce;
+      expect(query.eq).to.have.been.calledWithExactly('id', candidate.id);
+      expect(query.eq).to.have.been.calledWithExactly('url', candidate.url);
+      expect(query.eq).to.have.been.calledWithExactly('updated_at', candidate.updated_at);
+    });
+
     it('throws when PostgREST returns an error', async () => {
       const query = {
         update: sinon.stub().returnsThis(),
@@ -708,7 +778,7 @@ describe('brands-storage', () => {
       };
       const client = { from: sinon.stub().returns(query) };
       await expect(setBrandCompetitorStatus(BRAND_ID, 'La-Z-Boy', 'active', client, 'a@b.co'))
-        .to.be.rejectedWith('Failed to set competitor status: boom');
+        .to.be.rejectedWith('Failed to read competitor status: boom');
     });
   });
 
@@ -3088,7 +3158,12 @@ describe('brands-storage', () => {
       regions,
       brand_aliases: [{ alias: 'Alias', regions }],
       competitors: [{
-        name: 'Rival', url: 'https://rival.example', regions,
+        id: 'rival-id',
+        name: 'Rival',
+        url: 'https://rival.example',
+        regions,
+        source: 'customer',
+        status: 'active',
       }],
       brand_associated_brands: [{
         name: 'Related', url: 'https://related.example', regions,
@@ -3188,7 +3263,7 @@ describe('brands-storage', () => {
           expect(parent).to.include({ semrush_sub_workspace_id: binding });
         }
         expect(parent.regions).to.deep.equal(['US']);
-        expect(client.capturedCalls.upsert.filter((call) => call.table !== 'brands')).to.have.length(5);
+        expect(client.capturedCalls.upsert.filter((call) => call.table !== 'brands')).to.have.length(4);
         client.capturedCalls.upsert.filter((call) => call.table !== 'brands').forEach((call) => {
           call.row.forEach((row) => expect(row.regions, call.table).to.deep.equal(['US']));
         });
@@ -3212,7 +3287,7 @@ describe('brands-storage', () => {
               { data: writer, error: null },
               { data: touched, error: null },
             ],
-            competitors: { data: [{ name: 'Rival', status: 'active' }], error: null },
+            competitors: { data: touched.competitors[0], error: null },
           });
           const result = operation === 'upsert'
             ? await upsertBrand({
@@ -3830,7 +3905,12 @@ describe('brands-storage', () => {
         const writes = [];
         const candidateQueries = [];
         const candidate = {
-          name: key, url: key, regions: ['US'], source: 'discovered', status: 'pending',
+          id: 'candidate',
+          name: key,
+          url: table === 'competitors' ? 'https://rival.example' : key,
+          regions: ['US'],
+          source: 'discovered',
+          status: 'pending',
         };
         const model = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
         const client = {
@@ -3895,7 +3975,12 @@ describe('brands-storage', () => {
 
       it(`changes only review status for the bound ${table} row`, async () => {
         const candidate = {
-          name: key, url: key, regions: ['US'], source: 'discovered', status: 'active',
+          id: 'candidate',
+          name: key,
+          url: table === 'competitors' ? 'https://rival.example' : key,
+          regions: ['US'],
+          source: 'discovered',
+          status: 'active',
         };
         const client = createCapturingClient({
           [table]: { data: candidate, error: null },
@@ -3906,15 +3991,20 @@ describe('brands-storage', () => {
           { table, row: { status: 'active', updated_by: 'reviewer' } },
         ]);
         expect(client.capturedCalls.eq).to.deep.include({ table, col: 'brand_id', val: BRAND_ID });
-        expect(client.capturedCalls.neq).to.deep.equal([
+        expect(client.capturedCalls.neq).to.deep.include(
           { table, col: 'source', val: 'customer' },
-        ]);
+        );
       });
     }
 
     it('reviews without needing the parent binding', async () => {
       const client = createCapturingClient({
-        competitors: { data: { name: 'Rival', regions: ['US'] }, error: null },
+        competitors: {
+          data: {
+            id: 'rival', name: 'Rival', url: 'https://rival.example', regions: ['US'],
+          },
+          error: null,
+        },
       });
       const result = await setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer');
       expect(result.regions).to.deep.equal(['US']);
@@ -3923,7 +4013,12 @@ describe('brands-storage', () => {
 
     it('does not issue a region reconciliation write for a reviewed bound row', async () => {
       const client = createCapturingClient({
-        competitors: { data: { name: 'Rival', regions: ['US'] }, error: null },
+        competitors: {
+          data: {
+            id: 'rival', name: 'Rival', url: 'https://rival.example', regions: ['US'],
+          },
+          error: null,
+        },
       });
       const result = await setBrandCompetitorStatus(BRAND_ID, 'Rival', 'active', client, 'reviewer');
       expect(result.regions).to.deep.equal(['US']);
@@ -5028,7 +5123,7 @@ describe('brands-storage', () => {
       const fullBrandRow = makeBrandRow({
         name: 'Test',
         brand_aliases: [{ alias: 'TB', regions: ['US'] }, { alias: 'T', regions: [] }],
-        competitors: [{ name: 'Rival', url: null, regions: [] }],
+        competitors: [{ name: 'Rival', url: 'https://rival.example', regions: [] }],
       });
 
       const postgrestClient = createTableMockClient({
@@ -5045,7 +5140,7 @@ describe('brands-storage', () => {
         brand: {
           name: 'Test',
           brandAliases: [{ name: 'TB', regions: ['US'] }, { name: 'T' }],
-          competitors: [{ name: 'Rival' }],
+          competitors: [{ name: 'Rival', url: 'https://rival.example' }],
         },
         postgrestClient,
         updatedBy: 'user@test.com',
@@ -5056,7 +5151,7 @@ describe('brands-storage', () => {
         { name: 'T', regions: [] },
       ]);
       expect(result.competitors).to.deep.equal([{
-        name: 'Rival', url: null, aliases: [], regions: [], source: 'customer', status: 'active',
+        name: 'Rival', url: 'https://rival.example', aliases: [], regions: [], source: 'customer', status: 'active',
       }]);
     });
 
@@ -5071,7 +5166,12 @@ describe('brands-storage', () => {
         organizationId: ORG_ID,
         brand: {
           name: 'Test',
-          competitors: [{ name: 'Mine' }, { name: 'Found', source: 'discovered', status: 'pending' }],
+          competitors: [
+            { name: 'Mine', url: 'https://mine.example' },
+            {
+              name: 'Found', url: 'https://found.example', source: 'discovered', status: 'pending',
+            },
+          ],
           relatedBrands: [{ name: 'Sub', source: 'ai_generated', status: 'active' }],
         },
         postgrestClient,
@@ -5079,7 +5179,8 @@ describe('brands-storage', () => {
       const upserted = (table) => postgrestClient.capturedCalls.upsert
         .filter((call) => call.table === table)
         .flatMap((call) => call.row);
-      expect(upserted('competitors').map((row) => row.name)).to.deep.equal(['Mine']);
+      expect(postgrestClient.capturedCalls.insert.filter((call) => call.table === 'competitors')
+        .flatMap((call) => call.row.map((row) => row.name))).to.deep.equal(['Mine']);
       expect(upserted('brand_associated_brands')).to.deep.equal([]);
     });
 
@@ -5120,7 +5221,7 @@ describe('brands-storage', () => {
       // rather than falling back to [].
       const fullBrandRow = makeBrandRow({
         competitors: [{
-          name: 'AliasRival', url: null, aliases: ['AR', 'A.R.'], regions: [],
+          name: 'AliasRival', url: 'https://alias.example', aliases: ['AR', 'A.R.'], regions: [],
         }],
       });
 
@@ -5136,14 +5237,14 @@ describe('brands-storage', () => {
         organizationId: ORG_ID,
         brand: {
           name: 'Test',
-          competitors: [{ name: 'AliasRival', aliases: ['AR', 'A.R.'] }],
+          competitors: [{ name: 'AliasRival', url: 'https://alias.example', aliases: ['AR', 'A.R.'] }],
         },
         postgrestClient,
       });
 
       expect(result.competitors).to.deep.equal([{
         name: 'AliasRival',
-        url: null,
+        url: 'https://alias.example',
         aliases: ['AR', 'A.R.'],
         regions: [],
         source: 'customer',
@@ -5166,13 +5267,22 @@ describe('brands-storage', () => {
 
     it('throws when competitor delete fails', async () => {
       const postgrestClient = createTableMockClient({
-        brands: { data: { id: BRAND_ID, name: 'Test' }, error: null },
+        brands: {
+          data: {
+            id: BRAND_ID,
+            name: 'Test',
+            competitors: [{
+              id: 'rival', name: 'Rival', source: 'customer', status: 'active',
+            }],
+          },
+          error: null,
+        },
         competitors: { data: null, error: { message: 'comp delete error' } },
       });
 
       await expect(upsertBrand({
         organizationId: ORG_ID,
-        brand: { name: 'Test', competitors: [{ name: 'Rival' }] },
+        brand: { name: 'Test', competitors: [] },
         postgrestClient,
       })).to.be.rejectedWith('Failed to clear competitors: comp delete error');
     });
@@ -5928,7 +6038,7 @@ describe('brands-storage', () => {
       const aliasesUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brand_aliases');
       expect(aliasesUpsert.row[0].regions).to.deep.equal(['US']);
 
-      const competitorsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'competitors');
+      const competitorsUpsert = client.capturedCalls.insert.find((c) => c.table === 'competitors');
       expect(competitorsUpsert.row[0].regions).to.deep.equal(['US']);
 
       const socialUpsert = client.capturedCalls.upsert
@@ -5965,7 +6075,7 @@ describe('brands-storage', () => {
       const aliasesUpsert = client.capturedCalls.upsert.find((c) => c.table === 'brand_aliases');
       expect(aliasesUpsert.row[0].regions).to.deep.equal(['US']);
 
-      const competitorsUpsert = client.capturedCalls.upsert.find((c) => c.table === 'competitors');
+      const competitorsUpsert = client.capturedCalls.insert.find((c) => c.table === 'competitors');
       expect(competitorsUpsert.row[0].regions).to.deep.equal(['US']);
 
       const socialUpsert = client.capturedCalls.upsert
@@ -5999,7 +6109,7 @@ describe('brands-storage', () => {
       expect(result.brandAliases).to.deep.equal([{ name: 'StringAlias', regions: [] }]);
     });
 
-    it('accepts string competitors (not objects) in competitors', async () => {
+    it('rejects string competitors without a stored valid URL before brand writes', async () => {
       const fullBrandRow = makeBrandRow({
         competitors: [{ name: 'StringRival', url: null, regions: [] }],
       });
@@ -6012,20 +6122,11 @@ describe('brands-storage', () => {
         competitors: { data: null, error: null },
       });
 
-      const result = await upsertBrand({
+      await expect(upsertBrand({
         organizationId: ORG_ID,
         brand: { name: 'Test', competitors: ['StringRival'] },
         postgrestClient,
-      });
-
-      expect(result.competitors).to.deep.equal([{
-        name: 'StringRival',
-        url: null,
-        aliases: [],
-        regions: [],
-        source: 'customer',
-        status: 'active',
-      }]);
+      })).to.be.rejectedWith('Competitor "StringRival"');
     });
 
     it('uses empty paths array when site base_url is not in pathsByBase map', async () => {
@@ -7132,7 +7233,7 @@ describe('brands-storage', () => {
       const rival = (overrides = {}) => ({
         id: 'rival-id',
         name: 'Rival',
-        url: null,
+        url: 'https://rival.example',
         aliases: ['Stored Alias'],
         regions: [],
         source: 'customer',
@@ -7163,7 +7264,11 @@ describe('brands-storage', () => {
               error: null,
             },
           ],
-          competitors: responses,
+          competitors: responses.map((response) => ({
+            ...response,
+            data: Array.isArray(response.data) && response.data[0]?.name
+              ? response.data[0] : response.data,
+          })),
         });
         return {
           client,
@@ -7177,12 +7282,45 @@ describe('brands-storage', () => {
         };
       };
 
-      it('preserves omitted aliases without deleting or rewriting a retained competitor', async () => {
-        const { client, result } = save([rival()], [{ name: 'Rival' }]);
-        expect((await result).competitors[0].aliases).to.deep.equal(['Stored Alias']);
-        expect(client.capturedCalls.update.filter((c) => c.table === 'competitors')).to.deep.equal([]);
-        expect(client.capturedCalls.delete).to.deep.equal([]);
-        expect(client.capturedCalls.insert).to.deep.equal([]);
+      [null, '', 'https://user:password@rival.example'].forEach((url) => {
+        it(`rejects explicit invalid URL ${JSON.stringify(url)} before any configuration write`, async () => {
+          const { client, result } = save([rival()], [{ name: 'Rival', url }]);
+          await expect(result).to.be.rejectedWith('Competitor "Rival"');
+          expect(client.capturedCalls.update).to.deep.equal([]);
+          expect(client.capturedCalls.insert).to.deep.equal([]);
+          expect(client.capturedCalls.delete).to.deep.equal([]);
+          expect(client.capturedCalls.upsert).to.deep.equal([]);
+        });
+      });
+
+      it('omits URL from a guarded alias edit while retaining identity and concurrency predicates', async () => {
+        const stored = rival({ updated_at: '2026-10-16T08:00:00Z' });
+        const { client, result } = save([stored], [{ name: 'Rival', aliases: ['New'] }], [{
+          data: [rival({ aliases: ['New'] })], error: null,
+        }]);
+        await result;
+        const patch = client.capturedCalls.update.find((call) => call.table === 'competitors').row;
+        expect(patch).not.to.have.property('url');
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
+        [
+          ['id', 'rival-id'], ['organization_id', ORG_ID], ['brand_id', BRAND_ID],
+          ['name', 'Rival'], ['source', 'customer'], ['status', 'active'],
+          ['url', 'https://rival.example'], ['updated_at', stored.updated_at],
+        ].forEach(([col, val]) => {
+          expect(client.capturedCalls.eq).to.deep.include({ table: 'competitors', col, val });
+        });
+      });
+
+      [[{ name: 'Rival' }], ['Rival']].forEach((competitors) => {
+        it(`preserves omitted URL and aliases for ${JSON.stringify(competitors)}`, async () => {
+          const { client, result } = save([rival()], competitors);
+          const saved = (await result).competitors[0];
+          expect(saved).to.include({ url: 'https://rival.example' });
+          expect(saved.aliases).to.deep.equal(['Stored Alias']);
+          expect(client.capturedCalls.update.filter((c) => c.table === 'competitors')).to.deep.equal([]);
+          expect(client.capturedCalls.delete).to.deep.equal([]);
+          expect(client.capturedCalls.insert).to.deep.equal([]);
+        });
       });
 
       it('returns stored bound competitor regions without rewriting omitted discoveries', async () => {
@@ -7224,20 +7362,15 @@ describe('brands-storage', () => {
             expect(response.competitors[0]).to.include({ source, status: 'active' });
             expect(response.competitors[0].aliases).to.deep.equal(normalized);
             expect(response.competitors[0]).not.to.have.property('id');
-            expect(client.capturedCalls.upsert).to.deep.equal([{
+            expect(client.capturedCalls.update.filter((c) => c.table === 'competitors')).to.deep.equal([{
               table: 'competitors',
-              row: [{
-                organization_id: ORG_ID,
-                brand_id: BRAND_ID,
-                name: 'Rival',
+              row: {
                 aliases: normalized,
-                url: null,
                 regions: [],
                 updated_by: 'editor',
-              }],
-              opts: { onConflict: 'brand_id,name' },
+              },
             }]);
-            expect(client.capturedCalls.update.filter((c) => c.table === 'competitors')).to.deep.equal([]);
+            expect(client.capturedCalls.upsert).to.deep.equal([]);
             expect(client.capturedCalls.delete).to.deep.equal([]);
             expect(client.capturedCalls.insert).to.deep.equal([]);
           }
@@ -7281,7 +7414,7 @@ describe('brands-storage', () => {
       it('inserts case-variant names separately with customer provenance despite spoofing', async () => {
         const newRow = rival({ id: 'new-id', name: 'rival', aliases: [] });
         const { client, result } = save([rival({ source: 'discovered' })], [{
-          name: 'rival', source: 'ai_generated', status: 'pending',
+          name: 'rival', url: 'https://lower.example', source: 'ai_generated', status: 'pending',
         }], [{ data: [newRow], error: null }]);
         expect((await result).competitors.map((c) => c.name)).to.deep.equal(['Rival', 'rival']);
         expect(client.capturedCalls.insert[0].row).to.have.lengthOf(1);
@@ -7298,10 +7431,11 @@ describe('brands-storage', () => {
         expect((await result).competitors[0].aliases).to.deep.equal(['Authoritative']);
       });
 
-      it('inserts string-form entries and uses the first exact duplicate', async () => {
+      it('inserts URL-bearing entries and uses the first exact duplicate', async () => {
         const returned = rival({ name: 'String Rival', aliases: [] });
         const { client, result } = save([], [
-          'String Rival', { name: 'String Rival', aliases: ['Second occurrence'] },
+          { name: 'String Rival', url: 'https://string.example' },
+          { name: 'String Rival', url: 'https://second.example', aliases: ['Second occurrence'] },
         ], [{ data: [returned], error: null }]);
         expect((await result).competitors[0].aliases).to.deep.equal([]);
         expect(client.capturedCalls.insert.filter((call) => call.table === 'competitors'))
@@ -7322,7 +7456,7 @@ describe('brands-storage', () => {
           const error = await updateBrand({
             organizationId: ORG_ID,
             brandId: BRAND_ID,
-            updates: { competitors: failure === 'insert' ? [{ name: 'New' }] : [] },
+            updates: { competitors: failure === 'insert' ? [{ name: 'New', url: 'https://new.example' }] : [] },
             postgrestClient: client,
           }).then(() => null, (caught) => caught);
           expect(error.message).to.include({
@@ -7352,8 +7486,9 @@ describe('brands-storage', () => {
           expect(response.competitors.map((row) => row.name)).to.deep.equal(['Rival']);
           expect(response.competitors[0].aliases).to.deep.equal(['New']);
           expect(response.updatedAt).to.equal('2026-01-03T00:00:00Z');
-          expect(client.capturedCalls.upsert).to.have.lengthOf(1);
-          expect(client.capturedCalls.upsert[0].row.map((row) => row.name)).to.deep.equal(['Rival']);
+          expect(client.capturedCalls.upsert).to.deep.equal([]);
+          expect(client.capturedCalls.update.filter((call) => call.table === 'competitors'))
+            .to.have.lengthOf(1);
           expect(client.from.withArgs('brands').callCount).to.equal(3);
           expect(client.capturedCalls.eq).to.deep.include({
             table: 'brands', col: 'updated_at', val: makeBrandRow().updated_at,
@@ -7457,7 +7592,7 @@ describe('brands-storage', () => {
 
       [
         ['delete', [], { data: [], error: null }],
-        ['insert', [{ name: 'New' }], { data: null, error: { code: '23505' } }],
+        ['insert', [{ name: 'New', url: 'https://new.example' }], { data: null, error: { code: '23505' } }],
       ].forEach(([operation, entries, response]) => {
         it(`fails explicitly on a concurrent ${operation} conflict without an upsert fallback`, async () => {
           const { client, result } = save([rival()], entries, [response]);
@@ -7473,20 +7608,17 @@ describe('brands-storage', () => {
         });
       });
 
-      it('fails when the bulk upsert reached a row that was concurrently reviewed or replaced', async () => {
-        for (const raced of [{ status: 'ignored' }, { id: 'recreated-id' }]) {
-          const { client, result } = save([rival()], [{ name: 'Rival', aliases: ['New'] }], [{
-            data: [{
-              id: 'rival-id', name: 'Rival', status: 'active', ...raced,
-            }],
-            error: null,
-          }]);
-          // eslint-disable-next-line no-await-in-loop
-          const error = await result.then(() => null, (caught) => caught);
-          expect(error).to.include({ status: 409, code: 'brand_stale_write' });
-          expect(error.competitorRecovery.previousCompetitors[0]).to.include({ name: 'Rival' });
-          expect(client.capturedCalls.upsert[0].row[0]).not.to.have.any.keys('source', 'status');
-        }
+      it('fails without mutation when a guarded competitor update loses a race', async () => {
+        const { client, result } = save([rival()], [{ name: 'Rival', aliases: ['New'] }], [{
+          data: null,
+          error: null,
+        }]);
+        const error = await result.then(() => null, (caught) => caught);
+        expect(error).to.include({ status: 409, code: 'brand_stale_write' });
+        expect(error.competitorRecovery).to.equal(undefined);
+        expect(client.capturedCalls.update.find((call) => call.table === 'competitors').row)
+          .not.to.have.any.keys('source', 'status', 'url');
+        expect(client.capturedCalls.upsert).to.deep.equal([]);
       });
 
       it('retains the original baseline and settles other child writes after a partial row conflict', async () => {
@@ -7497,13 +7629,10 @@ describe('brands-storage', () => {
         });
         const client = createCapturingClient({
           brands: { data: makeBrandRow({ competitors: original }), error: null },
-          competitors: {
-            data: [
-              { id: 'rival-id', name: 'Rival', status: 'active' },
-              { id: 'later-id', name: 'Later', status: 'ignored' },
-            ],
-            error: null,
-          },
+          competitors: [
+            { data: rival({ aliases: ['New'] }), error: null },
+            { data: null, error: null },
+          ],
           brand_aliases: aliases,
         });
         let settled = false;
@@ -7555,7 +7684,7 @@ describe('brands-storage', () => {
         expect(result.updatedAt).to.equal('writer-token');
         expect(result.competitors).to.deep.equal([{
           name: 'Rival',
-          url: null,
+          url: 'https://rival.example',
           regions: [],
           aliases: ['Current'],
           source: 'discovered',
@@ -8049,7 +8178,7 @@ describe('brands-storage', () => {
       const mine = {
         id: 'mine',
         name: 'Mine',
-        url: null,
+        url: 'https://mine.example',
         aliases: [],
         regions: [],
         source: 'customer',
@@ -8083,13 +8212,13 @@ describe('brands-storage', () => {
           // A GET -> edit -> PATCH round-trip echoes every listed entry back.
           competitors: [
             {
-              name: 'Mine', url: null, aliases: [], regions: [],
+              name: 'Mine', url: 'https://mine.example', aliases: [], regions: [],
             },
             {
-              name: 'Approved', url: null, aliases: [], regions: [], source: 'discovered', status: 'active',
+              name: 'Approved', url: 'https://approved.example', aliases: [], regions: [], source: 'discovered', status: 'active',
             },
             {
-              name: 'Pending', url: null, aliases: [], regions: [], source: 'discovered', status: 'pending',
+              name: 'Pending', url: 'https://pending.example', aliases: [], regions: [], source: 'discovered', status: 'pending',
             },
           ],
           socialAccounts: [{

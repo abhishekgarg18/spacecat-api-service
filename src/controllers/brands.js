@@ -87,6 +87,7 @@ import {
   setBrandCompetitorStatus,
   setBrandAssociatedBrandStatus,
   withoutReviewCandidates,
+  prepareBrandCompetitors,
   getBrandBySite,
   assertPrimarySiteAvailable,
   resolveBrandUpsertStatus,
@@ -2554,9 +2555,9 @@ function BrandsController(ctx, log, env) {
 
   const createBrandForOrg = async (context) => {
     const { spaceCatId } = context.params || {};
-    // Discovered/AI-generated entries echoed back from a read are review candidates, not
-    // customer input — drop them before any validation or Semrush work sees them.
-    const brandData = withoutReviewCandidates(context.data);
+    // Competitors are validated before review candidates are filtered; the other
+    // discovered/AI-generated collections are not customer input.
+    const brandData = withoutReviewCandidates(context.data, { preserveCompetitors: true });
 
     // One shared write-budget deadline for the whole request, computed at the
     // true request entry (before auth/loadBrand/provisioning) so intent
@@ -2615,6 +2616,19 @@ function BrandsController(ctx, log, env) {
 
       const { postgrestClient } = context.dataAccess.services;
       const updatedBy = context.attributes?.authInfo?.profile?.email || 'system';
+
+      if (brandData.competitors !== undefined) {
+        brandData.competitors = await prepareBrandCompetitors({
+          competitors: brandData.competitors,
+          organizationId: spaceCatId,
+          brandName: brandData.name,
+          postgrestClient,
+          log,
+        });
+        brandData.competitors = withoutReviewCandidates({
+          competitors: brandData.competitors,
+        }).competitors;
+      }
 
       // Semrush-prompts mode (serenity dual-mode): the UI sends an initial market
       // (location + language). Provision the brand's Semrush sub-workspace +
@@ -2991,6 +3005,16 @@ function BrandsController(ctx, log, env) {
       const brandUuid = await resolveBrandUuid(spaceCatId, brandId, postgrestClient);
       if (!brandUuid) {
         return notFound(`Brand not found: ${brandId}`);
+      }
+
+      if (updates.competitors !== undefined) {
+        updates.competitors = await prepareBrandCompetitors({
+          competitors: updates.competitors,
+          organizationId: spaceCatId,
+          brandId: brandUuid,
+          postgrestClient,
+          log,
+        });
       }
 
       // A pending serenity brand is activated only through /serenity/activate,

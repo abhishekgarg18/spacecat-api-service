@@ -34,6 +34,40 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
   describe('Brands v2 competitor aliases', () => {
     before(() => resetData());
 
+    it('rejects invalid competitor saves and preserves an omitted exact-name URL', async () => {
+      const http = getHttpClient();
+      const createPath = `/v2/orgs/${ORG_1_ID}/brands`;
+      const invalid = await http.admin.post(createPath, {
+        name: 'Invalid Competitor URL', status: 'pending', competitors: [{ name: 'Missing' }],
+      });
+      expect(invalid.status).to.equal(400);
+      expect(invalid.body.message).to.include('Missing');
+      const created = await http.admin.post(createPath, {
+        name: 'URL Contract IT',
+        status: 'pending',
+        competitors: [{ name: 'Rival', url: ' HTTPS://EXAMPLE.COM:443/a/../b?Q=%2f#Frag ' }],
+      });
+      expect(created.status).to.equal(201);
+      const path = `${createPath}/${created.body.id}`;
+      const saved = await http.admin.patch(path, {
+        competitors: [{ name: 'Rival', aliases: ['R'] }],
+      });
+      expect(saved.status).to.equal(200);
+      expect(saved.body.competitors[0].url).to.equal('https://example.com:443/a/../b?Q=%2f#Frag');
+      for (const url of [null, '', 'https://user:password@example.com']) {
+        // eslint-disable-next-line no-await-in-loop
+        const rejected = await http.admin.patch(path, {
+          description: 'Must not persist', competitors: [{ name: 'Rival', url }],
+        });
+        expect(rejected.status).to.equal(400);
+      }
+      const kept = await http.admin.get(path);
+      expect(kept.body.updatedAt).to.equal(saved.body.updatedAt);
+      expect(kept.body.description).not.to.equal('Must not persist');
+      const renamed = await http.admin.patch(path, { competitors: [{ name: 'rival' }] });
+      expect(renamed.status).to.equal(400);
+    });
+
     [true, false].forEach((echoUnchanged) => {
       it(`does not return a concurrently rejected ${echoUnchanged ? 'unchanged' : 'omitted'} discovery`, async function test() {
         if (!fixtures.withCompetitorWriteBlocked || !fixtures.reviewCandidates) {
@@ -43,7 +77,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         const created = await http.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
           name: `Concurrent Competitor ${echoUnchanged}`,
           status: 'pending',
-          competitors: [{ name: 'Own Rival', aliases: ['Original'] }],
+          competitors: [{ name: 'Own Rival', url: 'https://own-rival.example', aliases: ['Original'] }],
         });
         expect(created.status, JSON.stringify(created.body)).to.equal(201);
         const path = `/v2/orgs/${ORG_1_ID}/brands/${created.body.id}`;
@@ -52,7 +86,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         if (echoUnchanged) {
           entries.push({
             name: 'Accepted Rival',
-            url: null,
+            url: 'https://accepted-rival.example',
             regions: [],
             aliases: [],
             source: 'ai_generated',
@@ -92,7 +126,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         name: 'Competitor Alias Brand',
         status: 'pending',
         region: ['US'],
-        competitors: [{ name: 'Rival', aliases: ['Original'] }],
+        competitors: [{ name: 'Rival', url: 'https://rival.example', aliases: ['Original'] }],
       });
       expect(created.status, JSON.stringify(created.body)).to.equal(201);
       const path = `/v2/orgs/${ORG_1_ID}/brands/${created.body.id}`;
@@ -125,7 +159,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
         competitors: [
           { name: 'Rival' },
           {
-            name: 'rival', aliases: ['Lower'], source: 'discovered', status: 'ignored',
+            name: 'rival', url: 'https://lower.example', aliases: ['Lower'], source: 'discovered', status: 'ignored',
           },
         ],
       });
@@ -159,7 +193,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(saved.status).to.equal(200);
       expect(saved.body.competitors).to.deep.equal([{
         name: 'Accepted Rival',
-        url: null,
+        url: 'https://accepted-rival.example',
         aliases: ['Accepted Alias'],
         regions: [],
         source: 'ai_generated',

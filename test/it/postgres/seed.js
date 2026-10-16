@@ -524,7 +524,7 @@ export async function seedBrandBoundConfigurationFixture(brandId) {
     {
       ...base,
       name: 'Accepted discovery',
-      url: null,
+      url: 'https://accepted-discovery.example',
       regions: ['US'],
       source: 'discovered',
       status: 'active',
@@ -553,7 +553,13 @@ export async function seedBrandBoundConfigurationFixture(brandId) {
 export async function seedBrandReviewCandidatesFixture(brandId) {
   const base = { organization_id: ORG_1_ID, brand_id: brandId, updated_by: 'seed' };
   const competitor = (name, source, status) => ({
-    ...base, name, url: null, aliases: [], regions: [], source, status,
+    ...base,
+    name,
+    url: `https://${name.toLowerCase().replaceAll(' ', '-')}.example`,
+    aliases: [],
+    regions: [],
+    source,
+    status,
   });
   await insertRows('competitors', [
     competitor('Found Rival', 'discovered', 'pending'),
@@ -679,7 +685,7 @@ export async function seedBrandCandidateLifecycleFixture(brandId) {
     url: `https://${key}.example.com`,
   })), { asWriter: true });
   await insertRows('competitors', rows((key) => ({
-    name: `${title(key)} Rival`, url: null, aliases: [], regions: [],
+    name: `${title(key)} Rival`, url: `https://${key}-rival.example`, aliases: [], regions: [],
   })), { asWriter: true });
   await insertRows('brand_associated_brands', rows((key) => ({
     name: `${title(key)} Sub`, url: `https://${key}-sub.example.com`, regions: [],

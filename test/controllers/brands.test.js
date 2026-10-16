@@ -4768,10 +4768,10 @@ describe('Brands Controller', () => {
         table: 'competitors',
         body: { name: 'La-Z-Boy' },
         row: {
-          name: 'La-Z-Boy', url: null, aliases: [], regions: [], source: 'ai_generated', status: 'active',
+          name: 'La-Z-Boy', url: 'https://la-z-boy.example', aliases: [], regions: [], source: 'ai_generated', status: 'active',
         },
         expected: {
-          name: 'La-Z-Boy', url: null, aliases: [], regions: [], source: 'ai_generated', status: 'active',
+          name: 'La-Z-Boy', url: 'https://la-z-boy.example', aliases: [], regions: [], source: 'ai_generated', status: 'active',
         },
       },
       {
@@ -4789,7 +4789,8 @@ describe('Brands Controller', () => {
 
     // from('brands') → resolveBrandUuid; from(<candidate table>) → the status UPDATE.
     const clientFor = ({
-      table, brand = { id: BRAND_UUID }, candidate = { data: null, error: null }, calls,
+      table, brand = { id: BRAND_UUID }, candidate = { data: null, error: null },
+      candidateUpdate, calls,
     }) => ({
       from: sandbox.stub().callsFake((from) => {
         const chain = {
@@ -4799,6 +4800,9 @@ describe('Brands Controller', () => {
           ilike: sandbox.stub().returnsThis(),
           update: sandbox.stub().callsFake((patch) => {
             calls?.update.push(patch);
+            if (candidateUpdate !== undefined) {
+              chain.maybeSingle.resolves(candidateUpdate);
+            }
             return chain;
           }),
           eq: sandbox.stub().returnsThis(),
@@ -4858,9 +4862,9 @@ describe('Brands Controller', () => {
           expect(response.status).to.equal(200);
           expect(await response.json()).to.deep.equal(expected);
           expect(calls.update[0]).to.include({ status: row.status });
-          expect(calls.neq).to.deep.equal([['source', 'customer']]);
+          expect(calls.neq).to.deep.include(['source', 'customer']);
           // Soft-deleted / expired rows are never revived by a review decision.
-          expect(calls.in).to.deep.equal([['status', ['pending', 'active', 'ignored']]]);
+          expect(calls.in).to.deep.include(['status', ['pending', 'active', 'ignored']]);
         });
 
         it('returns 404 when the entry is not a review candidate on the brand', async () => {
@@ -4868,6 +4872,26 @@ describe('Brands Controller', () => {
           expect(response.status).to.equal(404);
           expect(response.headers.get('x-error')).to.include('candidate not found');
         });
+
+        if (table === 'competitors') {
+          it('returns 409 with the stale-write code when approval loses its guarded write', async () => {
+            mockDataAccess.services.postgrestClient = clientFor({
+              table,
+              candidate: {
+                data: {
+                  ...row, id: 'rival-id', status: 'pending', updated_at: '2026-10-16T08:00:00Z',
+                },
+                error: null,
+              },
+              candidateUpdate: { data: null, error: null },
+            });
+            brandsController = BrandsController(context, loggerStub, mockEnv);
+
+            const response = await call();
+            expect(response.status).to.equal(409);
+            expect(await response.json()).to.include({ code: 'brand_stale_write' });
+          });
+        }
 
         it('returns 400 for missing params, a bad org id, a missing brand id or key', async () => {
           expect((await call({ params: undefined })).status).to.equal(400);
@@ -8145,6 +8169,27 @@ describe('Brands Controller', () => {
         });
         return Mocked.default(context, loggerStub, mockEnv);
       }
+
+      [null, '', 'acme.com', 'https://user:password@acme.com'].forEach((url) => {
+        it(`rejects competitor URL ${JSON.stringify(url)} before provisioning or persistence`, async () => {
+          const provision = sinon.stub();
+          const persist = sinon.stub();
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            upsertBrand: persist,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { ...semrushData, competitors: [{ name: 'Invalid Rival', url }] },
+            dataAccess: mockDataAccess,
+          });
+          expect(response.status).to.equal(400);
+          expect((await response.json()).message).to.include('Invalid Rival');
+          expect(provision).not.to.have.been.called;
+          expect(persist).not.to.have.been.called;
+        });
+      });
 
       function anchoredCreateClient(existing = null, owners = [
         { id: 'sibling', semrush_sub_workspace_id: 'sibling-ws' },

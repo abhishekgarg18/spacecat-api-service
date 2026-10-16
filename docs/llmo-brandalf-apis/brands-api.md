@@ -71,7 +71,7 @@ All brand endpoints return and accept the same shape:
     { "name": "ADBE", "regions": [] }
   ],
   "competitors": [
-    { "name": "Microsoft", "url": null, "regions": [] },
+    { "name": "Microsoft", "url": "https://microsoft.com", "regions": [] },
     { "name": "Canva", "url": "https://canva.com", "regions": ["US"] }
   ],
   "siteIds": ["c2473d89-e997-458d-a86d-b4096649c12b"],
@@ -94,7 +94,7 @@ All brand endpoints return and accept the same shape:
 - `socialAccounts` — `url` and `regions` are persisted and returned; `platform` sent by the UI is discarded
 - `earnedContent` — `name`, `url`, and `regions` are persisted and returned
 - `brandAliases` — each entry includes `name` and `regions`; accepts plain strings or `{ name }` objects on write
-- `competitors` — each entry includes `name`, `url` (nullable), and `regions`; accepts plain strings or `{ name }` objects on write
+- `competitors` — each new name requires a valid absolute HTTP(S) `url`. Plain strings and `{ name }` objects may omit the URL only for an exact existing name with a valid stored URL; omission preserves it. Explicit null, blank or invalid URLs are rejected before mutations. Reads may still expose historical nullable URLs. Each entry includes `name`, `url`, and `regions`; omitted aliases are preserved and explicit `aliases: []` clears them. Pending or ignored discoveries retain their identity and review lifecycle; approval requires a valid stored URL, while rejection remains available without one.
 - `siteIds` — read-only, resolved from `urls` via the `brand_sites` join table
 - `promptPreferences` — **job/admin-only** object of mined prompt-generation preferences (structure / phrasing / topic / branding / products / prompt_examples), written wholesale by the prompt-preference mining job over S2S and consumed by prompt generation. Defaults to `{}`. Read-only on POST/PATCH (silently stripped, for every caller); set it with `PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences`.
 - `brandContext` — customer-editable claims-extraction context (≤ 4000 characters; blank is stored as `null`). While it is blank, mystique may pre-fill it with a generated draft through `POST /v2/orgs/:spaceCatId/brands/:brandId/brand-context-prefill`, at most once per brand (the durable `brands.brand_context_prefilled_at` marker): a customer who clears the draft does not get it back. Such a write has `updatedBy: "brand-context-prefill"`.

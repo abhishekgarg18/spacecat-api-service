@@ -264,6 +264,23 @@ describe('Customer Config Mapper', () => {
       expect(result.customer.brands[0].competitors[0].regions).to.deep.equal(['US']);
     });
 
+    it('maps historical urls arrays while retaining an explicitly invalid singular URL', () => {
+      const input = {
+        brands: { aliases: [{ name: 'Test Brand' }] },
+        competitors: {
+          competitors: [
+            { name: 'Legacy', urls: ['https://legacy.example', 'https://secondary.example'] },
+            { name: 'Explicit', url: null, urls: ['https://fallback.example'] },
+            { name: 'Empty historical list', urls: [] },
+            { name: 'Omitted' },
+          ],
+        },
+      };
+      const result = convertV1ToV2(input, 'TestCo', 'test@org').customer.brands[0].competitors;
+      expect(result.map((entry) => entry.url)).to.deep.equal(['https://legacy.example', null, '', undefined]);
+      expect(result[3]).not.to.have.property('url');
+    });
+
     it('handles category with array region', () => {
       const llmoConfig = {
         brands: {
@@ -602,7 +619,7 @@ describe('Customer Config Mapper', () => {
       };
 
       const result = convertV1ToV2(llmoConfig, 'TestCo', 'test@org');
-      expect(result.customer.brands[0].competitors[0].url).to.equal('');
+      expect(result.customer.brands[0].competitors[0]).not.to.have.property('url');
     });
 
     it('processes AI topics correctly', () => {

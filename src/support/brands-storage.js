@@ -26,6 +26,7 @@ import {
 } from './serenity/serenity-active.js';
 import { sanitizeRegions } from './customer-config-mapper.js';
 import { dedupeAliases } from './serenity/aliases.js';
+import { normalizeCompetitorInputs, normalizeCompetitorUrl } from './competitor-url.js';
 
 export const BRAND_SITE_AMBIGUOUS_CODE = 'brand_site_ambiguous';
 export const BRAND_SITE_AMBIGUOUS_MESSAGE = 'Multiple active primary brands; an explicit brand ID is required';
@@ -79,7 +80,7 @@ const BRAND_SELECT = [
   'brand_aliases(alias, regions)',
   'brand_social_accounts(url, regions, source, status)',
   'brand_earned_sources(name, url, regions)',
-  'competitors(id, name, url, aliases, regions, source, status)',
+  'competitors(id, name, url, aliases, regions, source, status, updated_at)',
   'brand_associated_brands(name, url, regions, source, status)',
   'brand_sites(site_id, paths, type, sites(base_url))',
   'brand_urls(url, source, status)',
@@ -740,6 +741,44 @@ async function findExistingBrandByName(
 }
 
 /**
+ * @param {object} params
+ * @param {*} params.competitors
+ * @param {string} params.organizationId
+ * @param {string} [params.brandId]
+ * @param {string} [params.brandName]
+ * @param {object} params.postgrestClient
+ * @param {object} [params.log]
+ */
+export async function prepareBrandCompetitors({
+  competitors, organizationId, brandId, brandName,
+  postgrestClient, log = console,
+}) {
+  if (competitors === undefined || competitors === null) {
+    return competitors;
+  }
+  // Preflight protects vendor side effects; storage still validates its writer snapshot.
+  // Explicit URLs can be checked without a lookup; omission needs exact persisted identity.
+  const needsStored = Array.isArray(competitors)
+    && competitors.some((entry) => !entry || !Object.hasOwn(entry, 'url'));
+  let existingRows = [];
+  if (needsStored) {
+    let id = brandId;
+    if (!id) {
+      id = (await findExistingBrandByName(organizationId, brandName, postgrestClient, log))?.id;
+    }
+    if (id) {
+      const { data, error } = await postgrestClient.from('competitors')
+        .select('name,url').eq('organization_id', organizationId).eq('brand_id', id);
+      if (error) {
+        throw new Error(`Failed to validate competitors: ${error.message}`);
+      }
+      existingRows = data || [];
+    }
+  }
+  return normalizeCompetitorInputs(competitors, existingRows);
+}
+
+/**
  * Temporary pre-vendor guard until LLMO-8301 removes uniqueness with transactional
  * enforcement. The rollout flag alone must never admit an occupied target.
  * By-name upserts preserve an existing anchor; promotions still require admission.
@@ -1114,19 +1153,28 @@ const REVIEWABLE_STATUSES = ['pending', 'active', 'ignored'];
  */
 async function setReviewCandidateStatus({
   table, keyColumn, key, columns, label, brandId, status, postgrestClient, updatedBy,
+  candidate,
 }) {
   if (!postgrestClient?.from || !hasText(brandId) || !hasText(key)) {
     return null;
   }
-  const write = (patch, projection) => postgrestClient
-    .from(table)
-    .update(patch)
-    .eq('brand_id', brandId)
-    .eq(keyColumn, key)
-    .neq('source', 'customer')
-    .in('status', REVIEWABLE_STATUSES)
-    .select(projection)
-    .maybeSingle();
+  const write = (patch, projection) => {
+    let query = postgrestClient
+      .from(table)
+      .update(patch)
+      .eq('brand_id', brandId)
+      .eq(keyColumn, key)
+      .neq('source', 'customer')
+      .in('status', REVIEWABLE_STATUSES);
+    if (candidate) {
+      query = query.eq('id', candidate.id).eq('url', candidate.url)
+        .eq('source', candidate.source).eq('status', candidate.status);
+      if (candidate.updated_at) {
+        query = query.eq('updated_at', candidate.updated_at);
+      }
+    }
+    return query.select(projection).maybeSingle();
+  };
   const { data, error } = await write({ status, updated_by: updatedBy }, columns);
   if (error) {
     throw new Error(`Failed to set ${label} status: ${error.message}`);
@@ -1184,6 +1232,13 @@ export async function setBrandUrlStatus(brandId, url, status, postgrestClient, u
   } : null;
 }
 
+function competitorConflict() {
+  const error = new Error('Competitors changed since they were loaded - reload and reapply your edit.');
+  error.status = 409;
+  error.code = 'brand_stale_write';
+  return error;
+}
+
 /**
  * Set the review status of one competitor (LLMO-7617) — thumbs-up → 'active' (keep/approve),
  * thumbs-down → 'ignored' (reject/hide). Mirrors {@link setBrandSocialStatus}. Identified by
@@ -1191,6 +1246,23 @@ export async function setBrandUrlStatus(brandId, url, status, postgrestClient, u
  * (mapped) or null when no such reviewable candidate exists.
  */
 export async function setBrandCompetitorStatus(brandId, name, status, postgrestClient, updatedBy) {
+  let candidate;
+  if (status === 'active' && postgrestClient?.from && hasText(brandId) && hasText(name)) {
+    const { data, error } = await postgrestClient.from('competitors')
+      .select('id,url,source,status,updated_at')
+      .eq('brand_id', brandId).eq('name', name)
+      .neq('source', 'customer')
+      .in('status', REVIEWABLE_STATUSES)
+      .maybeSingle();
+    if (error) {
+      throw new Error(`Failed to read competitor status: ${error.message}`);
+    }
+    if (!data) {
+      return null;
+    }
+    normalizeCompetitorUrl(data.url, name);
+    candidate = data;
+  }
   const data = await setReviewCandidateStatus({
     table: 'competitors',
     keyColumn: 'name',
@@ -1201,7 +1273,11 @@ export async function setBrandCompetitorStatus(brandId, name, status, postgrestC
     status,
     postgrestClient,
     updatedBy,
+    candidate,
   });
+  if (candidate && !data) {
+    throw competitorConflict();
+  }
   return data ? {
     name: data.name,
     url: data.url || null,
@@ -1301,38 +1377,14 @@ async function syncAliases(brandId, organizationId, brandAliases, postgrestClien
  * `competitors` being `undefined` or `null` means the caller never touched
  * this collection — skip the sync entirely (LLMO-6591; see syncSocialAccounts).
  */
-async function syncCompetitors(brandId, organizationId, competitors, postgrestClient, updatedBy) {
+// eslint-disable-next-line max-len
+async function syncCompetitors(brandId, organizationId, competitors, postgrestClient, updatedBy, existingRows) {
   if (competitors === undefined || competitors === null) {
     return undefined;
   }
-  const seen = new Set();
-  const canonicalRows = (competitors || [])
-    .map((c) => ({
-      name: typeof c === 'string' ? c : c?.name,
-      url: c?.url || null,
-      aliases: Array.isArray(c?.aliases) ? c.aliases : [],
-      regions: sanitizeRegions(c?.regions),
-    }))
-    .filter((c) => hasText(c.name) && !seen.has(c.name) && seen.add(c.name));
-  const rows = canonicalRows.map((c) => ({
-    ...c,
-    organization_id: organizationId,
-    brand_id: brandId,
-    source: 'customer',
-    status: 'active',
-    updated_by: updatedBy,
-  }));
-  // Source-scoped (LLMO-7617): only replace the customer-configured rows, so AI-discovered
-  // and rejected rows survive a customer save.
-  await replaceCustomerRows('competitors', brandId, rows, 'brand_id,name', postgrestClient);
-  return mapCompetitorsToV2(canonicalRows);
-}
-
-function competitorConflict() {
-  const error = new Error('Competitors changed since they were loaded - reload and reapply your edit.');
-  error.status = 409;
-  error.code = 'brand_stale_write';
-  return error;
+  // eslint-disable-next-line max-len, no-use-before-define
+  const rows = await reconcileCompetitors(brandId, organizationId, competitors, existingRows, postgrestClient, updatedBy, () => {});
+  return mapCompetitorsToV2(rows);
 }
 
 // eslint-disable-next-line max-len
@@ -1342,7 +1394,7 @@ async function reconcileCompetitors(brandId, organizationId, competitors, existi
   }
   const existing = new Map((existingRows || []).map((row) => [row.name, row]));
   const requested = new Map();
-  competitors.forEach((entry) => {
+  normalizeCompetitorInputs(competitors, existingRows).forEach((entry) => {
     const name = typeof entry === 'string' ? entry : entry?.name;
     if (hasText(name) && !requested.has(name)) {
       requested.set(name, entry);
@@ -1358,12 +1410,12 @@ async function reconcileCompetitors(brandId, organizationId, competitors, existi
       continue;
     }
     const fields = {
-      url: entry?.url || null,
+      ...(entry && Object.hasOwn(entry, 'url') ? { url: entry.url } : {}),
       regions: sanitizeRegions(entry?.regions),
       aliases: entry?.aliases === undefined && stored
         ? stored.aliases || [] : dedupeAliases(entry?.aliases),
     };
-    if (stored && fields.url === (stored.url || null)
+    if (stored && (fields.url === undefined || fields.url === stored.url)
       && JSON.stringify(fields.regions) === JSON.stringify(stored.regions || [])
       && JSON.stringify(fields.aliases) === JSON.stringify(stored.aliases || [])) {
       // eslint-disable-next-line no-continue
@@ -1377,21 +1429,35 @@ async function reconcileCompetitors(brandId, organizationId, competitors, existi
   const removed = [...existing.values()].filter((row) => !requested.has(row.name)
     && row.source === 'customer' && row.status === 'active');
 
-  // One bulk request per kind of change. The upsert carries no source or status, so it
-  // can neither activate a reviewed row nor change its provenance; the returned rows prove
-  // each target was still the same active row, otherwise a concurrent write won.
-  if (changed.length) {
-    const { data, error } = await postgrestClient.from('competitors')
-      .upsert(changed, { onConflict: 'brand_id,name' })
-      .select('id,name,status');
+  const committed = new Map(existing);
+  // Each row CAS protects identity and lifecycle independently. A later conflict
+  // can leave earlier rows committed; PATCH retains the original recovery baseline.
+  for (const row of changed) {
+    const stored = existing.get(row.name);
+    const {
+      organization_id: org, brand_id: brand, name, ...patch
+    } = row;
+    let query = postgrestClient.from('competitors').update(patch)
+      .eq('id', stored.id).eq('organization_id', org)
+      .eq('brand_id', brand)
+      .eq('name', name)
+      .eq('source', stored.source)
+      .eq('status', stored.status);
+    if (stored.updated_at) {
+      query = query.eq('updated_at', stored.updated_at);
+    }
+    // Never let an omission restore a replica's stale URL.
+    query = stored.url == null ? query.is('url', null) : query.eq('url', stored.url);
+    // eslint-disable-next-line no-await-in-loop
+    const { data, error } = await query.select('*').maybeSingle();
     if (error) {
       throw new Error(`Failed to sync competitors: ${error.message}`);
     }
-    // An upsert always writes every row it is given.
-    onCommitted();
-    if (data.some((row) => row.id !== existing.get(row.name)?.id || row.status !== 'active')) {
+    if (!data) {
       throw competitorConflict();
     }
+    onCommitted();
+    committed.set(name, data);
   }
   if (added.length) {
     const { error } = await postgrestClient.from('competitors')
@@ -1403,6 +1469,7 @@ async function reconcileCompetitors(brandId, organizationId, competitors, existi
       throw new Error(`Failed to sync competitors: ${error.message}`);
     }
     onCommitted();
+    added.forEach((row) => committed.set(row.name, { ...row, source: 'customer', status: 'active' }));
   }
   if (removed.length) {
     const { data, error } = await postgrestClient.from('competitors').delete()
@@ -1421,8 +1488,9 @@ async function reconcileCompetitors(brandId, organizationId, competitors, existi
     if (data.length !== removed.length) {
       throw competitorConflict();
     }
+    removed.forEach((row) => committed.delete(row.name));
   }
-  return true;
+  return [...committed.values()];
 }
 
 export async function getBrandCompetitorRecoveryState({
@@ -2526,7 +2594,17 @@ export async function upsertBrand({
   if (!postgrestClient?.from) {
     throw new Error('PostgREST client is required');
   }
-  const configuration = withoutReviewCandidates(rawBrand);
+  const validated = await prepareBrandCompetitors({
+    competitors: rawBrand?.competitors,
+    organizationId,
+    brandName: rawBrand?.name,
+    postgrestClient,
+    log,
+  });
+  const configuration = withoutReviewCandidates({
+    ...rawBrand,
+    ...(validated === undefined ? {} : { competitors: validated }),
+  });
   const brand = configuration;
   if (!hasText(brand?.name)) {
     throw new Error('Brand name is required');
@@ -2793,7 +2871,8 @@ export async function upsertBrand({
   const keys = CONFIGURATION_COLLECTIONS;
   const synced = await Promise.all([
     syncAliases(brandId, organizationId, brand.brandAliases, postgrestClient, updatedBy),
-    syncCompetitors(brandId, organizationId, brand.competitors, postgrestClient, updatedBy),
+    // eslint-disable-next-line max-len
+    syncCompetitors(brandId, organizationId, brand.competitors, postgrestClient, updatedBy, upserted.competitors),
     syncAssociatedBrands(brandId, organizationId, brand.relatedBrands, postgrestClient, updatedBy),
     syncSocialAccounts(brandId, organizationId, brand.socialAccounts, postgrestClient, updatedBy),
     syncEarnedSources(brandId, organizationId, brand.earnedContent, postgrestClient, updatedBy),
@@ -2900,7 +2979,7 @@ export async function updateBrand({
   const wantsClearBaseSite = updates.baseSiteId === null;
   const { data: existing, error: currentError } = await postgrestClient
     .from('brands')
-    .select('name, site_id, status, updated_at, semrush_sub_workspace_id')
+    .select('name, site_id, status, updated_at, semrush_sub_workspace_id, competitors(*)')
     .eq('organization_id', organizationId)
     .eq('id', brandId)
     .maybeSingle();
@@ -2911,6 +2990,9 @@ export async function updateBrand({
       organizationId, brandId, error: currentError,
     });
     throw new Error('Failed to read current brand state');
+  }
+  if (updates.competitors !== undefined && updates.competitors !== null) {
+    updates.competitors = normalizeCompetitorInputs(updates.competitors, existing?.competitors);
   }
   if (!existing && (patch.status !== undefined || patch.name !== undefined)) {
     if (updates.expectedUpdatedAt !== undefined) {

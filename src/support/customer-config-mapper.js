@@ -246,7 +246,8 @@ export function convertV1ToV2(llmoConfig, brandName, imsOrgId) {
     })),
     competitors: (llmoConfig.competitors?.competitors || []).map((comp) => ({
       name: comp.name,
-      url: comp.url || '',
+      ...(Object.hasOwn(comp, 'url') || Object.hasOwn(comp, 'urls')
+        ? { url: Object.hasOwn(comp, 'url') ? comp.url : (comp.urls?.[0] ?? '') } : {}),
       regions: (comp.regions || [DEFAULT_BRAND_REGION]).map(normalizeGlRegionSentinel),
     })),
     relatedBrands: [],
