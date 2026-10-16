@@ -1,3 +1,10 @@
+## [1.863.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.863.0...v1.863.1) (2026-10-16)
+
+
+### Bug Fixes
+
+* consolidate Custom Views into one opaque JSON API ([#201](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/201)) ([2aba918](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/2aba918b311a79e967822bf75a490b1f0d184510))
+
 # [1.863.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.862.1...v1.863.0) (2026-10-15)
 
 
