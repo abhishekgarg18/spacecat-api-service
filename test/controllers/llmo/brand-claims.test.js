@@ -957,180 +957,17 @@ describe('handleBrandClaims', () => {
       expect(result.status).to.equal(200);
     });
 
-    it('returns 403 when FACS is enforced and the caller lacks llmo/can_view on the brand', async () => {
-      authStubs.listResourceIdsWithCapability.resolves(new Set([OTHER_BRAND_ID]));
-
-      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
-
-      expect(result.status).to.equal(403);
-      expect((await result.json()).message).to.equal('View capability is required for this brand');
-      expect(authStubs.listResourceIdsWithCapability).to.have.been.calledWithMatch(
-        sinon.match.any,
-        {
-          imsOrgId: 'ABC123@AdobeOrg',
-          resourceType: 'brand',
-          resourceId: TEST_BRAND_ID,
-          subjectId: 'user-1',
-          subjectGroupIds: ['group-1'],
-          capability: 'llmo/can_view',
-        },
-      );
-      expect(authStubs.isFlagEnabledForIMSOrg).to.have.been.calledWith('FF_LLMO-3026', 'TENANT@AdobeOrg');
-      expect(mockS3Send).not.to.have.been.called;
-    });
-
-    it('serves the brand when the caller holds a per-brand llmo/can_view grant', async () => {
-      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
-
-      expect(result.status).to.equal(200);
-      expect(authStubs.listResourceIdsWithCapability).to.have.been.calledOnce;
-    });
-
-    [false, undefined].forEach((snapshot) => {
-      it(`enforces live FACS when the JWT enrollment snapshot is ${snapshot}`, async () => {
-        authStubs.listResourceIdsWithCapability.resolves(new Set());
-        const authInfo = facsAuthInfo({
-          getProfile: () => ({ facs_enabled: snapshot, sub: 'user-1' }),
-        });
-
-        const result = await handleBrandClaims(withAuth(authInfo));
-
-        expect(result.status).to.equal(403);
-        expect(authStubs.isFlagEnabledForIMSOrg).to.have.been.calledWith('FF_LLMO-3026', 'TENANT@AdobeOrg');
-        expect(mockS3Send).not.to.have.been.called;
-      });
-    });
-
-    it('does not require a brand grant when live FACS is disabled despite the JWT snapshot', async () => {
-      authStubs.isFlagEnabledForIMSOrg.resolves(false);
-      authStubs.listResourceIdsWithCapability.resolves(new Set());
+    it('validates membership without duplicating the wrapper grant or flag checks', async () => {
+      authStubs.listResourceIdsWithCapability.rejects(new Error('Wrapper owns grant admission'));
+      authStubs.createLaunchDarklyClient.throws(new Error('Wrapper owns flag evaluation'));
 
       const result = await handleBrandClaims(withAuth(facsAuthInfo()));
 
       expect(result.status).to.equal(200);
+      expect(authStubs.getBrandById).to.have.been.calledWith('org-1', TEST_BRAND_ID);
       expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
-    });
-
-    it('fails closed without reading S3 when the live FACS lookup fails', async () => {
-      authStubs.isFlagEnabledForIMSOrg.rejects(new Error('flag evaluation unavailable'));
-
-      const result = await handleBrandClaims(withAuth(facsAuthInfo()));
-
-      expect(result.status).to.equal(503);
-      expect(mockLog.error).to.have.been.calledWithMatch(/flag evaluation unavailable/);
-      expect(mockS3Send).not.to.have.been.called;
-    });
-
-    it('inherits the shared disabled-policy fallback when SDK initialization fails', async () => {
-      const { LaunchDarklyClient } = await esmock('@adobe-aem-sites/spacecat-shared-launchdarkly-client', {}, {
-        '@launchdarkly/node-server-sdk': {
-          init: () => ({
-            waitForInitialization: () => Promise.reject(new Error('SDK initialization unavailable')),
-          }),
-        },
-      });
-      const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-        '@adobe-aem-sites/spacecat-shared-http-utils': mockHttpUtils,
-        ...authModuleMocks(),
-        '@adobe-aem-sites/spacecat-shared-launchdarkly-client': { LaunchDarklyClient },
-      });
-      authStubs.listResourceIdsWithCapability.resolves(new Set());
-      const context = withAuth(facsAuthInfo(), {
-        env: { ...baseContext.env, LD_SDK_KEY: 'claims-test-sdk-key' },
-      });
-
-      const result = await mod.handleBrandClaims(context, mockSite);
-
-      expect(result.status).to.equal(200);
-      expect(mockLog.error).to.have.been.calledWithMatch(/Error evaluating flag/);
-      expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
-      expect(mockS3Send).to.have.been.called;
-    });
-
-    it('fails closed when the FACS request has no tenant to evaluate', async () => {
-      const result = await handleBrandClaims(withAuth(facsAuthInfo({
-        getTenantIds: () => [],
-      })));
-
-      expect(result.status).to.equal(503);
       expect(authStubs.createLaunchDarklyClient).not.to.have.been.called;
-      expect(mockS3Send).not.to.have.been.called;
-    });
-
-    it('enforces FACS without a rollout lookup when the shared LLMO flag is retired', async () => {
-      authStubs.listResourceIdsWithCapability.resolves(new Set());
-      const mod = await esmock('../../../src/controllers/llmo/brand-claims.js', {
-        '@adobe-aem-sites/spacecat-shared-http-utils': {
-          ...mockHttpUtils,
-          FT_MAC_FACS_PERMISSIONS: {},
-        },
-        ...authModuleMocks(),
-      });
-      const context = withAuth(facsAuthInfo({
-        getProfile: () => ({ facs_enabled: false, sub: 'user-1' }),
-      }));
-
-      const result = await mod.handleBrandClaims(context, mockSite);
-
-      expect(result.status).to.equal(403);
-      expect(authStubs.createLaunchDarklyClient).not.to.have.been.called;
-      expect(mockS3Send).not.to.have.been.called;
-    });
-
-    it('skips the per-brand check when the session carries llmo/can_view org-wide', async () => {
-      const authInfo = facsAuthInfo({ hasFacsPermission: () => true });
-      const result = await handleBrandClaims(withAuth(authInfo));
-
-      expect(result.status).to.equal(200);
-      expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
-    });
-
-    [
-      ['an admin', { isAdmin: () => true }],
-      ['an S2S admin', { isS2SAdmin: () => true }],
-      ['an S2S consumer', { isS2SConsumer: () => true }],
-      ['a read-only admin', { isReadOnlyAdmin: () => true }],
-      ['a legacy API key', { getType: () => 'legacyApiKey' }],
-      ['a scoped API key', { getType: () => 'scopedApiKey' }],
-      ['an IMS token without FACS claims', { getType: () => 'ims', getFacsPermissions: () => [] }],
-    ].forEach(([label, overrides]) => {
-      it(`does not require a per-brand grant for ${label}`, async () => {
-        const result = await handleBrandClaims(withAuth(facsAuthInfo(overrides)));
-
-        expect(result.status).to.equal(200);
-        expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
-      });
-    });
-
-    it('enforces an IMS token that carries FACS claims', async () => {
-      authStubs.listResourceIdsWithCapability.resolves(new Set());
-
-      const result = await handleBrandClaims(withAuth(facsAuthInfo({ getType: () => 'ims' })));
-
-      expect(result.status).to.equal(403);
-    });
-
-    it('does not require a per-brand grant for a configured internal org', async () => {
-      const context = withAuth(facsAuthInfo(), {
-        env: { ENV: 'dev', FACS_EXCEPTION_INTERNAL_ORGS: 'other@AdobeOrg, TENANT@AdobeOrg' },
-      });
-
-      const result = await handleBrandClaims(context);
-
-      expect(result.status).to.equal(200);
-      expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
-    });
-
-    it('enforces a caller whose org is not in the internal-org list', async () => {
-      authStubs.listResourceIdsWithCapability.resolves(new Set());
-      const context = withAuth(facsAuthInfo({ getTenantIds: () => ['EXTERNAL'] }), {
-        env: { ENV: 'dev', FACS_EXCEPTION_INTERNAL_ORGS: 'TENANT@AdobeOrg' },
-      });
-
-      const result = await handleBrandClaims(context);
-
-      expect(result.status).to.equal(403);
-      expect(authStubs.isFlagEnabledForIMSOrg).to.have.been.calledWith('FF_LLMO-3026', 'EXTERNAL@AdobeOrg');
+      expect(signedKey()).to.equal(`${brandPrefix(TEST_BRAND_ID)}2026-W17/data.json.gz`);
     });
 
     it('returns 503 when PostgREST is unavailable', async () => {
@@ -1141,17 +978,6 @@ describe('handleBrandClaims', () => {
       expect(result.status).to.equal(503);
       expect(mockLog.error).to.have.been.calledWithMatch(/PostgREST client missing/);
       expect(authStubs.getBrandById).not.to.have.been.called;
-    });
-
-    it('returns 503 when the site organization has no IMS org', async () => {
-      const context = withAuth(facsAuthInfo());
-      context.dataAccess.Organization.findById.resolves(null);
-
-      const result = await handleBrandClaims(context);
-
-      expect(result.status).to.equal(503);
-      expect((await result.json()).message).to.equal('Brand authorization temporarily unavailable');
-      expect(mockLog.error).to.have.been.calledWithMatch(/has no IMS org/);
     });
 
     it('returns 503 when the brand lookup throws', async () => {
@@ -1926,8 +1752,9 @@ describe('handleBrandClaimsWeeks', () => {
     expect(mockS3Send).not.to.have.been.called;
   });
 
-  it('enforces live FACS for weeks despite a stale disabled JWT snapshot', async () => {
-    authStubs.listResourceIdsWithCapability.resolves(new Set());
+  it('validates weeks membership without repeating wrapper grant or flag evaluation', async () => {
+    authStubs.listResourceIdsWithCapability.rejects(new Error('Wrapper owns grant admission'));
+    authStubs.createLaunchDarklyClient.throws(new Error('Wrapper owns flag evaluation'));
     const context = {
       ...baseContext,
       attributes: {
@@ -1940,8 +1767,11 @@ describe('handleBrandClaimsWeeks', () => {
 
     const result = await handleBrandClaimsWeeks(context);
 
-    expect(result.status).to.equal(403);
-    expect(mockS3Send).not.to.have.been.called;
+    expect(result.status).to.equal(200);
+    expect(authStubs.getBrandById).to.have.been.calledWith('org-1', TEST_BRAND_ID);
+    expect(authStubs.listResourceIdsWithCapability).not.to.have.been.called;
+    expect(authStubs.createLaunchDarklyClient).not.to.have.been.called;
+    expect(mockS3Send).to.have.been.called;
   });
 
   it('returns 500 when a week listing fails', async () => {

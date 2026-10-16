@@ -111,7 +111,7 @@ Request → AWS Lambda → Middleware Stack → Route Matcher → Controller →
 12. `elevatedSlackClientWrapper` - Slack client
 13. `secrets` - AWS Secrets Manager
 14. `helixStatus` - Health checks
-15. `facsWrapper` - FACS/ReBAC customer-authorization enforcement for FACS-governed routes (innermost wrapper — attached first in the `wrap(...).with(...)` chain, so it runs last, immediately before the controller; configured with `routeFacsCapabilities` + `secondaryResolvers`; see Access Control → FACS-native authorization)
+15. `facsWrapper` - Local adapter in `src/support/facs-wrapper.js` around shared FACS/ReBAC customer-authorization enforcement for FACS-governed routes (innermost wrapper — attached first in the `wrap(...).with(...)` chain, so it runs last, immediately before the controller; configured with `routeFacsCapabilities` + `secondaryResolvers`; see Access Control → FACS-native authorization)
 
 The response path also runs `brandClaimsHeadResponseWrapper` outside the authentication,
 FACS, compression, and status wrappers. It makes returned Brand Claims HEAD responses
@@ -259,6 +259,17 @@ if (denied) {
 Capability constants live in `src/routes/capability-constants.js`. Both the route map (`required-capabilities.js`) and the controller must reference the **same constant** — the `capability-constants drift coverage` test enforces this. See `docs/s2s/READALL_CAPABILITY_DESIGN.md` for the full two-layer design.
 
 **FACS-native authorization (state-layer endpoints — exception to the above):** The `/state/access-mappings`, `/product/capabilities`, `/user/capabilities`, and `/organizations/:id/permission/audit-logs` endpoints (`src/controllers/state-access-mappings.js`) do **not** use `AccessControlUtil`. They implement the hybrid MAC/FACS permission model directly: authorization is evaluated from the JWT's `facs_permissions` (read via `authInfo.getFacsPermissions()`) **unioned** with state-layer `granted_capabilities` rows in `facs_access_mappings`. A caller is an org-wide FACS manager if the JWT carries `<product>/can_manage_users`; otherwise they are a resource-scoped state-layer manager whose authority is the set of resources where they hold a state `can_manage_users` binding (`resolveManageAuthority`). This is deliberate — these endpoints govern the ReBAC bindings themselves, so they predate/sit beneath the entitlement model `AccessControlUtil` checks. `facsWrapper` (from `@adobe-aem-sites/spacecat-shared-http-utils`) is attached as the innermost wrapper in `src/index.js` and fronts these routes using the `routeFacsCapabilities` map in `src/routes/facs-capabilities.js` (per-product LaunchDarkly flag-gated, default-off in prod, so non-enrolled orgs bypass). The state-layer management endpoints additionally remain restricted to `AWS_ENV === 'dev'` (a `devOnly` blocker in the controller; handlers 404 elsewhere) until they graduate to production — the controller's own `can_manage_users` / `can_view` gating is the permanent authorization layer beneath the wrapper.
+
+`src/index.js` imports the local `src/support/facs-wrapper.js` adapter as
+`facsWrapper`, not the shared wrapper directly. The adapter delegates to shared
+enforcement but preserves typed selected-brand 400/503 responses without admitting
+the handler; typed 400s retain standard `badRequest` headers. Its
+`typed-secondary-error` log records the substituted status separately from the
+shared wrapper's denial. Selected-brand Claims reads reuse
+`AccessControlUtil.hasDelegatedSiteAccess` for verified live delegation and keep
+exact owner-scoped brand grants; product/entitlement checks and delegation
+revalidation remain in the controller. See the
+[Claims access-control contract](docs/llmo-brandalf-apis/brand-claims-weeks-api.md#access-control).
 
 **Classifying route params when adding ANY endpoint (required):** Every dynamic `:param` in `src/routes/index.js` must be classified in `src/routes/facs-capabilities.js` so `facsWrapper` can resolve (or correctly ignore) the ReBAC resource for a route. The `routeFacsCapabilities` test suite (`test/routes/facs-capabilities.test.js`) **fails the build** if a param is unclassified, claimed by two buckets, or stale. When you add a route:
 

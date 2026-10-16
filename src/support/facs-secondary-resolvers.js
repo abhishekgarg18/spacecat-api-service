@@ -11,9 +11,13 @@
  */
 
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { normalizeImsOrgId } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { SITE_BRAND_DISCOVERY_ROUTES } from '../utils/site-brand-discovery-routes.js';
+import { SITE_BRAND_DATA_ROUTES } from '../routes/facs-capabilities.js';
 import matchPath, { extractParamNames } from '../utils/route-utils.js';
-import { listBrandIdsForSite } from './brands-storage.js';
+import { brandBelongsToSite, getBrandById, listBrandIdsForSite } from './brands-storage.js';
+import { selectedBrandId, SiteBrandDataError } from './site-brand-data.js';
+import AccessControlUtil from './access-control-util.js';
 import {
   listResourceIdsWithCapability,
   resolveSubjectGroupIds,
@@ -24,6 +28,76 @@ const discoveryRoutes = {
   dynamicRoutes: Object.fromEntries(Object.keys(SITE_BRAND_DISCOVERY_ROUTES)
     .map((route) => [route, { handler: () => true, paramNames: extractParamNames(route) }])),
 };
+
+const brandDataRoutes = {
+  staticRoutes: {},
+  dynamicRoutes: Object.fromEntries(Object.entries(SITE_BRAND_DATA_ROUTES)
+    .map(([route, selectors]) => [route, {
+      handler: () => selectors, paramNames: extractParamNames(route),
+    }])),
+};
+
+const diagnosticErrorNames = new Set([
+  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AbortError', 'TimeoutError',
+]);
+
+async function hasCapabilityOnSelectedBrand(context, args, brandId) {
+  const {
+    resourceId: siteId, product, subjectId, subjectGroupIds, capability, orgId,
+  } = args;
+  let lookupStage = 'site';
+  try {
+    const site = await context.dataAccess.Site.findById(siteId);
+    if (!site) {
+      return false;
+    }
+    const organizationId = site.getOrganizationId();
+    lookupStage = 'organization';
+    const organization = await context.dataAccess.Organization.findById(organizationId);
+    const imsOrgId = organization?.getImsOrgId?.();
+    if (!hasText(imsOrgId)) {
+      return false;
+    }
+    if (normalizeImsOrgId(imsOrgId) !== normalizeImsOrgId(orgId)) {
+      lookupStage = 'delegation';
+      if (!await AccessControlUtil.fromContext(context)
+        .hasDelegatedSiteAccess(site, imsOrgId, product)) {
+        return false;
+      }
+    }
+    lookupStage = 'postgrest';
+    const postgrestClient = context.dataAccess?.services?.postgrestClient;
+    if (!postgrestClient?.from) {
+      throw new Error('PostgREST unavailable');
+    }
+    lookupStage = 'brand';
+    const brand = await getBrandById(organizationId, brandId, postgrestClient);
+    if (!brand || brand.status === 'deleted' || !brandBelongsToSite(brand, siteId)) {
+      return false;
+    }
+    lookupStage = 'capability';
+    const capable = await listResourceIdsWithCapability(postgrestClient, {
+      imsOrgId,
+      product,
+      resourceType: 'brand',
+      resourceId: brandId,
+      subjectId,
+      subjectGroupIds: subjectGroupIds ?? resolveSubjectGroupIds(context),
+      capability,
+    });
+    return capable.has(brandId);
+  } catch (error) {
+    context.log?.error?.({
+      tag: 'facs-secondary',
+      reason: 'selected-brand-unavailable',
+      siteId,
+      brandId,
+      lookupStage,
+      errorName: diagnosticErrorNames.has(error?.name) ? error.name : 'UnknownError',
+    }, 'FACS selected-brand authorization temporarily unavailable');
+    throw new SiteBrandDataError('Brand authorization temporarily unavailable', 503, { cause: error });
+  }
+}
 
 /**
  * Cross-resource ReBAC check for site-scoped LLMO routes: does `subjectId` hold
@@ -113,10 +187,24 @@ export async function hasCapabilityOnSiteBrands(context, {
  * their controller, rather than granting a site. `false` or a thrown error denies.
  */
 export const secondaryResolvers = {
-  llmoSiteToBrands: (context, {
-    resourceId, capability, product, subjectId, subjectGroupIds,
-  }) => {
+  llmoSiteToBrands: (context, args) => {
+    const {
+      resourceId, capability, product, subjectId, subjectGroupIds,
+    } = args;
     const { method, suffix } = context.pathInfo ?? {};
+    if (product === 'LLMO' && capability === 'llmo/can_view'
+      && hasText(method) && hasText(suffix)) {
+      const route = matchPath(method, suffix, brandDataRoutes);
+      if (route) {
+        const brandId = selectedBrandId(context.data, route.handler());
+        if (brandId) {
+          context.log?.debug?.({
+            tag: 'facs-secondary', scope: 'selected-brand', siteId: resourceId, brandId,
+          }, 'FACS site read requires the selected brand capability');
+          return hasCapabilityOnSelectedBrand(context, args, brandId);
+        }
+      }
+    }
     if (product === 'LLMO' && capability === 'llmo/can_view'
       && hasText(method) && hasText(suffix) && matchPath(method, suffix, discoveryRoutes)) {
       // Discovery is a brand collection, not a site grant. Defer to the controller's

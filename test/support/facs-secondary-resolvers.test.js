@@ -13,6 +13,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
+import matchPath from '../../src/utils/route-utils.js';
 
 describe('facs-secondary-resolvers', () => {
   let sandbox;
@@ -124,8 +125,23 @@ describe('facs-secondary-resolvers', () => {
   });
 
   describe('secondaryResolvers.llmoSiteToBrands', () => {
+    ['config', 'cdn-logs-bucket-config', 'opportunities'].forEach((surface) => {
+      it(`keeps ${surface} site-shared despite an incidental brand selector`, async () => {
+        listBrandIdsForSiteStub.resolves(new Set(['b1', 'b2']));
+        listResourceIdsWithCapabilityStub.resolves(new Set(['b1']));
+        context.pathInfo = { method: 'GET', suffix: `/sites/s1/llmo/${surface}` };
+        context.data = { brandId: 'b2' };
+        const granted = await mod.secondaryResolvers.llmoSiteToBrands(context, {
+          resourceId: 's1', capability: 'llmo/can_view', product: 'LLMO', subjectId: 'u@AdobeID',
+        });
+        expect(granted).to.equal(true);
+        expect(listResourceIdsWithCapabilityStub.firstCall.args[1])
+          .not.to.have.property('resourceId');
+      });
+    });
+
     it('derives matcher parameters from the leaf route declaration', async () => {
-      const match = sandbox.stub().returns({ params: { tenantId: 'org-1', primarySiteId: 's1' } });
+      const match = sandbox.spy(matchPath);
       const resolver = await esmock('../../src/support/facs-secondary-resolvers.js', {
         '../../src/utils/site-brand-discovery-routes.js': {
           SITE_BRAND_DISCOVERY_ROUTES: {
@@ -139,7 +155,10 @@ describe('facs-secondary-resolvers', () => {
       expect(await resolver.secondaryResolvers.llmoSiteToBrands(context, {
         resourceId: 's1', capability: 'llmo/can_view', product: 'LLMO', subjectId: 'u@AdobeID',
       })).to.equal(true);
-      expect(match.firstCall.args[2].dynamicRoutes['GET /discovery/:tenantId/:primarySiteId'].paramNames)
+      const discoveryMatch = match.getCalls().find((call) => (
+        Object.hasOwn(call.args[2].dynamicRoutes, 'GET /discovery/:tenantId/:primarySiteId')
+      ));
+      expect(discoveryMatch.args[2].dynamicRoutes['GET /discovery/:tenantId/:primarySiteId'].paramNames)
         .to.deep.equal(['tenantId', 'primarySiteId']);
     });
 

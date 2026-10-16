@@ -18,6 +18,9 @@ import sinon from 'sinon';
 import esmock from 'esmock';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import AccessControlUtil from '../src/support/access-control-util.js';
+import routeFacsCapabilities from '../src/routes/facs-capabilities.js';
+import { secondaryResolvers } from '../src/support/facs-secondary-resolvers.js';
+import { compositeResolvers } from '../src/support/facs-composite-resolvers.js';
 
 use(sinonChai);
 
@@ -608,11 +611,13 @@ describe('Index Tests', () => {
   it('wires facsWrapper with routeFacsCapabilities (PRODUCTS_ROUTES present)', async () => {
     let capturedOpts;
     const { main: testMain } = await esmock('../src/index.js', {
-      '@adobe-aem-sites/spacecat-shared-http-utils': {
-        facsWrapper: (fn, opts) => {
+      '../src/support/facs-wrapper.js': {
+        default: (fn, opts) => {
           capturedOpts = opts;
           return fn;
         },
+      },
+      '@adobe-aem-sites/spacecat-shared-http-utils': {
         s2sAuthWrapper: s2sAuthWrapperStub,
       },
     });
@@ -622,6 +627,9 @@ describe('Index Tests', () => {
     // The wrapper requires PRODUCTS_ROUTES; sanity-check it is present and non-empty.
     expect(capturedOpts.routeFacsCapabilities).to.have.property('PRODUCTS_ROUTES');
     expect(capturedOpts.routeFacsCapabilities.PRODUCTS_ROUTES, 'PRODUCTS_ROUTES must be a non-empty object').to.be.an('object').that.is.not.empty;
+    expect(capturedOpts.routeFacsCapabilities).to.equal(routeFacsCapabilities);
+    expect(capturedOpts.secondaryResolvers).to.equal(secondaryResolvers);
+    expect(capturedOpts.compositeResolvers).to.equal(compositeResolvers);
     expect(testMain).to.exist; // reference to satisfy no-unused-vars
   });
 });

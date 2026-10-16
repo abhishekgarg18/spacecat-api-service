@@ -4,7 +4,7 @@ Lists the ISO weeks (`YYYY-Www`) for which a Brand Claims run exists for a site,
 
 Unlike the Brand Presence weeks API (which derives weeks from a database execution-date range), Brand Claims runs are delivered to S3 by the Mystique `claims_extraction` pipeline and stored per organization, brand and ISO week at `brand_claims/llmo/org_{organizationId}/brand_{brandId}/{YYYY-Www}/data.json.gz`. The organization is derived from the authorized site and the brand UUID is canonical lowercase. Localized siblings use `data.<locale>.json.gz`, e.g. `data.ja_jp.json.gz`. The routing site remains membership/auth context, never part of the new brand delivery key. Old same-brand reports under `brand_claims/llmo/{siteId}/brands/{brandId}/` remain readable through fallback. Legacy site-level runs live at `brand_claims/llmo/{siteId}/{YYYY-Www}/data.json.gz` and remain readable by requests without `brandId`. This endpoint discovers weeks directly from the applicable prefixes via `ListObjectsV2` (`Delimiter: '/'`). Requests with an explicit `brandId` also use PostgREST to authorize the brand before listing its S3 prefixes.
 
-Per-brand FACS enforcement follows the current LLMO policy, using the shared product flag and the request's normalized tenant identity, rather than the JWT's enrollment snapshot. Existing internal-identity, internal-organization and IMS-without-FACS-claims bypasses apply. The shared LaunchDarkly client logs SDK initialization/evaluation failures and returns a disabled flag, bypassing the per-brand capability check just as the shared FACS wrapper does. Client-construction errors, missing tenant identity and propagated authorization errors return 503 without listing S3.
+Per-brand FACS enforcement belongs to the shared wrapper, using the shared product flag and the request's normalized tenant identity rather than the JWT's enrollment snapshot. Existing internal-identity, internal-organization and IMS-without-FACS-claims bypasses apply. A disabled flag retains the existing bypass; propagated flag-client construction/evaluation errors return the shared fixed 503 without listing S3. A missing tenant on an enforced request is 403. The controller no longer mirrors the rollout/bypass policy or reevaluates the flag; it always retains brand organization, site-membership and lifecycle validation.
 
 ---
 
@@ -91,8 +91,46 @@ GET /sites/9ae8877a-bbf3-407d-9adb-d6a72ce3c5e3/llmo/brand-claims/weeks?limit=4
 ## Access Control
 
 - Requires LLMO product access for the site (same `getSiteAndValidateLlmo` gate as the other `/sites/:siteId/llmo/*` read endpoints).
-- The site must be resolvable and the caller must belong to its organization.
-- An explicit `brandId` must be a brand of the site's organization that is not deleted and is linked to the site (else 404, without distinguishing the cases). When FACS is enforced for the caller and the session does not carry `llmo/can_view` org-wide, the caller also needs `llmo/can_view` on that brand (else 403). If the brand cannot be checked, the request returns 503.
+- The site must be resolvable and the caller must belong to its organization or have verified live LLMO delegation through `SiteImsOrgAccess`.
+- An explicit `brandId` must be a brand of the site's organization that is not deleted and is linked to the site. An enforced resource-scoped caller needs `llmo/can_view` on that exact brand (else 403 before controller/storage). The controller retains unconditional membership/lifecycle validation (404, without distinguishing the invalid cases), including for org-wide and intentionally bypassed callers. Actual lookup failures return fixed 503 errors.
+
+### Shared FACS classification (LLMO-8348)
+
+The API's existing `llmoSiteToBrands` secondary resolver classifies these two site-scoped reads using `SITE_BRAND_DATA_ROUTES`. It reads the same `bodyData`-parsed selectors and shared `selectedBrandId` function as the Claims controller. It does **not** promote every site route to a brand resource.
+
+| Request | Response scope | Enforced A-only view grant |
+| --- | --- | --- |
+| Claims, explicit A, no model | A | Allow |
+| Claims, explicit B, no model | B | 403 before controller/storage |
+| Claims, no brand/model | Independent site history | Existing any-member site grant |
+| Claims, model only | Site model report | Existing any-member site grant |
+| Claims, B + model | Site model report (model wins) | Existing any-member site grant |
+| Weeks, explicit B, with or without model | B | 403 before controller/storage |
+| Weeks, no brand | Independent site history | Existing any-member site grant |
+
+UUID values normalize to lowercase; query names remain case-sensitive. Empty `brandId` remains unbound; whitespace-only `brandId` is invalid (400), matching existing validation. Invalid UUIDs, duplicate/array `brandId`, and invalid/duplicate/array retrieval `model` are 400; model precedence does not excuse an invalid brand selector. Mixed bracket/scalar collisions retain `bodyData`'s ordering semantics: a final parsed scalar is the sole authorization/response target; a final parsed array is rejected. Weeks ignores `model` as before. No classifier reparses the URL or picks a different array member from the controller.
+
+An enforced selected-brand decision checks tenant/site organization, primary or customer-visible linked-site membership, non-deleted brand lifecycle, and the selected brand's capability, never a sibling grant. Invalid membership is 403 at this shared boundary; the controller retains its 404 membership/lifecycle validation for org-wide or intentionally bypassed requests. After the coordinator's passing shared-path/bypass regression matrix and a production-caller trace, the duplicate controller grant/flag logic is removed: grant admission belongs to the shared FACS seam, never a second controller decision.
+
+The secondary resolver uses the shared `normalizeImsOrgId` helper and the wrapper's canonical tenant argument. Missing local organization/IMS metadata returns 403. A different caller tenant is accepted only through `AccessControlUtil.hasDelegatedSiteAccess`, the same read-only signed-claim plus live `SiteImsOrgAccess` predicate used by the controller ACL. Complete and truncated delegation lists retain their existing source-organization, product, site and expiry checks; an absent, revoked, expired or foreign delegation denies before brand-grant/storage access. The selected brand grant is still evaluated in the site's owning organization, never the agency organization. The controller revalidates delegation and handles product-header/entitlement checks, including a delegation revoked between checks; the resolver does not perform entitlement checks or their trial-user writes. PostgREST availability is checked only after owner/delegated authority is established. There is no guessed mapping between IMS tenant IDs and SpaceCat organization UUIDs.
+
+| Existing bypass/admission | Selected-brand grant check | Controller organization/member/lifecycle checks |
+| --- | --- | --- |
+| Flag disabled for org | Bypassed | Retained |
+| IMS without FACS claims | Bypassed | Retained |
+| `FACS_EXCEPTION_INTERNAL_ORGS` | Bypassed | Retained |
+| Admin, S2S admin/consumer, read-only admin | Bypassed | Existing controller policy retained |
+| Legacy/scoped API key | Bypassed | Existing controller policy retained |
+| Org-wide `llmo/can_view` | JWT admit | Retained |
+| Enforced resource-scoped caller | Exact selected brand | Retained |
+
+The shared wrapper's OPTIONS/non-governed/product-onboarding gates remain unchanged; Claims reads are LLMO-governed and LLMO is onboarded. The controller's real product-header check still denies a mismatched non-onboarded product (for example `x-product: aco`) before storage. IMS with FACS claims does not gain the no-claims bypass. Provider failures in selected-brand resolution return the fixed 503 `Brand authorization temporarily unavailable`; the local API adapter (`src/support/facs-wrapper.js`) preserves this error through the shared boolean resolver's otherwise-403 contract, without admitting a controller or exposing provider text. Structured internal diagnostics include the lookup stage and an allowlisted error name; the original cause is retained internally but never logged or serialized into the response. A separate `typed-secondary-error` adapter log records the actual substituted response status, distinguishing provider failures from ordinary authorization denials. Typed 400s use the standard `badRequest` helper, including its `x-error` header.
+
+Sibling inventory: these are the two site-scoped reads whose query `brandId` selects brand-owned data. Brand Presence, URL Inspector and fanout reads already carry their brand in a path parameter. Site integrations/CDN, opportunities, sheet/data, traffic, config, Claims request and discovery retain their existing site or collection semantics; an incidental brand query does not reclassify them.
+
+**KNOWN EXCEPTION / DEFERRED follow-up:** `POST /sites/:siteId/llmo/brand-claims/feedback` uses a **body `brandId` that selects a real brand-owned write**, not incidental site-shared data. Its existing site-any-member grant plus controller brand/site-membership check does not enforce the selected brand's grant. This preexisting selected-brand write-grant gap is not protected or fixed by the GET-only LLMO-8348 classifier and requires a separately scoped follow-up. Do not treat this inventory as proof that all site-scoped selected-brand writes are isolated.
+
+Cross-service parity remains required with LLMO-8298 (`Mystique app/services/authz/resolution.py`): explicit A/B, no-brand history, model-only/combined selectors, normalized/invalid/duplicate input, membership, org-wide grants and intentional bypasses. This API-only change does not enable sharing or change the settled Semrush-first cohort (classic-dependent sites excluded; outside-cohort classic unchanged). Paired DEV evidence is still a pre-rollout gate.
 
 ---
 

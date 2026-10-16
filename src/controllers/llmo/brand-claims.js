@@ -11,17 +11,15 @@
  */
 
 import {
-  badRequest, notFound, accepted, internalServerError, createResponse, forbidden,
-  normalizeImsOrgId, FT_MAC_FACS_PERMISSIONS,
+  badRequest, notFound, accepted, internalServerError, createResponse,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
-import { Entitlement as EntitlementModel } from '@adobe-aem-sites/spacecat-shared-data-access';
-import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { cachedOk } from '../../support/cached-response.js';
 import { dateToIsoWeek } from '../../support/elements/week-utils.js';
 import { isValidLocale } from '../../utils/validations.js';
 import { postSlackMessage } from '../../utils/slack/base.js';
+import { selectedBrandId, SiteBrandDataError } from '../../support/site-brand-data.js';
 import {
   brandBelongsToSite,
   brandOwnsPrimarySite,
@@ -29,10 +27,6 @@ import {
   readPrimarySiteExecutionBinding,
 } from '../../support/brands-storage.js';
 import { requirePostgrest } from '../../support/postgrest-availability.js';
-import {
-  listResourceIdsWithCapability,
-  resolveSubjectGroupIds,
-} from '../../support/state-access-mapping-utils.js';
 import {
   PRODUCT_FEEDBACK_UUID_V4_RE,
   storeProductFeedback,
@@ -154,14 +148,10 @@ async function objectExists(s3, bucketName, key) {
 // bypassable). Kept in step with project-elmo-ui's BRAND_CLAIMS_REQUEST_COOLDOWN_MS.
 const BRAND_CLAIMS_AUDIT_TYPE = 'brand-claims';
 const BRAND_CLAIMS_REQUEST_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
-// `model` is interpolated into the S3 key, so constrain it to alphanumerics,
-// dots, hyphens, underscores — no `/` — to prevent using HeadObject as an
-// object-existence probe across arbitrary key paths.
-const MODEL_RE = /^[\w.-]+$/;
 // `locale` is interpolated into the S3 key too, so it is validated with the shared
 // `isValidLocale` (strict `xx_yy` shape) before it can reach a key — one definition of
 // "valid locale" across the service, and it blocks `..`, slashes, and arbitrary path
-// segments (S3 key injection) just like MODEL_RE.
+// segments (S3 key injection) just like the shared model-selector validation.
 
 function brandRunPrefixes(site, brandId) {
   return [
@@ -202,57 +192,9 @@ function layoutOf(site, brandId, key) {
 }
 
 /**
- * Whether the caller is subject to FACS evaluation on this request. Mirrors the
- * facsWrapper bypasses that admit a request without any capability check:
- * internal identities, the IMS channel without FACS claims, and the
- * env-configured Adobe internal orgs. Enrollment follows the shared live product
- * flag rather than the session's enrollment snapshot.
- */
-async function isFacsEnforced(context) {
-  const authInfo = context.attributes?.authInfo;
-  if (!authInfo) {
-    return false;
-  }
-  const authType = authInfo.getType?.();
-  if (
-    authInfo.isAdmin?.()
-    || authInfo.isS2SAdmin?.()
-    || authInfo.isS2SConsumer?.()
-    || authInfo.isReadOnlyAdmin?.()
-    || authType === 'legacyApiKey'
-    || authType === 'scopedApiKey'
-  ) {
-    return false;
-  }
-  if (authType === 'ims' && !authInfo.getFacsPermissions?.()?.length) {
-    return false;
-  }
-  const internalOrgs = (context.env?.FACS_EXCEPTION_INTERNAL_ORGS || '')
-    .split(',')
-    .map((s) => normalizeImsOrgId(s.trim()))
-    .filter(Boolean);
-  const tenantId = authInfo.getTenantIds?.()?.[0];
-  if (tenantId && internalOrgs.includes(normalizeImsOrgId(tenantId))) {
-    return false;
-  }
-  const flagKey = FT_MAC_FACS_PERMISSIONS[EntitlementModel.PRODUCT_CODES.LLMO];
-  if (!flagKey) {
-    return true;
-  }
-  if (!hasText(tenantId)) {
-    throw new Error('Tenant required for brand FACS evaluation');
-  }
-  return LaunchDarklyClient.createFrom(context)
-    .isFlagEnabledForIMSOrg(flagKey, normalizeImsOrgId(tenantId));
-}
-
-/**
- * Authorizes an explicit `brandId` before it selects an S3 key. The route is
- * site-scoped, so the FACS wrapper only proves access to the site; the brand
- * must additionally (1) exist in the site's organization, not be deleted, and
- * be linked to this site, else 404 — not distinguishing "other org" from
- * "unknown" — and (2) when FACS is enforced and the session does not carry
- * `llmo/can_view` org-wide, carry a per-brand `llmo/can_view` grant, else 403.
+ * Validates an explicit brand's organization, lifecycle and site membership
+ * before selecting storage. The route's FACS wrapper owns grant admission,
+ * including intentional bypasses; this validation remains unconditional.
  *
  * @returns {Promise<{denied: Response|null, brand: object|null}>} an error response,
  *   or the authorized brand.
@@ -269,36 +211,11 @@ async function authorizeExplicitBrand(context, site, brandId) {
     return deny(postgrestGuard);
   }
   const { postgrestClient } = dataAccess.services;
-  const organizationId = site.getOrganizationId();
   try {
     const brand = await findLinkedBrand(postgrestClient, site, brandId);
     if (!brand) {
       log.info(`Brand claims denied for site ${siteId}: brand ${brandId} not found, deleted or not linked to the site`);
       return deny(notFound('Brand not found'));
-    }
-
-    const authInfo = context.attributes?.authInfo;
-    if (!await isFacsEnforced(context) || authInfo.hasFacsPermission?.('llmo/can_view')) {
-      return { denied: null, brand };
-    }
-    const organization = await dataAccess.Organization.findById(organizationId);
-    const imsOrgId = organization?.getImsOrgId?.();
-    if (!imsOrgId) {
-      log.error(`Brand claims brand authorization unavailable for site ${siteId}: organization ${organizationId} has no IMS org`);
-      return deny(brandAuthUnavailable());
-    }
-    const capable = await listResourceIdsWithCapability(postgrestClient, {
-      imsOrgId,
-      product: EntitlementModel.PRODUCT_CODES.LLMO,
-      resourceType: 'brand',
-      resourceId: brandId,
-      subjectId: authInfo.getProfile?.()?.sub,
-      subjectGroupIds: resolveSubjectGroupIds(context),
-      capability: 'llmo/can_view',
-    });
-    if (!capable.has(brandId)) {
-      log.info(`Brand claims denied for site ${siteId}: caller lacks llmo/can_view on brand ${brandId}`);
-      return deny(forbidden('View capability is required for this brand'));
     }
     return { denied: null, brand };
   } catch (err) {
@@ -385,8 +302,8 @@ async function latestRunCandidates(s3, bucketName, site, scope, log) {
  * directly; a `date` (`YYYY-MM-DD`) resolves to its ISO week; `week` wins if both
  * are set. A `model` selects the legacy site-level `{model}.json.gz` file and
  * ignores brand/week/date/locale selection. An explicit `brandId` must belong
- * to the site and, under FACS enforcement, be viewable by the caller
- * (see `authorizeExplicitBrand`). The response's `layout` is `brand`, `site`
+ * to the site (`authorizeExplicitBrand`); the route's FACS wrapper enforces
+ * the selected-brand grant before this handler. The response's `layout` is `brand`, `site`
  * or `flat`.
  *
  * @param {object} context - The request context containing log, s3, env, and params
@@ -409,8 +326,14 @@ export async function handleBrandClaims(context, site) {
     return badRequest('S3 bucket is not configured for this environment');
   }
 
-  if (model !== undefined && !MODEL_RE.test(model)) {
-    return badRequest('Invalid model parameter');
+  let brandId;
+  try {
+    brandId = selectedBrandId(context.data, { modelPrecedence: true });
+  } catch (error) {
+    if (!(error instanceof SiteBrandDataError)) {
+      throw error;
+    }
+    return badRequest(error.message);
   }
 
   // `locale` selects a localized sibling of the default `data.json.gz`
@@ -421,14 +344,6 @@ export async function handleBrandClaims(context, site) {
   const useLocale = !model && hasText(locale);
   if (useLocale && !isValidLocale(locale)) {
     return badRequest('Invalid locale parameter: expected e.g. ja_jp');
-  }
-
-  // `brandId` is interpolated into an S3 key, so it is validated before any key is
-  // built, even when `model` (which is not brand-scoped) makes it unused.
-  if (requestedBrandId !== undefined && requestedBrandId !== null
-    && (typeof requestedBrandId !== 'string'
-      || (hasText(requestedBrandId) && !isValidUUID(requestedBrandId)))) {
-    return badRequest('Invalid brandId parameter: expected a UUID');
   }
 
   // `week` (a `YYYY-Www` returned by the weeks-listing endpoint) keys its folder
@@ -462,7 +377,6 @@ export async function handleBrandClaims(context, site) {
   }
   log.info(`Getting brand claims for site ${siteId}, model: ${model || 'default'}${selectorLog}`);
 
-  const brandId = !model && hasText(requestedBrandId) ? requestedBrandId.toLowerCase() : null;
   let siteHistory = false;
   if (brandId) {
     const scope = await authorizeBrandScope(context, site, brandId);
@@ -601,10 +515,14 @@ export async function handleBrandClaimsWeeks(context, site) {
   }
 
   const requestedBrandId = context.data?.brandId;
-  if (requestedBrandId !== undefined && requestedBrandId !== null
-    && (typeof requestedBrandId !== 'string'
-      || (hasText(requestedBrandId) && !isValidUUID(requestedBrandId)))) {
-    return badRequest('Invalid brandId parameter: expected a UUID');
+  let brandId;
+  try {
+    brandId = selectedBrandId(context.data);
+  } catch (error) {
+    if (!(error instanceof SiteBrandDataError)) {
+      throw error;
+    }
+    return badRequest(error.message);
   }
 
   // Optional `limit`: parsed leniently, then clamped to [1, MAX_WEEKS_LIMIT];
@@ -617,7 +535,6 @@ export async function handleBrandClaimsWeeks(context, site) {
   const brandLog = hasText(requestedBrandId) ? `, brandId: ${requestedBrandId}` : '';
   log.info(`Listing brand claims weeks for site ${siteId} (limit ${limit})${brandLog}`);
 
-  const brandId = hasText(requestedBrandId) ? requestedBrandId.toLowerCase() : null;
   let siteHistory = false;
   if (brandId) {
     const scope = await authorizeBrandScope(context, site, brandId);

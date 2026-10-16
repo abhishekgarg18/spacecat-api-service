@@ -25,7 +25,6 @@ import {
   JwtHandler,
   s2sAuthWrapper,
   readOnlyAdminWrapper,
-  facsWrapper,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import AbstractHandler from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/handlers/abstract.js';
@@ -38,6 +37,7 @@ import { hasText, isValidUUID, logWrapper } from '@adobe-aem-sites/spacecat-shar
 import { traceIdResponseWrapper } from './support/trace-id-response-wrapper.js';
 import { ensureFetchResponseWrapper } from './support/ensure-fetch-response-wrapper.js';
 import { brandClaimsHeadResponseWrapper } from './support/brand-claims-head-response-wrapper.js';
+import facsWrapper from './support/facs-wrapper.js';
 import { serenityCsvImportReportBodyLimit } from './support/serenity-csv-import-report-body-limit.js';
 
 import dataAccess from './support/data-access.js';

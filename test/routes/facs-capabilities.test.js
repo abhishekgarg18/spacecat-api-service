@@ -20,7 +20,9 @@ import {
   resolveFacsResource,
 } from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/facs-resource-resolver.js';
 
-import routeFacsCapabilities, { isFacsRebacResource } from '../../src/routes/facs-capabilities.js';
+import routeFacsCapabilities, {
+  isFacsRebacResource, SITE_BRAND_DATA_ROUTES,
+} from '../../src/routes/facs-capabilities.js';
 import { isOpportunityDerivedCollectionRoute } from '../../src/support/facs-composite-resolvers.js';
 import { SITE_BRAND_DISCOVERY_ROUTES } from '../../src/utils/site-brand-discovery-routes.js';
 
@@ -90,6 +92,20 @@ function loadAllDeclaredRouteParams(discoveryRoutes = SITE_BRAND_DISCOVERY_ROUTE
  * product maps. The invariant applies once for the union, not per product.
  */
 describe('routeFacsCapabilities', () => {
+  it('classifies every site-scoped Claims read with explicit selector precedence', () => {
+    const claimsReads = [...loadAllDeclaredRoutes()].filter(
+      (route) => /^GET \/sites\/:siteId\/llmo\/brand-claims(?:\/weeks)?$/.test(route),
+    );
+    expect(Object.keys(SITE_BRAND_DATA_ROUTES)).to.have.members(claimsReads);
+    expect(SITE_BRAND_DATA_ROUTES).to.deep.equal({
+      'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
+      'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
+    });
+    for (const route of claimsReads) {
+      expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');
+    }
+  });
+
   it('classifies plural primary-brand discovery as LLMO view', () => {
     const route = 'GET /v2/orgs/:spaceCatId/sites/:siteId/brands';
     expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');

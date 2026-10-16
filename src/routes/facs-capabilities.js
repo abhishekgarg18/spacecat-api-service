@@ -1559,4 +1559,11 @@ export function isFacsRebacResource(product, resourceType) {
   return !!aliases && Object.prototype.hasOwnProperty.call(aliases, resourceType);
 }
 
+// Only site routes whose parsed selectors can change the response to brand-owned data.
+// Model precedence belongs to retrieval; weeks always selects the explicit brand.
+export const SITE_BRAND_DATA_ROUTES = {
+  'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
+  'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
+};
+
 export default routeFacsCapabilities;
