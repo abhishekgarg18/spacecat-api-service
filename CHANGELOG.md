@@ -1,3 +1,10 @@
+# [1.867.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.866.1...v1.867.0) (2026-10-16)
+
+
+### Features
+
+* **abv-onboarding:** accept BEP fact 1.x and use its brandName as the onboarding brand ([#210](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/210)) ([b726396](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b726396a25f55f382df08d92810e81e5b643e0d2))
+
 ## [1.866.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.866.0...v1.866.1) (2026-10-16)
 
 
