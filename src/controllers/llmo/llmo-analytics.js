@@ -10,7 +10,7 @@
  * governing permissions and limitations under the License.
  */
 
-import { badRequest, ok, notFound } from '@adobe/spacecat-shared-http-utils';
+import { badRequest, ok, notFound } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import AccessControlUtil from '../../support/access-control-util.js';
 import {
   getDimension,
@@ -24,7 +24,7 @@ const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 500;
 const MAX_SPAN_DAYS = 366;
 
-/** `@adobe/spacecat-shared-utils`'s `isIsoDate` requires a full ISO datetime string
+/** `@adobe-aem-sites/spacecat-shared-utils`'s `isIsoDate` requires a full ISO datetime string
  * (`toISOString()` round-trip) — the query API takes date-only strings, so it needs its
  * own date-only check rather than that helper. */
 const ISO_CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;

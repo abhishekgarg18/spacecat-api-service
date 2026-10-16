@@ -19,8 +19,8 @@ import {
 } from '@aws-sdk/client-s3';
 import { ORG_1_ID, ORG_2_ID } from '../seed-ids.js';
 
-const httpUtilsRequire = createRequire(import.meta.resolve('@adobe/spacecat-shared-http-utils'));
-const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe/spacecat-shared-launchdarkly-client'));
+const httpUtilsRequire = createRequire(import.meta.resolve('@adobe-aem-sites/spacecat-shared-http-utils'));
+const { LaunchDarklyClient } = await import(httpUtilsRequire.resolve('@adobe-aem-sites/spacecat-shared-launchdarkly-client'));
 
 export default function customViewsTests(getHttpClient, resetData) {
   describe('JSON Custom Views through HTTP, PostgreSQL auth and MinIO', () => {
@@ -258,6 +258,7 @@ export default function customViewsTests(getHttpClient, resetData) {
       expect((await client.readOnlyAdmin.post(`${path}/star`, {})).status).to.equal(403);
       expect((await client.readOnlyAdmin.delete(`${path}/star`)).status).to.equal(403);
       const flag = sinon.stub(LaunchDarklyClient, 'createFrom').returns({
+        init: async () => {},
         isFlagEnabledForIMSOrg: async (key) => key === 'FT_LLMO-3008',
       });
       try {
