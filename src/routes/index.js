@@ -88,8 +88,8 @@ function isStaticRoute(routePattern) {
  * @param {Object} featureFlagsController - Organization feature flags (mysticat) controller.
  * @param {Object} pageRelationshipsController - The page relationships controller.
  * @param {Object} ephemeralRunController - The ephemeral run batch controller.
- * @param {Object} analyticsController - The ABV custom-dashboard analytics query controller.
- * @param {Object} dashboardsController - The ABV custom-dashboard CRUD controller.
+ * @param {Object} analyticsController - The ABV analytics query controller.
+ * @param {Object} customViewsController - The opaque JSON Custom Views controller.
  * @param {Object} autofixChecksController - Autofix checks controller for autofix deploy.
  * @param {Object} siteDetectionController - The site detection controller.
  * @param {Object} plgOnboardingController - The PLG onboarding controller.
@@ -185,16 +185,26 @@ export default function getRouteHandlers(
   redirectsController,
   promptSuggestionSchedulesController,
   analyticsController,
-  dashboardsController,
   oaeValidationController,
   launchDarklyController,
   abvOnboardingController,
   seoController,
+  customViewsController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
 
   const routeDefinitions = {
+    'GET /v2/orgs/:spaceCatId/custom-views': customViewsController.listViews,
+    'POST /v2/orgs/:spaceCatId/custom-views': customViewsController.createView,
+    'POST /v2/orgs/:spaceCatId/custom-views/batch': customViewsController.batchViews,
+    'GET /v2/orgs/:spaceCatId/custom-views/:customViewId': customViewsController.getView,
+    'PUT /v2/orgs/:spaceCatId/custom-views/:customViewId': customViewsController.replaceView,
+    'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId': customViewsController.deleteView,
+    // eslint-disable-next-line max-len
+    'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': customViewsController.starView,
+    // eslint-disable-next-line max-len
+    'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': customViewsController.unstarView,
     'GET /config/:service/redirects.txt': redirectsController.getRedirects,
     'GET /audits/latest/:auditType': auditsController.getAllLatest,
     'GET /configurations/latest': configurationController.getLatest,
@@ -257,27 +267,9 @@ export default function getRouteHandlers(
     'PATCH /v2/orgs/:spaceCatId/brands/:brandId/associated-brands/status': brandsController.setBrandAssociatedBrandStatusForOrg,
     'DELETE /v2/orgs/:spaceCatId/brands/:brandId': brandsController.deleteBrandForOrg,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/activate': brandsController.activateBrandForOrg,
-    // ABV custom-dashboard analytics query API (v1: fixture data, see llmo-analytics.js).
+    // ABV analytics query API (v1: fixture data, see llmo-analytics.js).
     'GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata': analyticsController.getMetadata,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query': analyticsController.runQuery,
-    // ABV custom-dashboard CRUD (v1: S3-backed store, see llmo-dashboards.js).
-    'GET /v2/orgs/:spaceCatId/dashboards': dashboardsController.listDashboards,
-    'POST /v2/orgs/:spaceCatId/dashboards': dashboardsController.createDashboard,
-    'GET /v2/orgs/:spaceCatId/dashboards/:dashboardId': dashboardsController.getDashboard,
-    'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId': dashboardsController.updateDashboard,
-    'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId': dashboardsController.deleteDashboard,
-    // eslint-disable-next-line max-len
-    'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/duplicate': dashboardsController.duplicateDashboard,
-    // eslint-disable-next-line max-len
-    'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/star': dashboardsController.starDashboard,
-    // eslint-disable-next-line max-len
-    'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/star': dashboardsController.unstarDashboard,
-    // eslint-disable-next-line max-len
-    'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles': dashboardsController.addTile,
-    // eslint-disable-next-line max-len
-    'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId': dashboardsController.updateTile,
-    // eslint-disable-next-line max-len
-    'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId': dashboardsController.removeTile,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': serenityController.listPrompts,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports': serenityController.reportPromptCsvImport,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': serenityController.createPrompts,

@@ -89,7 +89,7 @@ import LlmoCloudFrontController from './controllers/llmo/llmo-cloudfront.js';
 import LlmoAkamaiController from './controllers/llmo/llmo-akamai.js';
 import LlmoMysticatController from './controllers/llmo/llmo-mysticat-controller.js';
 import LlmoAnalyticsController from './controllers/llmo/llmo-analytics.js';
-import LlmoDashboardsController from './controllers/llmo/llmo-dashboards.js';
+import LlmoCustomViewsController from './controllers/llmo/llmo-custom-views.js';
 import LlmoOpportunitiesController from './controllers/llmo/opportunities/llmo-opportunities-controller.js';
 import PromptSuggestionSchedulesController from './controllers/llmo/prompt-suggestion-schedules.js';
 import FanoutReportController from './controllers/llmo/fanout-report.js';
@@ -325,7 +325,7 @@ async function run(request, context) {
     const onboardingController = OnboardingController(context, log, context.env);
     const promptSuggestionSchedulesController = PromptSuggestionSchedulesController(context);
     const analyticsController = LlmoAnalyticsController(context);
-    const dashboardsController = LlmoDashboardsController(context);
+    const customViewsController = LlmoCustomViewsController(context);
     const launchDarklyController = LaunchDarklyController(context);
 
     const routeHandlers = getRouteHandlers(
@@ -399,11 +399,11 @@ async function run(request, context) {
       redirectsController,
       promptSuggestionSchedulesController,
       analyticsController,
-      dashboardsController,
       oaeValidationController,
       launchDarklyController,
       abvOnboardingController,
       seoController,
+      customViewsController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);
@@ -435,6 +435,9 @@ async function run(request, context) {
       }
       if (params.dashboardId && !isValidUUIDAnyVersion(params.dashboardId)) {
         return badRequest('Dashboard Id is invalid. Please provide a valid UUID.');
+      }
+      if (params.customViewId && !isValidUUIDAnyVersion(params.customViewId)) {
+        return badRequest('Custom View Id is invalid. Please provide a valid UUID.');
       }
       if (params.tileId && !isValidUUIDAnyVersion(params.tileId)) {
         return badRequest('Tile Id is invalid. Please provide a valid UUID.');

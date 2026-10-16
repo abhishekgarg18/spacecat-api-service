@@ -42,6 +42,11 @@ import {
  * @type {string[]}
  */
 export const INTERNAL_ROUTES = [
+  // Definition writes also undergo the RO-admin ownership check; the controller denies RO.
+  'POST /v2/orgs/:spaceCatId/custom-views',
+  'POST /v2/orgs/:spaceCatId/custom-views/batch',
+  'PUT /v2/orgs/:spaceCatId/custom-views/:customViewId',
+  'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId',
   // Webhooks - called by external Adobe systems with shared secrets, not S2S JWT
   'POST /event/fulfillment',
   'POST /event/fulfillment/:eventType',
@@ -262,6 +267,12 @@ export const INTERNAL_ROUTES = [
  * If fine-grained access control is ever needed, this bundling will need unwinding.
  */
 const routeRequiredCapabilities = {
+  // Read capabilities preserve the RO-admin fast path; the controller still refuses S2S identity.
+  'GET /v2/orgs/:spaceCatId/custom-views': 'organization:read',
+  'GET /v2/orgs/:spaceCatId/custom-views/:customViewId': 'organization:read',
+  // Favorites only mutate the caller's personal list; the controller rejects S2S callers.
+  'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'organization:read',
+  'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'organization:read',
   // Audits
   'GET /audits/latest/:auditType': 'audit:read',
 
@@ -356,26 +367,9 @@ const routeRequiredCapabilities = {
   'DELETE /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/delete': 'organization:write',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/prompts/check': 'organization:read',
-  // ABV custom-dashboard analytics + CRUD (v1: fixture data / S3-backed store).
+  // ABV analytics query API (v1: fixture data).
   'GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query': 'brand:read',
-  'GET /v2/orgs/:spaceCatId/dashboards': 'organization:read',
-  'GET /v2/orgs/:spaceCatId/dashboards/:dashboardId': 'organization:read',
-  'POST /v2/orgs/:spaceCatId/dashboards': 'organization:write',
-  'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId': 'organization:write',
-  'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId': 'organization:write',
-  // eslint-disable-next-line max-len
-  'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/duplicate': 'organization:write',
-  // Starring only mutates the caller's own personal starred list, not shared
-  // dashboard state, so it only needs read access — unlike the rest of this block.
-  'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/star': 'organization:read',
-  // eslint-disable-next-line max-len
-  'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/star': 'organization:read',
-  'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles': 'organization:write',
-  // eslint-disable-next-line max-len
-  'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId': 'organization:write',
-  // eslint-disable-next-line max-len
-  'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId': 'organization:write',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/jobs/:jobId': 'organization:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'organization:write',

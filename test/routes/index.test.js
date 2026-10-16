@@ -699,20 +699,6 @@ describe('getRouteHandlers', () => {
     runQuery: sinon.stub(),
   };
 
-  const mockDashboardsController = {
-    listDashboards: sinon.stub(),
-    getDashboard: sinon.stub(),
-    createDashboard: sinon.stub(),
-    updateDashboard: sinon.stub(),
-    deleteDashboard: sinon.stub(),
-    duplicateDashboard: sinon.stub(),
-    starDashboard: sinon.stub(),
-    unstarDashboard: sinon.stub(),
-    addTile: sinon.stub(),
-    updateTile: sinon.stub(),
-    removeTile: sinon.stub(),
-  };
-
   const mockOaeValidationController = {
     createValidationJob: sinon.stub(),
     getValidationJob: sinon.stub(),
@@ -729,6 +715,10 @@ describe('getRouteHandlers', () => {
   const mockSeoController = {
     getSeoOperation: sinon.stub(),
   };
+  const mockCustomViewsController = Object.fromEntries([
+    'listViews', 'createView', 'getView', 'replaceView', 'deleteView',
+    'starView', 'unstarView', 'batchViews',
+  ].map((method) => [method, sinon.stub()]));
 
   const mockOpportunityViewController = {};
 
@@ -809,11 +799,11 @@ describe('getRouteHandlers', () => {
       mockRedirectsController,
       mockPromptSuggestionSchedulesController,
       mockAnalyticsController,
-      mockDashboardsController,
       mockOaeValidationController,
       mockLaunchDarklyController,
       mockAbvOnboardingController,
       mockSeoController,
+      mockCustomViewsController,
     );
 
     expect(staticRoutes).to.have.all.keys(
@@ -1034,6 +1024,14 @@ describe('getRouteHandlers', () => {
     expect(staticRoutes['PATCH /trial-users/email-preferences']).to.equal(mockTrialUserController.updateEmailPreferences);
 
     const expectedDynamicRouteKeys = [
+      'GET /v2/orgs/:spaceCatId/custom-views',
+      'POST /v2/orgs/:spaceCatId/custom-views',
+      'POST /v2/orgs/:spaceCatId/custom-views/batch',
+      'GET /v2/orgs/:spaceCatId/custom-views/:customViewId',
+      'PUT /v2/orgs/:spaceCatId/custom-views/:customViewId',
+      'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId',
+      'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star',
+      'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star',
       'PATCH /state/access-mappings/:id',
       'DELETE /state/access-mappings/:id',
       'GET /user/capabilities/:resourceId',
@@ -1596,19 +1594,24 @@ describe('getRouteHandlers', () => {
       'GET /organizations/:organizationId/task-management/connections/:connectionId/issue-types',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query',
-      'GET /v2/orgs/:spaceCatId/dashboards',
-      'POST /v2/orgs/:spaceCatId/dashboards',
-      'GET /v2/orgs/:spaceCatId/dashboards/:dashboardId',
-      'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId',
-      'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId',
-      'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/duplicate',
-      'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/star',
-      'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/star',
-      'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles',
-      'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId',
-      'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId',
     ];
     expect(Object.keys(dynamicRoutes)).to.have.members(expectedDynamicRouteKeys);
+    const customViewsBase = '/v2/orgs/:spaceCatId/custom-views';
+    const customViewHandlers = {
+      [`GET ${customViewsBase}`]: 'listViews',
+      [`POST ${customViewsBase}`]: 'createView',
+      [`POST ${customViewsBase}/batch`]: 'batchViews',
+      [`GET ${customViewsBase}/:customViewId`]: 'getView',
+      [`PUT ${customViewsBase}/:customViewId`]: 'replaceView',
+      [`DELETE ${customViewsBase}/:customViewId`]: 'deleteView',
+      [`POST ${customViewsBase}/:customViewId/star`]: 'starView',
+      [`DELETE ${customViewsBase}/:customViewId/star`]: 'unstarView',
+    };
+    Object.entries(customViewHandlers).forEach(([route, handler]) => {
+      expect(dynamicRoutes[route].handler).to.equal(mockCustomViewsController[handler]);
+    });
+    expect(dynamicRoutes['PUT /v2/orgs/:spaceCatId/custom-views/:customViewId'].paramNames)
+      .to.deep.equal(['spaceCatId', 'customViewId']);
     const discovery = dynamicRoutes['GET /v2/orgs/:spaceCatId/sites/:siteId/brands'];
     expect(discovery.handler).to.equal(mockBrandsController.getBrandsForOrgSite);
     expect(discovery.paramNames).to.deep.equal(['spaceCatId', 'siteId']);
@@ -1635,9 +1638,6 @@ describe('getRouteHandlers', () => {
 
     expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata'].handler).to.equal(mockAnalyticsController.getMetadata);
     expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query'].handler).to.equal(mockAnalyticsController.runQuery);
-    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/dashboards'].handler).to.equal(mockDashboardsController.listDashboards);
-    expect(dynamicRoutes['POST /v2/orgs/:spaceCatId/dashboards'].handler).to.equal(mockDashboardsController.createDashboard);
-    expect(dynamicRoutes['GET /v2/orgs/:spaceCatId/dashboards/:dashboardId'].handler).to.equal(mockDashboardsController.getDashboard);
 
     const seoPath = 'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/seo/:operation';
     expect(dynamicRoutes[seoPath].handler).to.equal(mockSeoController.getSeoOperation);

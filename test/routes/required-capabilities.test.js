@@ -31,6 +31,17 @@ describe('routeRequiredCapabilities', () => {
       .to.equal('organization:read');
   });
 
+  it('preserves the read-only-admin read path and personal stars for Custom Views', () => {
+    const collection = '/v2/orgs/:spaceCatId/custom-views';
+    [
+      `GET ${collection}`, `GET ${collection}/:customViewId`,
+      `POST ${collection}/:customViewId/star`, `DELETE ${collection}/:customViewId/star`,
+    ].forEach((route) => {
+      expect(routeRequiredCapabilities[route]).to.equal('organization:read');
+      expect(INTERNAL_ROUTES).not.to.include(route);
+    });
+  });
+
   it('requires brand:read for all four Product Analysis routes', () => {
     ['filters', 'dashboard', 'product-details', 'prompt-details'].forEach((endpoint) => {
       const route = `GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/product-analysis/${endpoint}`;

@@ -1,0 +1,318 @@
+collection:
+  parameters:
+    - &organization
+      name: spaceCatId
+      in: path
+      required: true
+      description: Authorized SpaceCat organization UUID.
+      schema: { type: string, format: uuid }
+  get:
+    tags: [custom-views]
+    summary: List Custom Views accessible to the authenticated user
+    operationId: listCustomViews
+    description: |
+      Returns metadata only, never every definition. Views are scoped to the
+      organization and authenticated IMS subject, not a selected brand.
+      Org-visible views reference their owner's canonical file.
+      FACS-enrolled callers need the org-wide llmo/can_view capability;
+      a grant scoped to an individual brand does not authorize this surface.
+    security: &session
+      - session_token: []
+    parameters:
+      - name: cursor
+        in: query
+        description: Opaque nextCursor returned by the previous page.
+        schema: { type: string }
+      - name: limit
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      - name: filter
+        in: query
+        schema: { type: string, enum: [all, mine, shared, starred], default: all }
+      - name: search
+        in: query
+        schema: { type: string }
+    responses:
+      '200':
+        description: Caller-specific summaries and nextCursor (null on the last page).
+        headers:
+          Cache-Control:
+            schema: { type: string }
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+            example:
+              items: []
+              nextCursor: null
+              canCreate: true
+      '400': &badRequest
+        $ref: './responses.yaml#/400'
+      '401': &unauthorized
+        description: An authenticated personal JWT session is required.
+      '403': &forbidden
+        $ref: './responses.yaml#/403'
+      '404': &notFound
+        description: Organization or accessible Custom View not found.
+      '500': &serverError
+        $ref: './responses.yaml#/500'
+      '503': &unavailable
+        description: Storage configuration or permission evaluation is unavailable.
+  post:
+    tags: [custom-views]
+    summary: Create a Custom View from complete JSON
+    operationId: createCustomView
+    security: *session
+    description: |
+      The server assigns ownership and IDs. definition is arbitrary valid JSON
+      and is stored intact, with no chart/widget schema validation. Name and
+      description are listing metadata, not authorization fields in definition.
+      Names must be nonblank and unique within the org after trimming and
+      case folding. Names allow at most 200 JSON-encoded UTF-8 bytes and
+      descriptions 2,000 (excluding the surrounding JSON quotes).
+      Each serialized definition is limited to 1 MiB in UTF-8;
+      The org supports up to 1,000 views, with at most 100 per owner, and a
+      5 MiB metadata catalog. Each complete metadata entry is bounded to 3 KiB
+      and each operation receipt to 384 bytes, leaving catalog headroom even
+      at both count limits.
+      JSON idempotencyKey (or the optional Idempotency-Key header) is required
+      and scoped to the authenticated user and org for 24 hours.
+      A replay returns the existing view, not another copy. Reusing the key
+      with different content is a conflict. Import/duplicate use this same
+      operation; the client prepares the JSON.
+      visibility defaults to private. A migrationId additionally retains a
+      30-day per-user receipt for explicit browser-local copies.
+      After that window an explicit copy can create another view.
+      Unexpired receipts are bounded to 512 per user and 4,096
+      per organization. Each create or POST /batch, including replacement-only
+      batches, consumes one receipt. Replays, standalone PUT replacements
+      (including visibility changes), and deletes do not consume new receipts.
+      FACS-enrolled callers require
+      org-wide llmo/can_configure; legacy callers require the LLMO administrator
+      role. Full admins remain allowed and read-only admins cannot mutate.
+    parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema: { type: string, minLength: 1, maxLength: 128 }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+          example:
+            name: My Custom View
+            description: Weekly results
+            definition: {}
+            idempotencyKey: unique-client-operation
+    responses:
+      '201':
+        description: Created or replayed view metadata, revision, and complete definition.
+        headers:
+          ETag:
+            description: Quoted per-view revision for subsequent If-Match requests.
+            schema: { type: string }
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      '400': *badRequest
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409': &conflict
+        description: Name, idempotency, org quota, or bounded catalog contention conflict.
+      '410':
+        description: The view referenced by the idempotency receipt was deleted.
+      '413': &tooLarge
+        description: Serialized definition, 3 KiB metadata entry, receipt, or catalog exceeds its byte limit.
+      '500': *serverError
+      '503': *unavailable
+
+view:
+  parameters:
+    - *organization
+    - &viewId
+      name: customViewId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  get:
+    tags: [custom-views]
+    summary: Read an accessible Custom View and its complete definition
+    operationId: getCustomView
+    security: *session
+    responses:
+      '200':
+        description: Metadata, caller permissions, per-view revision, and untouched JSON definition.
+        headers:
+          ETag:
+            schema: { type: string }
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '500': *serverError
+      '503': *unavailable
+  put:
+    tags: [custom-views]
+    summary: Replace the complete definition and listing metadata
+    operationId: replaceCustomView
+    security: *session
+    description: |
+      Owner-only in this foundation release. Send name, description (optional,
+      defaults to empty), and the complete definition. Unknown definition
+      properties are retained. Visibility changes use this same full replacement:
+      send the unchanged complete definition with visibility private or org.
+      Org visibility grants other members read-only access, never edit rights.
+      Ownership cannot be changed. Send revision in JSON; the optional If-Match header
+      is also supported and takes precedence. JSON preconditions avoid adding
+      cross-origin request headers or changing the existing CORS allowlist.
+      A stale revision never overwrites a newer save or sharing change.
+      FACS-enrolled callers also require org-wide llmo/can_configure;
+      non-FACS callers require the legacy LLMO administrator role.
+    parameters:
+      - &revision
+        name: If-Match
+        in: header
+        required: false
+        description: Optional quoted revision; otherwise send revision in JSON.
+        schema: { type: string }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+          example:
+            name: My Custom View
+            definition: {}
+            revision: 22222222-2222-4222-8222-222222222222
+    responses:
+      '200':
+        description: Committed view metadata, new revision, and complete definition.
+        headers:
+          ETag:
+            schema: { type: string }
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      '400': *badRequest
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409': *conflict
+      '412': &stale
+        description: The supplied view revision is no longer current.
+      '413': *tooLarge
+      '428': &revisionRequired
+        description: Current revision in JSON or If-Match is required.
+      '500': *serverError
+      '503': *unavailable
+  delete:
+    tags: [custom-views]
+    summary: Delete an owned Custom View
+    operationId: deleteCustomView
+    security: *session
+    parameters:
+      - *revision
+    requestBody:
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+          example: { revision: 22222222-2222-4222-8222-222222222222 }
+    responses:
+      '204':
+        description: Catalog pointer removed; immutable revisions retained for recovery.
+      '400': *badRequest
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409': *conflict
+      '412': *stale
+      '413': *tooLarge
+      '428': *revisionRequired
+      '500': *serverError
+      '503': *unavailable
+
+batch:
+  parameters:
+    - *organization
+  post:
+    tags: [custom-views]
+    summary: Atomically create or replace up to two complete view definitions
+    operationId: batchCustomViews
+    security: *session
+    description: |
+      Send operations (one or two create/replace objects) and idempotencyKey.
+      Each operation carries name, description, definition and optional visibility.
+      Replacements require id and the expected revision; creates omit id.
+      The server checks ownership, org write capability, both revisions, names
+      and quotas before publication. Immutable uploads are made visible by ONE
+      conditional catalog write. Neither view changes if either upload fails or
+      either revision/access check fails. Used for moves to existing/new views;
+      the backend does not interpret widgets. Retry the same payload and key
+      after an uncertain response; replay does not apply the operation twice.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+          example:
+            idempotencyKey: move-operation-1
+            operations:
+              - id: 11111111-1111-4111-8111-111111111111
+                revision: 22222222-2222-4222-8222-222222222222
+                name: Source
+                definition: { tiles: [] }
+              - name: Destination
+                definition: { tiles: [{ id: widget-1 }] }
+    responses:
+      '200':
+        description: Committed items in request order, each with revision and complete definition.
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      '400': *badRequest
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '409': *conflict
+      '410':
+        description: An idempotently committed view was subsequently deleted.
+      '412': *stale
+      '413': *tooLarge
+      '428': *revisionRequired
+      '500': *serverError
+      '503': *unavailable
+
+star:
+  parameters:
+    - *organization
+    - *viewId
+  post:
+    tags: [custom-views]
+    summary: Favorite an accessible view for the authenticated user
+    operationId: starCustomView
+    description: Does not change the definition, sharing, or view revision.
+    security: *session
+    responses:
+      '204':
+        description: User-owned favorite reference saved.
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '500': *serverError
+      '503': *unavailable
+  delete:
+    tags: [custom-views]
+    summary: Remove the authenticated user's favorite reference
+    operationId: unstarCustomView
+    security: *session
+    responses:
+      '204':
+        description: User-owned favorite reference removed.
+      '401': *unauthorized
+      '403': *forbidden
+      '404': *notFound
+      '500': *serverError
+      '503': *unavailable

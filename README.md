@@ -6,6 +6,48 @@
 
 https://opensource.adobe.com/spacecat-api-service/
 
+### Custom Views
+
+`/v2/orgs/:spaceCatId/custom-views` stores opaque JSON definitions
+separately from trusted ownership, sharing, revision, and favorite metadata.
+This is the single Custom Views API, replacing the unused PR26 dashboard/tile
+prototype; no dashboard compatibility routes remain. Analytics endpoints are unchanged.
+See [the OpenAPI contract](docs/openapi/custom-views-api.yaml) for the eight routes:
+GET/POST collection, POST batch, GET/PUT/DELETE by ID, and POST/DELETE personal star.
+Visibility changes use a complete JSON PUT, not a separate sharing endpoint.
+
+The deployed storage configuration retains its legacy `S3_DASHBOARDS_BUCKET`
+environment name; Custom Views use the `orgs/` namespace in that bucket.
+Immutable definition revisions become visible through one conditional catalog
+write; a two-view move either publishes both definitions or neither.
+Updates and deletes require the loaded revision. Idempotency keys and revision
+preconditions can be supplied in JSON, so the UI requires no CORS header changes.
+Creation replay receipts expire after 24 hours; explicit browser-copy migration
+receipts expire after 30 days, after which a new explicit copy can create another
+view. Live receipts are bounded to 512 per user / 4,096 per org. Each create or
+`POST /batch` (including a replacement-only widget move) consumes one receipt.
+Standalone `PUT` replacements (including visibility changes) and deletes consume none.
+Views are bounded to 100 per
+owner / 1,000 per org. Names allow 200 JSON-encoded UTF-8 bytes and descriptions
+2,000, excluding quotes. Complete metadata entries are bounded to 3 KiB and receipt
+entries to 384 bytes, so both count limits fit below the 5 MiB catalog ceiling.
+Unreferenced staged revisions are not automatically deleted.
+
+Deploy this API before enabling the UI organization's
+`custom_views_server_storage` feature flag (absent/off retains browser-local storage).
+There is no automatic upload, deletion, or conversion of existing local or
+prototype-dashboard data. Shared organization views are read-only to non-owners;
+named-recipient sharing is not supported. Personal JWT sessions and org-wide LLMO
+access are required; mutations additionally require configure permission.
+Non-FACS sessions use the existing legacy LLMO-administrator fallback, not
+mere organization membership. Enrollment comes from the verified JWT claim and
+the existing access-control helper; there is no independent flag lookup here.
+
+HTTP integration coverage runs against the PostgreSQL/MinIO harness:
+`npx mocha --require test/it/postgres/harness.js --timeout 30000 test/it/postgres/custom-views.test.js`.
+It covers all eight routes, physical JSON storage, permissions, personal favorites,
+concurrent revisions, replay, and atomic stale-batch rejection.
+
 ### Semrush proxy (`/serenity/*`)
 
 Server-side proxy in front of the Semrush AIO API. See [docs/serenity.md](docs/serenity.md)

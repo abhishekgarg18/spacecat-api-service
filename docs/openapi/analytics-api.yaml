@@ -1,0 +1,119 @@
+v2-analytics-metadata:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID). Accepted for URL consistency with other brand-scoped endpoints — the governed metrics/dimensions catalog is not brand-specific.
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags:
+      - analytics
+      - llmo
+    summary: Get the governed analytics catalog
+    description: |
+      Returns every metric and dimension the ABV analytics
+      query endpoint (`POST .../analytics/query`) will accept, with each
+      metric's `supportedDimensions` expanded to full dimension objects. This
+      is the single source of truth an `Analysis` is validated against — an
+      unsupported metric/dimension/filter combination in the query endpoint
+      is a 400, not silently ignored.
+
+      v1: a single fact domain (brand presence), a single grain (`week`),
+      backed by an in-repo static catalog (no database dependency).
+    operationId: getCustomDashboardsAnalyticsMetadata
+    security:
+      - session_token: []
+      - api_key: []
+    responses:
+      '200':
+        description: Catalog retrieved successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/AnalyticsMetadata'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404-organization-not-found-with-id'
+      '500':
+        $ref: './responses.yaml#/500'
+v2-analytics-query:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID). Scopes which brand's data the fixture/future-real data source is seeded from.
+      schema:
+        type: string
+        format: uuid
+  post:
+    tags:
+      - analytics
+      - llmo
+    summary: Run a governed analytics query
+    description: |
+      Validates the request body against the governed catalog
+      (`GET .../analytics/metadata`) and returns result rows. v1 has zero
+      database dependency — rows are deterministic fixture data, seeded by
+      `(orgId, brandId, metric, dimensions)` so the same request always
+      returns the same numbers, and different orgs/brands see different
+      numbers. This governance boundary (metric exists, dimensions are
+      supported by that metric, filter operators/values are legal for each
+      dimension's type) is identical regardless of whether the data source
+      behind it is a fixture or a real query engine. Dimensions must be
+      distinct, filters must reference requested dimensions, and the time
+      range must contain valid calendar dates spanning at most 366 inclusive days.
+    operationId: runCustomDashboardsAnalyticsQuery
+    security:
+      - session_token: []
+      - api_key: []
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/Analysis'
+    responses:
+      '200':
+        description: Query executed successfully
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/AnalyticsQueryResult'
+      '400':
+        description: |
+          The Analysis failed governance validation — one of: unsupported
+          metric; a dimension not supported by that metric; missing/invalid
+          `time` (grain not supported by the metric, or `dateFrom`/`dateTo`
+          not `YYYY-MM-DD` / `dateFrom` after `dateTo`); a filter on a
+          non-filterable dimension, with an operator illegal for that
+          dimension's type, with no values, or with a value outside the
+          dimension's `allowedValues`; an invalid `sort.by`/`sort.direction`;
+          duplicate dimensions; filters on dimensions not requested; ranges
+          exceeding 366 inclusive days; or `limit` outside `1..500`.
+          The response body message states which.
+        headers:
+          X-Error:
+            $ref: './headers.yaml#/xError'
+      '403':
+        $ref: './responses.yaml#/403'
+      '404':
+        $ref: './responses.yaml#/404-organization-not-found-with-id'
+      '500':
+        $ref: './responses.yaml#/500'

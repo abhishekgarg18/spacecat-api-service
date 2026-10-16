@@ -661,17 +661,10 @@ const routeFacsCapabilities = {
       'PATCH /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/categories/:categoryId': 'llmo/can_configure',
       'PATCH /v2/orgs/:spaceCatId/topics/:topicId': 'llmo/can_configure',
-      // ABV custom-dashboard CRUD (v1: S3-backed store, see llmo-dashboards.js).
-      'POST /v2/orgs/:spaceCatId/dashboards': 'llmo/can_configure',
-      'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId': 'llmo/can_configure',
-      'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId': 'llmo/can_configure',
-      // eslint-disable-next-line max-len
-      'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/duplicate': 'llmo/can_configure',
-      'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles': 'llmo/can_configure',
-      // eslint-disable-next-line max-len
-      'PATCH /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId': 'llmo/can_configure',
-      // eslint-disable-next-line max-len
-      'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/tiles/:tileId': 'llmo/can_configure',
+      'POST /v2/orgs/:spaceCatId/custom-views': 'llmo/can_configure',
+      'POST /v2/orgs/:spaceCatId/custom-views/batch': 'llmo/can_configure',
+      'PUT /v2/orgs/:spaceCatId/custom-views/:customViewId': 'llmo/can_configure',
+      'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId': 'llmo/can_configure',
       // POST (non-onboard, non-deploy, non-query)
       'POST /consent-banner': 'llmo/can_configure',
       'POST /organizations/:organizationId/sites/:siteId/contact-sales-lead': 'llmo/can_configure',
@@ -932,16 +925,14 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/documents/:name': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/prompts/:promptId': 'llmo/can_view',
-      // ABV custom-dashboard analytics + CRUD (v1: fixture data / S3-backed store).
+      // ABV analytics query API (v1: fixture data).
       'GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata': 'llmo/can_view',
       'POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query': 'llmo/can_view',
-      'GET /v2/orgs/:spaceCatId/dashboards': 'llmo/can_view',
-      'GET /v2/orgs/:spaceCatId/dashboards/:dashboardId': 'llmo/can_view',
-      // Starring only mutates the caller's own personal starred list, not shared
-      // dashboard state, so it only needs view access.
-      'POST /v2/orgs/:spaceCatId/dashboards/:dashboardId/star': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/custom-views': 'llmo/can_view',
+      'GET /v2/orgs/:spaceCatId/custom-views/:customViewId': 'llmo/can_view',
+      'POST /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'llmo/can_view',
       // eslint-disable-next-line max-len
-      'DELETE /v2/orgs/:spaceCatId/dashboards/:dashboardId/star': 'llmo/can_view',
+      'DELETE /v2/orgs/:spaceCatId/custom-views/:customViewId/star': 'llmo/can_view',
       // Serenity proxy (Semrush AIO replacement) — reads under brand
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/jobs/:jobId': 'llmo/can_view',
@@ -1463,8 +1454,8 @@ const routeFacsCapabilities = {
     'jobId', 'jobType', 'onboardingId', 'opportunityId', 'plgOnboardingId',
     'promptId', 'questionKey', 'reportId', 'suggestionId', 'tokenId',
     'topicId', 'trialUserId',
-    // Dashboard controllers reject deferred FACS sessions; these are not ReBAC resources.
-    'dashboardId', 'tileId',
+    // Custom View IDs are not ReBAC resources.
+    'customViewId',
     // Resources not yet in any product's FACS scope (graduate to a product
     // map when ReBAC is added). `siteId` is omitted — it is the ASO ReBAC
     // anchor and lives in PRODUCTS_FACS_RESOURCE_PARAM_ALIASES.ASO above.

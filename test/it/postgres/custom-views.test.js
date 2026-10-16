@@ -12,6 +12,6 @@
 
 import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
-import customDashboardsTests from '../shared/tests/custom-dashboards.js';
+import customViewsTests from '../shared/tests/custom-views.js';
 
-customDashboardsTests(() => ctx.httpClient, resetPostgres);
+customViewsTests(() => ctx.httpClient, resetPostgres);
