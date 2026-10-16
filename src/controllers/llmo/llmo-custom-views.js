@@ -154,6 +154,7 @@ export default function LlmoCustomViewsController(context) {
     return createResponse({
       items: result.items.map((view) => CustomViewDto.toJSON(view, configure)),
       nextCursor: result.nextCursor,
+      usedCreationIds: result.usedCreationIds,
       canCreate: configure,
     }, 200, { 'Cache-Control': 'private, no-store' });
   });
@@ -163,6 +164,8 @@ export default function LlmoCustomViewsController(context) {
   });
   const createView = handler(async (ctx, store, configure) => {
     const view = await store.create({
+      creationKey: ctx.data?.creationKey,
+      nameConflict: ctx.data?.nameConflict,
       name: ctx.data?.name,
       description: ctx.data?.description,
       definition: ctx.data?.definition,

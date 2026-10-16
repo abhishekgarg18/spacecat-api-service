@@ -14,6 +14,9 @@ collection:
       Returns metadata only, never every definition. Views are scoped to the
       organization and authenticated IMS subject, not a selected brand.
       Org-visible views reference their owner's canonical file.
+      usedCreationIds lists only this caller's committed conditional-create IDs,
+      including deleted views, independently of search/filter/pagination. No
+      definitions or other users' private creation identities are exposed.
       FACS-enrolled callers need the org-wide llmo/can_view capability;
       a grant scoped to an individual brand does not authorize this surface.
     security: &session
@@ -45,6 +48,7 @@ collection:
               items: []
               nextCursor: null
               canCreate: true
+              usedCreationIds: []
       '400': &badRequest
         $ref: './responses.yaml#/400'
       '401': &unauthorized
@@ -79,6 +83,26 @@ collection:
       A replay returns the existing view, not another copy. Reusing the key
       with different content is a conflict. Import/duplicate use this same
       operation; the client prepares the JSON.
+      A create may supply creationKey (1 to 128 characters) for a stable,
+      user-and-org-scoped resource ID. The ID is UUIDv5 with the URL namespace
+      and JSON.stringify(["custom-view", organizationId, authenticatedSubject, creationKey]).
+      The store requires an absent ID and revision for conditional creation;
+      collection POST ignores caller-assigned IDs and revisions.
+      The catalog commit atomically requires that the derived ID has never been
+      committed; otherwise it returns 412 without replacing any content.
+      This condition survives deletion and receipt expiry. The catalog keeps at most
+      the committing batch's two pending identities. Before a subsequent catalog mutation
+      commits, previously committed identities are spilled to immutable S3 markers
+      outside the catalog, partitioned by authenticated subject hash.
+      Reads load the catalog before listing markers so retirement cannot disappear
+      during that handoff; reads never write. History has no lifetime count quota.
+      Conditional marker-write contention retries with a fresh catalog snapshot;
+      exhausted attempts return CATALOG_CONFLICT without losing pending identities.
+      Bucket lifecycle rules must preserve creation markers while the org remains active.
+      A create may opt into nameConflict: "number" to select an available
+      "Name (2)" suffix atomically. Otherwise duplicate names remain a 409.
+      The final name must still fit the name byte limit. Replacements cannot
+      request this policy. The JSON definition is never changed by naming.
       visibility defaults to private. A migrationId additionally retains a
       30-day per-user receipt for explicit browser-local copies.
       After that window an explicit copy can create another view.
@@ -122,6 +146,8 @@ collection:
         description: Name, idempotency, org quota, or bounded catalog contention conflict.
       '410':
         description: The view referenced by the idempotency receipt was deleted.
+      '412':
+        description: The conditional creation ID was previously committed.
       '413': &tooLarge
         description: Serialized definition, 3 KiB metadata entry, receipt, or catalog exceeds its byte limit.
       '500': *serverError
@@ -246,6 +272,11 @@ batch:
       Send operations (one or two create/replace objects) and idempotencyKey.
       Each operation carries name, description, definition and optional visibility.
       Replacements require id and the expected revision; creates omit id.
+      Creates may supply creationKey, scoped and resolved as in POST collection,
+      to atomically require an unused ID. An existing ID rejects the entire batch with 412.
+      Creates may also opt into nameConflict: "number". Ordinary names are reserved
+      before numbered names; stable conditional-create IDs break numbering ties,
+      so reversing operations does not change the assigned names.
       The server checks ownership, org write capability, both revisions, names
       and quotas before publication. Immutable uploads are made visible by ONE
       conditional catalog write. Neither view changes if either upload fails or
@@ -279,7 +310,8 @@ batch:
       '409': *conflict
       '410':
         description: An idempotently committed view was subsequently deleted.
-      '412': *stale
+      '412':
+        description: A replacement revision is stale or a conditional creation ID was previously committed.
       '413': *tooLarge
       '428': *revisionRequired
       '500': *serverError

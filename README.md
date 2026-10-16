@@ -27,6 +27,21 @@ receipts expire after 30 days, after which a new explicit copy can create anothe
 view. Live receipts are bounded to 512 per user / 4,096 per org. Each create or
 `POST /batch` (including a replacement-only widget move) consumes one receipt.
 Standalone `PUT` replacements (including visibility changes) and deletes consume none.
+An optional opaque `creationKey` derives a stable per-user, per-org UUIDv5 and
+conditionally creates it once, including in a batch. Its used identity is committed
+atomically and retained after deletion and receipt expiry; collection responses expose
+only the caller's `usedCreationIds`. This lets the UI retire a starter view permanently
+without storing its template or creating anything on read. The catalog retains at
+most this commit's two pending identities. Before the next catalog mutation commits, prior
+committed identities spill to immutable `orgs/<org>/creations/<subject-hash>/<id>.json`
+markers. Reads combine the catalog snapshot with marker listings, in that order,
+without writing. History has no lifetime user/org quota and does not grow the catalog.
+S3 conditional-write contention retries from a fresh catalog snapshot; exhausted
+attempts return `CATALOG_CONFLICT` without clearing pending identities.
+Bucket lifecycle rules must not expire creation markers while the org can create views.
+An optional create-only `nameConflict: "number"` atomically selects an available
+`Name (2)` suffix; ordinary creates and renames still reject name conflicts. Batches
+reserve ordinary names before numbering, independently of operation order.
 Views are bounded to 100 per
 owner / 1,000 per org. Names allow 200 JSON-encoded UTF-8 bytes and descriptions
 2,000, excluding quotes. Complete metadata entries are bounded to 3 KiB and receipt

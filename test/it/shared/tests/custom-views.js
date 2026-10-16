@@ -139,6 +139,44 @@ export default function customViewsTests(getHttpClient, resetData) {
       expect((await client.admin.get(path)).status).to.equal(404);
     });
 
+    it('commits one conditional first save and rejects a racing create through HTTP', async () => {
+      const creationKey = `it-${randomUUID()}`;
+      const outcomes = await Promise.all(['First edit', 'Second edit'].map((name) => client.admin.post(collection, {
+        name: `${name} ${creationKey}`,
+        definition: { tiles: [{ title: name }] },
+        visibility: 'org',
+        creationKey,
+        idempotencyKey: randomUUID(),
+      })));
+      expect(outcomes.map((response) => response.status).sort()).to.deep.equal([201, 412]);
+      expect(outcomes.find((response) => response.status === 412).body.code)
+        .to.equal('REVISION_CONFLICT');
+      const winner = outcomes.find((response) => response.status === 201).body;
+      ids.add(winner.id);
+      expect(winner.visibility).to.equal('org');
+      const saved = await client.admin.get(`${collection}/${winner.id}`);
+      expect(saved.status).to.equal(200);
+      expect(saved.body.definition).to.deep.equal(winner.definition);
+      const listed = await client.admin.get(collection);
+      expect(listed.body.items.filter((item) => item.id === winner.id)).to.have.length(1);
+      expect(listed.body.usedCreationIds).to.include(winner.id);
+      expect((await client.trialUser.get(collection)).body.usedCreationIds)
+        .not.to.include(winner.id);
+      const path = `${collection}/${winner.id}`;
+      const updated = await client.admin.put(path, {
+        ...winner, definition: { tiles: [{ title: 'Updated UUIDv5 view' }] },
+      });
+      expect(updated.status).to.equal(200);
+      expect(updated.body.definition.tiles[0].title).to.equal('Updated UUIDv5 view');
+      expect((await client.admin.delete(path, {
+        'If-Match': `"${updated.body.revision}"`,
+      })).status).to.equal(204);
+      expect((await client.admin.get(collection)).body.usedCreationIds).to.include(winner.id);
+      expect((await client.admin.post(collection, {
+        name: winner.name, definition: {}, creationKey, idempotencyKey: randomUUID(),
+      })).status).to.equal(412);
+    });
+
     it('keeps private views hidden and org-shared definitions read-only with personal favorites', async () => {
       const created = await create();
       const path = `${collection}/${created.id}`;

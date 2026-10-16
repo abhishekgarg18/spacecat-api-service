@@ -261,6 +261,67 @@ describe('S3 Custom View store', () => {
     expect(Object.keys(catalog().views)).to.have.length(1);
   });
 
+  it('conditionally creates a stable user-scoped ID and rejects racing first edits', async () => {
+    const creationKey = 'seed:brand-presence';
+    const outcomes = await Promise.allSettled([
+      owner.create({ ...request('First edit', { widget: 'first' }), creationKey }),
+      owner.create({ ...request('Second edit', { widget: 'second' }), creationKey }),
+    ]);
+    const winner = outcomes.find((result) => result.status === 'fulfilled').value;
+    expect(winner.id).to.equal('cbaf06ae-8d04-5a9b-8583-52deeb828580');
+    expect(outcomes.filter((result) => result.status === 'fulfilled')).to.have.length(1);
+    expect(outcomes.find((result) => result.status === 'rejected').reason.code)
+      .to.equal('REVISION_CONFLICT');
+    expect(Object.keys(catalog().views)).to.have.length(1);
+    const otherUser = await other.create({ ...request('Other user'), creationKey });
+    const otherOrg = await makeStore('ims-owner', 'org-b').create({
+      ...request('Other org'), creationKey,
+    });
+    expect(otherUser.id).not.to.equal(winner.id);
+    expect(otherOrg.id).not.to.equal(winner.id);
+    expect((await owner.get(winner.id)).definition).to.deep.equal(winner.definition);
+  });
+
+  it('keeps conditional creation safe after operation receipts expire', async () => {
+    const input = { ...request(), creationKey: 'seed:brand-presence', visibility: 'org' };
+    const first = await owner.create(input);
+    const replay = await owner.create(input);
+    expect(replay.id).to.equal(first.id);
+    const stored = objects.get(CATALOG);
+    objects.set(CATALOG, { ...stored, body: JSON.stringify({ ...catalog(), receipts: {} }) });
+    const count = [...objects.keys()].filter((key) => key.includes('/revisions/')).length;
+    await expect(owner.create({ ...input, idempotencyKey: randomUUID() }))
+      .to.be.rejectedWith('changed; reload');
+    expect([...objects.keys()].filter((key) => key.includes('/revisions/'))).to.have.length(count);
+    expect((await owner.get(first.id)).visibility).to.equal('org');
+  });
+
+  it('rejects a conditional-create collision without publishing either batch operation', async () => {
+    const creationKey = 'seed:brand-presence';
+    await owner.create({ ...request('Existing seed'), creationKey });
+    const source = await owner.create(request('Source', { tiles: ['widget'] }));
+    await expect(owner.batch([
+      { ...source, definition: { tiles: [] } },
+      { name: 'Racing seed', definition: { tiles: ['widget'] }, creationKey },
+    ], { idempotencyKey: randomUUID() })).to.be.rejectedWith('changed; reload');
+    expect((await owner.get(source.id)).definition).to.deep.equal(source.definition);
+    expect(Object.keys(catalog().views)).to.have.length(2);
+  });
+
+  it('rejects invalid creation keys and mixing creation with replacement preconditions', async () => {
+    for (const creationKey of [null, 42, '', ' ', 'x'.repeat(129)]) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(owner.create({ ...request(), creationKey }))
+        .to.be.rejectedWith('creationKey requires');
+    }
+    await expect(owner.create({ ...request(), creationKey: 'seed', revision: randomUUID() }))
+      .to.be.rejectedWith('creationKey requires');
+    await expect(owner.batch([
+      { ...request(), id: randomUUID(), creationKey: 'seed' },
+    ], { idempotencyKey: randomUUID() })).to.be.rejectedWith('creationKey requires');
+    expect(objects.size).to.equal(0);
+  });
+
   it('replays concurrent creates once and scopes receipts to the user and organization', async () => {
     const data = request();
     const views = await Promise.all([owner.create(data), owner.create(data)]);
@@ -439,7 +500,7 @@ describe('S3 Custom View store', () => {
 
   it('bounds listing metadata and does not create receipts for conditional replacements', async () => {
     const first = await owner.create({
-      ...request('x'.repeat(200)), description: 'y'.repeat(2000),
+      ...request('x'.repeat(200)), description: 'y'.repeat(2000), creationKey: 'budget',
     });
     expect(Object.keys(catalog().receipts)).to.have.length(1);
     await owner.replace(first.id, {
@@ -458,6 +519,14 @@ describe('S3 Custom View store', () => {
     const input = request();
     const first = await owner.create(input);
     const snapshot = catalog();
+    const creator = createHash('sha256').update('ims-owner').digest('hex');
+    snapshot.creations[randomUUID()] = creator;
+    for (let i = 0; i < 10000; i += 1) {
+      const id = randomUUID();
+      objects.set(`orgs/org-a/creations/${creator}/${id}.json`, {
+        body: JSON.stringify({ viewId: id }), etag: '"history"',
+      });
+    }
     for (let i = 0; i < 511; i += 1) {
       snapshot.receipts[`prior-${i}`] = {
         userIdHash: createHash('sha256').update('ims-owner').digest('hex'),
@@ -752,6 +821,216 @@ describe('S3 Custom View store', () => {
     const retry = await owner.create({ ...migration, idempotencyKey: 'another-tab' });
     expect(retry.id).to.equal(first.id);
     clock.restore();
+  });
+
+  it('keeps conditional creation IDs used after deletion and receipt expiry, scoped to their owner', async () => {
+    const input = { ...request(), creationKey: 'seed:retired' };
+    const created = await owner.create(input);
+    await owner.remove(created.id, created.revision);
+    const stored = catalog();
+    stored.receipts = {};
+    objects.set(CATALOG, { ...objects.get(CATALOG), body: JSON.stringify(stored) });
+    expect((await owner.list()).usedCreationIds).to.deep.equal([created.id]);
+    expect((await owner.list()).items).to.deep.equal([]);
+    expect((await other.list()).usedCreationIds).to.deep.equal([]);
+    await expect(owner.create({ ...input, idempotencyKey: 'new-attempt' }))
+      .to.be.rejectedWith('changed; reload');
+    expect(catalog().views).to.deep.equal({});
+  });
+
+  it('does not consume a conditional creation ID when its definition upload fails', async () => {
+    s3.s3Client.send.callsFake(async (command) => {
+      if (command instanceof PutObjectCommand && command.input.Key.includes('/revisions/')) {
+        throw s3Error('AccessDenied');
+      }
+      return sendCommand(command);
+    });
+    await expect(owner.create({ ...request(), creationKey: 'seed:failed' }))
+      .to.be.rejectedWith('AccessDenied');
+    expect((await owner.list()).usedCreationIds).to.deep.equal([]);
+    expect(objects.has(CATALOG)).to.equal(false);
+  });
+
+  it('atomically numbers opted-in creates for different users without changing name uniqueness', async () => {
+    const input = { ...request('Starter'), creationKey: 'seed:shared', nameConflict: 'number' };
+    const results = await Promise.all([owner.create(input), other.create(input)]);
+    expect(results.map((view) => view.name).sort()).to.deep.equal(['Starter', 'Starter (2)']);
+    expect(results[0].id).not.to.equal(results[1].id);
+    expect(results.map((view) => view.visibility)).to.deep.equal(['private', 'private']);
+    await expect(owner.create(request('Starter'))).to.be.rejectedWith('already exists');
+    expect((await owner.list()).usedCreationIds).to.deep.equal([results[0].id]);
+    expect((await other.list()).usedCreationIds).to.deep.equal([results[1].id]);
+  });
+
+  it('keeps lifetime creation history outside the bounded catalog without permanent user or org caps', async () => {
+    const creator = createHash('sha256').update('ims-owner').digest('hex');
+    for (let i = 0; i < 10001; i += 1) {
+      const id = randomUUID();
+      objects.set(`orgs/org-a/creations/${creator}/${id}.json`, {
+        body: JSON.stringify({ viewId: id }), etag: '"history"',
+      });
+    }
+    const first = await owner.create({ ...request('First'), creationKey: 'new-one' });
+    const second = await other.create({ ...request('Second'), creationKey: 'new-two' });
+    expect(Object.keys(catalog().creations)).to.deep.equal([second.id]);
+    await owner.remove(first.id, first.revision);
+    expect(catalog().creations).to.deep.equal({});
+    expect(objects.has(`orgs/org-a/creations/${creator}/${first.id}.json`)).to.equal(true);
+    expect(Buffer.byteLength(objects.get(CATALOG).body)).to.be.lessThan(2000);
+  });
+
+  it('keeps pending retirement recoverable if marker publication fails before a later write', async () => {
+    const first = await owner.create({ ...request('First'), creationKey: 'recoverable' });
+    s3.s3Client.send.callsFake(async (command) => {
+      if (command instanceof PutObjectCommand && command.input.Key.includes('/creations/')) {
+        throw s3Error('AccessDenied');
+      }
+      return sendCommand(command);
+    });
+    await expect(owner.remove(first.id, first.revision)).to.be.rejectedWith('AccessDenied');
+    const beforeRead = s3.s3Client.send.callCount;
+    expect((await owner.list()).usedCreationIds).to.deep.equal([first.id]);
+    expect(s3.s3Client.send.getCalls().slice(beforeRead)
+      .some((call) => call.args[0] instanceof PutObjectCommand)).to.equal(false);
+    s3.s3Client.send.callsFake(sendCommand);
+    await owner.remove(first.id, first.revision);
+    expect((await owner.list()).usedCreationIds).to.deep.equal([first.id]);
+    expect(catalog().creations).to.deep.equal({});
+  });
+
+  it('reads the catalog before paginated retirement markers without writing on list', async () => {
+    const views = await owner.batch(['one', 'two'].map((creationKey) => ({
+      name: creationKey, creationKey, definition: {},
+    })), { idempotencyKey: randomUUID() });
+    expect(Object.keys(catalog().creations)).to.have.length(2);
+    const beforeRead = s3.s3Client.send.callCount;
+    expect((await owner.list()).usedCreationIds).to.have.members(views.map((view) => view.id));
+    const commands = s3.s3Client.send.getCalls().slice(beforeRead).map((call) => call.args[0]);
+    expect(commands[0]).to.be.instanceOf(GetObjectCommand);
+    expect(commands[0].input.Key).to.equal(CATALOG);
+    expect(commands.some((command) => command instanceof PutObjectCommand)).to.equal(false);
+    await owner.remove(views[0].id, views[0].revision);
+    expect(catalog().creations).to.deep.equal({});
+    expect((await owner.list()).usedCreationIds).to.have.members(views.map((view) => view.id));
+    expect((await other.list()).usedCreationIds).to.deep.equal([]);
+  });
+
+  it('retries a contended marker PUT before an ordinary org mutation clears the pending journal', async () => {
+    const first = await owner.create({ ...request('First'), creationKey: 'contended' });
+    let conflicts = 0;
+    s3.s3Client.send.callsFake(async (command) => {
+      if (!conflicts && command instanceof PutObjectCommand
+        && command.input.Key.includes('/creations/')) {
+        conflicts += 1;
+        throw s3Error('ConditionalRequestConflict');
+      }
+      return sendCommand(command);
+    });
+    const saved = await other.create(request('Another owner ordinary view'));
+    expect(conflicts).to.equal(1);
+    expect(saved.name).to.equal('Another owner ordinary view');
+    expect(Object.keys(catalog().views)).to.have.members([first.id, saved.id]);
+    expect(catalog().creations).to.deep.equal({});
+    expect((await owner.list()).usedCreationIds).to.deep.equal([first.id]);
+    expect((await other.list()).usedCreationIds).to.deep.equal([]);
+  });
+
+  it('reports bounded catalog contention and preserves retirement when every marker PUT is contended', async () => {
+    const first = await owner.create({ ...request('First'), creationKey: 'still-pending' });
+    let conflicts = 0;
+    s3.s3Client.send.callsFake(async (command) => {
+      if (command instanceof PutObjectCommand && command.input.Key.includes('/creations/')) {
+        conflicts += 1;
+        throw s3Error('ConditionalRequestConflict');
+      }
+      return sendCommand(command);
+    });
+    await expect(other.create(request('Not committed')))
+      .to.be.rejectedWith('Custom Views are busy')
+      .and.eventually.have.property('code', 'CATALOG_CONFLICT');
+    expect(conflicts).to.equal(4);
+    expect(Object.keys(catalog().views)).to.deep.equal([first.id]);
+    expect(Object.keys(catalog().creations)).to.deep.equal([first.id]);
+    expect((await owner.list()).usedCreationIds).to.deep.equal([first.id]);
+    s3.s3Client.send.callsFake(sendCommand);
+    await owner.remove(first.id, first.revision);
+    expect((await owner.list()).usedCreationIds).to.deep.equal([first.id]);
+  });
+
+  it('does not retire a failed new identity when catalog CAS attempts are exhausted', async () => {
+    const first = await owner.create({ ...request('First'), creationKey: 'committed' });
+    s3.s3Client.send.callsFake(async (command) => {
+      if (command instanceof PutObjectCommand && command.input.Key === CATALOG) {
+        throw s3Error('PreconditionFailed');
+      }
+      return sendCommand(command);
+    });
+    const input = { ...request('New identity'), creationKey: 'not-committed' };
+    await expect(owner.create(input)).to.be.rejectedWith('Custom Views are busy');
+    expect((await owner.list()).usedCreationIds).to.deep.equal([first.id]);
+    s3.s3Client.send.callsFake(sendCommand);
+    const saved = await owner.create(input);
+    expect((await owner.list()).usedCreationIds).to.have.members([first.id, saved.id]);
+    expect(Object.keys(catalog().creations)).to.deep.equal([saved.id]);
+  });
+
+  it('preserves both owners retirement markers when another conditional create wins a CAS race', async () => {
+    const first = await owner.create({ ...request('First'), creationKey: 'first' });
+    let concurrent;
+    let raced = false;
+    s3.s3Client.send.callsFake(async (command) => {
+      if (!raced && command instanceof PutObjectCommand && command.input.Key === CATALOG) {
+        raced = true;
+        concurrent = await other.create({ ...request('Concurrent'), creationKey: 'other' });
+      }
+      return sendCommand(command);
+    });
+    await owner.remove(first.id, first.revision);
+    expect(raced).to.equal(true);
+    expect(catalog().creations).to.deep.equal({});
+    expect((await owner.list()).usedCreationIds).to.deep.equal([first.id]);
+    expect((await other.list()).usedCreationIds).to.deep.equal([concurrent.id]);
+    expect(Object.keys(catalog().views)).to.deep.equal([concurrent.id]);
+  });
+
+  it('resolves numbered and ordinary creates consistently in either batch order', async () => {
+    const plain = { name: 'Report', definition: {}, creationKey: 'plain' };
+    const numbered = {
+      name: ' report ', definition: {}, creationKey: 'numbered', nameConflict: 'number',
+    };
+    for (const operations of [[plain, numbered], [numbered, plain]]) {
+      objects.clear();
+      // eslint-disable-next-line no-await-in-loop
+      const result = await owner.batch(operations, { idempotencyKey: 'mixed-order' });
+      expect(result.map((view) => view.name)).to.deep.equal(
+        operations[0] === plain ? ['Report', 'report (2)'] : ['report (2)', 'Report'],
+      );
+    }
+  });
+
+  it('assigns numbered conditional-create names to stable identities independently of batch order', async () => {
+    const operations = ['one', 'two'].map((creationKey) => ({
+      name: 'Report', definition: {}, creationKey, nameConflict: 'number',
+    }));
+    const first = await owner.batch(operations, { idempotencyKey: 'first-order' });
+    objects.clear();
+    const second = await owner.batch([...operations].reverse(), { idempotencyKey: 'reverse' });
+    expect(Object.fromEntries(first.map((view) => [view.id, view.name])))
+      .to.deep.equal(Object.fromEntries(second.map((view) => [view.id, view.name])));
+  });
+
+  it('validates numbered-name options and the final generated name before uploading', async () => {
+    const input = request('x'.repeat(200));
+    await owner.create(input);
+    const count = objects.size;
+    await expect(owner.create({ ...input, idempotencyKey: 'numbered', nameConflict: 'number' }))
+      .to.be.rejectedWith('at most 200');
+    await expect(owner.create({ ...request(), nameConflict: 'unsupported' }))
+      .to.be.rejectedWith('nameConflict must be number');
+    await expect(owner.batch([{
+      ...request(), id: randomUUID(), nameConflict: 'number',
+    }], { idempotencyKey: 'invalid-policy' })).to.be.rejectedWith('only supported on creates');
+    expect(objects.size).to.equal(count);
   });
 
   it('validates batch bounds, duplicate targets, IDs, and visibility before any writes', async () => {

@@ -127,6 +127,8 @@ describe('LlmoCustomViewsController', () => {
       ownerId: 'forged',
       visibility: 'org',
       idempotencyKey: 'forged-key',
+      creationKey: 'seed:brand-presence',
+      nameConflict: 'number',
     };
     const response = await controller.createView(ctx);
     expect(response.status).to.equal(201);
@@ -134,6 +136,8 @@ describe('LlmoCustomViewsController', () => {
       orgId: ORG, userId: 'ims-owner', ownerName: 'Ada Lovelace',
     });
     expect(store.create).to.have.been.calledWith({
+      creationKey: 'seed:brand-presence',
+      nameConflict: 'number',
       name: 'View',
       description: undefined,
       definition: ctx.data.definition,
@@ -158,7 +162,7 @@ describe('LlmoCustomViewsController', () => {
     request({}, '?filter=starred&search=Weekly&limit=5&cursor=cursor');
     const metadata = view();
     delete metadata.definition;
-    store.list.resolves({ items: [metadata], nextCursor: 'next' });
+    store.list.resolves({ items: [metadata], nextCursor: 'next', usedCreationIds: [ID] });
     const response = await controller.listViews(ctx);
     expect(store.list).to.have.been.calledWith({
       filter: 'starred', search: 'Weekly', limit: 5, cursor: 'cursor',
@@ -166,6 +170,7 @@ describe('LlmoCustomViewsController', () => {
     const body = await response.json();
     expect(body.items[0]).not.to.have.property('definition');
     expect(body.nextCursor).to.equal('next');
+    expect(body.usedCreationIds).to.deep.equal([ID]);
   });
 
   it('takes mutation preconditions from If-Match, not a forged body revision', async () => {

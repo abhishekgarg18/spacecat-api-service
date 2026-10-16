@@ -30,6 +30,18 @@ function hash(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function stableViewId(orgId, userId, creationKey) {
+  const bytes = createHash('sha1')
+    .update(Buffer.from('6ba7b8119dad11d180b400c04fd430c8', 'hex'))
+    .update(JSON.stringify(['custom-view', orgId, userId, creationKey]))
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = (bytes[6] % 16) + 0x50;
+  bytes[8] = (bytes[8] % 64) + 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export class CustomViewStoreError extends Error {
   constructor(code, message) {
     super(message);
@@ -112,6 +124,7 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
   const catalogKey = `${prefix}/catalog.json`;
   const favoritesPrefix = `${userPrefix}/favorites/`;
   const userIdHash = hash(userId);
+  const creationsPrefix = `${prefix}/creations/${userIdHash}/`;
 
   async function read(key) {
     try {
@@ -172,13 +185,28 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
       const { value: catalog, etag } = await catalogSnapshot();
       const receipts = Object.fromEntries(Object.entries(catalog.receipts ?? {})
         .filter(([, receipt]) => receipt.expiresAt > Date.now()));
-      // eslint-disable-next-line no-await-in-loop
-      const { catalog: updated, result, unchanged } = await transform({ ...catalog, receipts });
-      if (unchanged) {
-        return result;
-      }
-      const body = serialize(updated, MAX_CATALOG_BYTES);
       try {
+        // Spill only committed IDs; new IDs stay in this CAS so failed saves cannot retire them.
+        // eslint-disable-next-line no-await-in-loop
+        await Promise.all(Object.entries(catalog.creations ?? {}).map(async ([id, creator]) => {
+          try {
+            await put(`${prefix}/creations/${creator}/${id}.json`, JSON.stringify({ viewId: id }), {
+              IfNoneMatch: '*',
+            });
+          } catch (error) {
+            if (error.name !== 'PreconditionFailed') {
+              throw error;
+            }
+          }
+        }));
+        // eslint-disable-next-line no-await-in-loop
+        const { catalog: updated, result, unchanged } = await transform({
+          ...catalog, receipts, creations: {},
+        });
+        if (unchanged) {
+          return result;
+        }
+        const body = serialize(updated, MAX_CATALOG_BYTES);
         // Publishing the pointer is the commit point; uploaded definitions alone are not visible.
         // eslint-disable-next-line no-await-in-loop
         await put(catalogKey, body, etag ? { IfMatch: etag } : { IfNoneMatch: '*' });
@@ -196,28 +224,30 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
     return fail('CATALOG_CONFLICT', 'Custom Views are busy; retry the operation');
   }
 
-  async function favorites() {
+  async function listedIds(keyPrefix) {
     const ids = new Set();
     let continuationToken;
     do {
       // eslint-disable-next-line no-await-in-loop
       const page = await s3.s3Client.send(new s3.ListObjectsV2Command({
         Bucket: bucket,
-        Prefix: favoritesPrefix,
+        Prefix: keyPrefix,
         ContinuationToken: continuationToken,
       }));
       for (const object of page.Contents ?? []) {
-        if (object.Key.startsWith(favoritesPrefix) && object.Key.endsWith('.json')) {
-          ids.add(object.Key.slice(favoritesPrefix.length, -5));
+        if (object.Key.startsWith(keyPrefix) && object.Key.endsWith('.json')) {
+          ids.add(object.Key.slice(keyPrefix.length, -5));
         }
       }
       if (page.IsTruncated && !hasText(page.NextContinuationToken)) {
-        throw new Error('S3 Custom View favorites pagination token is missing');
+        throw new Error('S3 Custom View listing pagination token is missing');
       }
       continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
     } while (continuationToken);
     return ids;
   }
+
+  const favorites = () => listedIds(favoritesPrefix);
 
   async function list({
     cursor, limit = 100, filter = 'all', search = '',
@@ -227,7 +257,16 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
       || typeof search !== 'string' || (cursor !== undefined && typeof cursor !== 'string')) {
       fail('INVALID_LIST_OPTIONS', 'Invalid Custom View list options');
     }
-    const [{ value: catalog }, starred] = await Promise.all([catalogSnapshot(), favorites()]);
+    // Read the catalog before markers so a concurrent spill cannot hide a committed identity.
+    const { value: catalog } = await catalogSnapshot();
+    const [starred, usedCreationIds] = await Promise.all([
+      favorites(), listedIds(creationsPrefix),
+    ]);
+    Object.entries(catalog.creations ?? {}).forEach(([id, creator]) => {
+      if (creator === userIdHash) {
+        usedCreationIds.add(id);
+      }
+    });
     const needle = search.trim().toLowerCase();
     const views = Object.values(catalog.views).filter((view) => (
       canRead(view, userId)
@@ -239,7 +278,11 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
         || view.description.toLowerCase().includes(needle))
     )).sort((a, b) => (a.id > b.id ? 1 : -1));
     const items = views.slice(0, limit).map((view) => summary(view, userId, starred));
-    return { items, nextCursor: views.length > limit ? items.at(-1).id : null };
+    return {
+      items,
+      nextCursor: views.length > limit ? items.at(-1).id : null,
+      usedCreationIds: [...usedCreationIds].sort(),
+    };
   }
 
   async function get(id) {
@@ -269,10 +312,17 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
     }
     const entries = operations.map((operation) => {
       const {
-        id, name, description = '', definition, revision, visibility,
+        id, creationKey, nameConflict, name, description = '', definition, revision, visibility,
       } = operation;
       if (id !== undefined && !isValidUUID(id)) {
         fail('INVALID_BATCH', 'Replacement IDs must be UUIDs');
+      }
+      if (creationKey !== undefined && (!hasText(creationKey) || !creationKey.trim()
+        || creationKey.length > 128 || id !== undefined || revision !== undefined)) {
+        fail('INVALID_BATCH', 'creationKey requires 1 to 128 characters and no id or revision');
+      }
+      if (nameConflict !== undefined && (nameConflict !== 'number' || id !== undefined)) {
+        fail('INVALID_BATCH', 'nameConflict must be number and is only supported on creates');
       }
       normalizedName(name);
       if (typeof description !== 'string') {
@@ -285,8 +335,11 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
         fail('INVALID_VISIBILITY', 'Custom View visibility must be private or org');
       }
       return {
-        id: id ?? randomUUID(),
+        id: id ?? (creationKey === undefined
+          ? randomUUID() : stableViewId(orgId, userId, creationKey)),
         creating: id === undefined,
+        creationKey,
+        nameConflict,
         name,
         description,
         body: serialize(definition, MAX_DEFINITION_BYTES),
@@ -329,6 +382,13 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
           result,
         };
       }
+      const reused = await Promise.all(entries.map(async (entry) => entry.creating
+        && (Object.hasOwn(catalog.views, entry.id)
+          || (entry.creationKey !== undefined
+            && await read(`${creationsPrefix}${entry.id}.json`) !== null))));
+      if (reused.some(Boolean)) {
+        fail('REVISION_CONFLICT', 'Custom View changed; reload before saving');
+      }
       const receipts = Object.values(catalog.receipts);
       if (recordReceipt && (receipts.length >= MAX_RECEIPTS
         || receipts.filter((item) => item.userIdHash === userIdHash).length >= MAX_USER_RECEIPTS)) {
@@ -341,6 +401,10 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
       if (Object.values(catalog.views).filter((view) => view.ownerId === userId).length
         + creating > MAX_USER_VIEWS) {
         fail('VIEW_LIMIT', 'Your personal Custom View limit has been reached');
+      }
+      const creations = { ...catalog.creations };
+      for (const entry of entries.filter((item) => item.creationKey !== undefined)) {
+        creations[entry.id] = userIdHash;
       }
       const timestamp = new Date().toISOString();
       const views = { ...catalog.views };
@@ -363,8 +427,23 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
         };
         serialize({ [entry.id]: views[entry.id] }, MAX_VIEW_METADATA_BYTES);
       }
+      const numbered = entries.filter((entry) => entry.nameConflict === 'number')
+        .sort((a, b) => a.id.localeCompare(b.id));
+      const numberedIds = new Set(numbered.map((entry) => entry.id));
+      const names = new Set(Object.values(views).filter((view) => !numberedIds.has(view.id))
+        .map((view) => normalizedName(view.name)));
+      for (const entry of numbered) {
+        const base = views[entry.id].name;
+        let number = 2;
+        while (names.has(normalizedName(views[entry.id].name))) {
+          views[entry.id].name = `${base} (${number})`;
+          number += 1;
+        }
+        names.add(normalizedName(views[entry.id].name));
+      }
       for (const entry of entries) {
-        checkName({ views }, entry.name, entry.id);
+        checkName({ views }, views[entry.id].name, entry.id);
+        serialize({ [entry.id]: views[entry.id] }, MAX_VIEW_METADATA_BYTES);
       }
       const nextReceipt = {
         userIdHash,
@@ -378,6 +457,7 @@ export default function createCustomViewStore(s3, bucket, { orgId, userId, owner
       const updated = {
         ...catalog,
         views,
+        creations,
         ...(recordReceipt && {
           receipts: {
             ...catalog.receipts,
