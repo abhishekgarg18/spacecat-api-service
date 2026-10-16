@@ -105,7 +105,8 @@ async function cleanupObjects() {
  *
  * Exercises brand authorization against real PostgreSQL and the S3 lookups against the
  * MinIO-backed bucket that `seedObjects` populates. A request without `brandId` reads
- * only the site-level weeks; one with `brandId` reads only that brand's weeks. The
+ * only the site-level weeks; one with `brandId` reads that brand's weeks, plus the
+ * site-level weeks when it is the site's primary brand (BRAND_1 for SITE_1). The
  * second brand's S3 folder is always present, but the baseline does not link that
  * brand to SITE_1, so only the multi-brand fixture makes it requestable.
  *
@@ -201,10 +202,13 @@ export default function brandClaimsTests(getHttpClient, resetData, seedSecondBra
       expect(res.body.presignedUrl).to.include(oldBrandWeekKey(SITE_1_ID, BRAND_1_ID, '2026-W16'));
     });
 
-    it('does not fall back to site-only data when both brand layouts lack the week', async () => {
+    it('serves the primary brand its site-level week when both brand layouts lack the week', async () => {
       const http = getHttpClient();
       const res = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_1_ID}&week=2026-W15`);
-      expect(res.status).to.equal(404);
+      expect(res.status).to.equal(200);
+      expect(res.body.brandId).to.equal(BRAND_1_ID);
+      expect(res.body.layout).to.equal('site');
+      expect(res.body.presignedUrl).to.include(weekKey(SITE_1_ID, '2026-W15'));
     });
 
     it('does not serve a sibling brand report for a missing requested week', async () => {
@@ -286,6 +290,12 @@ export default function brandClaimsTests(getHttpClient, resetData, seedSecondBra
         expect(res.body.presignedUrl).to.include(
           brandWeekKey(ORG_1_ID, BRAND_CLAIMS_SECOND_BRAND_ID, SECOND_BRAND_WEEK),
         );
+      });
+
+      it('does not serve the site-level history to a linked brand that is not the primary brand', async () => {
+        const http = getHttpClient();
+        const res = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_CLAIMS_SECOND_BRAND_ID}&week=2026-W15`);
+        expect(res.status).to.equal(404);
       });
     });
   });

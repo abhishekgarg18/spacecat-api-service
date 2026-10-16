@@ -74,7 +74,10 @@ const facsAuthInfo = (overrides = {}) => ({
 const authStubs = {};
 
 function resetAuthStubs() {
-  authStubs.getBrandById = sinon.stub().resolves({ id: TEST_BRAND_ID, baseSiteId: TEST_SITE_ID });
+  authStubs.getBrandById = sinon.stub().resolves({
+    id: TEST_BRAND_ID, baseSiteId: TEST_SITE_ID, status: 'active',
+  });
+  authStubs.readPrimarySiteExecutionBinding = sinon.stub().resolves({ count: 0, brand: null });
   authStubs.requirePostgrest = sinon.stub().returns(null);
   authStubs.listResourceIdsWithCapability = sinon.stub().resolves(new Set([TEST_BRAND_ID]));
   authStubs.resolveSubjectGroupIds = sinon.stub().returns(['group-1']);
@@ -92,6 +95,9 @@ const authModuleMocks = () => ({
   },
   '../../../src/support/brands-storage.js': {
     getBrandById: (...args) => authStubs.getBrandById(...args),
+    readPrimarySiteExecutionBinding: (...args) => (
+      authStubs.readPrimarySiteExecutionBinding(...args)
+    ),
   },
   '../../../src/support/postgrest-availability.js': {
     requirePostgrest: (...args) => authStubs.requirePostgrest(...args),
@@ -710,6 +716,199 @@ describe('handleBrandClaims', () => {
       expect(result.status).to.equal(200);
       expect((await result.json()).brandId).to.equal(null);
       expect(signedKey()).to.equal(`${SITE_PREFIX}gpt-4.1.json.gz`);
+    });
+
+    describe('site history of the primary brand', () => {
+      const binding = (count, brandId = TEST_BRAND_ID) => ({
+        count,
+        brand: count === 1 ? { id: brandId, status: 'active', baseSiteId: TEST_SITE_ID } : null,
+      });
+      const primaryOf = (count, brandId) => authStubs.readPrimarySiteExecutionBinding
+        .resolves(binding(count, brandId));
+      const forBrand = (extra = {}) => ({
+        ...baseContext, data: { brandId: TEST_BRAND_ID, ...extra },
+      });
+
+      it('serves the latest site week for the site\'s only primary brand when it has no brand run', async () => {
+        primaryOf(1);
+        listBehavior = listByPrefix({ [SITE_PREFIX]: [weekPrefix('2026-W17'), weekPrefix('2026-W16')] });
+        headBehavior = existingKeys([siteKey('2026-W17')]);
+
+        const result = await handleBrandClaims(forBrand());
+
+        expect(result.status).to.equal(200);
+        const body = await result.json();
+        expect(body.brandId).to.equal(TEST_BRAND_ID);
+        expect(body.layout).to.equal('site');
+        expect(signedKey()).to.equal(siteKey('2026-W17'));
+        expect(authStubs.readPrimarySiteExecutionBinding)
+          .to.have.been.calledWith('org-1', TEST_SITE_ID);
+        expect(mockLog.info).to.have.been.calledWithMatch(/siteHistory true/);
+      });
+
+      it('matches the primary binding case-insensitively', async () => {
+        authStubs.getBrandById.resolves({
+          id: TEST_BRAND_ID.toUpperCase(), baseSiteId: TEST_SITE_ID.toUpperCase(), status: 'active',
+        });
+        primaryOf(1, TEST_BRAND_ID.toUpperCase());
+        listBehavior = listByPrefix({ [SITE_PREFIX]: [weekPrefix('2026-W17')] });
+        headBehavior = existingKeys([siteKey('2026-W17')]);
+
+        const result = await handleBrandClaims(forBrand({ brandId: TEST_BRAND_ID.toUpperCase() }));
+
+        expect(result.status).to.equal(200);
+        expect((await result.json()).layout).to.equal('site');
+      });
+
+      it('prefers a newer brand week over the site history', async () => {
+        primaryOf(1);
+        listBehavior = listByPrefix({
+          [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W18')],
+          [SITE_PREFIX]: [weekPrefix('2026-W17')],
+        });
+
+        const result = await handleBrandClaims(forBrand());
+
+        expect((await result.json()).layout).to.equal('brand');
+        expect(signedKey()).to.equal(brandKey(TEST_BRAND_ID, '2026-W18'));
+      });
+
+      it('serves a site week newer than the newest brand week', async () => {
+        primaryOf(1);
+        listBehavior = listByPrefix({
+          [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W16')],
+          [SITE_PREFIX]: [weekPrefix('2026-W17')],
+        });
+        headBehavior = existingKeys([siteKey('2026-W17')]);
+
+        const result = await handleBrandClaims(forBrand());
+
+        expect((await result.json()).layout).to.equal('site');
+        expect(signedKey()).to.equal(siteKey('2026-W17'));
+      });
+
+      it('prefers both brand layouts over the site object for the same selected week', async () => {
+        primaryOf(1);
+        headBehavior = existingKeys([legacyBrandKey(TEST_BRAND_ID, '2026-W17'), siteKey('2026-W17')]);
+
+        const result = await handleBrandClaims(forBrand({ week: '2026-W17' }));
+
+        const headed = s3Commands(mockS3Send, HeadObjectCommand).map((cmd) => cmd.input.Key);
+        expect(headed).to.deep.equal([
+          brandKey(TEST_BRAND_ID, '2026-W17'),
+          legacyBrandKey(TEST_BRAND_ID, '2026-W17'),
+        ]);
+        expect((await result.json()).layout).to.equal('brand');
+      });
+
+      it('serves the site object for a selected week without a brand object', async () => {
+        primaryOf(1);
+        headBehavior = existingKeys([siteKey('2026-W17')]);
+
+        const result = await handleBrandClaims(forBrand({ week: '2026-W17' }));
+
+        expect(result.status).to.equal(200);
+        expect((await result.json()).layout).to.equal('site');
+        expect(signedKey()).to.equal(siteKey('2026-W17'));
+      });
+
+      it('serves the localized site object for a locale request after the brand folders', async () => {
+        primaryOf(1);
+        headBehavior = existingKeys([siteKey('2026-W17', 'data.ja_jp.json.gz')]);
+
+        const result = await handleBrandClaims(forBrand({ week: '2026-W17', locale: 'ja_jp' }));
+
+        const body = await result.json();
+        expect(body.layout).to.equal('site');
+        expect(body.servedLocale).to.equal('ja_jp');
+        const headed = s3Commands(mockS3Send, HeadObjectCommand).map((cmd) => cmd.input.Key);
+        expect(headed).to.deep.equal([
+          brandKey(TEST_BRAND_ID, '2026-W17', 'data.ja_jp.json.gz'),
+          brandKey(TEST_BRAND_ID, '2026-W17'),
+          legacyBrandKey(TEST_BRAND_ID, '2026-W17', 'data.ja_jp.json.gz'),
+          legacyBrandKey(TEST_BRAND_ID, '2026-W17'),
+          siteKey('2026-W17', 'data.ja_jp.json.gz'),
+        ]);
+      });
+
+      it('serves the legacy flat file when the site has no week at all', async () => {
+        primaryOf(1);
+
+        const result = await handleBrandClaims(forBrand());
+
+        expect((await result.json()).layout).to.equal('flat');
+        expect(signedKey()).to.equal(FLAT_KEY);
+      });
+
+      [
+        ['another brand holds the primary binding', () => primaryOf(1, OTHER_BRAND_ID)],
+        ['the brand is inactive', () => {
+          authStubs.getBrandById.resolves({ id: TEST_BRAND_ID, baseSiteId: TEST_SITE_ID, status: 'pending' });
+          primaryOf(1);
+        }],
+        ['the brand\'s primary site is another site', () => {
+          authStubs.getBrandById.resolves({
+            id: TEST_BRAND_ID, baseSiteId: 'other-site', siteIds: [TEST_SITE_ID], status: 'active',
+          });
+          primaryOf(1);
+        }],
+      ].forEach(([label, arrange]) => {
+        it(`returns 404 without reading the site history when ${label}`, async () => {
+          arrange();
+          listBehavior = listByPrefix({ [SITE_PREFIX]: [weekPrefix('2026-W17')] });
+
+          const result = await handleBrandClaims(forBrand());
+
+          expect(result.status).to.equal(404);
+          expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+            .to.not.include(SITE_PREFIX);
+          expect(mockGetSignedUrl).not.to.have.been.called;
+        });
+      });
+
+      it('skips the binding lookup for a brand whose primary site is another site', async () => {
+        authStubs.getBrandById.resolves({
+          id: TEST_BRAND_ID, baseSiteId: 'other-site', siteIds: [TEST_SITE_ID], status: 'active',
+        });
+
+        await handleBrandClaims(forBrand());
+
+        expect(authStubs.readPrimarySiteExecutionBinding).not.to.have.been.called;
+      });
+
+      it('warns and withholds the site history when several primary brands share the site', async () => {
+        primaryOf(2);
+        listBehavior = listByPrefix({ [SITE_PREFIX]: [weekPrefix('2026-W17')] });
+
+        const result = await handleBrandClaims(forBrand());
+
+        expect(result.status).to.equal(404);
+        expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+          .to.not.include(SITE_PREFIX);
+        expect(mockLog.warn).to.have.been.calledWithMatch(/\[brand-claims-site-history-unattributed\].*2 primary brand bindings/);
+      });
+
+      it('returns 503 without touching S3 when the ownership lookup fails', async () => {
+        authStubs.readPrimarySiteExecutionBinding
+          .rejects(new Error('Incomplete primary-brand discovery'));
+
+        const result = await handleBrandClaims(forBrand());
+
+        expect(result.status).to.equal(503);
+        expect((await result.json()).message)
+          .to.equal('Brand claims history attribution temporarily unavailable');
+        expect(mockS3Send).not.to.have.been.called;
+        expect(mockLog.error).to.have.been.calledWithMatch(/ownership lookup failed/);
+      });
+
+      it('does not look up ownership for a brand that fails authorization', async () => {
+        authStubs.getBrandById.resolves(null);
+
+        const result = await handleBrandClaims(forBrand());
+
+        expect(result.status).to.equal(404);
+        expect(authStubs.readPrimarySiteExecutionBinding).not.to.have.been.called;
+      });
     });
   });
 
@@ -1591,6 +1790,54 @@ describe('handleBrandClaimsWeeks', () => {
     expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
       .to.deep.equal([brandPrefix(TEST_BRAND_ID), legacyBrandPrefix(TEST_BRAND_ID)]);
     expect(authStubs.getBrandById).to.have.been.calledWith('org-1', TEST_BRAND_ID);
+  });
+
+  it('merges the site weeks into the history of the site\'s only primary brand', async () => {
+    authStubs.readPrimarySiteExecutionBinding.resolves({
+      count: 1, brand: { id: TEST_BRAND_ID, status: 'active', baseSiteId: TEST_SITE_ID },
+    });
+    listBehavior = listByPrefix({
+      [brandPrefix(TEST_BRAND_ID)]: [brandWeekPrefix(TEST_BRAND_ID, '2026-W18')],
+      [SITE_PREFIX]: [weekPrefix('2026-W17'), weekPrefix('2026-W18')],
+    });
+
+    const result = await handleBrandClaimsWeeks({
+      ...baseContext, data: { brandId: TEST_BRAND_ID },
+    });
+
+    expect((await result.json()).weeks).to.deep.equal(['2026-W18', '2026-W17']);
+    expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+      .to.deep.equal([brandPrefix(TEST_BRAND_ID), legacyBrandPrefix(TEST_BRAND_ID), SITE_PREFIX]);
+  });
+
+  it('returns 503 without listing when the site-history ownership lookup fails', async () => {
+    authStubs.readPrimarySiteExecutionBinding.rejects(new Error('Failed to resolve brand for site'));
+
+    const result = await handleBrandClaimsWeeks({
+      ...baseContext, data: { brandId: TEST_BRAND_ID },
+    });
+
+    expect(result.status).to.equal(503);
+    expect(mockS3Send).not.to.have.been.called;
+  });
+
+  [
+    ['another brand holds the primary binding', { count: 1, brand: { id: OTHER_BRAND_ID, status: 'active', baseSiteId: TEST_SITE_ID } }],
+    ['several primary brands share the site', { count: 2, brand: null }],
+    ['the site has no primary binding', { count: 0, brand: null }],
+  ].forEach(([label, primary]) => {
+    it(`never lists the site weeks for the brand when ${label}`, async () => {
+      authStubs.readPrimarySiteExecutionBinding.resolves(primary);
+      listBehavior = listByPrefix({ [SITE_PREFIX]: [weekPrefix('2026-W17')] });
+
+      const result = await handleBrandClaimsWeeks({
+        ...baseContext, data: { brandId: TEST_BRAND_ID },
+      });
+
+      expect((await result.json()).weeks).to.deep.equal([]);
+      expect(s3Commands(mockS3Send, ListObjectsV2Command).map((cmd) => cmd.input.Prefix))
+        .to.deep.equal([brandPrefix(TEST_BRAND_ID), legacyBrandPrefix(TEST_BRAND_ID)]);
+    });
   });
 
   it('returns an empty list for an explicit brand with no run, and tolerates a listing without prefixes', async () => {

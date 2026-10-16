@@ -2059,28 +2059,34 @@ llmo-brand-claims:
       model-specific file and takes precedence over both.
 
       With a `brandId`, only that brand's runs are read; a brand without a run
-      (or without a run for the selected week) in either brand layout returns 404.
+      (or without a run for the selected week) in any of its layouts returns 404.
       The new org/brand object is preferred, falling back to the old site/brand
-      object for the same brand and week. Neither falls back to site-only or
-      sibling-brand reports. Without a `brandId`, only the site-level runs
-      are read and no brand is inferred from storage. The response `brandId`
-      echoes the requested brand (null when none was given).
+      object for the same brand and week. Site-level runs predate brand-scoped
+      delivery and belong to the active brand whose primary site is this site,
+      when no other brand shares it as primary site; for that brand they are
+      the lowest-priority layout, including the undated flat file when no week
+      exists. Other brands, brands only linked to the site, and every brand of
+      a shared primary site never read site-level or sibling-brand reports. Without a `brandId`, only the
+      site-level runs are read and no brand is inferred from storage. The
+      response `brandId` echoes the requested brand (null when none was given).
 
       S3 key convention:
       - Brand-scoped week: `brand_claims/llmo/org_{organizationId}/brand_{brandId}/{YYYY-Www}/data.json.gz`; the organization is derived from the authorized site and the brand UUID is lowercase
       - Old brand-scoped fallback: `brand_claims/llmo/{siteId}/brands/{brandId}/{YYYY-Www}/data.json.gz`
-      - Localized brand sibling: try `data.<locale>.json.gz`, then `data.json.gz` in the new folder, then those siblings in the old same-brand/week folder; a new English object wins over an old localized object
+      - Localized sibling: try `data.<locale>.json.gz`, then `data.json.gz` in the new folder, then those siblings in the old same-brand/week folder and, for the site's primary brand, in the site-level week folder; an English object in a preferred folder wins over a localized object in a later one
       - Legacy site-level week: `brand_claims/llmo/{siteId}/{YYYY-Www}/data.json.gz`
-      - Latest run: the newest week folder across both brand layouts, preferring the new object for that week; missing objects for the selected week return 404 rather than serving an older week. Without a `brandId`, the legacy `brand_claims/llmo/{siteId}/data.json.gz` is served when no site-level week exists
+      - Latest run: the newest week folder across the brand's layouts, preferring the new object, then the old brand object, then the site-level object for that week; missing objects for the selected week return 404 rather than serving an older week. The legacy `brand_claims/llmo/{siteId}/data.json.gz` is served when no week exists, without a `brandId` or for the site's primary brand
       - Specific model: `brand_claims/llmo/{siteId}/{model}.json.gz` (not brand-scoped; `brandId` is null)
 
       New Mystique deliveries are brand-only; the routing site is membership and
       authorization context, not part of the brand object key. Explicit-brand
-      requests retain old same-brand history through fallback but never read
-      legacy site-only artifacts. Legacy no-brand and model reads remain supported
-      independently. New deliveries use only the new prefix; migrating historical
-      site/brand objects is optional. Both brand layouts report `layout: brand`.
-      Only missing objects trigger fallback; storage failures return an error.
+      requests retain old same-brand history through fallback, and the site's
+      primary brand also retains the site-level history. Legacy
+      no-brand and model reads remain supported independently. New deliveries
+      use only the new prefix. Both brand layouts report `layout: brand`; a
+      site-level object served for a brand reports `layout: site` or `flat`.
+      Only missing objects trigger fallback; storage failures, and a failed
+      primary-brand lookup (HTTP 503), return an error.
     operationId: getBrandClaims
     responses:
       '200':
@@ -2108,7 +2114,9 @@ llmo-brand-claims:
                   description: >
                     Storage layout that served the file: `brand` (brand-scoped
                     week), `site` (site-level week) or `flat` (legacy undated or
-                    model-specific file).
+                    model-specific file). With a `brandId`, `site` and `flat`
+                    mean the site-level history of the site's primary brand was
+                    served.
                   example: 'brand'
                 model:
                   type: string
@@ -2187,8 +2195,8 @@ llmo-brand-claims:
         $ref: './responses.yaml#/500'
       '503':
         description: >
-          An explicit `brandId` was given and brand authorization could not be
-          checked.
+          An explicit `brandId` was given and brand authorization, or the
+          site's primary-brand lookup, could not be completed.
         content:
           application/json:
             schema:
@@ -2234,11 +2242,13 @@ llmo-brand-claims-weeks:
       `brand_claims/llmo/{siteId}/brands/{brandId}/{YYYY-Www}/`.
       The organization is derived from the authorized site and the brand UUID
       is canonical lowercase; the routing site is not part of the object key.
-      Both brand week lists are merged, deduplicated, sorted newest first and
-      then limited. Without
-      one, weeks are the legacy site-level run folders under
-      `brand_claims/llmo/{siteId}/{YYYY-Www}/` only. Site-only weeks are never merged
-      into explicit-brand history.
+      For the active brand whose primary site is this site, when no other
+      brand shares it as primary site, the site-level run folders under `brand_claims/llmo/{siteId}/{YYYY-Www}/`
+      are that brand's history and are listed too. All week lists are merged,
+      deduplicated, sorted newest first and then limited. Without
+      one, weeks are the site-level run folders under
+      `brand_claims/llmo/{siteId}/{YYYY-Www}/` only. Site-level weeks are never
+      merged into the history of any other brand.
       Returns an empty list (HTTP 200)
       when no week-partitioned runs exist yet.
     operationId: getBrandClaimsWeeks
@@ -2322,8 +2332,8 @@ llmo-brand-claims-weeks:
         $ref: './responses.yaml#/500'
       '503':
         description: >
-          An explicit `brandId` was given and brand authorization could not be
-          checked.
+          An explicit `brandId` was given and brand authorization, or the
+          site's primary-brand lookup, could not be completed.
         content:
           application/json:
             schema:

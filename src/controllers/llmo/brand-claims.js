@@ -22,7 +22,12 @@ import { cachedOk } from '../../support/cached-response.js';
 import { dateToIsoWeek } from '../../support/elements/week-utils.js';
 import { isValidLocale } from '../../utils/validations.js';
 import { postSlackMessage } from '../../utils/slack/base.js';
-import { brandBelongsToSite, getBrandById } from '../../support/brands-storage.js';
+import {
+  brandBelongsToSite,
+  brandOwnsPrimarySite,
+  getBrandById,
+  readPrimarySiteExecutionBinding,
+} from '../../support/brands-storage.js';
 import { requirePostgrest } from '../../support/postgrest-availability.js';
 import {
   listResourceIdsWithCapability,
@@ -158,17 +163,28 @@ const MODEL_RE = /^[\w.-]+$/;
 // "valid locale" across the service, and it blocks `..`, slashes, and arbitrary path
 // segments (S3 key injection) just like MODEL_RE.
 
+function brandRunPrefixes(site, brandId) {
+  return [
+    brandPrefix(site.getOrganizationId(), brandId),
+    `${sitePrefix(site.getId())}brands/${brandId}/`,
+  ];
+}
+
 /**
- * Explicit brands prefer the new prefix, then the old site/brand prefix.
- * Requests without a brand retain the independent site-level layout.
+ * Explicit brands prefer the new prefix, then the old site/brand prefix, then —
+ * only for the brand that owns the site-level history — the site-level layout.
+ * Requests without a brand read the site-level layout.
+ *
+ * The site-level fallback bridges history delivered before brand-scoped runs. It
+ * can be removed once LLMO-8352 backfills that history into brand prefixes, which
+ * must happen before LLMO-8301 lets several primary brands share a site.
  */
-function runPrefixes(site, brandId) {
-  return brandId
-    ? [
-      brandPrefix(site.getOrganizationId(), brandId),
-      `${sitePrefix(site.getId())}brands/${brandId}/`,
-    ]
-    : [sitePrefix(site.getId())];
+function runPrefixes(site, brandId, siteHistory = false) {
+  if (!brandId) {
+    return [sitePrefix(site.getId())];
+  }
+  const prefixes = brandRunPrefixes(site, brandId);
+  return siteHistory ? [...prefixes, sitePrefix(site.getId())] : prefixes;
 }
 
 async function listRunWeeks(s3, bucketName, prefixes, log) {
@@ -179,7 +195,7 @@ async function listRunWeeks(s3, bucketName, prefixes, log) {
 }
 
 function layoutOf(site, brandId, key) {
-  if (brandId && runPrefixes(site, brandId).some((prefix) => key.startsWith(prefix))) {
+  if (brandId && brandRunPrefixes(site, brandId).some((prefix) => key.startsWith(prefix))) {
     return 'brand';
   }
   return WEEK_RE.test(key.slice(sitePrefix(site.getId()).length).split('/')[0]) ? 'site' : 'flat';
@@ -238,35 +254,38 @@ async function isFacsEnforced(context) {
  * "unknown" — and (2) when FACS is enforced and the session does not carry
  * `llmo/can_view` org-wide, carry a per-brand `llmo/can_view` grant, else 403.
  *
- * @returns {Promise<Response|null>} an error response, or null when authorized.
+ * @returns {Promise<{denied: Response|null, brand: object|null}>} an error response,
+ *   or the authorized brand.
  */
 async function authorizeExplicitBrand(context, site, brandId) {
   const { log, dataAccess } = context;
   const siteId = site.getId();
+  const deny = (denied) => ({ denied, brand: null });
   const postgrestGuard = requirePostgrest(context, {
     errorMessage: 'Brand authorization temporarily unavailable',
   });
   if (postgrestGuard) {
     log.error(`Brand claims brand authorization unavailable for site ${siteId}: PostgREST client missing`);
-    return postgrestGuard;
+    return deny(postgrestGuard);
   }
   const { postgrestClient } = dataAccess.services;
   const organizationId = site.getOrganizationId();
   try {
-    if (!await findLinkedBrand(postgrestClient, site, brandId)) {
+    const brand = await findLinkedBrand(postgrestClient, site, brandId);
+    if (!brand) {
       log.info(`Brand claims denied for site ${siteId}: brand ${brandId} not found, deleted or not linked to the site`);
-      return notFound('Brand not found');
+      return deny(notFound('Brand not found'));
     }
 
     const authInfo = context.attributes?.authInfo;
     if (!await isFacsEnforced(context) || authInfo.hasFacsPermission?.('llmo/can_view')) {
-      return null;
+      return { denied: null, brand };
     }
     const organization = await dataAccess.Organization.findById(organizationId);
     const imsOrgId = organization?.getImsOrgId?.();
     if (!imsOrgId) {
       log.error(`Brand claims brand authorization unavailable for site ${siteId}: organization ${organizationId} has no IMS org`);
-      return brandAuthUnavailable();
+      return deny(brandAuthUnavailable());
     }
     const capable = await listResourceIdsWithCapability(postgrestClient, {
       imsOrgId,
@@ -279,27 +298,75 @@ async function authorizeExplicitBrand(context, site, brandId) {
     });
     if (!capable.has(brandId)) {
       log.info(`Brand claims denied for site ${siteId}: caller lacks llmo/can_view on brand ${brandId}`);
-      return forbidden('View capability is required for this brand');
+      return deny(forbidden('View capability is required for this brand'));
     }
-    return null;
+    return { denied: null, brand };
   } catch (err) {
     log.error(`Brand claims brand authorization failed for site ${siteId}, brand ${brandId}: ${err.name}: ${err.message}`);
-    return brandAuthUnavailable();
+    return deny(brandAuthUnavailable());
+  }
+}
+
+/**
+ * Whether the authorized `brand` owns the site-level history: it is the active
+ * primary brand of the site and no other primary binding shares the site, by the
+ * same rule execution admission applies. Site-level runs predate brand-scoped
+ * delivery and were produced for that brand. Lookup failures are thrown.
+ */
+async function ownsSiteHistory(context, site, brand) {
+  if (!brandOwnsPrimarySite(brand, site.getId())) {
+    return false;
+  }
+  const binding = await readPrimarySiteExecutionBinding(
+    site.getOrganizationId(),
+    site.getId(),
+    context.dataAccess.services.postgrestClient,
+  );
+  if (binding.count !== 1) {
+    context.log.warn(`[brand-claims-site-history-unattributed] site ${site.getId()} has ${binding.count} primary brand bindings; brand ${brand.id} is not served the site-level history`);
+    return false;
+  }
+  return binding.brand.id.toLowerCase() === brand.id.toLowerCase();
+}
+
+/**
+ * Authorizes an explicit brand (see `authorizeExplicitBrand`) and resolves whether
+ * it owns the site-level history.
+ *
+ * @returns {Promise<{denied: Response|null, siteHistory: boolean}>}
+ */
+async function authorizeBrandScope(context, site, brandId) {
+  const { denied, brand } = await authorizeExplicitBrand(context, site, brandId);
+  if (denied) {
+    return { denied, siteHistory: false };
+  }
+  try {
+    return { denied: null, siteHistory: await ownsSiteHistory(context, site, brand) };
+  } catch (err) {
+    context.log.error(`Brand claims site-history ownership lookup failed for site ${site.getId()}, brand ${brandId}: ${err.name}: ${err.message}`);
+    return {
+      denied: createResponse({ message: 'Brand claims history attribution temporarily unavailable' }, 503),
+      siteHistory: false,
+    };
   }
 }
 
 /**
  * Candidate keys for the newest week across the requested scope's prefixes.
- * New brand objects win over old same-brand objects for that week.
- * Requests without a brand retain the legacy flat fallback.
+ * New brand objects win over old same-brand objects, and both over site-level
+ * objects, for that week. The legacy flat file is served when no week exists,
+ * for requests without a brand and for the brand that owns the site history.
+ *
+ * @param {object} scope - `{ brandId, siteHistory }` as resolved for the request.
  */
-async function latestRunCandidates(s3, bucketName, site, brandId, log) {
-  const prefixes = runPrefixes(site, brandId);
+async function latestRunCandidates(s3, bucketName, site, scope, log) {
+  const { brandId, siteHistory } = scope;
+  const prefixes = runPrefixes(site, brandId, siteHistory);
   const [newest] = await listRunWeeks(s3, bucketName, prefixes, log);
   if (newest) {
     return prefixes.map((prefix) => `${prefix}${newest}/data.json.gz`);
   }
-  return brandId ? [] : [`${sitePrefix(site.getId())}data.json.gz`];
+  return !brandId || siteHistory ? [`${sitePrefix(site.getId())}data.json.gz`] : [];
 }
 
 /**
@@ -309,8 +376,10 @@ async function latestRunCandidates(s3, bucketName, site, brandId, log) {
  *
  * Explicit brands read `org_{organizationId}/brand_{brandId}/{YYYY-Www}/data.json.gz`.
  * Missing brand objects fall back to `{siteId}/brands/{brandId}/{YYYY-Www}/data.json.gz`.
- * Neither layout falls back to site-only or sibling-brand reports.
- * Requests without `brandId` retain legacy site-level weeks and the flat
+ * The site's only active primary brand additionally falls back to the site-level
+ * history (`{siteId}/{YYYY-Www}/data.json.gz`, then the flat file); other brands
+ * never read site-level or sibling-brand reports.
+ * Requests without `brandId` read site-level weeks and the flat
  * fallback when no week exists. A `week`
  * (`YYYY-Www`, as returned by the weeks-listing endpoint) keys that week
  * directly; a `date` (`YYYY-MM-DD`) resolves to its ISO week; `week` wins if both
@@ -393,14 +462,15 @@ export async function handleBrandClaims(context, site) {
   }
   log.info(`Getting brand claims for site ${siteId}, model: ${model || 'default'}${selectorLog}`);
 
-  if (!model && hasText(requestedBrandId)) {
-    const denied = await authorizeExplicitBrand(context, site, requestedBrandId.toLowerCase());
-    if (denied) {
-      return denied;
-    }
-  }
-
   const brandId = !model && hasText(requestedBrandId) ? requestedBrandId.toLowerCase() : null;
+  let siteHistory = false;
+  if (brandId) {
+    const scope = await authorizeBrandScope(context, site, brandId);
+    if (scope.denied) {
+      return scope.denied;
+    }
+    ({ siteHistory } = scope);
+  }
   let s3Key = model
     ? `${sitePrefix(siteId)}${model}.json.gz`
     : `${sitePrefix(siteId)}data.json.gz`;
@@ -412,10 +482,10 @@ export async function handleBrandClaims(context, site) {
     if (model) {
       candidates = [s3Key];
     } else if (selectedWeek) {
-      candidates = runPrefixes(site, brandId)
+      candidates = runPrefixes(site, brandId, siteHistory)
         .map((prefix) => `${prefix}${selectedWeek}/data.json.gz`);
     } else {
-      candidates = await latestRunCandidates(s3, bucketName, site, brandId, log);
+      candidates = await latestRunCandidates(s3, bucketName, site, { brandId, siteHistory }, log);
     }
 
     // Presigning a GetObject URL is an offline operation and never checks that
@@ -470,7 +540,7 @@ export async function handleBrandClaims(context, site) {
     const expiresIn = 60 * 60; // 1 hour
     const url = await getSignedUrl(s3.s3Client, command, { expiresIn });
     const layout = layoutOf(site, brandId, s3Key);
-    log.info(`Serving brand claims for site ${siteId}, brand ${brandId || 'none'}, layout ${layout}`);
+    log.info(`Serving brand claims for site ${siteId}, brand ${brandId || 'none'}, siteHistory ${siteHistory}, layout ${layout}`);
 
     return cachedOk({
       siteId,
@@ -505,12 +575,13 @@ export async function handleBrandClaims(context, site) {
  * this to offer a week picker instead of only ever showing the latest run; a
  * listed week is fetched directly via `GET .../brand-claims?week=<YYYY-Www>` (or
  * the `?date=<any-date-in-that-week>` alternative). With a `brandId` the weeks
- * are that brand's deduplicated new and old run folders; without one they are the legacy site-level
- * run folders only. Returns an empty list (not a 404)
+ * are that brand's deduplicated new and old run folders, plus the site-level run
+ * folders when the brand owns the site history; without one they are the
+ * site-level run folders only. Returns an empty list (not a 404)
  * when no week-partitioned runs exist, so the caller can distinguish "no history
  * yet" from a hard failure.
  *
- * An explicit `brandId` is authorized as in `handleBrandClaims`.
+ * An explicit `brandId` is authorized and attributed as in `handleBrandClaims`.
  *
  * @param {object} context - The request context containing log, s3, and params.
  * @param {object} site - The site the route addresses, already access-checked.
@@ -546,16 +617,18 @@ export async function handleBrandClaimsWeeks(context, site) {
   const brandLog = hasText(requestedBrandId) ? `, brandId: ${requestedBrandId}` : '';
   log.info(`Listing brand claims weeks for site ${siteId} (limit ${limit})${brandLog}`);
 
-  if (hasText(requestedBrandId)) {
-    const denied = await authorizeExplicitBrand(context, site, requestedBrandId.toLowerCase());
-    if (denied) {
-      return denied;
+  const brandId = hasText(requestedBrandId) ? requestedBrandId.toLowerCase() : null;
+  let siteHistory = false;
+  if (brandId) {
+    const scope = await authorizeBrandScope(context, site, brandId);
+    if (scope.denied) {
+      return scope.denied;
     }
+    ({ siteHistory } = scope);
   }
 
   try {
-    const brandId = hasText(requestedBrandId) ? requestedBrandId.toLowerCase() : null;
-    const weeks = await listRunWeeks(s3, bucketName, runPrefixes(site, brandId), log);
+    const weeks = await listRunWeeks(s3, bucketName, runPrefixes(site, brandId, siteHistory), log);
     const limited = weeks.slice(0, limit);
     return cachedOk({
       siteId, brandId, weeks: limited, count: limited.length,

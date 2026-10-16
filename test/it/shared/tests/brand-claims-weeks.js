@@ -95,8 +95,9 @@ async function cleanupWeeks() {
  * real PostgreSQL, and the S3 listing itself against the MinIO-backed bucket that
  * brand-claims presigns from. Site-level week folders are seeded under SITE_1's
  * prefix and brand-scoped weeks in both layouts under BRAND_1; a listing without
- * `brandId` returns only the site-level weeks and one with `brandId` only that
- * brand's weeks. SITE_2 has no site-level weeks, covering the empty-list path; an
+ * `brandId` returns only the site-level weeks and one with `brandId` that brand's
+ * weeks, plus the site-level weeks for the site's primary brand (BRAND_1). SITE_2
+ * has no site-level weeks, covering the empty-list path; an
  * unlinked brand's org-scoped folder exercises authorization despite available S3 data.
  *
  * @param {() => object} getHttpClient - Getter returning the initialized HTTP client
@@ -122,14 +123,14 @@ export default function brandClaimsWeeksTests(getHttpClient, resetData, seedSeco
       expect(res.body.count).to.equal(3);
     });
 
-    it('merges and deduplicates both layouts for an explicit brandId', async () => {
+    it('merges and deduplicates every layout of the site\'s primary brand', async () => {
       const http = getHttpClient();
       const res = await http.admin.get(`${PATH(SITE_1_ID)}?brandId=${BRAND_1_ID}`);
 
       expect(res.status).to.equal(200);
       expect(res.body.brandId).to.equal(BRAND_1_ID);
-      expect(res.body.weeks).to.deep.equal(['2026-W20', SEEDED_BRAND_WEEK]);
-      expect(res.body.count).to.equal(2);
+      expect(res.body.weeks).to.deep.equal(['2026-W20', SEEDED_BRAND_WEEK, ...SEEDED_WEEKS.toReversed()]);
+      expect(res.body.count).to.equal(5);
     });
 
     it('applies the limit after merging the explicit-brand histories', async () => {

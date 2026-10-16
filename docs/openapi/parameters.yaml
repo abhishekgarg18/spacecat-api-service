@@ -640,12 +640,15 @@ brandClaimsBrandId:
     Brand whose brand-claims runs to use. With a `brandId`, only that brand's
     runs are read: prefer `brand_claims/llmo/org_{organizationId}/brand_{brandId}/`,
     falling back to `brand_claims/llmo/{siteId}/brands/{brandId}/` for the same week.
-    Week discovery merges and deduplicates both brand prefixes.
+    When the brand is the active brand whose primary site is this site, and no
+    other brand shares it as primary site, the site-level runs under `brand_claims/llmo/{siteId}/` are its history and
+    are read as the lowest-priority layout. Week discovery merges and
+    deduplicates every layout read for the brand.
     The organization is derived from the authorized site; the brand UUID is
-    canonicalized to lowercase. Without one, only the legacy site-level runs
+    canonicalized to lowercase. Without one, only the site-level runs
     under `brand_claims/llmo/{siteId}/` are read;
-    no brand is inferred from storage. Explicit-brand requests never read
-    site-only or sibling-brand artifacts.
+    no brand is inferred from storage. Other brands never read site-level or
+    sibling-brand artifacts.
     Supply a single UUID value; repeated or bracketed array-valued `brandId`
     query parameters are rejected with HTTP 400.
   schema:
