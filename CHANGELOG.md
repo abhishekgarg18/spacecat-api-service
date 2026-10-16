@@ -1,3 +1,10 @@
+# [1.866.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.865.1...v1.866.0) (2026-10-16)
+
+
+### Features
+
+* **opportunity-view:** add the robots headline count and document FT_LLMO-1102 as released (LLMO-8460) ([#209](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/209)) ([a62e9c7](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a62e9c7a644db891443dd45a02f4663e9315ea14)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.865.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.865.0...v1.865.1) (2026-10-16)
 
 
