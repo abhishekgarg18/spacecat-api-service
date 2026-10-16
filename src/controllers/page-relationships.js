@@ -13,6 +13,7 @@
 import {
   hasText,
   isNonEmptyArray,
+  isValidUrl,
   isValidUUID,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
@@ -188,6 +189,12 @@ function PageRelationshipsController(ctx) {
       };
     }
 
+    // Page IDs are read from the published HTML, so it must be fetched from a
+    // host that serves it. Honor fetchConfig.overrideBaseURL (e.g. www vs apex)
+    // like the audit worker and LLMO flows do.
+    const overrideBaseURL = site.getConfig()?.getFetchConfig?.()?.overrideBaseURL;
+    const fetchBaseURL = isValidUrl(overrideBaseURL) ? overrideBaseURL : baseURL;
+
     const allRelationships = {};
     const allErrors = {};
     const pageChunks = chunkPages(pages, MAX_PAGES);
@@ -200,7 +207,7 @@ function PageRelationshipsController(ctx) {
       const pageUrls = normalizedBatch.map((pageSpec) => pageSpec.normalizedPageUrl);
       // eslint-disable-next-line no-await-in-loop
       const resolved = await resolvePageIds(
-        baseURL,
+        fetchBaseURL,
         authorURL,
         pageUrls,
         imsToken,

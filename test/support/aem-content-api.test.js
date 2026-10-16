@@ -240,6 +240,9 @@ describe('AEM Content API support', () => {
       expect(result).to.have.lengthOf(1);
       expect(result[0].url).to.equal('/us/en/page1');
       expect(result[0].error).to.equal('Could not determine page ID');
+      expect(log.warn).to.have.been.calledWith(
+        'resolvePageIds could not determine page ID for https://example.com/us/en/page1',
+      );
     });
 
     it('returns error when shared utility throws', async () => {

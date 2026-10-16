@@ -64,6 +64,7 @@ export async function resolvePageIds(siteBaseURL, authorURL, pageUrls, imsToken,
         if (pageId) {
           out.push({ url: normalized, pageId });
         } else {
+          log.warn(`resolvePageIds could not determine page ID for ${fullUrl}`);
           out.push({ url: normalized, error: 'Could not determine page ID' });
         }
       } catch (e) {

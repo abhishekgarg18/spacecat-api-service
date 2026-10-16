@@ -68,6 +68,9 @@ describe('Page Relationships Controller', () => {
         metaTagPropertyMap: {},
       }),
       getBaseURL: sandbox.stub().returns('https://example.com'),
+      getConfig: sandbox.stub().returns({
+        getFetchConfig: sandbox.stub().returns({}),
+      }),
     };
 
     mockDataAccess = {
@@ -677,11 +680,77 @@ describe('Page Relationships Controller', () => {
       const body = await response.json();
 
       expect(response.status).to.equal(200);
+      expect(resolvePageIdsStub.firstCall.args[0]).to.equal('https://example.com');
       expect(resolvePageIdsStub.firstCall.args[2]).to.deep.equal(['/us/en/page1']);
       expect(fetchRelationshipsStub.firstCall.args[1][0].key).to.equal('row-www');
       expect(body.relationships).to.have.property('row-www');
       expect(body.relationships['row-www'].pagePath).to.equal('/us/en/page1');
       expect(body.relationships['row-www'].pageId).to.equal('pg-1');
+    });
+
+    describe('fetch base URL for page ID resolution', () => {
+      beforeEach(() => {
+        isAEMAuthoredSiteStub.returns(true);
+        mockSite.getBaseURL.returns('https://example.com');
+        requestContext.data = {
+          pages: [{ key: 'row-1', pageUrl: 'https://www.example.com/us/en/page1', suggestionType: 'Missing Title' }],
+        };
+        resolvePageIdsStub.resolves([{ url: '/us/en/page1', pageId: 'pg-1' }]);
+        fetchRelationshipsStub.resolves({
+          results: { 'row-1': { pageId: 'pg-1', upstream: { chain: [] } } },
+          errors: {},
+        });
+      });
+
+      it('resolves page IDs against fetchConfig.overrideBaseURL when set (e.g. apex baseURL not fetchable)', async () => {
+        // SITES-54110: casio.com (apex) returns 403, www.casio.com serves the
+        // content-page-ref meta. Lookups must use the override host.
+        mockSite.getConfig.returns({
+          getFetchConfig: sandbox.stub().returns({ overrideBaseURL: 'https://www.example.com' }),
+        });
+        const controller = PageRelationshipsController(controllerContext);
+
+        const response = await controller.search(requestContext);
+        const body = await response.json();
+
+        expect(response.status).to.equal(200);
+        expect(resolvePageIdsStub.firstCall.args[0]).to.equal('https://www.example.com');
+        expect(resolvePageIdsStub.firstCall.args[2]).to.deep.equal(['/us/en/page1']);
+        expect(body.relationships['row-1'].pageId).to.equal('pg-1');
+        expect(body.relationships['row-1'].pagePath).to.equal('/us/en/page1');
+      });
+
+      it('falls back to baseURL when overrideBaseURL is not a valid URL', async () => {
+        mockSite.getConfig.returns({
+          getFetchConfig: sandbox.stub().returns({ overrideBaseURL: 'www.example.com' }),
+        });
+        const controller = PageRelationshipsController(controllerContext);
+
+        const response = await controller.search(requestContext);
+
+        expect(response.status).to.equal(200);
+        expect(resolvePageIdsStub.firstCall.args[0]).to.equal('https://example.com');
+      });
+
+      it('falls back to baseURL when site has no fetch config', async () => {
+        mockSite.getConfig.returns({ getFetchConfig: sandbox.stub().returns(undefined) });
+        const controller = PageRelationshipsController(controllerContext);
+
+        const response = await controller.search(requestContext);
+
+        expect(response.status).to.equal(200);
+        expect(resolvePageIdsStub.firstCall.args[0]).to.equal('https://example.com');
+      });
+
+      it('falls back to baseURL when site has no config', async () => {
+        mockSite.getConfig.returns(undefined);
+        const controller = PageRelationshipsController(controllerContext);
+
+        const response = await controller.search(requestContext);
+
+        expect(response.status).to.equal(200);
+        expect(resolvePageIdsStub.firstCall.args[0]).to.equal('https://example.com');
+      });
     });
 
     it('normalizes to pathname even when site base URL is unparseable', async () => {
