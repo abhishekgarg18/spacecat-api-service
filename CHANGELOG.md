@@ -1,3 +1,10 @@
+## [1.868.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.868.0...v1.868.1) (2026-10-19)
+
+
+### Bug Fixes
+
+* paginate targeted prompt lookup before creating imports ([#216](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/216)) ([a06707d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/a06707d65a11fca74856320c86e3584814e4e31a))
+
 # [1.868.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.867.1...v1.868.0) (2026-10-16)
 
 
