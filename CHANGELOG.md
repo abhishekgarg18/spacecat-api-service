@@ -1,3 +1,10 @@
+## [1.868.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.868.1...v1.868.2) (2026-10-19)
+
+
+### Bug Fixes
+
+* prevent arbitrary Edge Live Preview URL input ([#217](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/217)) ([1bb8b25](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1bb8b25d6311a1c87642328074d4dfbad687fe81))
+
 ## [1.868.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.868.0...v1.868.1) (2026-10-19)
 
 
