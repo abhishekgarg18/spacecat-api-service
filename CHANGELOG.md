@@ -1,3 +1,10 @@
+# [1.870.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.869.1...v1.870.0) (2026-10-19)
+
+
+### Features
+
+* **serenity:** return the Sentiment Change date window (LLMO-8524) ([#228](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/228)) ([be04b3d](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/be04b3dca9fea2d8a03daec69c807295bfaef658)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.869.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.869.0...v1.869.1) (2026-10-19)
 
 
