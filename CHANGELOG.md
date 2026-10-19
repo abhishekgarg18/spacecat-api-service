@@ -1,3 +1,10 @@
+# [1.871.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.870.0...v1.871.0) (2026-10-19)
+
+
+### Features
+
+* **brands:** expose brandContextStatus; prefill writes pending, save accepts only active ([#222](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/222)) ([44186e0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/44186e09fa78bab237168b819998f539d587159e)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.870.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.869.1...v1.870.0) (2026-10-19)
 
 
