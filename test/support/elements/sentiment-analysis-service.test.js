@@ -240,6 +240,74 @@ describe('createElementsService — Sentiment Analysis (LLMO-7837)', () => {
       expect(transport.fetchElement.callCount).to.equal(10);
     });
 
+    it('returns the Sentiment Change window on the dashboard block, and only there (LLMO-8524)', async () => {
+      stubAllElements({
+        sentimentChanges: {
+          blocks: {
+            data: [],
+            userVariables: [{
+              closest_start_date: '2026-09-20T00:00:00Z',
+              closest_end_date: '2026-10-19T00:00:00Z',
+            }],
+          },
+        },
+      });
+      const result = await service.getSentimentAnalysisDashboard(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        dashboardPages(),
+        30,
+      );
+      expect(result.sentimentChanges.window).to.deep.equal({
+        startDate: '2026-09-20',
+        endDate: '2026-10-19',
+      });
+      expect(result.productSentiment).to.not.have.property('window');
+      expect(result.tagSentiment).to.not.have.property('window');
+      expect(result.concepts).to.not.have.property('window');
+    });
+
+    it('omits the dashboard Sentiment Change window when upstream reports none (LLMO-8524)', async () => {
+      stubAllElements();
+      const result = await service.getSentimentAnalysisDashboard(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        dashboardPages(),
+        30,
+      );
+      expect(result.sentimentChanges).to.not.have.property('window');
+      expect(log.debug).to.not.have.been.called;
+    });
+
+    it('logs and omits the dashboard window when closest dates are reversed (LLMO-8524)', async () => {
+      stubAllElements({
+        sentimentChanges: {
+          blocks: {
+            data: [],
+            userVariables: [{
+              closest_start_date: '2026-10-19',
+              closest_end_date: '2026-09-20',
+            }],
+          },
+        },
+      });
+      const result = await service.getSentimentAnalysisDashboard(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        dashboardPages(),
+        30,
+      );
+      expect(result.sentimentChanges).to.not.have.property('window');
+      expect(log.debug).to.have.been.calledOnceWithExactly(
+        'Sentiment Change window dropped: invalid or incomplete closest dates',
+        {
+          workspaceId: WORKSPACE_ID,
+          closestStartDate: '2026-10-19',
+          closestEndDate: '2026-09-20',
+        },
+      );
+    });
+
     it('uses a bounded 12s/no-retry timeout for every dashboard element call', async () => {
       stubAllElements();
       await service.getSentimentAnalysisDashboard(WORKSPACE_ID, BASE_FILTERS, dashboardPages(), 30);
@@ -421,6 +489,102 @@ describe('createElementsService — Sentiment Analysis (LLMO-7837)', () => {
         concept: 'quality',
         sentimentEnd: 'positive',
       });
+      expect(result).to.not.have.property('window');
+    });
+
+    it('returns the evaluated window when upstream reports userVariables (LLMO-8524)', async () => {
+      transport.fetchElement.resolves({
+        blocks: {
+          data: [],
+          userVariables: [{
+            closest_start_date: '2026-09-20T00:00:00Z',
+            closest_end_date: '2026-10-19T00:00:00Z',
+          }],
+        },
+      });
+      const result = await service.getSentimentAnalysisChanges(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        page(['sentiment_end asc', 'concept asc', 'prompt asc']),
+      );
+      expect(result.window).to.deep.equal({ startDate: '2026-09-20', endDate: '2026-10-19' });
+      expect(log.debug).to.not.have.been.called;
+    });
+
+    it('logs at debug level when upstream closest dates fail validation (LLMO-8524)', async () => {
+      transport.fetchElement.resolves({
+        blocks: {
+          data: [],
+          userVariables: [{
+            closest_start_date: 'September 20, 2026 and some much longer trailing text',
+            closest_end_date: 20261019,
+          }],
+        },
+      });
+      const result = await service.getSentimentAnalysisChanges(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        page(['sentiment_end asc', 'concept asc', 'prompt asc']),
+      );
+      expect(result).to.not.have.property('window');
+      expect(log.debug).to.have.been.calledOnceWithExactly(
+        'Sentiment Change window dropped: invalid or incomplete closest dates',
+        {
+          workspaceId: WORKSPACE_ID,
+          closestStartDate: 'September 20, 2026 and some much longer ',
+          closestEndDate: 'number',
+        },
+      );
+    });
+
+    it('logs a null date as not sent when the other date is present (LLMO-8524)', async () => {
+      transport.fetchElement.resolves({
+        blocks: {
+          data: [],
+          userVariables: [{ closest_start_date: null, closest_end_date: '2026-10-19' }],
+        },
+      });
+      const result = await service.getSentimentAnalysisChanges(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        page(['sentiment_end asc', 'concept asc', 'prompt asc']),
+      );
+      expect(result).to.not.have.property('window');
+      expect(log.debug).to.have.been.calledOnceWithExactly(
+        'Sentiment Change window dropped: invalid or incomplete closest dates',
+        {
+          workspaceId: WORKSPACE_ID,
+          closestStartDate: 'undefined',
+          closestEndDate: '2026-10-19',
+        },
+      );
+    });
+
+    it('does not log when upstream sends only null closest dates (LLMO-8524)', async () => {
+      transport.fetchElement.resolves({
+        blocks: {
+          data: [],
+          userVariables: [{ closest_start_date: null, closest_end_date: null }],
+        },
+      });
+      const result = await service.getSentimentAnalysisChanges(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        page(['sentiment_end asc', 'concept asc', 'prompt asc']),
+      );
+      expect(result).to.not.have.property('window');
+      expect(log.debug).to.not.have.been.called;
+    });
+
+    it('does not log when upstream sends no closest dates (LLMO-8524)', async () => {
+      transport.fetchElement.resolves({ blocks: { data: [], userVariables: [{ other: 1 }] } });
+      const result = await service.getSentimentAnalysisChanges(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        page(['sentiment_end asc', 'concept asc', 'prompt asc']),
+      );
+      expect(result).to.not.have.property('window');
+      expect(log.debug).to.not.have.been.called;
     });
 
     it('propagates an upstream failure (not partial-tolerant for the standalone endpoint)', async () => {

@@ -23,6 +23,7 @@ import {
   buildSentimentAnalysisFilterPayload,
   normalizeSentimentAnalysisRow,
   normalizeSentimentAnalysisPage,
+  sentimentChangesClosestDates,
   normalizeSentimentAnalysisLeaderboard,
   normalizeSentimentAnalysisMetric,
   normalizeSentimentAnalysisMentions,
@@ -359,6 +360,122 @@ describe('sentiment-analysis definitions', () => {
       expect(result.hasMore).to.equal(false);
       expect(result).to.not.have.property('nextOffset');
       expect(result).to.not.have.property('total');
+    });
+
+    describe('Sentiment Change window (LLMO-8524)', () => {
+      const changesPage = { limit: 5, offset: 0, sortColumns: [] };
+      const withVariables = (userVariables) => ({ blocks: { data: [], userVariables } });
+
+      it('returns the evaluated window as YYYY-MM-DD from userVariables[0]', () => {
+        const result = normalizeSentimentAnalysisPage('sentimentChanges', withVariables([{
+          closest_start_date: '2026-09-20T00:00:00Z',
+          closest_end_date: '2026-10-19T00:00:00Z',
+        }]), changesPage);
+        expect(result.window).to.deep.equal({ startDate: '2026-09-20', endDate: '2026-10-19' });
+      });
+
+      it('accepts bare dates and a single-day window', () => {
+        const result = normalizeSentimentAnalysisPage('sentimentChanges', withVariables([{
+          closest_start_date: '2026-10-19',
+          closest_end_date: '2026-10-19',
+        }]), changesPage);
+        expect(result.window).to.deep.equal({ startDate: '2026-10-19', endDate: '2026-10-19' });
+      });
+
+      it('keeps the leading date of a timestamp with a non-UTC offset', () => {
+        const result = normalizeSentimentAnalysisPage('sentimentChanges', withVariables([{
+          closest_start_date: '2026-09-20T00:00:00.000+02:00',
+          closest_end_date: '2026-10-19T23:59:59Z',
+        }]), changesPage);
+        expect(result.window).to.deep.equal({ startDate: '2026-09-20', endDate: '2026-10-19' });
+      });
+
+      it('accepts a date-time with minutes only and no offset', () => {
+        const result = normalizeSentimentAnalysisPage('sentimentChanges', withVariables([{
+          closest_start_date: '2026-09-20T00:00',
+          closest_end_date: '2026-10-19T12:30:45.5',
+        }]), changesPage);
+        expect(result.window).to.deep.equal({ startDate: '2026-09-20', endDate: '2026-10-19' });
+      });
+
+      it('reads only the first userVariables row', () => {
+        const result = normalizeSentimentAnalysisPage('sentimentChanges', withVariables([
+          { closest_start_date: '2026-09-20', closest_end_date: '2026-10-19' },
+          { closest_start_date: '2026-01-01', closest_end_date: '2026-01-31' },
+        ]), changesPage);
+        expect(result.window).to.deep.equal({ startDate: '2026-09-20', endDate: '2026-10-19' });
+      });
+
+      [
+        ['userVariables is missing', { blocks: { data: [] } }],
+        ['blocks is missing', {}],
+        ['userVariables is empty', withVariables([])],
+        ['userVariables is not an array', withVariables({ closest_start_date: '2026-09-20' })],
+        ['the first row is not an object', withVariables([null])],
+        ['the first row is null even if a later row is valid', withVariables([
+          null, { closest_start_date: '2026-09-20', closest_end_date: '2026-10-19' }])],
+        ['the first row is an array', withVariables([
+          ['2026-09-20', '2026-10-19'], { closest_start_date: '2026-09-20', closest_end_date: '2026-10-19' }])],
+        ['the start date is missing', withVariables([{ closest_end_date: '2026-10-19' }])],
+        ['the end date is missing', withVariables([{ closest_start_date: '2026-09-20' }])],
+        ['a date is null', withVariables([
+          { closest_start_date: null, closest_end_date: '2026-10-19' }])],
+        ['a date is not a string', withVariables([
+          { closest_start_date: 20260920, closest_end_date: '2026-10-19' }])],
+        ['a date is not ISO', withVariables([
+          { closest_start_date: 'Sep 20, 2026', closest_end_date: '2026-10-19' }])],
+        ['a date has trailing text after the date', withVariables([
+          { closest_start_date: '2026-09-20garbage', closest_end_date: '2026-10-19' }])],
+        ['a date has a space-separated time', withVariables([
+          { closest_start_date: '2026-09-20 00:00:00', closest_end_date: '2026-10-19' }])],
+        ['a date has a bare T with no time', withVariables([
+          { closest_start_date: '2026-09-20T', closest_end_date: '2026-10-19' }])],
+        ['a date has text after the T', withVariables([
+          { closest_start_date: '2026-09-20Tgarbage', closest_end_date: '2026-10-19' }])],
+        ['a date-time has text after the offset', withVariables([
+          { closest_start_date: '2026-09-20T00:00:00Zjunk', closest_end_date: '2026-10-19' }])],
+        ['a date is not a real calendar date', withVariables([
+          { closest_start_date: '2026-02-30', closest_end_date: '2026-10-19' }])],
+        ['the window is reversed', withVariables([
+          { closest_start_date: '2026-10-19', closest_end_date: '2026-09-20' }])],
+      ].forEach(([name, raw]) => {
+        it(`omits window when ${name}`, () => {
+          const result = normalizeSentimentAnalysisPage('sentimentChanges', raw, changesPage);
+          expect(result).to.not.have.property('window');
+        });
+      });
+
+      ['productSentiment', 'tagSentiment', 'concepts'].forEach((elementKey) => {
+        it(`never adds window to ${elementKey} pages`, () => {
+          const result = normalizeSentimentAnalysisPage(elementKey, withVariables([{
+            closest_start_date: '2026-09-20',
+            closest_end_date: '2026-10-19',
+          }]), changesPage);
+          expect(result).to.not.have.property('window');
+        });
+      });
+    });
+  });
+
+  describe('sentimentChangesClosestDates (LLMO-8524)', () => {
+    [
+      ['both fields', [{ closest_start_date: 'x', closest_end_date: 'y' }], { start: 'x', end: 'y' }],
+      ['only the end field', [{ closest_end_date: '2026-10-19' }], { start: undefined, end: '2026-10-19' }],
+      ['a null start with a present end', [{ closest_start_date: null, closest_end_date: 7 }], { start: undefined, end: 7 }],
+      ['both fields null (Semrush "no date")', [{ closest_start_date: null, closest_end_date: null }], undefined],
+      ['a first row without the fields', [{ other: 1 }], undefined],
+      ['a null first row', [null, { closest_start_date: '2026-09-20' }], undefined],
+      ['an empty list', [], undefined],
+      ['a non-array value', { closest_start_date: '2026-09-20' }, undefined],
+    ].forEach(([name, userVariables, expected]) => {
+      it(`returns ${JSON.stringify(expected)} for ${name}`, () => {
+        expect(sentimentChangesClosestDates({ blocks: { userVariables } })).to.deep.equal(expected);
+      });
+    });
+
+    it('returns undefined when blocks is missing', () => {
+      expect(sentimentChangesClosestDates({})).to.equal(undefined);
+      expect(sentimentChangesClosestDates(undefined)).to.equal(undefined);
     });
   });
 

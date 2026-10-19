@@ -113,6 +113,7 @@ import {
   buildSentimentAnalysisPayload,
   buildSentimentAnalysisFilterPayload,
   normalizeSentimentAnalysisPage,
+  sentimentChangesClosestDates,
   normalizeSentimentAnalysisLeaderboard,
   normalizeSentimentAnalysisMetric,
   normalizeSentimentAnalysisMentions,
@@ -389,6 +390,26 @@ export function createElementsService(transport, log) {
       );
       return [];
     }
+  }
+
+  /**
+   * Normalizes a Sentiment Change page. When upstream sent closest dates but `window` was
+   * dropped (invalid, incomplete, or reversed), logs the truncated values at debug level
+   * to help diagnose a Semrush format change. It is a debugging aid, not an alert
+   * (LLMO-8524).
+   */
+  function normalizeSentimentChangesPage(raw, page, workspaceId) {
+    const normalized = normalizeSentimentAnalysisPage('sentimentChanges', raw, page);
+    const closestDates = normalized.window ? undefined : sentimentChangesClosestDates(raw);
+    if (closestDates) {
+      const preview = (value) => (typeof value === 'string' ? value.slice(0, 40) : typeof value);
+      log?.debug?.('Sentiment Change window dropped: invalid or incomplete closest dates', {
+        workspaceId,
+        closestStartDate: preview(closestDates.start),
+        closestEndDate: preview(closestDates.end),
+      });
+    }
+    return normalized;
   }
 
   return {
@@ -2173,11 +2194,12 @@ export function createElementsService(transport, log) {
             : null,
         },
         sentimentChanges: sentimentChangesRaw
-          ? normalizeSentimentAnalysisPage(
-            'sentimentChanges',
+          ? normalizeSentimentChangesPage(
             sentimentChangesRaw,
             pages.sentimentChanges,
-          ) : null,
+            workspaceId,
+          )
+          : null,
         productSentiment: productSentimentRaw
           ? normalizeSentimentAnalysisPage(
             'productSentiment',
@@ -2217,7 +2239,7 @@ export function createElementsService(transport, log) {
         buildSentimentAnalysisPayload('sentimentChanges', filters, { page }),
         SENTIMENT_ANALYSIS_CALL_OPTIONS,
       );
-      return normalizeSentimentAnalysisPage('sentimentChanges', raw, page);
+      return normalizeSentimentChangesPage(raw, page, workspaceId);
     },
 
     /**

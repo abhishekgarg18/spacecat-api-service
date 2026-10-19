@@ -920,6 +920,7 @@ const FIXTURES = {
         offset: 0,
         limit: 5,
         hasMore: false,
+        window: { startDate: '2026-07-01', endDate: '2026-07-30' },
       },
       productSentiment: {
         rows: [{
@@ -994,6 +995,7 @@ const FIXTURES = {
       offset: 0,
       limit: 25,
       hasMore: false,
+      window: { startDate: '2026-07-01', endDate: '2026-07-30' },
     },
   },
   listSerenitySentimentAnalysisProductSentiment: {

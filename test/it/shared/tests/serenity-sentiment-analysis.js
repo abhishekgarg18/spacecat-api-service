@@ -60,6 +60,10 @@ function defaultElementResponses() {
           product: 'Widget',
           value: 1,
         }],
+        userVariables: [{
+          closest_start_date: '2026-08-30T00:00:00Z',
+          closest_end_date: '2026-09-28T00:00:00Z',
+        }],
       },
     }],
     [ELEMENT_IDS.SENTIMENT_ANALYSIS_PRODUCT_SENTIMENT, {
@@ -194,6 +198,28 @@ export default function sentimentAnalysisIntegrationTests(
       );
       expect(concepts.body.rows).to.have.lengthOf(1);
       expect(concepts.body.rows[0].concept).to.equal('quality');
+    });
+
+    it('returns the Sentiment Change window on both routes (LLMO-8524)', async () => {
+      const expectedWindow = { startDate: '2026-08-30', endDate: '2026-09-28' };
+      const changes = await getHttpClient().s2sSentimentRead.get(`${base}/sentiment-changes`);
+      expect(changes.status).to.equal(200);
+      expect(changes.body.window).to.deep.equal(expectedWindow);
+
+      const dashboard = await getHttpClient().s2sSentimentRead.get(`${base}/dashboard`);
+      expect(dashboard.status).to.equal(200);
+      expect(dashboard.body.sentimentChanges.window).to.deep.equal(expectedWindow);
+      expect(dashboard.body.productSentiment).to.not.have.property('window');
+    });
+
+    it('omits the Sentiment Change window when upstream reports none (LLMO-8524)', async () => {
+      const fixture = elementResponses.get(ELEMENT_IDS.SENTIMENT_ANALYSIS_SENTIMENT_CHANGE);
+      elementResponses.set(ELEMENT_IDS.SENTIMENT_ANALYSIS_SENTIMENT_CHANGE, {
+        blocks: { data: fixture.blocks.data },
+      });
+      const changes = await getHttpClient().s2sSentimentRead.get(`${base}/sentiment-changes`);
+      expect(changes.status).to.equal(200);
+      expect(changes.body).to.not.have.property('window');
     });
 
     it('forbids an S2S caller without brand:read before any Elements request', async () => {

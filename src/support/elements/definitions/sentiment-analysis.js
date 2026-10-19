@@ -464,13 +464,88 @@ const PAGE_NORMALIZERS = Object.freeze({
 });
 
 /**
+ * Returns the `YYYY-MM-DD` calendar date of an upstream date value, or `null`. Accepts a
+ * bare date or an ISO-8601 date-time (`THH:MM`, optional seconds and fraction, optional
+ * `Z` or `±HH:MM` offset). Semrush sends UTC midnight, such as `2026-09-20T00:00:00Z`.
+ * The leading date is kept as sent, never shifted to UTC. Anything else, or a date that
+ * is not on the calendar, is rejected.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function calendarDate(value) {
+  const match = typeof value === 'string'
+    ? /^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/
+      .exec(value)
+    : null;
+  if (!match) {
+    return null;
+  }
+  const date = match[1];
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date
+    ? date : null;
+}
+
+/**
+ * The raw first `blocks.userVariables` row, or `undefined` when it is missing or not an
+ * object. Deliberately not {@link dataRows}: that drops non-object rows first, which would
+ * let a malformed first row promote the second row.
+ *
+ * @param {object} raw
+ * @returns {object|undefined}
+ */
+function firstUserVariablesRow(raw) {
+  const rows = raw?.blocks?.userVariables;
+  const first = Array.isArray(rows) ? rows[0] : undefined;
+  return first !== null && typeof first === 'object' && !Array.isArray(first)
+    ? first : undefined;
+}
+
+/**
+ * The raw closest-date values upstream sent for the Sentiment Change table, or
+ * `undefined` when it sent none. A `null` date counts as not sent (Semrush's "no date"),
+ * so this is defined only when at least one value is present. The service uses it to log
+ * values that {@link normalizeSentimentAnalysisPage} rejected.
+ *
+ * @param {object} raw
+ * @returns {{start: unknown, end: unknown}|undefined}
+ */
+export function sentimentChangesClosestDates(raw) {
+  const variables = firstUserVariablesRow(raw);
+  const start = variables?.closest_start_date ?? undefined;
+  const end = variables?.closest_end_date ?? undefined;
+  return start === undefined && end === undefined ? undefined : { start, end };
+}
+
+/**
+ * The date window Semrush evaluated for the Sentiment Change table, from
+ * `blocks.userVariables[0].closest_start_date`/`closest_end_date`. Semrush labels the two
+ * sentiment columns with these dates ("Sentiment September 20, 2026"). They are the
+ * closest dates with data, so they can differ from the requested window. Returns
+ * `undefined` unless both dates are valid and in order, so a consumer never gets a half,
+ * reversed, or invented window.
+ *
+ * @param {object} raw
+ * @returns {{startDate: string, endDate: string}|undefined}
+ */
+function sentimentChangesWindow(raw) {
+  const variables = firstUserVariablesRow(raw);
+  const startDate = calendarDate(variables?.closest_start_date);
+  const endDate = calendarDate(variables?.closest_end_date);
+  return startDate && endDate && startDate <= endDate ? { startDate, endDate } : undefined;
+}
+
+/**
  * Normalizes one page of a Sentiment Analysis table element (Sentiment Change, Sentiments
- * Over Product, Sentiment by Tag, or Concept Sentiment Explained).
+ * Over Product, Sentiment by Tag, or Concept Sentiment Explained). Sentiment Change pages
+ * also carry `window` when upstream reports a valid evaluated window (LLMO-8524).
  *
  * @param {object} raw
  * @param {SentimentAnalysisPage} page
  * @param {string} [key]
- * @returns {{rows: object[], offset: number, limit: number, hasMore: boolean, nextOffset?: number}}
+ * @returns {{rows: object[], offset: number, limit: number, hasMore: boolean,
+ *   nextOffset?: number, window?: {startDate: string, endDate: string}}}
  */
 export function normalizeSentimentAnalysisPage(elementKey, raw, page, key = 'data') {
   const envelope = pageEnvelope(raw, page, key);
@@ -478,7 +553,13 @@ export function normalizeSentimentAnalysisPage(elementKey, raw, page, key = 'dat
   if (!normalize) {
     throw new Error(`Unsupported Sentiment Analysis page: ${elementKey}`);
   }
-  return { ...envelope, rows: envelope.rows.map(normalize) };
+  const evaluatedWindow = elementKey === 'sentimentChanges'
+    ? sentimentChangesWindow(raw) : undefined;
+  return {
+    ...envelope,
+    rows: envelope.rows.map(normalize),
+    ...(evaluatedWindow ? { window: evaluatedWindow } : {}),
+  };
 }
 
 function numberValue(value) {

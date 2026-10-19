@@ -5,7 +5,7 @@
 | **Status** | Decided |
 | **Author** | Char |
 | **Created** | 2026-09-24 |
-| **Updated** | 2026-09-28 |
+| **Updated** | 2026-10-19 |
 | **Decided** | 2026-09-24 |
 | **Approvers** | API and ABV MCP owners |
 | **Jira** | LLMO-7837 |
@@ -197,6 +197,20 @@ Each page returns:
 - `hasMore`;
 - `nextOffset` only when a later page may exist.
 
+Sentiment Change pages, on both the sentiment-changes route and the dashboard
+block, also return `window: { startDate, endDate }` (YYYY-MM-DD). It is the
+window Semrush evaluated, as opposed to the requested window in `scope.window`,
+read from `blocks.userVariables[0].closest_start_date` and `closest_end_date`.
+Semrush labels its two sentiment columns with these dates, for example
+"Sentiment September 20, 2026". The dates are the closest dates with data, so
+they can differ from the requested window. `window` is omitted unless the first
+`userVariables` row is an object whose two dates are valid calendar dates (bare,
+or an ISO date-time whose leading date is kept as sent) in order. A `null` date
+counts as not sent. SpaceCat never derives `window` from the request, and
+consumers should not fall back to `scope.window` for the column labels. When
+upstream sent closest dates that were dropped, the service logs them at debug
+level as a diagnostic aid (LLMO-8524).
+
 The API does not return an exact total because Semrush does not provide one.
 
 ### Response bounds
@@ -338,3 +352,4 @@ None.
 | 2026-09-28 | Char | Approved the focused-test approach, corrected the Source Analysis route count, and reworded the tag-grammar description in the operator guide (G-1, G-3, G-4, G-9, G-10) |
 | 2026-09-28 | Copilot (PR review fixes) | Removed LLMO-7837 changes from repository-wide guidance and clarified that public brand filters use Semrush brand names (F-10, F-11, F-12) |
 | 2026-09-28 | Copilot (PR review fixes) | Added PostgreSQL integration coverage for all six routes, authorization denial, and malformed upstream handling |
+| 2026-10-19 | Char | Sentiment Change pages return the evaluated `window` from Semrush `closest_start_date`/`closest_end_date` (LLMO-8524) |

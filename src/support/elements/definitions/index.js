@@ -142,6 +142,7 @@ export {
   buildSentimentAnalysisFilterPayload,
   normalizeSentimentAnalysisRow,
   normalizeSentimentAnalysisPage,
+  sentimentChangesClosestDates,
   normalizeSentimentAnalysisLeaderboard,
   normalizeSentimentAnalysisMetric,
   normalizeSentimentAnalysisMentions,

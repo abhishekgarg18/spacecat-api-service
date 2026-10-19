@@ -20597,6 +20597,22 @@ SentimentAnalysisConceptRow:
     brandName: { type: [string, 'null'], maxLength: 500 }
     product: { type: [string, 'null'], maxLength: 500 }
 
+SentimentAnalysisWindow:
+  type: object
+  description: |
+    The date window Semrush evaluated for the Sentiment Change table, from the
+    element's `closest_start_date`/`closest_end_date`. This is the evaluated
+    window, as opposed to the requested window in `scope.window`.
+    Semrush labels the two sentiment columns with these dates ("Sentiment
+    September 20, 2026"). They are the closest dates with data, so they can
+    differ from the requested window. Present only when upstream reports both
+    dates as valid calendar dates with the start on or before the end; omitted
+    otherwise. Do not fall back to the requested window for column labels.
+  required: [startDate, endDate]
+  properties:
+    startDate: { type: string, format: date }
+    endDate: { type: string, format: date }
+
 SentimentAnalysisChangesPage:
   allOf:
     - $ref: '#/SentimentAnalysisPageEnvelope'
@@ -20607,6 +20623,7 @@ SentimentAnalysisChangesPage:
           type: array
           maxItems: 100
           items: { $ref: '#/SentimentAnalysisChangeRow' }
+        window: { $ref: '#/SentimentAnalysisWindow' }
 
 SentimentAnalysisProductSentimentPage:
   allOf:

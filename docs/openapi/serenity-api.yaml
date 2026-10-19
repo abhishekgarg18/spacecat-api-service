@@ -6531,6 +6531,8 @@ v2-serenity-sentiment-analysis-dashboard:
       upper bound (Semrush returns 10 brands), and Sentiment Over Time
       aggregated to day/week/month buckets (Semrush ignores the requested
       bucketing for this element).
+      The Sentiment Change block includes the same `window` as the
+      sentiment-changes route when upstream reports it.
       Independent per-block failures are reported via `errors`/`partial` — a
       failed block is `null`, never a success-shaped empty dataset.
     operationId: getSerenitySentimentAnalysisDashboard
@@ -6581,6 +6583,8 @@ v2-serenity-sentiment-analysis-sentiment-changes:
       `sortBy`/`sortDirection` select from a server-owned allowlist plus a
       deterministic tie-breaker — never a caller-supplied Semrush column.
       Reports `hasMore`/`nextOffset`, never a fabricated `total`.
+      Includes `window` (the date window Semrush evaluated, YYYY-MM-DD) when
+      upstream reports it; omitted otherwise.
     operationId: listSerenitySentimentAnalysisChanges
     security:
       - session_token: []
