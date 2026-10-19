@@ -125,14 +125,27 @@ describe('lean view parameters', () => {
 describe('lean opportunity index parameters', () => {
   const SITE = '019ee4aa-0000-7000-8000-000000000a01';
 
-  it('accepts an absent query and a single site UUID', () => {
-    expect(readIndexQuery(undefined)).to.deep.equal({});
-    expect(readIndexQuery(null)).to.deep.equal({});
-    expect(readIndexQuery({})).to.deep.equal({});
-    expect(readIndexQuery({ siteId: SITE })).to.deep.equal({ siteId: SITE });
+  it('accepts an absent query and a single site UUID, defaulting to records mode', () => {
+    expect(readIndexQuery(undefined)).to.deep.equal({ mode: 'records' });
+    expect(readIndexQuery(null)).to.deep.equal({ mode: 'records' });
+    expect(readIndexQuery({})).to.deep.equal({ mode: 'records' });
+    expect(readIndexQuery({ siteId: SITE })).to.deep.equal({ siteId: SITE, mode: 'records' });
   });
 
-  it('rejects every key but siteId, including locale and the raw routes\' site_id alias', () => {
+  it('accepts mode records or cards, with or without siteId', () => {
+    expect(readIndexQuery({ mode: 'records' })).to.deep.equal({ mode: 'records' });
+    expect(readIndexQuery({ mode: 'cards' })).to.deep.equal({ mode: 'cards' });
+    expect(readIndexQuery({ mode: 'cards', siteId: SITE }))
+      .to.deep.equal({ mode: 'cards', siteId: SITE });
+  });
+
+  it('rejects an unknown, repeated, blank, re-cased or non-string mode', () => {
+    [{ mode: 'card' }, { mode: 'Cards' }, { mode: ' cards' }, { mode: '' }, { mode: null },
+      { mode: ['cards'] }, { mode: ['cards', 'cards'] }, { mode: 1 }, { mode: SITE }]
+      .forEach((query) => invalid(() => readIndexQuery(query)));
+  });
+
+  it('rejects every key but siteId and mode, including locale and the raw routes\' site_id alias', () => {
     ['locale', 'site_id', 'brandId', 'limit', 'cursor', 'type', 'status'].forEach((key) => {
       invalid(() => readIndexQuery({ [key]: SITE }));
     });

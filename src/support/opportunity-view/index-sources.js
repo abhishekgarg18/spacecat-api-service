@@ -10,13 +10,18 @@
  * governing permissions and limitations under the License.
  */
 
+import { normalizeImsOrgId } from '@adobe-aem-sites/spacecat-shared-http-utils';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
+import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { getBrandById } from '../brands-storage.js';
 import { resolveViewableSiteIds } from '../facs-site-visibility.js';
 import { filterSitesForProductCode } from '../utils.js';
 import { isLlmoOpportunity } from '../../controllers/llmo/opportunities/llmo-opportunities-controller.js';
 import { mapBounded } from './bounded-concurrency.js';
 import { matchBrandSites } from './brand-sites.js';
-import { ACTIVE_SUGGESTION_STATUSES, INDEX_STATUSES } from './index-builder.js';
+import {
+  ACTIVE_SUGGESTION_STATUSES, CARD_FLAGS, INDEX_STATUSES,
+} from './index-builder.js';
 import { VIEW_FAILURE_INPUT, VIEW_FAILURE_SCOPE, logSafe } from './utils.js';
 
 /* -------------------------------------------------------------------------------------------- */
@@ -204,7 +209,10 @@ async function loadVisibleSites({
  * @param {string|undefined} args.siteId The `siteId` query filter.
  * @param {object} args.accessControlUtil The request's access control helper.
  * @param {object|undefined} args.postgrestClient The data service client (brand lookup).
- * @returns {Promise<{ sites: Array<{ id: string, baseURL: string }>, brandSiteMatch: string }>}
+ * @returns {Promise<{ sites: Array<{ id: string, baseURL: string }>,
+ *   routeSites: Array<{ id: string, baseURL: string }>, brandSiteMatch: string,
+ *   brand: object|null }>} `sites` is the scope after `siteId`; `routeSites` the scope before it
+ *   (card mode composes over it, then filters); `brand` the routed brand (null for `all`).
  * @throws {IndexRejection} 404 for an unknown brand, 403 for a site outside the scope.
  * @throws {Error} With `viewFailure` `scope-unavailable` when a source that decides the scope is
  *   down.
@@ -215,6 +223,7 @@ export async function resolveEffectiveScope({
   const orgPlain = orgSites.map(toSite);
   let scoped;
   let brandSiteMatch;
+  let brand;
 
   if (brandId === 'all') {
     scoped = withinViewable(orgPlain, await readViewableSiteIds(context, organization));
@@ -223,7 +232,6 @@ export async function resolveEffectiveScope({
     if (!postgrestClient?.from) {
       throw unavailable(VIEW_FAILURE_SCOPE, 'Brand lookup unavailable');
     }
-    let brand;
     try {
       brand = await getBrandById(organization.getId(), brandId, postgrestClient);
     } catch (error) {
@@ -248,6 +256,7 @@ export async function resolveEffectiveScope({
     }
   }
 
+  const routeSites = scoped;
   if (siteId !== undefined) {
     const site = scoped.find((candidate) => candidate.id === siteId);
     if (!site) {
@@ -255,7 +264,9 @@ export async function resolveEffectiveScope({
     }
     scoped = [site];
   }
-  return { sites: scoped, brandSiteMatch };
+  return {
+    sites: scoped, routeSites, brandSiteMatch, brand: brand ?? null,
+  };
 }
 
 /** A stored array (or the set a legacy store returns) as a plain array; anything else, none. */
@@ -345,13 +356,13 @@ function countValue(value) {
  * The RPC returns a row for every distinct requested id, zeros included, so a missing id, a
  * malformed row or a non-array answer is a bad answer and is never read as `0`.
  */
-async function countChunk(postgrestClient, chunk) {
+async function countChunk(postgrestClient, chunk, statuses) {
   if (typeof postgrestClient?.rpc !== 'function') {
     throw new Error('PostgREST client is required');
   }
   const response = await postgrestClient.rpc(COUNT_RPC_NAME, {
     p_opportunity_ids: chunk,
-    p_statuses: [...ACTIVE_SUGGESTION_STATUSES],
+    p_statuses: [...statuses],
   });
   // `error` for a PostgREST error (any code, including 42501 and PGRST202); `status` for a bare
   // HTTP failure. Both are an outage here: the RPC runs on the service's own credentials, so what
@@ -396,8 +407,8 @@ async function countChunk(postgrestClient, chunk) {
 }
 
 /**
- * The number of active suggestions (`ACTIVE_SUGGESTION_STATUSES`) of each opportunity, from
- * `rpc_opportunity_suggestion_counts`, in chunks of at most `COUNT_RPC_MAX_IDS`.
+ * The number of active suggestions (`ACTIVE_SUGGESTION_STATUSES`, or the `statuses` given) of each
+ * opportunity, from `rpc_opportunity_suggestion_counts`, in chunks of at most `COUNT_RPC_MAX_IDS`.
  *
  * Never throws. A failed chunk leaves its ids out of `counts` and sets `failed`; the chunks that
  * succeeded keep their numbers. The caller must only pass ids of rows it already shows: the data
@@ -406,11 +417,13 @@ async function countChunk(postgrestClient, chunk) {
  *
  * @param {object|undefined} postgrestClient The data service client.
  * @param {string[]} ids Opportunity ids; none makes no call.
- * @param {{ log?: object }} [options]
+ * @param {{ log?: object, statuses?: string[] }} [options] `statuses` defaults to the active set.
  * @returns {Promise<{ counts: Map<string, number>, failed: boolean, chunks: number,
  *   failedChunks: number }>}
  */
-export async function loadActiveSuggestionCounts(postgrestClient, ids, { log } = {}) {
+export async function loadActiveSuggestionCounts(postgrestClient, ids, {
+  log, statuses = ACTIVE_SUGGESTION_STATUSES,
+} = {}) {
   const distinct = [...new Set(ids)];
   const chunks = [];
   for (let start = 0; start < distinct.length; start += COUNT_RPC_MAX_IDS) {
@@ -418,7 +431,7 @@ export async function loadActiveSuggestionCounts(postgrestClient, ids, { log } =
   }
   const results = await mapBounded(chunks, COUNT_RPC_CONCURRENCY, async (chunk) => {
     try {
-      return { counts: await countChunk(postgrestClient, chunk) };
+      return { counts: await countChunk(postgrestClient, chunk, statuses) };
     } catch (error) {
       return { error };
     }
@@ -435,4 +448,204 @@ export async function loadActiveSuggestionCounts(postgrestClient, ids, { log } =
   return {
     counts, failed: failures.length > 0, chunks: chunks.length, failedChunks: failures.length,
   };
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Card mode reads. Each one degrades: card mode never answers 503 for them.                    */
+/* -------------------------------------------------------------------------------------------- */
+
+/** Card-field reads: ids per request (a GET `in` filter, so kept well under URL limits). */
+export const CARD_FIELDS_MAX_IDS = 100;
+export const CARD_FIELDS_CONCURRENCY = 3;
+
+/**
+ * The JSON paths card mode reads, never the whole `data` or `guidance` blob (offsite `data`
+ * averages about 83 KB in production). Aliases are the keys of an answer row.
+ *
+ * One path returns an array, not a scalar: `guidance->recommendations`, read only for its length
+ * ("N issues"). PostgREST cannot select `jsonb_array_length`, and the array is small (at most
+ * about 1.5 KB in production on 2026-10-16), so the length is taken here.
+ */
+export const CARD_FIELDS_SELECT = [
+  'id',
+  'recommendations:guidance->recommendations',
+  'projectedTrafficLost:data->projectedTrafficLost',
+  'projectedTrafficValue:data->projectedTrafficValue',
+  'scrapeForbidden:data->scrapeForbidden',
+  'totalTags:data->total_tags',
+  'tagsWithFixes:data->tags_with_fixes',
+].join(',');
+
+/**
+ * One answer row as the builder's card fields. `metaTagsV2` is the UI's
+ * `isMetaTagsV2OpportunityData` (`'total_tags' in data || 'tags_with_fixes' in data`); a JSON path
+ * cannot tell an absent key from a JSON `null`, so a key stored as `null` reads as absent.
+ */
+export function toCardFields(row) {
+  return {
+    recommendations: Array.isArray(row.recommendations) ? row.recommendations.length : null,
+    projectedTrafficLost: row.projectedTrafficLost,
+    projectedTrafficValue: row.projectedTrafficValue,
+    scrapeForbidden: row.scrapeForbidden === true,
+    metaTagsV2: (row.totalTags !== null && row.totalTags !== undefined)
+      || (row.tagsWithFixes !== null && row.tagsWithFixes !== undefined),
+  };
+}
+
+async function cardFieldsChunk(postgrestClient, chunk) {
+  const response = await postgrestClient.from('opportunities')
+    .select(CARD_FIELDS_SELECT)
+    .in('id', chunk);
+  if (response?.error) {
+    // A PostgREST error is a plain object: keep its code and message for the log.
+    throw response.error instanceof Error ? response.error : Object.assign(
+      new Error(String(response.error.message || 'Card fields read failed')),
+      { code: response.error.code, status: response.status },
+    );
+  }
+  if (!Array.isArray(response?.data)) {
+    throw new Error('Card fields read failed');
+  }
+  const fields = new Map();
+  response.data.forEach((row) => {
+    if (row !== null && typeof row === 'object' && typeof row.id === 'string') {
+      fields.set(row.id, toCardFields(row));
+    }
+  });
+  return fields;
+}
+
+/**
+ * The card fields (figures, the meta-tags V2 test, `scrapeForbidden`) of the given opportunities,
+ * by JSON path. Only ids of records already in scope are ever sent. A missing id gets no fields.
+ *
+ * Never throws: any failed chunk makes the whole answer `null` (unknown), because a figure, a V2
+ * test or a `scrapeForbidden` read from half the records would be silently wrong for the rest.
+ *
+ * @param {object|undefined} postgrestClient The data service client.
+ * @param {string[]} ids Opportunity ids; none makes no call.
+ * @param {{ log?: object }} [options]
+ * @returns {Promise<Map<string, object>|null>}
+ */
+export async function loadCardFields(postgrestClient, ids, { log } = {}) {
+  const distinct = [...new Set(ids)];
+  const chunks = [];
+  for (let start = 0; start < distinct.length; start += CARD_FIELDS_MAX_IDS) {
+    chunks.push(distinct.slice(start, start + CARD_FIELDS_MAX_IDS));
+  }
+  try {
+    if (chunks.length > 0 && typeof postgrestClient?.from !== 'function') {
+      throw new Error('PostgREST client is required');
+    }
+    const results = await mapBounded(
+      chunks,
+      CARD_FIELDS_CONCURRENCY,
+      (chunk) => cardFieldsChunk(postgrestClient, chunk),
+    );
+    return new Map(results.flatMap((fields) => [...fields]));
+  } catch (error) {
+    log?.warn?.('[opportunity-view-index] card fields unavailable', {
+      chunks: chunks.length, ...logSafe(error),
+    });
+    return null;
+  }
+}
+
+/**
+ * The card flags, evaluated once per request as the page evaluates them (R16): one multi-context
+ * with the environment, the routed organization (its IMS org as `identityProviderId`, not the
+ * caller's: Decision 1 of RFC project-elmo-ui#109) and, on a brand route, the brand's primary
+ * site (`baseSiteId` with `baseUrl`, `useFeatureFlagContext.ts:64-115`). `brands/all` sends no
+ * site, as the page does on "All brands".
+ *
+ * A flag LaunchDarkly cannot answer reads as off, as in the UI (`!!flags[key]`), and sets `failed`.
+ * `LaunchDarklyClient.variation` returns the default on any SDK failure, so the default `null` is
+ * the "unavailable" signal.
+ *
+ * @param {object} context The request context (`env`, `log`).
+ * @param {object} input
+ * @param {object} input.organization The routed organization.
+ * @param {object|null} input.brand The routed brand, or null for `all`.
+ * @returns {Promise<{ flags: { metaTags: boolean, contentFreshness: boolean,
+ *   contentCoverage: boolean }, gatingSkipped: boolean, failed: boolean }>}
+ */
+export async function evaluateCardFlags(context, { organization, brand }) {
+  const environment = context.env?.AWS_ENV;
+  const orgId = organization.getId();
+  const imsOrgId = organization.getImsOrgId?.();
+  const ldContext = {
+    kind: 'multi',
+    environment: { key: environment, name: environment },
+    organization: {
+      key: orgId,
+      name: orgId,
+      // Normalized as `summarizationGA` does: the targeting values are `<id>@AdobeOrg`.
+      ...(hasText(imsOrgId) && { identityProviderId: normalizeImsOrgId(imsOrgId) }),
+    },
+    ...(hasText(brand?.baseSiteId) && hasText(brand?.baseUrl) && {
+      site: { key: brand.baseSiteId, name: brand.baseUrl, baseUrl: brand.baseUrl },
+    }),
+  };
+  const keys = Object.keys(CARD_FLAGS);
+  let values;
+  // Why each rejected flag failed (a timeout reads differently from an SDK init failure).
+  let rejections = [];
+  try {
+    if (!hasText(environment)) {
+      throw new Error('AWS_ENV is required');
+    }
+    const client = LaunchDarklyClient.createFrom(context);
+    // Settled one by one: a flag that fails reads as off without taking the others with it.
+    const settled = await Promise.allSettled(keys.map((key) => (
+      client.variation(CARD_FLAGS[key], ldContext, null))));
+    values = settled.map((result) => (result.status === 'fulfilled' ? result.value : null));
+    rejections = settled
+      .map((result, i) => (result.status === 'rejected'
+        ? { flag: CARD_FLAGS[keys[i]], ...logSafe(result.reason) } : null))
+      .filter(Boolean);
+  } catch (error) {
+    context.log?.warn?.('[opportunity-view-index] card flags unavailable', logSafe(error));
+    values = keys.map(() => null);
+  }
+  const read = Object.fromEntries(keys.map((key, i) => [key, values[i] === true]));
+  const failed = values.some((value) => typeof value !== 'boolean');
+  if (failed) {
+    context.log?.warn?.('[opportunity-view-index] card flags read as off', {
+      unavailable: keys.filter((key, i) => typeof values[i] !== 'boolean').map((key) => CARD_FLAGS[key]),
+      ...(rejections.length > 0 && { rejections }),
+    });
+  }
+  return {
+    flags: {
+      metaTags: read.metaTags,
+      contentFreshness: read.contentFreshness,
+      contentCoverage: read.contentCoverage,
+    },
+    gatingSkipped: read.skipTrialGating,
+    failed,
+  };
+}
+
+/**
+ * The routed organization's LLMO entitlement tier (`FREE_TRIAL`, `PAID`, ...): org data, where the
+ * UI reads the caller's (`useEntitlement.ts`). `null` when the organization has none. Never
+ * throws: a failed read is `{ tier: null, failed: true }`.
+ *
+ * @param {object|undefined} Entitlement The Entitlement collection.
+ * @param {string} orgId The routed organization.
+ * @param {{ log?: object }} [options]
+ * @returns {Promise<{ tier: string|null, failed: boolean }>}
+ */
+export async function loadTrialTier(Entitlement, orgId, { log } = {}) {
+  try {
+    if (typeof Entitlement?.findByOrganizationIdAndProductCode !== 'function') {
+      throw new Error('Entitlement collection unavailable');
+    }
+    const entitlement = await Entitlement.findByOrganizationIdAndProductCode(orgId, 'LLMO');
+    const tier = entitlement?.getTier?.();
+    return { tier: hasText(tier) ? tier : null, failed: false };
+  } catch (error) {
+    log?.warn?.('[opportunity-view-index] entitlement unavailable', logSafe(error));
+    return { tier: null, failed: true };
+  }
 }

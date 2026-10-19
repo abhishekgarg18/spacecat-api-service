@@ -114,6 +114,7 @@ export const indexBrandUrls = [
 
 const record = ({
   id, siteId, type, status = 'NEW', tags = ['isElmo'], data = {}, at,
+  guidance = { steps: ['never part of a row'] },
 }) => ({
   id,
   site_id: siteId,
@@ -123,7 +124,7 @@ const record = ({
   title: `Index fixture ${type}`,
   description: 'Index fixture description, never part of a row.',
   tags,
-  guidance: { steps: ['never part of a row'] },
+  guidance,
   data,
   runbook: 'https://internal.example/index-fixture',
   updated_by: 'private-seeder',
@@ -139,7 +140,14 @@ export const indexOpportunities = [
     id: INDEX_OPPTY.errorPage5xxActive, siteId: INDEX_SITE_A_ID, type: 'llm-error-pages-5xx', status: 'IN_PROGRESS', tags: ['isElmo', 'tech-geo'], at: '2026-10-10T00:00:06.000Z',
   }),
   record({
-    id: INDEX_OPPTY.wikipediaNoSuggestions, siteId: INDEX_SITE_A_ID, type: 'wikipedia-analysis', tags: ['isElmo', 'earned'], at: '2026-10-10T00:00:05.000Z',
+    id: INDEX_OPPTY.wikipediaNoSuggestions,
+    siteId: INDEX_SITE_A_ID,
+    type: 'wikipedia-analysis',
+    tags: ['isElmo', 'earned'],
+    // Card-mode figures: two recommendations ("2 issues") and the two traffic values.
+    guidance: { recommendations: [{ insight: 'never part of a card' }, { insight: 'never part of a card' }] },
+    data: { projectedTrafficLost: 1200, projectedTrafficValue: 5400.5 },
+    at: '2026-10-10T00:00:05.000Z',
   }),
   record({
     id: INDEX_OPPTY.prerenderLarge, siteId: INDEX_SITE_A_ID, type: 'prerender', at: '2026-10-10T00:00:04.000Z',

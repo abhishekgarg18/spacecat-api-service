@@ -319,11 +319,23 @@ org-opportunity-index:
       required: false
       description: |
         Narrows the index to one site, which must be in the scope of the organization or brand
-        (else 403). It is the only query parameter: any other key (`locale` and the raw routes'
-        `site_id` alias included), a repeated value or a blank value returns 400.
+        (else 403). In card mode the cards are composed over the route's scope first and then
+        filtered to this site, as the page's site filter does. `siteId` and `mode` are the only
+        query parameters: any other key (`locale` and the raw routes' `site_id` alias included),
+        a repeated value or a blank value returns 400.
       schema:
         type: string
         format: uuid
+    - name: mode
+      in: query
+      required: false
+      description: |
+        `records` (the default): one row per eligible opportunity record, unchanged. `cards`: the
+        cards of the Opportunities page (`LeanOpportunityIndexCards`). Any other value is 400.
+      schema:
+        type: string
+        enum: [records, cards]
+        default: records
   get:
     operationId: getOrgOpportunityIndex
     summary: List the opportunities of an organization or brand, and whether each has a view
@@ -363,6 +375,33 @@ org-opportunity-index:
       (status descending, `updatedAt` descending, id descending). The order follows
       `sites.updated_at`, so it can change between calls.
 
+      **Card mode (`mode=cards`).** The cards of the Opportunities page (project-elmo-ui
+      @b68134b55), additive to the default:
+        - lists and sections as the page builds them: on-site content, technical (tech-geo, then
+          the synthetic Robots card, then one prerender card per site, then tech-seo) and
+          off-site (social, earned), from records only;
+        - the newest error-page record per type across the whole scope; it is hidden when it has
+          zero active suggestions, and an older record never replaces it;
+        - `meta-tags` (`FT_LLMO-2717`), `content-freshness` (`FT_LLMO-4911`) and
+          `llm-content-gaps` (`FT_LLMO-2275`) only when their flag is on; never
+          `offsite-competitor-analysis`. The flags are evaluated once per request for the routed
+          organization (its IMS org) and, on a brand route, the brand's primary site; when
+          LaunchDarkly cannot answer they read as off, with warning `flags-unavailable`;
+        - with more than one `meta-tags` record, one per site (the newest V2 record, else the
+          newest), placed last in tech-seo;
+        - one synthetic Robots card (`card.key` `techgeo-llm-blocked`) from the first
+          `llm-blocked` record, next to that record's own card when it is tagged;
+        - a prerender card per site when its record has a suggestion in `NEW`,
+          `PENDING_VALIDATION`, `APPROVED`, `IN_PROGRESS`, `FIXED` or `SKIPPED`, or
+          `data.scrapeForbidden`; an unknown count keeps it;
+        - `card.category`, `card.tags`, `card.displayType` and the cheap figures (`issues`,
+          `projectedTrafficLost`, `projectedTrafficValue`); no prerender figures;
+        - `trial`: the organization's LLMO tier and `FT_LLMO-3771`. The trial lock stays in the
+          client.
+
+      Card mode reads only for rows already in scope and degrades (a warning, never a 503) when
+      a card source is down. Titles are the stored ones; clients localize by type.
+
       Authorization is the raw organization opportunity routes': access to the organization with
       the `LLMO` product. A failed access check answers 400, never 503: a non-admin caller
       without `x-product: LLMO` and an organization without a valid LLMO entitlement are told so,
@@ -384,7 +423,9 @@ org-opportunity-index:
         content:
           application/json:
             schema:
-              $ref: './schemas.yaml#/LeanOpportunityIndex'
+              oneOf:
+                - $ref: './schemas.yaml#/LeanOpportunityIndex'
+                - $ref: './schemas.yaml#/LeanOpportunityIndexCards'
             examples:
               allBrands:
                 $ref: './examples.yaml#/opportunity-index-all'
@@ -394,6 +435,10 @@ org-opportunity-index:
                 $ref: './examples.yaml#/opportunity-index-brand-fallback'
               countsUnavailable:
                 $ref: './examples.yaml#/opportunity-index-counts-unavailable'
+              cardsBrand:
+                $ref: './examples.yaml#/opportunity-index-cards-brand'
+              cardsDegraded:
+                $ref: './examples.yaml#/opportunity-index-cards-degraded'
       '400':
         $ref: './responses.yaml#/400'
       '401':

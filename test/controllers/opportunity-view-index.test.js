@@ -15,10 +15,13 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import esmock from 'esmock';
 import { Response } from '@adobe/fetch';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import { hasOpportunityView } from '../../src/controllers/opportunity-view.js';
 import { UnauthorizedProductError } from '../../src/support/errors.js';
 import { EntitlementDenialError } from '../../src/support/entitlement-denial-error.js';
 import {
+  PRERENDER_CARD_SUGGESTION_STATUSES,
+  buildCardIndex as realBuildCardIndex,
   buildOpportunityIndex as realBuildOpportunityIndex,
   selectIndexRows as realSelectIndexRows,
 } from '../../src/support/opportunity-view/index-builder.js';
@@ -80,6 +83,7 @@ describe('Opportunity View Controller: opportunity index', function () {
   let filterSitesForProductCode;
   let resolveViewableSiteIds;
   let buildOpportunityIndex;
+  let buildCardIndex;
   let selectIndexRows;
   let opportunitiesBySite;
   let rpc;
@@ -101,6 +105,7 @@ describe('Opportunity View Controller: opportunity index', function () {
     ({ createIndexHandler } = await esmock('../../src/controllers/opportunity-view-index.js', {
       '../../src/support/opportunity-view/index-sources.js': sources,
       '../../src/support/opportunity-view/index-builder.js': {
+        buildCardIndex: (...args) => buildCardIndex(...args),
         buildOpportunityIndex: (...args) => buildOpportunityIndex(...args),
         selectIndexRows: (...args) => selectIndexRows(...args),
       },
@@ -117,6 +122,7 @@ describe('Opportunity View Controller: opportunity index', function () {
       hasAdminAccess: sandbox.stub().returns(false),
     };
     buildOpportunityIndex = realBuildOpportunityIndex;
+    buildCardIndex = realBuildCardIndex;
     selectIndexRows = realSelectIndexRows;
     getBrandById = sandbox.stub().resolves({
       baseUrl: 'https://a.example.com',
@@ -897,6 +903,207 @@ describe('Opportunity View Controller: opportunity index', function () {
       [uuid(1), uuid(2), uuid(5), uuid(6), ORG].forEach((id) => {
         expect(payloads).to.not.include(id);
       });
+    });
+  });
+
+  describe('card mode', () => {
+    let variation;
+    let createFrom;
+    let fieldIds;
+
+    beforeEach(() => {
+      context.data = { mode: 'cards' };
+      context.env = { AWS_ENV: 'dev' };
+      variation = sandbox.stub().resolves(true);
+      createFrom = sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ variation });
+      context.dataAccess.Entitlement = {
+        findByOrganizationIdAndProductCode: sandbox.stub().resolves({ getTier: () => 'FREE_TRIAL' }),
+      };
+      fieldIds = sandbox.stub().callsFake(async (column, list) => ({
+        data: list.map((id) => ({
+          id, recommendations: ['one', 'two'], projectedTrafficLost: 30, projectedTrafficValue: 40,
+        })),
+      }));
+      context.dataAccess.services.postgrestClient.from = sandbox.stub().returns({
+        select: sandbox.stub().returns({ in: fieldIds }),
+      });
+      opportunitiesBySite.set(SITE_1, [
+        opportunityEntity({ id: uuid(1), type: 'llm-error-pages-404' }),
+        opportunityEntity({ id: uuid(2), type: 'wikipedia-analysis' }),
+        opportunityEntity({ id: uuid(3), type: 'meta-tags' }),
+        opportunityEntity({ id: uuid(4), type: 'prerender' }),
+        opportunityEntity({ id: uuid(7), type: 'llm-blocked', tags: [] }),
+      ]);
+    });
+
+    it('answers 200 no-store with the scope, the trial facts and no warnings', async () => {
+      const response = await getIndex();
+      expect(response.status).to.equal(200);
+      expect(response.headers.get('cache-control')).to.equal('no-store');
+      const body = await response.json();
+      expect(body.scope).to.deep.equal({
+        orgId: ORG,
+        brandId: null,
+        siteId: null,
+        siteIds: [SITE_3, SITE_1, SITE_2],
+        brandSiteMatch: 'all-brands',
+      });
+      expect(body.trial).to.deep.equal({ tier: 'FREE_TRIAL', gatingSkipped: true });
+      expect(body).to.not.have.property('warnings');
+    });
+
+    it('lists the cards in page order, with their figures', async () => {
+      const body = await (await getIndex()).json();
+      expect(body.rows.map((row) => row.card.key)).to.deep.equal([
+        uuid(6), uuid(1), uuid(5), 'techgeo-llm-blocked', uuid(4), uuid(3), uuid(2),
+      ]);
+      expect(body.rows.find((row) => row.id === uuid(2)).card.figures).to.deep.equal({
+        issues: 2, projectedTrafficLost: 30, projectedTrafficValue: 40,
+      });
+    });
+
+    it('counts and reads card fields for the candidates only, and counts prerender with its own statuses', async () => {
+      await getIndex();
+      expect(rpc).to.have.been.calledTwice;
+      expect(rpc.firstCall.args[1]).to.deep.equal({
+        p_opportunity_ids: [uuid(4), uuid(3), uuid(2), uuid(1), uuid(5), uuid(6), uuid(7)],
+        p_statuses: ACTIVE,
+      });
+      expect(rpc.secondCall.args[1]).to.deep.equal({
+        p_opportunity_ids: [uuid(4)], p_statuses: PRERENDER_CARD_SUGGESTION_STATUSES,
+      });
+      expect(fieldIds.firstCall.args[1]).to.deep.equal(rpc.firstCall.args[1].p_opportunity_ids);
+    });
+
+    it('evaluates the four flags once and reads the routed organization\'s LLMO entitlement', async () => {
+      await getIndex();
+      expect(createFrom).to.have.been.calledOnceWithExactly(context);
+      expect(variation).to.have.callCount(4);
+      expect(context.dataAccess.Entitlement.findByOrganizationIdAndProductCode)
+        .to.have.been.calledOnceWithExactly(ORG, 'LLMO');
+    });
+
+    it('logs one card-mode line with the card count', async () => {
+      await getIndex();
+      expect(context.log.info).to.have.been.calledOnce;
+      expect(context.log.info.firstCall.args[0]).to.include('mode=cards').and.include('cards=7');
+    });
+
+    it('takes site updatedAt from entities, treating a missing accessor as last', async () => {
+      const sites = [
+        siteEntity(SITE_3, 'https://c.example.com'),
+        { ...siteEntity(SITE_1, 'https://a.example.com'), getUpdatedAt: () => '2026-10-01' },
+        { ...siteEntity(SITE_2, 'https://b.example.com'), getUpdatedAt: () => '2026-10-02' },
+      ];
+      context.dataAccess.Site.allByOrganizationId.resolves(sites);
+      const body = await (await getIndex()).json();
+      expect(rpc.firstCall.args[1].p_opportunity_ids).to.deep.equal([
+        uuid(5), uuid(4), uuid(3), uuid(2), uuid(1), uuid(6), uuid(7),
+      ]);
+      expect(body.rows.filter((row) => row.card.list === 'tech-geo').map((row) => row.card.key))
+        .to.deep.equal([uuid(5), uuid(1), 'techgeo-llm-blocked', uuid(4)]);
+    });
+
+    it('reads the whole brand route before filtering a site and never revives an older error page', async () => {
+      asBrand();
+      getBrandById.resolves({
+        baseSiteId: SITE_1,
+        baseUrl: 'https://a.example.com',
+        urls: [{ value: 'https://b.example.com' }],
+      });
+      context.data.siteId = SITE_1;
+      opportunitiesBySite.set(SITE_2, [opportunityEntity({
+        id: uuid(8), siteId: SITE_2, type: 'llm-error-pages-404', updatedAt: '2026-10-02',
+      })]);
+      const body = await (await getIndex()).json();
+      expect(context.dataAccess.Opportunity.allByIndexKeys.getCalls().map((call) => call.args[0]))
+        .to.deep.equal([{ siteId: SITE_1 }, { siteId: SITE_2 }]);
+      expect(body.scope.siteIds).to.deep.equal([SITE_1, SITE_2]);
+      expect(body.scope.siteId).to.equal(SITE_1);
+      expect(body.scope.brandId).to.equal(BRAND);
+      expect(body.rows.map((row) => row.card.key)).to.deep.equal([uuid(4), uuid(3), uuid(2)]);
+      expect(body.rows.every((row) => row.siteId === SITE_1 && row.card.synthetic === null))
+        .to.equal(true);
+      // Only the filtered site's valid records are enriched (the untagged llm-blocked record of the
+      // Robots card is not: that card never survives the filter). SITE_2 is read, never counted.
+      expect(rpc.firstCall.args[1].p_opportunity_ids)
+        .to.have.members([uuid(1), uuid(2), uuid(3), uuid(4)]);
+      expect(rpc.secondCall.args[1].p_opportunity_ids).to.deep.equal([uuid(4)]);
+      expect(fieldIds.firstCall.args[1]).to.have.members([uuid(1), uuid(2), uuid(3), uuid(4)]);
+      expect(variation.firstCall.args[1].site).to.deep.equal({
+        key: SITE_1, name: 'https://a.example.com', baseUrl: 'https://a.example.com',
+      });
+    });
+
+    [0, 1].forEach((failedCall) => {
+      it(`warns when ${failedCall === 0 ? 'the active' : 'only the prerender'} count fails`, async () => {
+        rpc.onCall(failedCall).rejects(new Error('unavailable'));
+        const body = await (await getIndex()).json();
+        expect(body.warnings).to.deep.equal(['suggestions-count-unavailable']);
+        const row = body.rows.find((r) => r.id === uuid(4));
+        expect(row).to.exist;
+        expect(row.activeSuggestions).to.equal(failedCall === 0 ? null : 3);
+      });
+    });
+
+    it('propagates field, flag, entitlement and partial-site failures as ordered warnings', async () => {
+      context.dataAccess.Opportunity.allByIndexKeys.callsFake(async ({ siteId }) => {
+        if (siteId === SITE_3) {
+          throw new Error('unavailable');
+        }
+        return opportunitiesBySite.get(siteId);
+      });
+      rpc.rejects(new Error('unavailable'));
+      fieldIds.rejects(new Error('unavailable'));
+      variation.resolves(null);
+      context.dataAccess.Entitlement.findByOrganizationIdAndProductCode.rejects(new Error('unavailable'));
+      const response = await getIndex();
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.scope.unavailableSiteIds).to.deep.equal([SITE_3]);
+      expect(body.warnings).to.deep.equal([
+        'opportunities-unavailable', 'suggestions-count-unavailable', 'card-fields-unavailable',
+        'flags-unavailable', 'entitlement-unavailable',
+      ]);
+      expect(body.trial).to.deep.equal({ tier: null, gatingSkipped: false });
+    });
+
+    it('degrades without services, still returning cards rather than failing the request', async () => {
+      delete context.dataAccess.services;
+      const response = await getIndex();
+      expect(response.status).to.equal(200);
+      expect((await response.json()).warnings).to.deep.equal([
+        'suggestions-count-unavailable', 'card-fields-unavailable',
+      ]);
+    });
+
+    it('returns a bodyless 500 with an error log for a card projection bug', async () => {
+      buildCardIndex = () => {
+        throw new Error('unexpected producer shape');
+      };
+      const response = await getIndex();
+      expect(response.status).to.equal(500);
+      expect(await response.text()).to.equal('');
+      expect(context.log.error).to.have.been.calledOnce;
+      expect(context.log.error.firstCall.args[0])
+        .to.equal('[opportunity-view-index] card projection failed');
+    });
+
+    it('does not require an info logger', async () => {
+      delete context.log.info;
+      const response = await getIndex();
+      expect(response.status).to.equal(200);
+      expect((await response.json()).rows).to.have.length(7);
+    });
+
+    it('handles projection bugs without a logger or error method', async () => {
+      buildCardIndex = () => {
+        throw new Error('unexpected producer shape');
+      };
+      delete context.log;
+      expect((await getIndex()).status).to.equal(500);
+      context.log = {};
+      expect((await getIndex()).status).to.equal(500);
     });
   });
 

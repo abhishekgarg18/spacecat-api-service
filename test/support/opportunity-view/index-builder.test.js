@@ -22,8 +22,15 @@ import {
   INDEX_EXCLUDED_TYPES,
   INDEX_STATUSES,
   ZERO_ACTIVE_HIDDEN_TYPES,
+  buildCardIndex,
   buildOpportunityIndex,
+  cardCandidates,
+  determineCategory,
+  fixCardTags,
+  orderCardFeed,
+  preferMetaTagsV2,
   selectIndexRows,
+  staleErrorPageIds,
   validElmo,
 } from '../../../src/support/opportunity-view/index-builder.js';
 
@@ -69,6 +76,394 @@ function build({ recordsBySite = new Map(), sites = SITES, ...overrides } = {}) 
     ...overrides,
   });
 }
+
+describe('card mode', () => {
+  const cards = (feed = [], overrides = {}) => buildCardIndex({
+    orgId: ORG,
+    brandId: BRAND,
+    siteId: null,
+    brandSiteMatch: 'matched',
+    sites: SITES,
+    feed: feed.map((r) => ({ siteBaseURL: SITES[0].baseURL, ...r })),
+    hasView: hasOpportunityView,
+    counts: new Map(),
+    prerenderCounts: new Map(),
+    fields: new Map(),
+    flags: { metaTags: true, contentFreshness: true, contentCoverage: true },
+    trial: { tier: 'FREE_TRIAL', gatingSkipped: false },
+    ...overrides,
+  });
+
+  describe('feed order', () => {
+    it('sorts sites by updatedAt then id, putting invalid and missing dates last', () => {
+      const sites = [
+        { id: SITE_C, baseURL: 'https://c.com', updatedAt: 'invalid' },
+        { ...SITES[1], updatedAt: '2026-10-02' },
+        { id: 'missing', baseURL: 'https://missing.com' },
+        { ...SITES[0], updatedAt: '2026-10-02' },
+        { id: 'older', baseURL: 'https://older.com', updatedAt: '2026-10-01' },
+      ];
+      const recordsBySite = new Map(sites.map((site) => [
+        site.id, [record({ siteId: site.id })],
+      ]));
+      const feed = orderCardFeed({ sites, recordsBySite });
+      expect(feed.map((r) => r.siteId)).to.deep.equal([SITE_A, SITE_B, 'older', SITE_C, 'missing']);
+      expect(feed.map((r) => r.siteBaseURL)).to.deep.equal([
+        SITES[0].baseURL, SITES[1].baseURL, 'https://older.com', 'https://c.com', 'https://missing.com',
+      ]);
+      expect(sites[0].id).to.equal(SITE_C);
+    });
+
+    it('sorts records by status, date and descending id; drops mis-scoped, inactive and duplicate records', () => {
+      const progress = record({ status: 'IN_PROGRESS', updatedAt: '2026-01-01' });
+      const older = record({ updatedAt: '2026-09-01' });
+      const firstTie = record();
+      const lastTie = record({ tags: ['isElmo', null, 4, 'social'] });
+      const invalid = record({ updatedAt: 'bad' });
+      const missing = record({ updatedAt: undefined });
+      const input = [
+        older, firstTie, missing, progress, lastTie, invalid, { ...lastTie },
+        record({ siteId: SITE_B }), record({ status: 'RESOLVED' }),
+      ];
+      const feed = orderCardFeed({
+        sites: SITES,
+        recordsBySite: new Map([[SITE_A, input]]),
+      });
+      expect(feed.map((r) => r.id)).to.deep.equal([
+        progress.id, lastTie.id, firstTie.id, older.id, missing.id, invalid.id,
+      ]);
+      expect(feed[1].tags).to.deep.equal(['isElmo', 'social']);
+      expect(input).to.have.length(9);
+    });
+  });
+
+  describe('count and field candidates', () => {
+    it('takes valid records plus the first untagged Robots source, and the first valid prerender per site', () => {
+      const robots = record({ type: 'llm-blocked', tags: [] });
+      const laterRobots = record({ type: 'llm-blocked', tags: [] });
+      const invalid = record({ type: 'prerender', tags: [] });
+      const first = record({ type: 'prerender' });
+      const later = record({ type: 'prerender' });
+      const other = record({ type: 'prerender', siteId: SITE_B });
+      const inactive = record({ status: 'RESOLVED' });
+      expect(cardCandidates([robots, laterRobots, invalid, first, later, other, inactive]))
+        .to.deep.equal({
+          ids: [first.id, later.id, other.id, robots.id],
+          prerenderIds: [first.id, other.id],
+        });
+    });
+
+    it('does not duplicate an already valid Robots source, or invent one for an empty feed', () => {
+      const robots = record({ type: 'llm-blocked' });
+      expect(cardCandidates([robots])).to.deep.equal({ ids: [robots.id], prerenderIds: [] });
+      expect(cardCandidates([])).to.deep.equal({ ids: [], prerenderIds: [] });
+    });
+
+    it('with a siteId, takes only that site\'s records and no Robots source', () => {
+      const robots = record({ type: 'llm-blocked', tags: [] });
+      const mine = record({ siteId: SITE_B });
+      const minePrerender = record({ type: 'prerender', siteId: SITE_B });
+      const other = record({ type: 'prerender' });
+      expect(cardCandidates([robots, other, mine, minePrerender], SITE_B)).to.deep.equal({
+        ids: [mine.id, minePrerender.id],
+        prerenderIds: [minePrerender.id],
+      });
+    });
+
+    const narrowedCases = () => {
+      const newest404 = record({ type: 'llm-error-pages-404', siteId: SITE_A, updatedAt: '2026-10-09' });
+      const stale404 = record({ type: 'llm-error-pages-404', siteId: SITE_B, updatedAt: '2026-10-01' });
+      const metaV1 = record({ type: 'meta-tags', siteId: SITE_B, updatedAt: '2026-10-09' });
+      const metaV2 = record({ type: 'meta-tags', siteId: SITE_B, updatedAt: '2026-10-01' });
+      const prerenderA = record({ type: 'prerender', siteId: SITE_A });
+      const prerenderB = record({ type: 'prerender', siteId: SITE_B });
+      const content = record({ siteId: SITE_B });
+      // The filtered site holds the Robots source (tagged) and the newest error page; another
+      // site holds an untagged llm-blocked record that would come first in feed order.
+      const robotsA = record({ type: 'llm-blocked', tags: [], siteId: SITE_A });
+      const robotsB = record({ type: 'llm-blocked', siteId: SITE_B });
+      const newest5xxB = record({ type: 'llm-error-pages-5xx', siteId: SITE_B, updatedAt: '2026-10-09' });
+      const stale5xxA = record({ type: 'llm-error-pages-5xx', siteId: SITE_A, updatedAt: '2026-10-01' });
+      return [
+        {
+          name: 'the newest error page on another site',
+          feed: [newest404, prerenderA, stale404, metaV1, metaV2, prerenderB, content],
+          v2: metaV2.id,
+          keys: [content.id, prerenderB.id, metaV2.id],
+        },
+        {
+          name: 'the Robots source and the newest error page on the filtered site',
+          feed: [robotsA, stale5xxA, robotsB, newest5xxB, content],
+          v2: null,
+          keys: [content.id, robotsB.id, newest5xxB.id],
+        },
+      ];
+    };
+
+    narrowedCases().forEach(({ name }, index) => {
+      it(`with a siteId, the narrowed reads give the same cards as reading every candidate: ${name}`, () => {
+        const { feed, v2, keys } = narrowedCases()[index];
+        const all = cardCandidates(feed);
+        const narrowed = cardCandidates(feed, SITE_B);
+        const readFor = (ids, value) => new Map(ids.map((id) => [id, value]));
+        const fieldsFor = (ids) => new Map(ids.map((id) => [id, {
+          recommendations: 1,
+          projectedTrafficLost: 1,
+          projectedTrafficValue: 2,
+          scrapeForbidden: false,
+          metaTagsV2: id === v2,
+        }]));
+        const body = (candidates) => cards(feed, {
+          siteId: SITE_B,
+          counts: readFor(candidates.ids, 1),
+          prerenderCounts: readFor(candidates.prerenderIds, 2),
+          fields: fieldsFor(candidates.ids),
+        });
+        expect(narrowed.ids.length).to.be.lessThan(all.ids.length);
+        expect(body(narrowed)).to.deep.equal(body(all));
+        expect(body(narrowed).rows.map((row) => row.card.key)).to.deep.equal(keys);
+        expect(body(narrowed).rows.every((row) => row.card.synthetic === null)).to.equal(true);
+      });
+    });
+  });
+
+  describe('category and card tags', () => {
+    [
+      ['tech-geo', 'llm-blocked'],
+      ['tech-seo', 'canonical'],
+      ['social', 'reddit-analysis'],
+      ['earned', 'cited-analysis'],
+      ['commerce', 'commerce-product-page-enrichment'],
+    ].forEach(([category, type]) => {
+      it(`recognizes ${category} by tag or type`, () => {
+        expect(determineCategory([` ${category.toUpperCase()} `], 'unknown')).to.equal(category);
+        expect(determineCategory([], type)).to.equal(category);
+      });
+    });
+
+    it('uses category precedence and falls back to content', () => {
+      expect(determineCategory(['earned', 'social', 'tech-seo', 'tech-geo'], 'faq')).to.equal('tech-geo');
+      expect(determineCategory([], 'unknown')).to.equal('content');
+      expect(fixCardTags(['isElmo', 'content', 'canonical', ' CANONICAL ', 'canonical-extra'], 'canonical'))
+        .to.deep.equal(['isElmo', 'tech-seo']);
+      expect(fixCardTags(['isElmo', 'CONTENT', 'analysis', 'wikipedia', 'Earned'], 'wikipedia-analysis'))
+        .to.deep.equal(['isElmo', 'Earned']);
+      expect(fixCardTags(['isElmo', 'content'], 'faq')).to.deep.equal(['isElmo', 'content']);
+      expect(fixCardTags(['isElmo'], undefined)).to.deep.equal(['isElmo', 'content']);
+    });
+  });
+
+  describe('newest error pages and meta-tags', () => {
+    it('keeps only the newest error type brand-wide; a tie or invalid first date keeps the first', () => {
+      const old = record({ type: 'llm-error-pages-404', updatedAt: '2026-01-01' });
+      const newest = record({ type: old.type, siteId: SITE_B });
+      const tie = record({ type: old.type });
+      const invalid = record({ type: 'llm-error-pages-403', updatedAt: 'invalid' });
+      const valid = record({ type: invalid.type });
+      const missing = record({ type: 'llm-error-pages-5xx', updatedAt: undefined });
+      const epoch = record({ type: missing.type, updatedAt: '1970-01-01T00:00:00Z' });
+      expect([...staleErrorPageIds([old, newest, tie, invalid, valid, missing, epoch, record()])])
+        .to.deep.equal([old.id, tie.id, valid.id, epoch.id]);
+    });
+
+    it('leaves lists with zero or one meta-tags record untouched', () => {
+      const none = [record()];
+      const one = [record(), record({ type: 'meta-tags' })];
+      expect(preferMetaTagsV2(none, () => false)).to.equal(none);
+      expect(preferMetaTagsV2(one, () => true)).to.equal(one);
+    });
+
+    it('prefers the newest V2 per site, otherwise newest, then moves survivors to the end', () => {
+      const v1 = record({ type: 'meta-tags', updatedAt: '2026-12-01' });
+      const v2Old = record({ type: 'meta-tags', updatedAt: '2026-01-01' });
+      const v2New = record({ type: 'meta-tags', updatedAt: '2026-02-01' });
+      const bOld = record({ type: 'meta-tags', siteId: SITE_B, updatedAt: '2026-01-01' });
+      const bNew = record({
+        type: 'meta-tags', siteId: SITE_B, updatedAt: null, createdAt: '2026-03-01',
+      });
+      const unknown = record({
+        type: 'meta-tags', siteId: undefined, updatedAt: undefined, createdAt: undefined,
+      });
+      const unknownTie = record({ ...unknown, id: record().id, updatedAt: 'bad' });
+      const ordinary = record({ type: 'canonical' });
+      expect(preferMetaTagsV2(
+        [v1, v2Old, v2New, bOld, ordinary, bNew, unknown, unknownTie],
+        (id) => [v2Old.id, v2New.id].includes(id),
+      )).to.deep.equal([ordinary, v2New, bNew, unknown]);
+    });
+  });
+
+  it('composes section/list order, one card per key, display types, synthetic Robots and figures', () => {
+    const content = record();
+    const technical = record({ type: 'canonical', tags: ['isElmo', 'social'] });
+    const robots = record({ type: 'llm-blocked' });
+    const prerender = record({ type: 'prerender', tags: ['isElmo', 'tech-geo'] });
+    const social = record({ tags: ['isElmo', 'social', 'earned'] });
+    const earned = record({ tags: ['isElmo', 'earned'] });
+    const reddit = record({ type: 'reddit-analysis' });
+    const body = cards([technical, social, robots, prerender, content, earned, reddit], {
+      counts: new Map([[content.id, 0], [robots.id, 2]]),
+      fields: new Map([content, technical, social, earned].map((r) => [r.id, {
+        recommendations: 2, projectedTrafficLost: 15, projectedTrafficValue: 25,
+      }])),
+    });
+    expect(body.rows.map((r) => [r.card.key, r.card.section, r.card.list])).to.deep.equal([
+      [content.id, 'onsite', 'content'],
+      [robots.id, 'technical', 'tech-geo'],
+      ['techgeo-llm-blocked', 'technical', 'tech-geo'],
+      [prerender.id, 'technical', 'tech-geo'],
+      [technical.id, 'technical', 'tech-seo'],
+      [social.id, 'offsite', 'social'],
+      [reddit.id, 'offsite', 'social'],
+      [earned.id, 'offsite', 'earned'],
+    ]);
+    expect(body.rows.map((r) => r.card.displayType)).to.deep.equal([
+      'generic-opportunity', 'llm-blocked', 'llm-blocked', 'prerender',
+      'canonical', 'social-community', 'reddit-analysis', 'earned-content',
+    ]);
+    const synthetic = body.rows[2];
+    expect(synthetic.id).to.equal(robots.id);
+    expect(synthetic.card).to.deep.include({
+      key: 'techgeo-llm-blocked', synthetic: 'llm-blocked', category: 'tech-geo',
+    });
+    expect(synthetic.card.tags).to.deep.equal(['isElmo', 'tech-geo']);
+    expect(body.rows[3].card.tags).to.deep.equal(['isElmo', 'tech-geo']);
+    expect(body.rows[0].activeSuggestions).to.equal(0);
+    expect(body.rows[4].activeSuggestions).to.equal(null);
+    expect(body.rows[0].card.figures).to.deep.equal({
+      issues: 2, projectedTrafficLost: 15, projectedTrafficValue: 25,
+    });
+    expect(body.rows[4].card.figures).to.deep.equal({
+      issues: 2, projectedTrafficLost: null, projectedTrafficValue: null,
+    });
+    expect(synthetic.card.figures).to.deep.equal({
+      issues: null, projectedTrafficLost: null, projectedTrafficValue: null,
+    });
+    expect(body.rows[5].card.figures).to.deep.equal(body.rows[0].card.figures);
+    expect(body.trial).to.deep.equal({ tier: 'FREE_TRIAL', gatingSkipped: false });
+    expect(body).to.not.have.property('warnings');
+  });
+
+  it('gates the three flagged types but never admits competitor analysis', () => {
+    const feed = ['meta-tags', 'content-freshness', 'llm-content-gaps', 'offsite-competitor-analysis']
+      .map((type) => record({ type }));
+    expect(cards(feed).rows.map((r) => r.type))
+      .to.deep.equal(['content-freshness', 'llm-content-gaps', 'meta-tags']);
+    expect(cards(feed, {
+      flags: { metaTags: false, contentFreshness: false, contentCoverage: false },
+    }).rows).to.deep.equal([]);
+  });
+
+  it('never revives an older error page when the newest has zero suggestions; unknown stays', () => {
+    const older = record({ type: 'llm-error-pages-404', updatedAt: '2026-01-01' });
+    const newest = record({ type: older.type, siteId: SITE_B });
+    expect(cards([older, newest], { counts: new Map([[older.id, 10], [newest.id, 0]]) }).rows)
+      .to.deep.equal([]);
+    expect(cards([older, newest]).rows.map((r) => r.id)).to.deep.equal([newest.id]);
+    expect(cards([older, newest], { siteId: SITE_A }).rows).to.deep.equal([]);
+  });
+
+  [
+    ['positive count', 1, 'absent', true],
+    ['unknown count', undefined, 'absent', true],
+    ['unknown fields', 0, null, true],
+    ['missing fields', 0, 'absent', true],
+    ['scrape forbidden', 0, true, true],
+    ['known zero', 0, false, false],
+  ].forEach(([name, count, fields, shown]) => {
+    it(`handles prerender ${name} without hiding unknowns`, () => {
+      const source = record({ type: 'prerender' });
+      let fieldMap = fields === null ? null : new Map();
+      if (typeof fields === 'boolean') {
+        fieldMap = new Map([[source.id, { scrapeForbidden: fields }]]);
+      }
+      const body = cards([source], {
+        fields: fieldMap,
+        prerenderCounts: new Map(count === undefined ? [] : [[source.id, count]]),
+      });
+      expect(body.rows.map((r) => r.id)).to.deep.equal(shown ? [source.id] : []);
+      if (shown) {
+        expect(body.rows[0].card.figures).to.deep.equal({
+          issues: null, projectedTrafficLost: null, projectedTrafficValue: null,
+        });
+      }
+    });
+  });
+
+  it('normalizes non-finite/non-number traffic to null and preserves zero issues and traffic', () => {
+    const a = record();
+    const b = record();
+    const c = record();
+    const body = cards([a, b, c], {
+      fields: new Map([
+        [a.id, { recommendations: 0, projectedTrafficLost: 0, projectedTrafficValue: 0 }],
+        [b.id, { projectedTrafficLost: Infinity, projectedTrafficValue: NaN }],
+        [c.id, { projectedTrafficLost: '12', projectedTrafficValue: null }],
+      ]),
+    });
+    expect(body.rows.map((r) => r.card.figures)).to.deep.equal([
+      { issues: 0, projectedTrafficLost: 0, projectedTrafficValue: 0 },
+      { issues: null, projectedTrafficLost: null, projectedTrafficValue: null },
+      { issues: null, projectedTrafficLost: null, projectedTrafficValue: null },
+    ]);
+  });
+
+  it('filters site cards after composition and excludes the synthetic card even for its source site', () => {
+    const robots = record({ type: 'llm-blocked' });
+    const other = record({ siteId: SITE_B });
+    const body = cards([robots, other], { siteId: SITE_A });
+    expect(body.rows.map((r) => r.card.key)).to.deep.equal([robots.id]);
+    expect(body.scope).to.deep.equal({
+      orgId: ORG,
+      brandId: BRAND,
+      siteId: SITE_A,
+      siteIds: [SITE_A, SITE_B],
+      brandSiteMatch: 'matched',
+    });
+  });
+
+  it('reports all degradation warnings in order and copies the unavailable scope and trial facts', () => {
+    const unavailable = [SITE_B];
+    const body = cards([], {
+      unavailableSiteIds: unavailable,
+      countFailed: true,
+      fields: null,
+      flagsFailed: true,
+      entitlementFailed: true,
+      trial: { tier: null, gatingSkipped: true },
+    });
+    expect(body.warnings).to.deep.equal([
+      'opportunities-unavailable', 'suggestions-count-unavailable', 'card-fields-unavailable',
+      'flags-unavailable', 'entitlement-unavailable',
+    ]);
+    unavailable.push(SITE_C);
+    expect(body.scope.unavailableSiteIds).to.deep.equal([SITE_B]);
+    expect(body.trial).to.deep.equal({ tier: null, gatingSkipped: true });
+  });
+
+  it('validates a full card response against LeanOpportunityIndexCards', () => {
+    const schemas = yaml.load(readFileSync(new URL('../../../docs/openapi/schemas.yaml', import.meta.url), 'utf8'));
+    const ajv = new Ajv({ strict: false, allErrors: true });
+    addFormats(ajv);
+    ajv.addSchema(Object.fromEntries(Object.entries(schemas)
+      .filter(([name]) => name.startsWith('LeanOpportunity'))), 'lean');
+    const validate = ajv.compile({ $ref: 'lean#/LeanOpportunityIndexCards' });
+    const body = cards([
+      record({ type: 'llm-blocked' }), record({ type: 'prerender' }), record(),
+      record({ type: 'canonical' }), record({ tags: ['isElmo', 'social'] }),
+    ], {
+      unavailableSiteIds: [SITE_B],
+      countFailed: true,
+      fields: null,
+      flagsFailed: true,
+      entitlementFailed: true,
+    });
+    expect(body.rows).to.have.length(6);
+    expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
+    expect(validate(cards())).to.equal(true);
+    expect(validate({ ...body, extra: true })).to.equal(false);
+  });
+});
 
 const countsFor = (records, value = 1) => new Map(records.map((r) => [r.id, value]));
 const rowsOf = (records) => build({
@@ -451,5 +846,109 @@ describe('opportunity index builder: schema', () => {
   it('rejects a body with an extra key', () => {
     const body = build();
     expect(validate({ ...body, extra: true })).to.equal(false);
+  });
+});
+
+describe('card mode: order stability and degraded inputs', () => {
+  const ALL_FLAGS = { metaTags: true, contentFreshness: true, contentCoverage: true };
+  const compose = ({
+    sites, recordsBySite, counts = new Map(), fields = new Map(), unavailableSiteIds = [],
+  }) => {
+    const feed = orderCardFeed({ sites, recordsBySite });
+    return buildCardIndex({
+      orgId: ORG,
+      brandId: null,
+      siteId: null,
+      brandSiteMatch: 'all-brands',
+      sites,
+      feed,
+      unavailableSiteIds,
+      hasView: hasOpportunityView,
+      counts,
+      prerenderCounts: new Map(cardCandidates(feed).prerenderIds.map((id) => [id, 1])),
+      fields,
+      flags: ALL_FLAGS,
+      trial: { tier: null, gatingSkipped: false },
+    });
+  };
+
+  // Spec validation gate 4: identical data in any read order gives byte-identical cards.
+  it('gives the same body for every order of the sites and of their records', () => {
+    const sites = [
+      { id: SITE_A, baseURL: 'https://a.com', updatedAt: '2026-10-03' },
+      { id: SITE_B, baseURL: 'https://b.com', updatedAt: '2026-10-03' },
+      { id: SITE_C, baseURL: 'https://c.com', updatedAt: '2026-10-01' },
+    ];
+    const records = (siteId) => [
+      record({ siteId, type: 'llm-error-pages-404', updatedAt: '2026-10-05' }),
+      record({ siteId, type: 'llm-error-pages-404', updatedAt: '2026-10-05' }),
+      record({ siteId, type: 'llm-blocked', tags: [] }),
+      record({ siteId, type: 'prerender' }),
+      record({ siteId, status: 'IN_PROGRESS' }),
+      record({ siteId, type: 'meta-tags' }),
+      record({ siteId, type: 'reddit-analysis' }),
+      record({ siteId, tags: ['isElmo', 'earned'] }),
+    ];
+    const bySite = new Map(sites.map((site) => [site.id, records(site.id)]));
+    const counts = new Map([...bySite.values()].flat().map((r) => [r.id, 1]));
+    // The cards only: `scope.siteIds` reports the sites in the order they were read, by design.
+    const cardsOf = (body) => JSON.stringify({ ...body, scope: { ...body.scope, siteIds: null } });
+    const expected = cardsOf(compose({ sites, recordsBySite: bySite, counts }));
+    const permutations = [
+      (list) => [...list].reverse(),
+      (list) => [...list.slice(1), list[0]],
+      (list) => [list[1], list[0], ...list.slice(2)],
+    ];
+    permutations.forEach((permute) => {
+      const shuffled = new Map(permute([...bySite]).map(([id, list]) => [id, permute(list)]));
+      expect(cardsOf(compose({ sites: permute(sites), recordsBySite: shuffled, counts })))
+        .to.equal(expected);
+    });
+  });
+
+  it('with the card fields unknown, keeps the newest meta-tags record per site, as the page does without V2 data', () => {
+    const sites = [{ id: SITE_A, baseURL: 'https://a.com', updatedAt: '2026-10-01' }];
+    const newerV1 = record({ type: 'meta-tags', updatedAt: '2026-10-09' });
+    const olderV2 = record({ type: 'meta-tags', updatedAt: '2026-10-02' });
+    const prerender = record({ type: 'prerender' });
+    const recordsBySite = new Map([[SITE_A, [newerV1, olderV2, prerender]]]);
+    const known = compose({
+      sites,
+      recordsBySite,
+      fields: new Map([[olderV2.id, {
+        recommendations: null,
+        projectedTrafficLost: null,
+        projectedTrafficValue: null,
+        scrapeForbidden: false,
+        metaTagsV2: true,
+      }]]),
+    });
+    expect(known.rows.filter((row) => row.type === 'meta-tags').map((row) => row.id))
+      .to.deep.equal([olderV2.id]);
+    const unknown = compose({ sites, recordsBySite, fields: null });
+    expect(unknown.rows.filter((row) => row.type === 'meta-tags').map((row) => row.id))
+      .to.deep.equal([newerV1.id]);
+    expect(unknown.rows.some((row) => row.id === prerender.id)).to.equal(true);
+    expect(unknown.warnings).to.deep.equal(['card-fields-unavailable']);
+  });
+
+  it('when the site holding the newest error page fails, lists the older one of another site and warns', () => {
+    const sites = [
+      { id: SITE_A, baseURL: 'https://a.com', updatedAt: '2026-10-02' },
+      { id: SITE_B, baseURL: 'https://b.com', updatedAt: '2026-10-01' },
+    ];
+    const older = record({ siteId: SITE_A, type: 'llm-error-pages-5xx', updatedAt: '2026-10-01' });
+    const newest = record({ siteId: SITE_B, type: 'llm-error-pages-5xx', updatedAt: '2026-10-09' });
+    const counts = new Map([[older.id, 2], [newest.id, 2]]);
+    const healthy = compose({
+      sites, recordsBySite: new Map([[SITE_A, [older]], [SITE_B, [newest]]]), counts,
+    });
+    expect(healthy.rows.map((row) => row.id)).to.deep.equal([newest.id]);
+    const failed = compose({
+      sites, recordsBySite: new Map([[SITE_A, [older]]]), counts, unavailableSiteIds: [SITE_B],
+    });
+    expect(failed.rows.map((row) => row.id)).to.deep.equal([older.id]);
+    expect(failed.warnings).to.deep.equal(['opportunities-unavailable']);
+    expect(failed.scope.unavailableSiteIds).to.deep.equal([SITE_B]);
   });
 });

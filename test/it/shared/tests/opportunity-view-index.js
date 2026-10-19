@@ -24,6 +24,8 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import {
   INDEX_BRAND_ID,
   INDEX_BRAND_UNMATCHED_ID,
@@ -32,6 +34,7 @@ import {
   INDEX_SITE_B_ID,
   INDEX_SITE_C_ID,
   ORG_1_ID,
+  ORG_1_IMS_ORG_ID,
   ORG_2_ID,
 } from '../seed-ids.js';
 
@@ -295,6 +298,205 @@ export default function opportunityViewIndexTests(getHttpClient, resetData) {
       const brand = await getHttpClient().enterpriseUser.get(BRAND);
       const counts = new Map(all.body.rows.map((row) => [row.id, row.activeSuggestions]));
       brand.body.rows.forEach((row) => expect(row.activeSuggestions).to.equal(counts.get(row.id)));
+    });
+  });
+
+  /*
+   * Card mode. The IT environment has no LaunchDarkly SDK key, so the card flags are answered by a
+   * stub of the client the index itself uses (the repository's own copy; FACS stubs another one,
+   * see facs-list-reads.js). The oracle for the Robots card is the UI's own rule applied to the
+   * raw feed: the first `llm-blocked` record of `brands/all/opportunities`.
+   */
+  describe('GET .../opportunity-views?mode=cards: the Opportunities page cards', () => {
+    const CARDS = `${ALL}?mode=cards`;
+    const FIXTURE = new Set(Object.values(INDEX_OPPTY));
+    const SECTIONS = ['onsite', 'technical', 'offsite'];
+    let sandbox;
+    let flagValues;
+    let variation;
+
+    /** The fixture's own cards, in response order, as `key` (with the Robots card by name). */
+    const fixtureKeys = (body) => body.rows
+      .filter((row) => FIXTURE.has(row.card.key) || row.card.synthetic === 'llm-blocked')
+      .map((row) => (row.card.synthetic ? 'robots' : row.card.key));
+
+    before(() => resetData());
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      flagValues = {
+        'FT_LLMO-2717': false, 'FT_LLMO-4911': false, 'FT_LLMO-2275': false, 'FT_LLMO-3771': false,
+      };
+      variation = sandbox.stub()
+        .callsFake(async (key) => (key in flagValues ? flagValues[key] : null));
+      sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ variation });
+    });
+
+    afterEach(() => sandbox.restore());
+
+    it('enterpriseUser: lists the cards in page order, with every flag off', async () => {
+      const res = await getHttpClient().enterpriseUser.get(CARDS);
+      expect(res.status).to.equal(200);
+      expect(res.headers.get('cache-control')).to.equal('no-store');
+      expect(res.body).to.not.have.property('warnings');
+      expect(res.body.trial).to.deep.equal({ tier: 'FREE_TRIAL', gatingSkipped: false });
+      const sections = res.body.rows.map((row) => row.card.section);
+      expect(sections).to.deep.equal([...sections]
+        .sort((a, b) => SECTIONS.indexOf(a) - SECTIONS.indexOf(b)));
+      expect(new Set(res.body.rows.map((row) => row.card.key)).size).to.equal(res.body.rows.length);
+      // Site order A, B, C; IN_PROGRESS first within a site. Tech-geo records, then the Robots
+      // card, then the prerender cards; social before earned.
+      expect(fixtureKeys(res.body)).to.deep.equal([
+        INDEX_OPPTY.largeData,
+        INDEX_OPPTY.errorPage5xxActive,
+        INDEX_OPPTY.legacy4xx,
+        INDEX_OPPTY.llmBlockedTagged,
+        INDEX_OPPTY.errorPage403Approved,
+        'robots',
+        INDEX_OPPTY.prerenderLarge,
+        INDEX_OPPTY.unknownType,
+        INDEX_OPPTY.wikipediaNoSuggestions,
+        INDEX_OPPTY.citedPending,
+      ]);
+    });
+
+    it('enterpriseUser: builds the Robots card from the first llm-blocked record of the raw feed', async () => {
+      const raw = await getHttpClient().enterpriseUser.get(RAW_ALL);
+      const first = raw.body.opportunities.find((o) => o.type === 'llm-blocked');
+      const res = await getHttpClient().enterpriseUser.get(CARDS);
+      const robots = res.body.rows.filter((row) => row.card.synthetic === 'llm-blocked');
+      expect(robots).to.have.length(1);
+      expect(robots[0].id).to.equal(first.id);
+      expect(robots[0].card).to.include({
+        key: 'techgeo-llm-blocked', section: 'technical', list: 'tech-geo', category: 'tech-geo',
+      });
+      expect(robots[0].card.tags).to.deep.equal(['isElmo', 'tech-geo']);
+    });
+
+    it('enterpriseUser: carries the card fields, the figures and no record content', async () => {
+      const res = await getHttpClient().enterpriseUser.get(CARDS);
+      const byKey = new Map(res.body.rows.map((row) => [row.card.key, row]));
+      expect(byKey.get(INDEX_OPPTY.wikipediaNoSuggestions).card).to.deep.include({
+        section: 'offsite', list: 'earned', category: 'earned', displayType: 'wikipedia-analysis',
+      });
+      expect(byKey.get(INDEX_OPPTY.wikipediaNoSuggestions).card.figures)
+        .to.deep.equal({ issues: 2, projectedTrafficLost: 1200, projectedTrafficValue: 5400.5 });
+      // A `social` tag puts an unknown type in the social list; the stored type is kept.
+      expect(byKey.get(INDEX_OPPTY.unknownType).card).to.deep.include({
+        section: 'offsite', list: 'social', category: 'social', displayType: 'brand-new-type',
+      });
+      expect(byKey.get(INDEX_OPPTY.largeData).card).to.deep.include({
+        section: 'onsite', list: 'content', category: 'content',
+      });
+      expect(byKey.get(INDEX_OPPTY.citedPending).card.figures.issues).to.equal(null);
+      expect(byKey.get(INDEX_OPPTY.prerenderLarge).activeSuggestions).to.equal(1100);
+      expect(byKey.get(INDEX_OPPTY.prerenderLarge).card.tags).to.deep.equal(['isElmo', 'tech-geo']);
+      const serialized = JSON.stringify(res.body);
+      ['padding', 'never part of a row', 'never part of a card', 'private-seeder'].forEach((text) => {
+        expect(serialized, text).to.not.include(text);
+      });
+    });
+
+    it('enterpriseUser: drops what the page drops', async () => {
+      const res = await getHttpClient().enterpriseUser.get(CARDS);
+      const keys = res.body.rows.map((row) => row.card.key);
+      [
+        INDEX_OPPTY.metaTags, INDEX_OPPTY.contentFreshness, INDEX_OPPTY.competitorAnalysis,
+        INDEX_OPPTY.resolved, INDEX_OPPTY.ignored, INDEX_OPPTY.llmBlockedUntagged,
+        INDEX_OPPTY.prerenderUntagged, INDEX_OPPTY.upperCaseTag,
+        INDEX_OPPTY.errorPage404AllTerminal,
+      ].forEach((id) => expect(keys, id).to.not.include(id));
+    });
+
+    it('enterpriseUser: evaluates the flags once, for the organization, without a site on all brands', async () => {
+      await getHttpClient().enterpriseUser.get(CARDS);
+      expect(variation.callCount).to.equal(4);
+      expect(variation.getCalls().map((call) => call.args[0]).sort())
+        .to.deep.equal(['FT_LLMO-2275', 'FT_LLMO-2717', 'FT_LLMO-3771', 'FT_LLMO-4911']);
+      const [, context, fallback] = variation.firstCall.args;
+      expect(fallback).to.equal(null);
+      expect(context).to.deep.equal({
+        kind: 'multi',
+        environment: { key: 'dev', name: 'dev' },
+        organization: { key: ORG_1_ID, name: ORG_1_ID, identityProviderId: ORG_1_IMS_ORG_ID },
+      });
+    });
+
+    it('enterpriseUser: applies the flags when they are on', async () => {
+      flagValues = Object.fromEntries(Object.keys(flagValues).map((key) => [key, true]));
+      const res = await getHttpClient().enterpriseUser.get(CARDS);
+      expect(res.status).to.equal(200);
+      expect(res.body.trial.gatingSkipped).to.equal(true);
+      const keys = fixtureKeys(res.body);
+      // content-freshness (B, 09:06) before the generic record (B, 09:01); meta-tags in tech-seo.
+      expect(keys.indexOf(INDEX_OPPTY.contentFreshness)).to.equal(0);
+      expect(keys.indexOf(INDEX_OPPTY.largeData)).to.equal(1);
+      expect(keys.indexOf(INDEX_OPPTY.metaTags))
+        .to.equal(keys.indexOf(INDEX_OPPTY.prerenderLarge) + 1);
+      expect(keys).to.not.include(INDEX_OPPTY.competitorAnalysis);
+      const meta = res.body.rows.find((row) => row.card.key === INDEX_OPPTY.metaTags);
+      expect(meta.card).to.include({ section: 'technical', list: 'tech-seo' });
+    });
+
+    it('enterpriseUser: reads every flag as off when LaunchDarkly cannot answer, and says so', async () => {
+      flagValues = {};
+      const res = await getHttpClient().enterpriseUser.get(CARDS);
+      expect(res.status).to.equal(200);
+      expect(res.body.warnings).to.deep.equal(['flags-unavailable']);
+      expect(res.body.trial.gatingSkipped).to.equal(false);
+      expect(res.body.rows.map((row) => row.card.key)).to.not.include(INDEX_OPPTY.metaTags);
+    });
+
+    it('enterpriseUser: filters to one site after composing over the whole scope', async () => {
+      const res = await getHttpClient().enterpriseUser.get(`${CARDS}&siteId=${INDEX_SITE_B_ID}`);
+      expect(res.status).to.equal(200);
+      expect(res.body.scope.siteId).to.equal(INDEX_SITE_B_ID);
+      // Every site was read: the newest error page is chosen over the whole scope.
+      expect(res.body.scope.siteIds).to.include.members([INDEX_SITE_A_ID, INDEX_SITE_C_ID]);
+      expect(res.body.rows.length).to.be.greaterThan(0);
+      res.body.rows.forEach((row) => {
+        expect(row.siteId).to.equal(INDEX_SITE_B_ID);
+        expect(row.card.synthetic).to.equal(null);
+      });
+      expect(fixtureKeys(res.body)).to.deep.equal([
+        INDEX_OPPTY.largeData, INDEX_OPPTY.legacy4xx, INDEX_OPPTY.llmBlockedTagged,
+        INDEX_OPPTY.unknownType,
+      ]);
+    });
+
+    it('enterpriseUser: composes a brand over its matched sites, with the brand\'s primary site as the flag site', async () => {
+      const res = await getHttpClient().enterpriseUser.get(`${BRAND}?mode=cards`);
+      expect(res.status).to.equal(200);
+      expect(res.body.scope.brandSiteMatch).to.equal('matched');
+      res.body.rows.forEach((row) => {
+        expect([INDEX_SITE_A_ID, INDEX_SITE_C_ID]).to.include(row.siteId);
+      });
+      expect(fixtureKeys(res.body)).to.deep.equal([
+        INDEX_OPPTY.errorPage5xxActive, INDEX_OPPTY.errorPage403Approved,
+        INDEX_OPPTY.prerenderLarge, INDEX_OPPTY.wikipediaNoSuggestions, INDEX_OPPTY.citedPending,
+      ]);
+      expect(variation.firstCall.args[1].site).to.deep.equal({
+        key: INDEX_SITE_A_ID, name: 'https://index-a.example.test', baseUrl: 'https://index-a.example.test',
+      });
+    });
+
+    it('enterpriseUser: leaves the default response unchanged, and rejects an unknown mode', async () => {
+      const plain = await getHttpClient().enterpriseUser.get(ALL);
+      const records = await getHttpClient().enterpriseUser.get(`${ALL}?mode=records`);
+      expect(records.status).to.equal(200);
+      expect(records.body).to.deep.equal(plain.body);
+      expect(plain.body.rows[0]).to.not.have.property('card');
+      expect(variation.callCount, 'records mode evaluates no flag').to.equal(0);
+      const bad = await getHttpClient().enterpriseUser.get(`${ALL}?mode=Cards`);
+      expect(bad.status).to.equal(400);
+    });
+
+    it('admin: reads the same cards as the organization\'s own user', async () => {
+      const user = await getHttpClient().enterpriseUser.get(CARDS);
+      const admin = await getHttpClient().admin.get(CARDS);
+      expect(admin.status).to.equal(200);
+      expect(admin.body.rows.map((row) => row.card.key))
+        .to.deep.equal(user.body.rows.map((row) => row.card.key));
     });
   });
 }

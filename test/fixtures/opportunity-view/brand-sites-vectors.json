@@ -1,11 +1,11 @@
 {
   "generatedFrom": {
     "repository": "Adobe-AEM-Sites/project-elmo-ui",
-    "sha": "26290d2e736c8e72d0733447460fb5401732ad4f",
+    "sha": "b68134b55c18f8d44b98a8353a87b11aca9c9eb9",
     "files": [
       "src/utils/brandUtils.ts (normalizeBaseUrlForCompare, findMatchingSiteByUrl)",
       "src/utils/urlParser.ts (parseUrlParts, composeBaseUrl, canonicalSiteBase)",
-      "src/contexts/BrandContext.tsx (brandUrlSiteIndex)"
+      "src/utils/brandUtils.ts (buildBrandUrlSiteIndex, getResolvedSiteIds)"
     ],
     "note": "Expected values were produced by running the UI functions themselves over these cases. Brand candidates are the base url, then the url values sorted by value (the server fixes the order the UI leaves to the API). Regenerate with generate-brand-sites-vectors.mjs in this directory when the UI matcher changes."
   },

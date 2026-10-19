@@ -83,12 +83,14 @@ export function readViewQuery(data) {
 }
 
 /*
- * The opportunity index takes exactly one query key. The grammar is closed on purpose: `locale`
- * (the index does not localize), the raw routes' `site_id` alias and every unknown key are
- * rejected, and so is a repeated or blank `siteId`, so a typo is a 400 instead of an unfiltered
- * answer.
+ * The opportunity index takes two query keys. The grammar is closed on purpose: `locale` (the index
+ * does not localize), the raw routes' `site_id` alias and every unknown key are rejected, and so is
+ * a repeated or blank value, so a typo is a 400 instead of an unfiltered answer.
  */
-const INDEX_PARAMETERS = new Set(['siteId']);
+const INDEX_PARAMETERS = new Set(['siteId', 'mode']);
+
+/** `mode`: `records` (the default, unchanged) or `cards` (the Opportunities page's cards). */
+export const INDEX_MODES = Object.freeze(['records', 'cards']);
 
 /**
  * Validates the query of `GET /org/:spaceCatId/brands/:brandId/opportunity-views`.
@@ -97,21 +99,21 @@ const INDEX_PARAMETERS = new Set(['siteId']);
  * handler echoes only rejections this module produced.
  *
  * @param {object|null|undefined} data The request's query data.
- * @returns {{ siteId?: string }} The accepted query.
+ * @returns {{ siteId?: string, mode: 'records'|'cards' }} The accepted query.
  */
 export function readIndexQuery(data) {
   if (data === null || data === undefined) {
-    return {};
+    return { mode: 'records' };
   }
   if (typeof data !== 'object' || Array.isArray(data)) {
     throw invalid('query', 'index');
   }
-  const query = {};
+  const query = { mode: 'records' };
   Object.entries(data).forEach(([key, value]) => {
-    if (!INDEX_PARAMETERS.has(key)) {
+    if (!INDEX_PARAMETERS.has(key) || typeof value !== 'string') {
       throw invalid(key, 'index');
     }
-    if (typeof value !== 'string' || !isValidUUID(value)) {
+    if (key === 'siteId' ? !isValidUUID(value) : !INDEX_MODES.includes(value)) {
       throw invalid(key, 'index');
     }
     query[key] = value;

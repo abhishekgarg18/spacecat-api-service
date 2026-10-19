@@ -18,11 +18,21 @@ import {
   ok,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText, isObject, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
-import { buildOpportunityIndex, selectIndexRows } from '../support/opportunity-view/index-builder.js';
 import {
+  PRERENDER_CARD_SUGGESTION_STATUSES,
+  buildCardIndex,
+  buildOpportunityIndex,
+  cardCandidates,
+  orderCardFeed,
+  selectIndexRows,
+} from '../support/opportunity-view/index-builder.js';
+import {
+  evaluateCardFlags,
   isIndexRejection,
   loadActiveSuggestionCounts,
+  loadCardFields,
   loadOrgSites,
+  loadTrialTier,
   readSiteRecords,
   resolveEffectiveScope,
 } from '../support/opportunity-view/index-sources.js';
@@ -40,6 +50,71 @@ import {
  */
 function queryRejection(error) {
   return error?.status === 400 && hasText(error.parameter);
+}
+
+/**
+ * Card mode (`?mode=cards`): the cards of the Opportunities page. The scope, its authorization
+ * and its failures are the records mode's; everything read here only enriches rows already in
+ * scope, degrades instead of failing, and never widens the scope.
+ */
+async function respondWithCards(ctx, {
+  hasView, organization, brandId, brand, siteId, brandSiteMatch, sites, orgSites, recordsBySite,
+  unavailableSiteIds, readMs,
+}) {
+  const { log, dataAccess } = ctx;
+  const postgrestClient = dataAccess.services?.postgrestClient;
+  // The total feed order needs each site's `updatedAt`, which the scope does not carry.
+  const updatedAt = new Map(orgSites.map((site) => [site.getId(), site.getUpdatedAt?.()]));
+  try {
+    const feed = orderCardFeed({
+      sites: sites.map((site) => ({ ...site, updatedAt: updatedAt.get(site.id) })),
+      recordsBySite,
+    });
+    const { ids, prerenderIds } = cardCandidates(feed, siteId);
+    const enrichStart = Date.now();
+    const [count, prerenderCount, fields, flagState, trialTier] = await Promise.all([
+      loadActiveSuggestionCounts(postgrestClient, ids, { log }),
+      loadActiveSuggestionCounts(postgrestClient, prerenderIds, {
+        log, statuses: PRERENDER_CARD_SUGGESTION_STATUSES,
+      }),
+      loadCardFields(postgrestClient, ids, { log }),
+      evaluateCardFlags(ctx, { organization, brand }),
+      loadTrialTier(dataAccess.Entitlement, organization.getId(), { log }),
+    ]);
+    const enrichMs = Date.now() - enrichStart;
+    const buildStart = Date.now();
+    const body = buildCardIndex({
+      orgId: organization.getId(),
+      brandId: brandId === 'all' ? null : brandId,
+      siteId,
+      brandSiteMatch,
+      sites,
+      feed,
+      unavailableSiteIds,
+      hasView,
+      counts: count.counts,
+      prerenderCounts: prerenderCount.counts,
+      countFailed: count.failed || prerenderCount.failed,
+      fields,
+      flags: flagState.flags,
+      flagsFailed: flagState.failed,
+      trial: { tier: trialTier.tier, gatingSkipped: flagState.gatingSkipped },
+      entitlementFailed: trialTier.failed,
+    });
+    const buildMs = Date.now() - buildStart;
+    if (log?.info) {
+      log.info(`[opportunity-view-index] mode=cards orgId=${organization.getId()}`
+        + ` cards=${body.rows.length} records=${feed.length} sites=${sites.length}`
+        + ` unavailable=${unavailableSiteIds.length} warnings=${(body.warnings ?? []).join(',')}`
+        + ` responseBytes=${Buffer.byteLength(JSON.stringify(body))}`
+        + ` readMs=${readMs} enrichMs=${enrichMs} buildMs=${buildMs}`);
+    }
+    return ok(body, { 'cache-control': 'no-store' });
+  } catch (error) {
+    // Every read above degrades, so a throw here is a bug on an unexpected producer shape.
+    log?.error?.('[opportunity-view-index] card projection failed', logSafe(error));
+    return createResponse('', 500);
+  }
 }
 
 /**
@@ -121,7 +196,9 @@ export function createIndexHandler(ctx, { accessControlUtil, hasView }) {
 
       const readStart = Date.now();
       const orgSites = await loadOrgSites(Site, organization.getId());
-      const { sites, brandSiteMatch } = await resolveEffectiveScope({
+      const {
+        sites: querySites, routeSites, brandSiteMatch, brand,
+      } = await resolveEffectiveScope({
         context: ctx,
         organization,
         orgSites,
@@ -130,10 +207,30 @@ export function createIndexHandler(ctx, { accessControlUtil, hasView }) {
         accessControlUtil,
         postgrestClient: dataAccess.services?.postgrestClient,
       });
+      const cards = query.mode === 'cards';
+      // Card mode composes over the route's scope and filters by `siteId` afterwards, as the
+      // page's site filter does (R18): the newest error page per type stays brand-wide.
+      const sites = cards ? routeSites : querySites;
       const { recordsBySite, unavailableSiteIds } = await readSiteRecords({
         Opportunity, sites, log,
       });
       const readMs = Date.now() - readStart;
+
+      if (cards) {
+        return await respondWithCards(ctx, {
+          hasView,
+          organization,
+          brandId,
+          brand,
+          siteId: query.siteId ?? null,
+          brandSiteMatch,
+          sites,
+          orgSites,
+          recordsBySite,
+          unavailableSiteIds,
+          readMs,
+        });
+      }
 
       // The projection is pure and the count never throws, so a throw from here to the response
       // is a bug on an unexpected producer shape: it answers 500 while every input failure stays

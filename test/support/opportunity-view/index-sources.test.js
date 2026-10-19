@@ -15,15 +15,23 @@ import { expect } from 'chai';
 import esmock from 'esmock';
 import sinon from 'sinon';
 import { Response } from '@adobe/fetch';
+import { LaunchDarklyClient } from '@adobe-aem-sites/spacecat-shared-launchdarkly-client';
 import {
+  CARD_FIELDS_CONCURRENCY,
+  CARD_FIELDS_MAX_IDS,
+  CARD_FIELDS_SELECT,
   COUNT_RPC_CONCURRENCY,
   COUNT_RPC_MAX_IDS,
   COUNT_RPC_NAME,
   OPPORTUNITY_ATTRIBUTES,
+  evaluateCardFlags,
   isIndexRejection,
   loadActiveSuggestionCounts,
+  loadCardFields,
   loadOrgSites,
+  loadTrialTier,
   readSiteRecords,
+  toCardFields,
 } from '../../../src/support/opportunity-view/index-sources.js';
 
 const ORG = '019e0a31-6c20-7f10-9b2d-3a41d6c0e001';
@@ -76,6 +84,368 @@ const rpcRows = (list, value = 1) => list.map((id) => ({
 }));
 const tick = () => new Promise((resolve) => {
   setTimeout(resolve, 2);
+});
+
+describe('opportunity index sources: card mode reads', () => {
+  let sandbox;
+  let log;
+  let client;
+  let select;
+  let inIds;
+  let variation;
+  let createFrom;
+  let context;
+  let organization;
+  let Entitlement;
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    log = { warn: sandbox.stub() };
+    inIds = sandbox.stub().callsFake(async (column, chunk) => ({
+      data: chunk.map((id) => ({ id, recommendations: ['one'] })),
+    }));
+    select = sandbox.stub().returns({ in: inIds });
+    client = { from: sandbox.stub().returns({ select }) };
+    variation = sandbox.stub().resolves(false);
+    createFrom = sandbox.stub(LaunchDarklyClient, 'createFrom').returns({ variation });
+    context = { env: { AWS_ENV: 'dev' }, log };
+    organization = { getId: () => ORG, getImsOrgId: () => 'routed@AdobeOrg' };
+    Entitlement = {
+      findByOrganizationIdAndProductCode: sandbox.stub().resolves({ getTier: () => 'FREE_TRIAL' }),
+    };
+  });
+
+  afterEach(() => sandbox.restore());
+
+  describe('toCardFields', () => {
+    it('projects recommendation count and traffic, with exact true and non-null V2 detection', () => {
+      expect(toCardFields({
+        recommendations: ['a', 'b'],
+        projectedTrafficLost: 10,
+        projectedTrafficValue: 0,
+        scrapeForbidden: true,
+        totalTags: 0,
+        tagsWithFixes: null,
+      })).to.deep.equal({
+        recommendations: 2,
+        projectedTrafficLost: 10,
+        projectedTrafficValue: 0,
+        scrapeForbidden: true,
+        metaTagsV2: true,
+      });
+      expect(toCardFields({ recommendations: [], totalTags: null, tagsWithFixes: [] }))
+        .to.deep.include({ recommendations: 0, scrapeForbidden: false, metaTagsV2: true });
+      expect(toCardFields({ totalTags: undefined, tagsWithFixes: 0 }).metaTagsV2).to.equal(true);
+    });
+
+    [undefined, null, {}, 'text', 0].forEach((recommendations) => {
+      it(`does not count non-array recommendations ${inspect(recommendations)}`, () => {
+        expect(toCardFields({ recommendations, totalTags: null, tagsWithFixes: null }))
+          .to.deep.include({ recommendations: null, scrapeForbidden: false, metaTagsV2: false });
+        expect(toCardFields({}).metaTagsV2).to.equal(false);
+      });
+    });
+
+    [1, 'true', false, null].forEach((scrapeForbidden) => {
+      it(`does not treat ${inspect(scrapeForbidden)} as scrapeForbidden`, () => {
+        expect(toCardFields({ scrapeForbidden }).scrapeForbidden).to.equal(false);
+      });
+    });
+  });
+
+  describe('loadCardFields', () => {
+    it('reads distinct ids in bounded chunks using only the documented JSON paths', async () => {
+      const list = ids(201);
+      const fields = await loadCardFields(client, [...list, list[0]], { log });
+      expect(CARD_FIELDS_MAX_IDS).to.equal(100);
+      expect(CARD_FIELDS_CONCURRENCY).to.equal(3);
+      expect(CARD_FIELDS_SELECT).to.equal([
+        'id', 'recommendations:guidance->recommendations',
+        'projectedTrafficLost:data->projectedTrafficLost',
+        'projectedTrafficValue:data->projectedTrafficValue',
+        'scrapeForbidden:data->scrapeForbidden',
+        'totalTags:data->total_tags', 'tagsWithFixes:data->tags_with_fixes',
+      ].join(','));
+      expect(client.from).to.have.callCount(3);
+      client.from.getCalls().forEach((call) => expect(call.args).to.deep.equal(['opportunities']));
+      select.getCalls().forEach((call) => expect(call.args).to.deep.equal([CARD_FIELDS_SELECT]));
+      expect(inIds.getCalls().map((call) => call.args)).to.deep.equal([
+        ['id', list.slice(0, 100)], ['id', list.slice(100, 200)], ['id', list.slice(200)],
+      ]);
+      expect([...fields.keys()]).to.deep.equal(list);
+      expect(fields.get(list[0]).recommendations).to.equal(1);
+      expect(log.warn).to.not.have.been.called;
+    });
+
+    it('ignores malformed rows and tolerates a missing id in the response', async () => {
+      inIds.resolves({
+        data: [null, false, 1, 'text', {}, { id: 123 }, { id: uuid(1), recommendations: [] }],
+      });
+      const fields = await loadCardFields(client, ids(2));
+      expect([...fields.keys()]).to.deep.equal([uuid(1)]);
+      expect(fields.get(uuid(1)).recommendations).to.equal(0);
+    });
+
+    it('makes no call with no ids, even without a client', async () => {
+      expect(await loadCardFields(client, [])).to.deep.equal(new Map());
+      expect(await loadCardFields(undefined, [])).to.deep.equal(new Map());
+      expect(client.from).to.not.have.been.called;
+    });
+
+    [undefined, {}, { from: true }].forEach((missing) => {
+      it(`degrades when the client has no usable from method: ${inspect(missing)}`, async () => {
+        expect(await loadCardFields(missing, ids(1), { log })).to.equal(null);
+        expect(log.warn).to.have.been.calledOnce;
+        expect(log.warn.firstCall.args[0]).to.equal('[opportunity-view-index] card fields unavailable');
+        expect(await loadCardFields(missing, ids(1))).to.equal(null);
+        expect(await loadCardFields(missing, ids(1), { log: {} })).to.equal(null);
+      });
+    });
+
+    [
+      ['Error response', () => ({ error: new Error('failed'), data: [] })],
+      ['plain object error', () => ({ error: { code: '57014' }, data: [] })],
+      ['non-array data', () => ({ data: {} })],
+      ['missing data', () => ({})],
+      ['null response', () => null],
+      ['undefined response', () => undefined],
+    ].forEach(([name, response]) => {
+      it(`degrades the whole read on ${name} and logs one warning`, async () => {
+        inIds.onFirstCall().resolves({ data: [{ id: uuid(1) }] });
+        inIds.onSecondCall().resolves(response());
+        expect(await loadCardFields(client, ids(101), { log })).to.equal(null);
+        expect(log.warn).to.have.been.calledOnce;
+        expect(log.warn.firstCall.args[1]).to.deep.include({ chunks: 2 });
+      });
+    });
+
+    it('keeps the code and message of a plain-object PostgREST error in the warning', async () => {
+      inIds.resolves({ error: { code: '57014', message: 'canceling statement due to statement timeout' }, status: 500 });
+      expect(await loadCardFields(client, ids(1), { log })).to.equal(null);
+      expect(log.warn.firstCall.args[1]).to.deep.include({
+        chunks: 1, code: '57014', status: 500, message: 'canceling statement due to statement timeout',
+      });
+    });
+
+    [undefined, ''].forEach((message) => {
+      it(`names a generic failure when a plain-object error carries ${inspect(message)} as message`, async () => {
+        inIds.resolves({ error: { code: 'PGRST000', message } });
+        expect(await loadCardFields(client, ids(1), { log })).to.equal(null);
+        expect(log.warn.firstCall.args[1]).to.deep.include({ code: 'PGRST000', message: 'Card fields read failed' });
+      });
+    });
+
+    it('bounds concurrent chunk reads to three and waits for every chunk', async () => {
+      let inFlight = 0;
+      let peak = 0;
+      inIds.callsFake(async (column, chunk) => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await tick();
+        inFlight -= 1;
+        return { data: chunk.map((id) => ({ id })) };
+      });
+      expect((await loadCardFields(client, ids(401))).size).to.equal(401);
+      expect(peak).to.equal(3);
+      expect(inFlight).to.equal(0);
+    });
+  });
+
+  it('passes custom suggestion statuses to the RPC and preserves the default active set', async () => {
+    client.rpc = sandbox.stub().resolves({ data: rpcRows(ids(1)) });
+    const statuses = ['FIXED', 'SKIPPED'];
+    expect((await loadActiveSuggestionCounts(client, ids(1), { statuses })).failed).to.equal(false);
+    expect((await loadActiveSuggestionCounts(client, ids(1))).failed).to.equal(false);
+    expect(client.rpc.firstCall.args).to.deep.equal([
+      COUNT_RPC_NAME, { p_opportunity_ids: ids(1), p_statuses: statuses },
+    ]);
+    expect(client.rpc.secondCall.args[1].p_statuses).to.deep.equal(ACTIVE);
+  });
+
+  describe('evaluateCardFlags', () => {
+    it('uses the routed organization and brand primary site in the exact multi-context', async () => {
+      variation.onCall(0).resolves(true);
+      variation.onCall(1).resolves(false);
+      variation.onCall(2).resolves(true);
+      variation.onCall(3).resolves(true);
+      const brand = { baseSiteId: SITE_1, baseUrl: 'https://brand.com' };
+      expect(await evaluateCardFlags(context, { organization, brand })).to.deep.equal({
+        flags: { metaTags: true, contentFreshness: false, contentCoverage: true },
+        gatingSkipped: true,
+        failed: false,
+      });
+      expect(createFrom).to.have.been.calledOnceWithExactly(context);
+      const multi = {
+        kind: 'multi',
+        environment: { key: 'dev', name: 'dev' },
+        organization: { key: ORG, name: ORG, identityProviderId: 'routed@AdobeOrg' },
+        site: { key: SITE_1, name: 'https://brand.com', baseUrl: 'https://brand.com' },
+      };
+      expect(variation.getCalls().map((call) => call.args)).to.deep.equal([
+        ['FT_LLMO-2717', multi, null], ['FT_LLMO-4911', multi, null],
+        ['FT_LLMO-2275', multi, null], ['FT_LLMO-3771', multi, null],
+      ]);
+      expect(log.warn).to.not.have.been.called;
+    });
+
+    [
+      ['all brands', null],
+      ['no primary site', { baseUrl: 'https://brand.com' }],
+      ['no primary URL', { baseSiteId: SITE_1 }],
+      ['blank primary URL', { baseSiteId: SITE_1, baseUrl: '' }],
+    ].forEach(([name, brand]) => {
+      it(`omits the site context for ${name} and blank IMS org`, async () => {
+        organization.getImsOrgId = () => '';
+        const result = await evaluateCardFlags(context, { organization, brand });
+        expect(result).to.deep.equal({
+          flags: { metaTags: false, contentFreshness: false, contentCoverage: false },
+          gatingSkipped: false,
+          failed: false,
+        });
+        expect(variation.firstCall.args[1]).to.deep.equal({
+          kind: 'multi',
+          environment: { key: 'dev', name: 'dev' },
+          organization: { key: ORG, name: ORG },
+        });
+      });
+    });
+
+    it('reads only the flag whose evaluation rejects as off, and keeps the others', async () => {
+      variation.callsFake(async (key) => {
+        if (key === 'FT_LLMO-4911') {
+          throw new Error('SDK unavailable');
+        }
+        return true;
+      });
+      expect(await evaluateCardFlags(context, { organization, brand: null })).to.deep.equal({
+        flags: { metaTags: true, contentFreshness: false, contentCoverage: true },
+        gatingSkipped: true,
+        failed: true,
+      });
+      expect(log.warn).to.have.been.calledOnceWith(
+        '[opportunity-view-index] card flags read as off',
+        {
+          unavailable: ['FT_LLMO-4911'],
+          rejections: [{
+            flag: 'FT_LLMO-4911', name: 'Error', code: null, status: null, message: 'SDK unavailable',
+          }],
+        },
+      );
+    });
+
+    it('reads every flag as off when every evaluation rejects', async () => {
+      variation.rejects(new Error('SDK unavailable'));
+      expect(await evaluateCardFlags(context, { organization, brand: null })).to.deep.equal({
+        flags: { metaTags: false, contentFreshness: false, contentCoverage: false },
+        gatingSkipped: false,
+        failed: true,
+      });
+      expect(log.warn).to.have.been.calledOnce;
+      expect(log.warn.firstCall.args[1].unavailable).to.have.length(4);
+      expect(log.warn.firstCall.args[1].rejections.map((r) => r.flag))
+        .to.deep.equal(log.warn.firstCall.args[1].unavailable);
+    });
+
+    it('normalizes an IMS org stored without its auth source, as summarizationGA does', async () => {
+      organization.getImsOrgId = () => 'routed';
+      await evaluateCardFlags(context, { organization, brand: null });
+      expect(variation.firstCall.args[1].organization.identityProviderId).to.equal('routed@AdobeOrg');
+    });
+
+    it('omits the IMS identity when the organization has no IMS accessor', async () => {
+      delete organization.getImsOrgId;
+      await evaluateCardFlags(context, { organization, brand: null });
+      expect(variation.firstCall.args[1].organization).to.deep.equal({ key: ORG, name: ORG });
+    });
+
+    ['FT_LLMO-2717', 'FT_LLMO-4911', 'FT_LLMO-2275', 'FT_LLMO-3771'].forEach((key, index) => {
+      it(`reads an unavailable ${key} as off and reports failure`, async () => {
+        variation.resolves(true);
+        variation.onCall(index).resolves(null);
+        const result = await evaluateCardFlags(context, { organization, brand: null });
+        const values = [true, true, true, true];
+        values[index] = false;
+        expect(result).to.deep.equal({
+          flags: { metaTags: values[0], contentFreshness: values[1], contentCoverage: values[2] },
+          gatingSkipped: values[3],
+          failed: true,
+        });
+        expect(log.warn).to.have.been.calledOnceWithExactly('[opportunity-view-index] card flags read as off', { unavailable: [key] });
+      });
+    });
+
+    ['factory throws', 'missing env', 'missing AWS_ENV'].forEach((failure) => {
+      it(`degrades all flags and logs warnings when ${failure}`, async () => {
+        if (failure === 'factory throws') {
+          createFrom.throws(new Error('SDK unavailable'));
+        }
+        if (failure === 'missing env') {
+          delete context.env;
+        }
+        if (failure === 'missing AWS_ENV') {
+          context.env = {};
+        }
+        expect(await evaluateCardFlags(context, { organization, brand: null })).to.deep.equal({
+          flags: { metaTags: false, contentFreshness: false, contentCoverage: false },
+          gatingSkipped: false,
+          failed: true,
+        });
+        expect(log.warn).to.have.been.calledTwice;
+        expect(log.warn.firstCall.args[0]).to.equal('[opportunity-view-index] card flags unavailable');
+        if (failure.startsWith('missing')) {
+          expect(createFrom).to.not.have.been.called;
+        }
+      });
+    });
+
+    it('degrades safely without a logger or warn method', async () => {
+      createFrom.throws(new Error('SDK unavailable'));
+      delete context.log;
+      const withoutLogger = await evaluateCardFlags(context, { organization, brand: null });
+      expect(withoutLogger.failed).to.equal(true);
+      context.log = {};
+      const withoutWarn = await evaluateCardFlags(context, { organization, brand: null });
+      expect(withoutWarn.failed).to.equal(true);
+    });
+  });
+
+  describe('loadTrialTier', () => {
+    it('reads the routed organization LLMO tier', async () => {
+      expect(await loadTrialTier(Entitlement, ORG, { log }))
+        .to.deep.equal({ tier: 'FREE_TRIAL', failed: false });
+      expect(Entitlement.findByOrganizationIdAndProductCode)
+        .to.have.been.calledOnceWithExactly(ORG, 'LLMO');
+    });
+
+    [
+      ['no entitlement', () => null],
+      ['missing getter', () => ({})],
+      ['blank tier', () => ({ getTier: () => '' })],
+      ['null tier', () => ({ getTier: () => null })],
+    ].forEach(([name, entitlement]) => {
+      it(`returns a known null tier for ${name}`, async () => {
+        Entitlement.findByOrganizationIdAndProductCode.resolves(entitlement());
+        expect(await loadTrialTier(Entitlement, ORG)).to.deep.equal({ tier: null, failed: false });
+        expect(log.warn).to.not.have.been.called;
+      });
+    });
+
+    it('degrades and warns on a failed entitlement read', async () => {
+      Entitlement.findByOrganizationIdAndProductCode.rejects(new Error('unavailable'));
+      expect(await loadTrialTier(Entitlement, ORG, { log }))
+        .to.deep.equal({ tier: null, failed: true });
+      expect(log.warn).to.have.been.calledOnce;
+      expect(log.warn.firstCall.args[0]).to.equal('[opportunity-view-index] entitlement unavailable');
+    });
+
+    it('degrades a missing collection or lookup method with optional logging', async () => {
+      expect(await loadTrialTier(undefined, ORG, { log }))
+        .to.deep.equal({ tier: null, failed: true });
+      expect(log.warn).to.have.been.calledOnce;
+      expect(await loadTrialTier({}, ORG)).to.deep.equal({ tier: null, failed: true });
+      expect(await loadTrialTier({}, ORG, { log: {} })).to.deep.equal({ tier: null, failed: true });
+    });
+  });
 });
 
 describe('opportunity index sources: loadOrgSites', () => {
@@ -319,6 +689,7 @@ describe('opportunity index sources: readSiteRecords', () => {
 });
 
 describe('opportunity index sources: resolveEffectiveScope', () => {
+  let sandbox;
   let resolveEffectiveScope;
   let getBrandById;
   let filterSitesForProductCode;
@@ -341,6 +712,7 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
   });
 
   beforeEach(() => {
+    sandbox = sinon.createSandbox();
     // The org read order is NOT the baseURL order, which pins both orderings.
     orgSites = [
       siteEntity(SITE_3, 'https://c.example.com'),
@@ -348,12 +720,12 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
       siteEntity(SITE_2, 'https://b.example.com'),
     ];
     organization = { getId: () => ORG };
-    getBrandById = sinon.stub().resolves({
+    getBrandById = sandbox.stub().resolves({
       baseUrl: 'https://a.example.com',
       urls: [{ value: 'https://b.example.com/shop' }],
     });
-    filterSitesForProductCode = sinon.stub().callsFake(async (ctx, org, sites) => sites);
-    resolveViewableSiteIds = sinon.stub().resolves(null);
+    filterSitesForProductCode = sandbox.stub().callsFake(async (ctx, org, sites) => sites);
+    resolveViewableSiteIds = sandbox.stub().resolves(null);
     base = {
       context: { marker: 'ctx' },
       organization,
@@ -365,7 +737,26 @@ describe('opportunity index sources: resolveEffectiveScope', () => {
     };
   });
 
+  afterEach(() => sandbox.restore());
+
   const resolve = (overrides = {}) => resolveEffectiveScope({ ...base, orgSites, ...overrides });
+
+  it('retains the full route scope before site narrowing and returns no brand for all', async () => {
+    resolveViewableSiteIds.resolves(new Set([SITE_1, SITE_2]));
+    const result = await resolve({ siteId: SITE_1 });
+    expect(result.sites.map((site) => site.id)).to.deep.equal([SITE_1]);
+    expect(result.routeSites.map((site) => site.id)).to.deep.equal([SITE_1, SITE_2]);
+    expect(result.brand).to.equal(null);
+  });
+
+  it('retains the looked-up brand and its full matched scope before narrowing', async () => {
+    const brand = { baseUrl: 'https://a.example.com', urls: [{ value: 'https://b.example.com' }] };
+    getBrandById.resolves(brand);
+    const result = await resolve({ brandId: BRAND, siteId: SITE_2 });
+    expect(result.sites.map((site) => site.id)).to.deep.equal([SITE_2]);
+    expect(result.routeSites.map((site) => site.id)).to.deep.equal([SITE_1, SITE_2]);
+    expect(result.brand).to.equal(brand);
+  });
 
   describe('the all entry', () => {
     it('covers every org site in org order for an unscoped caller, reading FACS once and nothing else', async () => {

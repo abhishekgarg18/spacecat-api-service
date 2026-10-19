@@ -3211,3 +3211,304 @@ opportunity-index-counts-unavailable:
         activeSuggestions: null
     warnings:
       - suggestions-count-unavailable
+
+opportunity-index-cards-brand:
+  summary: 'Card mode for one brand: the cards of the Opportunities page, in page order'
+  value:
+    scope:
+      orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
+      brandId: 019e0b00-1111-7000-8000-00000000b001
+      siteId: null
+      siteIds:
+        - 019ee4aa-0000-7000-8000-000000000a01
+        - 019ee4aa-0000-7000-8000-000000000a02
+      brandSiteMatch: matched
+    rows:
+      - id: 019ee51b-1001-7000-8000-000000000001
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: generic-opportunity
+        status: NEW
+        title: Answer pricing questions on the plans page
+        tags:
+          - isElmo
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-10T09:00:00.000Z'
+        hasView: true
+        activeSuggestions: 4
+        card:
+          key: 019ee51b-1001-7000-8000-000000000001
+          section: onsite
+          list: content
+          category: content
+          tags:
+            - isElmo
+            - content
+          displayType: generic-opportunity
+          synthetic: null
+          figures:
+            issues: 3
+            projectedTrafficLost: 1200
+            projectedTrafficValue: 5400
+      - id: 019ee51b-1001-7000-8000-000000000002
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: llm-error-pages-404
+        status: IN_PROGRESS
+        title: 'Agentic Traffic: 404 errors'
+        tags:
+          - isElmo
+          - tech-geo
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-10T21:03:09.551Z'
+        hasView: true
+        activeSuggestions: 14
+        card:
+          key: 019ee51b-1001-7000-8000-000000000002
+          section: technical
+          list: tech-geo
+          category: tech-geo
+          tags:
+            - isElmo
+            - tech-geo
+          displayType: llm-error-pages-404
+          synthetic: null
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+      - id: 019ee51b-1001-7000-8000-000000000004
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: llm-blocked
+        status: NEW
+        title: Robots.txt blocks AI agents
+        tags:
+          - isElmo
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-08T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 1
+        card:
+          key: 019ee51b-1001-7000-8000-000000000004
+          section: technical
+          list: tech-geo
+          category: tech-geo
+          tags:
+            - isElmo
+            - tech-geo
+          displayType: llm-blocked
+          synthetic: null
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+      - id: 019ee51b-1001-7000-8000-000000000004
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: llm-blocked
+        status: NEW
+        title: Robots.txt blocks AI agents
+        tags:
+          - isElmo
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-08T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 1
+        card:
+          key: techgeo-llm-blocked
+          section: technical
+          list: tech-geo
+          category: tech-geo
+          tags:
+            - isElmo
+            - tech-geo
+          displayType: llm-blocked
+          synthetic: llm-blocked
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+      - id: 019ee51b-1001-7000-8000-000000000005
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: prerender
+        status: NEW
+        title: Recover content visibility
+        tags:
+          - isElmo
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-09T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 2650
+        card:
+          key: 019ee51b-1001-7000-8000-000000000005
+          section: technical
+          list: tech-geo
+          category: tech-geo
+          tags:
+            - isElmo
+            - tech-geo
+          displayType: prerender
+          synthetic: null
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+      - id: 019ee51b-1001-7000-8000-000000000006
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: toc
+        status: NEW
+        title: Add a table of contents
+        tags:
+          - isElmo
+          - toc
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-07T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 37
+        card:
+          key: 019ee51b-1001-7000-8000-000000000006
+          section: technical
+          list: tech-seo
+          category: tech-seo
+          tags:
+            - isElmo
+            - tech-seo
+          displayType: toc
+          synthetic: null
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+      - id: 019ee51b-1001-7000-8000-000000000007
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: generic-opportunity
+        status: NEW
+        title: Join the conversation on community forums
+        tags:
+          - isElmo
+          - social
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-06T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 0
+        card:
+          key: 019ee51b-1001-7000-8000-000000000007
+          section: offsite
+          list: social
+          category: social
+          tags:
+            - isElmo
+            - social
+          displayType: social-community
+          synthetic: null
+          figures:
+            issues: 1
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+      - id: 019ee51b-1001-7000-8000-000000000008
+        siteId: 019ee4aa-0000-7000-8000-000000000a01
+        siteBaseURL: https://www.example.com
+        type: wikipedia-analysis
+        status: NEW
+        title: Wikipedia presence
+        tags:
+          - isElmo
+          - earned
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-02T07:00:00.000Z'
+        hasView: true
+        activeSuggestions: 0
+        card:
+          key: 019ee51b-1001-7000-8000-000000000008
+          section: offsite
+          list: earned
+          category: earned
+          tags:
+            - isElmo
+            - earned
+          displayType: wikipedia-analysis
+          synthetic: null
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+    trial:
+      tier: PAID
+      gatingSkipped: false
+
+opportunity-index-cards-degraded:
+  summary: Card mode filtered to one site, with LaunchDarkly and the card fields unavailable
+  value:
+    scope:
+      orgId: 019e0a31-6c20-7f10-9b2d-3a41d6c0e001
+      brandId: null
+      siteId: 019ee4aa-0000-7000-8000-000000000a02
+      siteIds:
+        - 019ee4aa-0000-7000-8000-000000000a01
+        - 019ee4aa-0000-7000-8000-000000000a02
+      brandSiteMatch: all-brands
+    rows:
+      - id: 019ee51b-1001-7000-8000-000000000006
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: toc
+        status: NEW
+        title: Add a table of contents
+        tags:
+          - isElmo
+          - toc
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-07T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 37
+        card:
+          key: 019ee51b-1001-7000-8000-000000000006
+          section: technical
+          list: tech-seo
+          category: tech-seo
+          tags:
+            - isElmo
+            - tech-seo
+          displayType: toc
+          synthetic: null
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+      - id: 019ee51b-1001-7000-8000-000000000007
+        siteId: 019ee4aa-0000-7000-8000-000000000a02
+        siteBaseURL: https://shop.example.com
+        type: generic-opportunity
+        status: NEW
+        title: Join the conversation on community forums
+        tags:
+          - isElmo
+          - social
+        createdAt: '2026-09-20T08:00:00.000Z'
+        updatedAt: '2026-10-06T10:00:00.000Z'
+        hasView: true
+        activeSuggestions: 0
+        card:
+          key: 019ee51b-1001-7000-8000-000000000007
+          section: offsite
+          list: social
+          category: social
+          tags:
+            - isElmo
+            - social
+          displayType: social-community
+          synthetic: null
+          figures:
+            issues: null
+            projectedTrafficLost: null
+            projectedTrafficValue: null
+    trial:
+      tier: FREE_TRIAL
+      gatingSkipped: false
+    warnings:
+      - card-fields-unavailable
+      - flags-unavailable

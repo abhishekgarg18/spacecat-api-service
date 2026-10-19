@@ -19,10 +19,10 @@ import { parseUrlParts } from '../brands-storage.js';
 /* its own URLs resolve to: each candidate URL (the base URL, then every accepted brand URL) is  */
 /* matched against the organization's visible sites by host and path, one candidate per origin.  */
 /*                                                                                               */
-/* Ported from project-elmo-ui @26290d2e7:                                                       */
+/* Ported from project-elmo-ui @b68134b55:                                                       */
 /*   - `normalizeBaseUrlForCompare`, `findMatchingSiteByUrl`  (utils/brandUtils.ts)               */
 /*   - `composeBaseUrl`, `canonicalSiteBase`                  (utils/urlParser.ts)                */
-/*   - the candidate loop of `brandUrlSiteIndex`              (contexts/BrandContext.tsx)         */
+/*   - the candidate loop of `buildBrandUrlSiteIndex`         (utils/brandUtils.ts)               */
 /* The functions are kept as close to the originals as the language allows, because their value  */
 /* is parity: `test/fixtures/opportunity-view/brand-sites-vectors.json` holds expected values    */
 /* produced by running the UI functions themselves. A change to the UI matcher requires the      */

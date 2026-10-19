@@ -19,8 +19,10 @@
  * below, and writes what the UI answers. Nothing is re-implemented here, so a vector is the UI's
  * own result, not this repository's reading of it.
  *
- * Pinned UI revision: Adobe-AEM-Sites/project-elmo-ui @ 26290d2e736c8e72d0733447460fb5401732ad4f
- * (src/utils/brandUtils.ts, src/utils/urlParser.ts, src/contexts/BrandContext.tsx).
+ * Pinned UI revision: Adobe-AEM-Sites/project-elmo-ui @ b68134b55c18f8d44b98a8353a87b11aca9c9eb9
+ * (src/utils/brandUtils.ts, src/utils/urlParser.ts). The brand loop moved from
+ * `contexts/BrandContext.tsx` to `buildBrandUrlSiteIndex` in `utils/brandUtils.ts` (#232, #238),
+ * unchanged.
  *
  * Run it from the repository root, with a checkout of the UI at the pinned revision:
  *
@@ -45,7 +47,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const PINNED_SHA = '26290d2e736c8e72d0733447460fb5401732ad4f';
+const PINNED_SHA = 'b68134b55c18f8d44b98a8353a87b11aca9c9eb9';
 const UI = process.env.PROJECT_ELMO_UI;
 if (!UI) {
   throw new Error('Set PROJECT_ELMO_UI to a checkout of Adobe-AEM-Sites/project-elmo-ui at the pinned revision');
@@ -148,7 +150,7 @@ const find = findCases.map(([list, input]) => {
   return { sites: list, input, expectedSiteId: found?.id ?? null };
 });
 
-// The brand loop of contexts/BrandContext.tsx (brandUrlSiteIndex + getSiteIdsForBrand), run over
+// The brand loop of utils/brandUtils.ts (buildBrandUrlSiteIndex + getResolvedSiteIds), run over
 // the server's candidate order: baseUrl first, then the url values sorted by value (the order the
 // UI leaves to the API, fixed here so the result is deterministic).
 function uiBrandSiteIds(brand, sites) {
@@ -244,7 +246,7 @@ writeFileSync(OUTPUT, `${JSON.stringify({
   generatedFrom: {
     repository: 'Adobe-AEM-Sites/project-elmo-ui',
     sha: SHA,
-    files: ['src/utils/brandUtils.ts (normalizeBaseUrlForCompare, findMatchingSiteByUrl)', 'src/utils/urlParser.ts (parseUrlParts, composeBaseUrl, canonicalSiteBase)', 'src/contexts/BrandContext.tsx (brandUrlSiteIndex)'],
+    files: ['src/utils/brandUtils.ts (normalizeBaseUrlForCompare, findMatchingSiteByUrl)', 'src/utils/urlParser.ts (parseUrlParts, composeBaseUrl, canonicalSiteBase)', 'src/utils/brandUtils.ts (buildBrandUrlSiteIndex, getResolvedSiteIds)'],
     note: 'Expected values were produced by running the UI functions themselves over these cases. Brand candidates are the base url, then the url values sorted by value (the server fixes the order the UI leaves to the API). Regenerate with generate-brand-sites-vectors.mjs in this directory when the UI matcher changes.',
   },
   siteLists,

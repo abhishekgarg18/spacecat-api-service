@@ -51,9 +51,10 @@ contract and the code cannot drift apart silently.
 | Where | What |
 |---|---|
 | `src/controllers/opportunity-view-index.js` | `createIndexHandler`: validates, authorizes, loads, builds, responds. Exported as `getIndex` by `OpportunityViewController`, so no controller joins the positional wiring of `getRouteHandlers`. |
-| `src/support/opportunity-view/index-builder.js` | The pure part: eligibility constants (each names the UI file it mirrors and the pinned revision), `validElmo`, `selectIndexRows`, `buildOpportunityIndex`. |
-| `src/support/opportunity-view/index-sources.js` | The I/O: site list, effective scope (brand, entitlement, FACS), the projected per-site opportunity reads, and `loadActiveSuggestionCounts`, the one caller of `rpc_opportunity_suggestion_counts`. |
+| `src/support/opportunity-view/index-builder.js` | The pure part. Records mode: eligibility constants (each names the UI file it mirrors and the pinned revision), `validElmo`, `selectIndexRows`, `buildOpportunityIndex`. Card mode: `orderCardFeed`, `cardCandidates`, `buildCardIndex` and the page's helpers (`determineCategory`, `fixCardTags`, `staleErrorPageIds`, `preferMetaTagsV2`), pinned by `CARD_UI_PIN`. |
+| `src/support/opportunity-view/index-sources.js` | The I/O: site list, effective scope (brand, entitlement, FACS), the projected per-site opportunity reads, and `loadActiveSuggestionCounts`, the one caller of `rpc_opportunity_suggestion_counts`. Card mode adds `loadCardFields` (a JSON-path read of `opportunities`, never the blobs), `evaluateCardFlags` (LaunchDarkly) and `loadTrialTier` (the LLMO entitlement). |
 | `src/support/opportunity-view/brand-sites.js` | The brand-to-site matcher, ported from the UI and held to `test/fixtures/opportunity-view/brand-sites-vectors.json`. |
+| `test/fixtures/opportunity-view/card-rules-vectors.json` | Card mode's parity vectors: the UI's own code run over the cases of `generate-card-rules-vectors.mjs` (same directory) at the pinned revision. `test/support/opportunity-view/card-rules-vectors.test.js` holds the builder to them. |
 | `test/it/shared/tests/opportunity-view-index.js` | Integration suite; its fixture is `test/it/postgres/seed-data/opportunity-view-index.js`. It needs the data-service image pinned in `test/it/postgres/docker-compose.yml` to contain the count RPC. |
 
 The body is `{ scope, rows, warnings? }`; a row is `{ id, siteId, siteBaseURL, type, status,
@@ -62,9 +63,16 @@ tags (strings only, in stored order, not trimmed, re-cased or de-duplicated) so 
 classify rows the way the app's social and earned lists do, by type or by a `social` or `earned`
 tag; the `isElmo` tag is on every row by eligibility. Rows are records, not UI cards: the
 UI's card selection (one error page per type, lists, synthetic cards, trial gating, titles,
-metrics) is not applied. The index mirrors the UI's eligibility rule at a pinned revision,
-`project-elmo-ui` @`26290d2e7`; when the UI changes that rule (a new excluded type, a new status),
-change the constants in `index-builder.js` and regenerate the vectors if the brand matcher moved.
+metrics) is not applied in this default mode. Records mode keeps the rule set it shipped with
+(`project-elmo-ui` @`26290d2e7`) for compatibility; the brand matcher is pinned to @`b68134b55`.
+
+**Card mode** (`?mode=cards`) is the Opportunities page: one row per card, in page order, with
+`card` (`key`, `section`, `list`, `category`, `tags`, `displayType`, `synthetic`, `figures`) and a
+body-level `trial`. It reproduces `project-elmo-ui` @`b68134b55` (`CARD_UI_PIN`). When the UI
+changes a card rule, bump the pin in `generate-card-rules-vectors.mjs`, `index-builder.js` and
+`CONTRACT.md`, regenerate the vectors, and make the builder follow the diff. The design and its
+approved deviations are in
+[`docs/specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md`](../specs/2026-10-16-llmo-8467-opportunity-index-card-rules.md).
 
 | Rule | Value |
 |---|---|
@@ -85,9 +93,10 @@ FACS scope.
 
 Three behaviours that look like bugs: a brand that matches no visible site shows the whole
 organization as the caller may see it (as in the app); the row order follows `sites.updated_at`, so
-it can change between calls (as in the app); and the stale duplicates of an error-page type are
-listed, because the index lists records where the app shows one card per type.
-`activeSuggestions: null` means unknown, never zero.
+it can change between calls (as in the app); and in records mode the stale duplicates of an
+error-page type are listed, because records mode lists records where the app shows one card per
+type (card mode shows one). In card mode a tagged `llm-blocked` record gives two Robots cards, its
+own and the synthetic one, as the app does. `activeSuggestions: null` means unknown, never zero.
 
 ## Adding or changing a family
 

@@ -24918,7 +24918,9 @@ LeanOpportunityIndexScope:
       type: array
       description: |
         The sites in scope (every site a read was attempted for), in the organization's site read
-        order. `unavailableSiteIds` is the subset whose read failed.
+        order. `unavailableSiteIds` is the subset whose read failed. In card mode with `siteId`,
+        every site of the route is read (the cards are filtered afterwards), so this lists them all;
+        in records mode it is `[siteId]`.
       items:
         type: string
         format: uuid
@@ -24992,6 +24994,182 @@ LeanOpportunityIndexRow:
         `null` means unknown (the count failed, with warning `suggestions-count-unavailable`),
         never zero. Rows of `llm-error-pages-404`, `-403` and `-5xx` with a count of zero are
         not listed.
+
+LeanOpportunityIndexCards:
+  description: |
+    Card mode of the opportunity index (`?mode=cards`): the cards of the Opportunities page, in
+    the page's order (sections `onsite`, `technical`, `offsite`; inside a section the page's list
+    order, then the raw feed's order with ties broken on ids). Each row is one card: the record
+    fields of its source record plus `card`. A row `id` can repeat (the synthetic Robots card
+    shares its source record); `card.key` is unique. `warnings` is omitted when empty.
+  type: object
+  additionalProperties: false
+  required: [scope, rows, trial]
+  properties:
+    scope:
+      $ref: '#/LeanOpportunityIndexScope'
+    rows:
+      type: array
+      items:
+        $ref: '#/LeanOpportunityIndexCardRow'
+    trial:
+      $ref: '#/LeanOpportunityIndexTrial'
+    warnings:
+      type: array
+      uniqueItems: true
+      description: |
+        Degradation codes, in this order. `opportunities-unavailable` and
+        `suggestions-count-unavailable` as in records mode (the latter also covers the prerender
+        card count). `card-fields-unavailable`: the figures, the meta-tags V2 test and
+        `scrapeForbidden` could not be read; figures are `null` and no card is hidden on them.
+        `flags-unavailable`: LaunchDarkly could not answer; every card flag reads as off, as on
+        the page. `entitlement-unavailable`: `trial.tier` is `null` because the read failed.
+      items:
+        type: string
+        enum:
+          - opportunities-unavailable
+          - suggestions-count-unavailable
+          - card-fields-unavailable
+          - flags-unavailable
+          - entitlement-unavailable
+
+LeanOpportunityIndexCardRow:
+  type: object
+  additionalProperties: false
+  required: [id, siteId, siteBaseURL, type, status, title, tags, createdAt, updatedAt, hasView, activeSuggestions, card]
+  description: |
+    One card. `id` can repeat in card mode (the synthetic Robots card carries the id of its source
+    record, which can also have its own card); `card.key` is the unique key. Every field but
+    `card` is the source record's, as in `LeanOpportunityIndexRow`
+    (stored type, stored title, stored tags). The synthetic Robots card carries the fields of the
+    first `llm-blocked` record of the scope, which may be untagged; the page shows it without a
+    site.
+  properties:
+    id:
+      type: string
+      format: uuid
+    siteId:
+      type: string
+      format: uuid
+    siteBaseURL:
+      type: string
+    type:
+      type: string
+      description: The stored type; an open set.
+    status:
+      type: string
+      enum: [NEW, IN_PROGRESS]
+    title:
+      type: string
+      description: The stored title, never localized. Clients localize by `type`.
+    tags:
+      type: array
+      items:
+        type: string
+      description: The stored tags as recorded. The card's own tags are `card.tags`.
+    createdAt:
+      type: string
+      format: date-time
+    updatedAt:
+      type: string
+      format: date-time
+    hasView:
+      type: boolean
+    activeSuggestions:
+      type: [integer, 'null']
+      minimum: 0
+      description: As in `LeanOpportunityIndexRow`; `null` means unknown.
+    card:
+      $ref: '#/LeanOpportunityIndexCard'
+
+LeanOpportunityIndexCard:
+  type: object
+  additionalProperties: false
+  required: [key, section, list, category, tags, displayType, synthetic, figures]
+  properties:
+    key:
+      type: string
+      description: |
+        Unique in the response: the record id, or `techgeo-llm-blocked` for the synthetic
+        Robots card.
+    section:
+      type: string
+      enum: [onsite, technical, offsite]
+      description: |
+        The page's section: `technical` for a card in the tech-geo or tech-seo list, `offsite`
+        for social or earned, else `onsite`.
+    list:
+      type: string
+      enum: [content, tech-geo, tech-seo, social, earned]
+      description: The page's list the card comes from. A record in two lists is one card, from the first.
+    category:
+      type: string
+      enum: [tech-geo, tech-seo, social, earned, commerce, content]
+      description: |
+        The page's category by tag or type (`determineCategoryTag`). It can differ from
+        `section`: a content type tagged `tech-geo` is category `tech-geo` in section `onsite`.
+    tags:
+      type: array
+      items:
+        type: string
+      description: The card's tags as the page shows them (category added, type words dropped).
+    displayType:
+      type: string
+      description: |
+        The type the page routes by: `social-community` or `earned-content` for a
+        `generic-opportunity` in the social or earned list, else the stored type.
+    synthetic:
+      type: [string, 'null']
+      enum: [llm-blocked, null]
+      description: |
+        `llm-blocked` for the one Robots card the page builds from the first `llm-blocked`
+        record (key `techgeo-llm-blocked`), next to that record's own card when it is tagged.
+        `null` for every other card.
+    figures:
+      $ref: '#/LeanOpportunityIndexCardFigures'
+
+LeanOpportunityIndexCardFigures:
+  type: object
+  additionalProperties: false
+  required: [issues, projectedTrafficLost, projectedTrafficValue]
+  description: |
+    The cheap card figures. Prerender figures (URLs affected, content gain) are not here: they
+    need the suggestion content and the deployment files of the site; read the prerender view.
+  properties:
+    issues:
+      type: [integer, 'null']
+      minimum: 0
+      description: |
+        The "N issues" count: the length of the record's `guidance.recommendations` array, `0`
+        included (the page shows nothing for 0). `null` when there is no such array, and on the
+        Robots and prerender cards.
+    projectedTrafficLost:
+      type: [number, 'null']
+      description: |
+        The record's `data.projectedTrafficLost` when it is a finite number, on `onsite` and
+        `offsite` cards (the page shows it when it is not 0); else `null`.
+    projectedTrafficValue:
+      type: [number, 'null']
+      description: As `projectedTrafficLost`, for `data.projectedTrafficValue`.
+
+LeanOpportunityIndexTrial:
+  type: object
+  additionalProperties: false
+  required: [tier, gatingSkipped]
+  description: |
+    The organization's trial facts. Which card types a trial user may open, the lock and the
+    admin preview stay in the client: they depend on the client's selected site and user.
+  properties:
+    tier:
+      type: [string, 'null']
+      description: |
+        The routed organization's LLMO entitlement tier (for example `FREE_TRIAL` or `PAID`);
+        `null` when it has none or the read failed (`entitlement-unavailable`).
+    gatingSkipped:
+      type: boolean
+      description: |
+        `FT_LLMO-3771` for the organization: trial gating is skipped. `false` when LaunchDarkly
+        cannot answer (`flags-unavailable`), as on the page.
 
 # ── Serenity SEO (organic search) read surface ──
 # GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/seo/{operation}
