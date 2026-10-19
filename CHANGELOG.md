@@ -1,3 +1,15 @@
+# [1.869.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.868.2...v1.869.0) (2026-10-19)
+
+
+### Bug Fixes
+
+* **serenity:** fail fast on terminal Semrush sub-workspace provisioning status (LLMO-7352) ([#19](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/19)) ([1145e5f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1145e5f0450b6d9ed4f7978eae74da3c43e7b3b9))
+
+
+### Features
+
+* **opportunity-view:** the opportunity index applies the Opportunities page card rules (LLMO-8467) ([#212](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/212)) ([6624a6b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6624a6b41ca9ddc7b598573e56d864739c13fae0)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.868.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.868.1...v1.868.2) (2026-10-19)
 
 
