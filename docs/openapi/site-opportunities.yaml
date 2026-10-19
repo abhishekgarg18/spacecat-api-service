@@ -1827,9 +1827,9 @@ site-opportunity-suggestions-edge-live-preview:
     summary: |
       Fetch live content from a URL using Edge Optimize specific User-Agent
     description: |
-      Fetches live content from a given URL using the Edge Optimize specific User-Agent.
-      This is useful for previewing what content is currently deployed or accessible
-      from a specific URL.
+      Fetches live content for a suggestion using the Edge Optimize specific User-Agent.
+      New clients should provide suggestionId so the server resolves the approved URL.
+      The url field remains supported for backward compatibility.
     tags:
       - opportunity-suggestions
     requestBody:
@@ -1838,13 +1838,18 @@ site-opportunity-suggestions-edge-live-preview:
         application/json:
           schema:
             type: object
-            required:
-              - url
+            anyOf:
+              - required: [suggestionId]
+              - required: [url]
             properties:
+              suggestionId:
+                type: string
+                format: uuid
+                description: The suggestion whose stored URL should be previewed
               url:
                 type: string
                 format: uri
-                description: The URL to fetch content from
+                description: Legacy URL input; only use for backward compatibility
                 example: https://www.lovesac.com/sactionals
     responses:
       '200':

@@ -3899,21 +3899,14 @@ function SuggestionsController(ctx, sqs, env) {
       return badRequest('No data provided');
     }
 
-    const { url } = context.data;
+    const { url: requestedUrl, suggestionId } = context.data;
 
-    // Validate URL
-    if (!hasText(url)) {
+    if (!suggestionId && !hasText(requestedUrl)) {
       return badRequest('URL is required');
     }
 
-    // Validate URL format
-    try {
-      const parsedUrl = new URL(url); // throws if invalid
-      if (!parsedUrl.protocol.startsWith('http')) {
-        return badRequest('Invalid URL format: only HTTP/HTTPS URLs are allowed');
-      }
-    } catch (error) {
-      return badRequest('Invalid URL format');
+    if (suggestionId && !isValidUUID(suggestionId)) {
+      return badRequest('Suggestion ID required');
     }
 
     const site = await Site.findById(siteId);
@@ -3928,6 +3921,29 @@ function SuggestionsController(ctx, sqs, env) {
     const opportunity = await Opportunity.findById(opportunityId);
     if (!opportunity || opportunity.getSiteId() !== siteId) {
       return notFound('Opportunity not found');
+    }
+
+    let url = requestedUrl;
+    if (suggestionId) {
+      const suggestion = await Suggestion.findById(suggestionId);
+      if (!suggestion || suggestion.getOpportunityId() !== opportunityId) {
+        return notFound('Suggestion not found');
+      }
+
+      url = getSuggestionUrl(suggestion.getData(), opportunity);
+      if (!hasText(url)) {
+        return badRequest('Suggestion URL is required');
+      }
+    }
+
+    // Validate URL
+    try {
+      const parsedUrl = new URL(url); // throws if invalid
+      if (!parsedUrl.protocol.startsWith('http')) {
+        return badRequest('Invalid URL format: only HTTP/HTTPS URLs are allowed');
+      }
+    } catch (error) {
+      return badRequest('Invalid URL format');
     }
 
     const fetchStartedAt = Date.now();

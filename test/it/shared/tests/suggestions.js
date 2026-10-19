@@ -19,8 +19,10 @@ import {
   OPPTY_2_ID,
   OPPTY_3_ID,
   OPPTY_4_ID,
+  OPPTY_5_ID,
   SUGG_1_ID,
   SUGG_2_ID,
+  SUGG_5_ID,
   SUGG_10_ID,
   FIX_1_ID,
   FIX_2_ID,
@@ -31,6 +33,7 @@ const BASE = `/sites/${SITE_1_ID}/opportunities/${OPPTY_1_ID}/suggestions`;
 const DENIED_BASE = `/sites/${SITE_3_ID}/opportunities/${OPPTY_3_ID}/suggestions`;
 // Holds SUGG_10, the seeded row whose stored data trips the content denylist.
 const LEGACY_BASE = `/sites/${SITE_1_ID}/opportunities/${OPPTY_4_ID}/suggestions`;
+const EDGE_PREVIEW_BASE = `/sites/${SITE_1_ID}/opportunities/${OPPTY_5_ID}/suggestions`;
 
 /**
  * Asserts that an object has the SuggestionDto shape (full view).
@@ -96,6 +99,49 @@ export default function suggestionTests(getHttpClient, resetData) {
         expect(res.status).to.equal(200);
         expect(res.body).to.be.an('array');
         res.body.forEach((s) => expectSuggestionDto(s));
+      });
+    });
+
+    describe('POST .../suggestions/edge-live-preview', () => {
+      before(() => resetData());
+
+      it('admin: resolves the preview URL from suggestionId', async () => {
+        const http = getHttpClient();
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = async (input, init) => {
+          const requestUrl = typeof input === 'string' ? input : input.url;
+          if (requestUrl === 'https://site1.example.com/a') {
+            return new Response('<html>preview</html>', { status: 200 });
+          }
+          return originalFetch(input, init);
+        };
+        try {
+          const res = await http.admin.post(`${EDGE_PREVIEW_BASE}/edge-live-preview`, {
+            suggestionId: SUGG_5_ID,
+          });
+          expect(res.status).to.equal(200);
+          expect(res.body.status).to.equal('success');
+          expect(res.body.html.url).to.equal('https://site1.example.com/a');
+          expect(res.body.html.content).to.equal('<html>preview</html>');
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      });
+
+      it('admin: rejects a suggestion from another opportunity', async () => {
+        const http = getHttpClient();
+        const res = await http.admin.post(`${BASE}/edge-live-preview`, {
+          suggestionId: SUGG_5_ID,
+        });
+        expect(res.status).to.equal(404);
+      });
+
+      it('admin: rejects a suggestion without a resolvable URL', async () => {
+        const http = getHttpClient();
+        const res = await http.admin.post(`${BASE}/edge-live-preview`, {
+          suggestionId: SUGG_1_ID,
+        });
+        expect(res.status).to.equal(400);
       });
     });
 

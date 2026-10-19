@@ -15990,6 +15990,102 @@ describe('Suggestions Controller', () => {
       expect(body.message).to.equal('No data provided');
     });
 
+    it('should fetch the URL stored on the suggestion when suggestionId is provided', async () => {
+      fetchStub.resolves({
+        ok: true,
+        status: 200,
+        text: sandbox.stub().resolves('<html>Suggestion content</html>'),
+        headers: { get: sandbox.stub() },
+      });
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[0] },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(fetchStub).to.have.been.calledWith('https://example.com');
+    });
+
+    it('should reject a malformed suggestionId before fetching', async () => {
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: 'not-a-uuid' },
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('Suggestion ID required');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
+    it('should return 404 when the suggestion does not exist', async () => {
+      mockSuggestion.findById.withArgs(SUGGESTION_IDS[2]).resolves(null);
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[2] },
+      });
+
+      expect(response.status).to.equal(404);
+      expect((await response.json()).message).to.equal('Suggestion not found');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
+    it('should return 404 when the suggestion belongs to another opportunity', async () => {
+      mockSuggestion.findById.withArgs(SUGGESTION_IDS[1]).resolves({
+        getOpportunityId: () => 'different-opportunity-id',
+        getData: () => ({ url: 'https://example.com' }),
+      });
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[1] },
+      });
+
+      expect(response.status).to.equal(404);
+      expect((await response.json()).message).to.equal('Suggestion not found');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
+    it('should return 400 when a suggestion has no resolvable URL', async () => {
+      mockSuggestion.findById.withArgs(SUGGESTION_IDS[2]).resolves({
+        getOpportunityId: () => OPPORTUNITY_ID,
+        getData: () => ({ title: 'No URL' }),
+      });
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[2] },
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('Suggestion URL is required');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
+    it('should use the suggestion URL when both suggestionId and url are provided', async () => {
+      fetchStub.resolves({
+        ok: true,
+        status: 200,
+        text: sandbox.stub().resolves('<html>Suggestion content</html>'),
+        headers: { get: sandbox.stub() },
+      });
+
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionId: SUGGESTION_IDS[0], url: 'https://client.example/other' },
+      });
+
+      expect(response.status).to.equal(200);
+      expect(fetchStub).to.have.been.calledWith('https://example.com');
+    });
+
     it('should return 400 if URL is missing', async () => {
       const response = await suggestionsController.fetchFromEdge({
         ...context,
