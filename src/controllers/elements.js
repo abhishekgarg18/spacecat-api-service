@@ -4299,8 +4299,9 @@ export default function ElementsController(context, log, env) {
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/dashboard
    * Compact initial load: all ten Sentiment Analysis data elements fetched with bounded
    * concurrency, each table capped at SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT (5) rows,
-   * the leaderboard capped at its own fixed 25-row bound, and Sentiment Over Time
-   * aggregated to day/week/month buckets (see elements-service.js's
+   * the leaderboard sorted by total descending and capped at its own fixed 25-row upper
+   * bound (Semrush returns 10 brands), and Sentiment Over Time aggregated to
+   * day/week/month buckets (see elements-service.js's
    * getSentimentAnalysisDashboard). Returns partial results with a per-block `errors`
    * entry for any element that failed upstream — never a success-shaped empty dataset for
    * a failed block.

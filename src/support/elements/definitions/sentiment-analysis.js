@@ -49,8 +49,10 @@ import {
  *    cards (Positive/Neutral/Negative Sentiment), and OMITTED for Mentions by sentiment.
  *  - `pagination: { limit, offset, sort_columns }` is sent for the four caller-paginated
  *    table routes. The dashboard-only Brand Sentiment Leaderboard returns three sentiment
- *    rows per brand and is normalized into at most
- *    {@link SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS} brands without request pagination.
+ *    rows per brand (10 brands, so 30 rows, in the live payloads) without request
+ *    pagination. SpaceCat folds them into one row per brand, sorts by `total` descending
+ *    then `brand` ascending (the Semrush chart order), and caps the result at
+ *    {@link SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS} brands as an upper bound only.
  *    Sentiment Over Time is also unpaginated: Semrush ignores `auto_bucketing` for this
  *    element and always returns one row per day for the requested window, so SpaceCat
  *    fetches the full daily series UNPAGINATED and aggregates it locally into day/week/
@@ -128,6 +130,10 @@ const PAGINATED_ELEMENTS = Object.freeze(new Set([
   'sentimentChanges', 'productSentiment', 'tagSentiment', 'concepts',
 ]));
 
+/**
+ * Upper bound on leaderboard brands. Semrush returns 10 brands today; this cap only guards
+ * against an unexpectedly large upstream payload and is not the expected row count.
+ */
 export const SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS = 25;
 
 /**
@@ -475,14 +481,6 @@ export function normalizeSentimentAnalysisPage(elementKey, raw, page, key = 'dat
   return { ...envelope, rows: envelope.rows.map(normalize) };
 }
 
-/**
- * Normalizes the Brand Sentiment Leaderboard — a "complete bounded" list (never
- * caller-paginated), capped at {@link SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS}.
- *
- * @param {object} raw
- * @param {string} [key]
- * @returns {{rows: object[], limit: number}}
- */
 function numberValue(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
@@ -517,6 +515,31 @@ function normalizeHttpUrl(value) {
   }
 }
 
+/**
+ * Total order for leaderboard rows: `total` descending, then `brand` ascending by code
+ * unit (locale-independent, so the order is stable across runtimes). Equal brands compare
+ * as 0, so this is a valid comparator on its own, not only on uniquely grouped rows.
+ */
+function compareLeaderboardRows(a, b) {
+  if (a.total !== b.total) {
+    return b.total - a.total;
+  }
+  return a.brand < b.brand ? -1 : Number(a.brand > b.brand);
+}
+
+/**
+ * Normalizes the Brand Sentiment Leaderboard — a "complete bounded" list (never
+ * caller-paginated), capped at {@link SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS}.
+ *
+ * Semrush returns three rows per brand (positive, neutral, negative) sorted by segment
+ * value, so the raw brand order is not the chart order. Rows are therefore sorted the way
+ * the Semrush chart sorts them — `total` descending, then `brand` ascending as a
+ * deterministic tie-breaker — and only then capped, so the cap keeps the highest totals.
+ *
+ * @param {object} raw
+ * @param {string} [key]
+ * @returns {{rows: object[], limit: number}}
+ */
 export function normalizeSentimentAnalysisLeaderboard(raw, key = 'data') {
   const byBrand = new Map();
   for (const row of dataRows(raw, key)) {
@@ -531,8 +554,9 @@ export function normalizeSentimentAnalysisLeaderboard(raw, key = 'data') {
     }
   }
   const rows = [...byBrand.values()]
-    .slice(0, SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS)
-    .map((row) => ({ ...row, total: row.positive + row.neutral + row.negative }));
+    .map((row) => ({ ...row, total: row.positive + row.neutral + row.negative }))
+    .sort(compareLeaderboardRows)
+    .slice(0, SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS);
   return { rows, limit: SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS };
 }
 

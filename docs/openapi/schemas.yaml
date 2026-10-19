@@ -20705,6 +20705,10 @@ SentimentAnalysisLeaderboard:
     rows:
       type: array
       maxItems: 25
+      description: |
+        One row per brand, sorted by `total` descending, then `brand` ascending
+        (the Semrush Brand Sentiment Leaderboard chart order). Semrush returns
+        10 brands; `limit` (25) is only an upper bound, not the expected count.
       items: { $ref: '#/SentimentAnalysisLeaderboardRow' }
     limit: { type: integer, enum: [25] }
 

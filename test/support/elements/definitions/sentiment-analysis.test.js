@@ -363,11 +363,13 @@ describe('sentiment-analysis definitions', () => {
   });
 
   describe('normalizeSentimentAnalysisLeaderboard', () => {
-    it('groups sentiment rows by brand and caps brands at 25', () => {
+    it('caps brands at 25 after sorting, keeping the highest totals', () => {
+      // 40 brands in ascending-total order, so the old first-seen cap would keep the 25
+      // lowest totals.
       const raw = {
         blocks: {
           data: Array.from({ length: 40 }, (_, i) => [
-            { bar: `b${i}`, legend: 'positive', value: 3 },
+            { bar: `b${i}`, legend: 'positive', value: i + 3 },
             { bar: `b${i}`, legend: 'neutral', value: 2 },
             { bar: `b${i}`, legend: 'negative', value: 1 },
           ]).flat(),
@@ -377,8 +379,77 @@ describe('sentiment-analysis definitions', () => {
       expect(result.rows).to.have.lengthOf(25);
       expect(result.limit).to.equal(SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS);
       expect(result.rows[0]).to.deep.equal({
-        brand: 'b0', positive: 3, neutral: 2, negative: 1, total: 6,
+        brand: 'b39', positive: 42, neutral: 2, negative: 1, total: 45,
       });
+      expect(result.rows[24].brand).to.equal('b15');
+      expect(result.rows.map((row) => row.brand)).to.not.include('b14');
+    });
+
+    it('orders brands like the Semrush chart, not by raw segment-value order', () => {
+      // Lovesac US-en reference (LLMO-8526): Semrush sorts the raw rows by segment value,
+      // so first-seen order is Lovesac, Burrow, West Elm, Ikea, Pottery Barn, while the
+      // chart shows Lovesac, West Elm (545.8), Burrow (538.3), Pottery Barn (462.4),
+      // Ikea (458.4).
+      const raw = {
+        blocks: {
+          data: [
+            { bar: 'Lovesac', legend: 'Positive', value: 700 },
+            { bar: 'Burrow', legend: 'Positive', value: 420 },
+            { bar: 'West Elm', legend: 'Positive', value: 410 },
+            { bar: 'Ikea', legend: 'Positive', value: 380 },
+            { bar: 'Pottery Barn', legend: 'Positive', value: 360 },
+            { bar: 'Lovesac', legend: 'Neutral', value: 150 },
+            { bar: 'West Elm', legend: 'Neutral', value: 120 },
+            { bar: 'Burrow', legend: 'Neutral', value: 100 },
+            { bar: 'Pottery Barn', legend: 'Neutral', value: 90 },
+            { bar: 'Ikea', legend: 'Neutral', value: 70 },
+            { bar: 'Lovesac', legend: 'Negative', value: 20 },
+            { bar: 'Burrow', legend: 'Negative', value: 18.3 },
+            { bar: 'West Elm', legend: 'Negative', value: 15.8 },
+            { bar: 'Pottery Barn', legend: 'Negative', value: 12.4 },
+            { bar: 'Ikea', legend: 'Negative', value: 8.4 },
+          ],
+        },
+      };
+      const { rows } = normalizeSentimentAnalysisLeaderboard(raw);
+      expect(rows.map((row) => row.brand)).to.deep.equal([
+        'Lovesac', 'West Elm', 'Burrow', 'Pottery Barn', 'Ikea',
+      ]);
+      expect(rows[1].total).to.be.closeTo(545.8, 1e-9);
+      expect(rows[2].total).to.be.closeTo(538.3, 1e-9);
+    });
+
+    it('breaks total ties by brand ascending, independent of input order', () => {
+      const raw = {
+        blocks: {
+          data: [
+            { bar: 'b', legend: 'positive', value: 5 },
+            { bar: 'c', legend: 'positive', value: 5 },
+            { bar: 'a', legend: 'neutral', value: 5 },
+            { bar: 'd', legend: 'negative', value: 9 },
+          ],
+        },
+      };
+      const { rows } = normalizeSentimentAnalysisLeaderboard(raw);
+      expect(rows.map((row) => row.brand)).to.deep.equal(['d', 'a', 'b', 'c']);
+    });
+
+    it('resolves a total tie at the 25-row boundary by brand ascending', () => {
+      // 24 brands with distinct high totals, then three brands tied for the last slot,
+      // listed in reverse brand order so first-seen order would pick the wrong one.
+      const top = Array.from({ length: 24 }, (_, i) => ({
+        bar: `top${String(i).padStart(2, '0')}`, legend: 'positive', value: 100 + i,
+      }));
+      const tied = ['tie-c', 'tie-b', 'tie-a']
+        .map((bar) => ({ bar, legend: 'neutral', value: 7 }));
+      const raw = { blocks: { data: [...tied, ...top] } };
+      const { rows } = normalizeSentimentAnalysisLeaderboard(raw);
+      expect(rows).to.have.lengthOf(SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS);
+      expect(rows[0].brand).to.equal('top23');
+      expect(rows[24].brand).to.equal('tie-a');
+      const brands = rows.map((row) => row.brand);
+      expect(brands).to.not.include('tie-b');
+      expect(brands).to.not.include('tie-c');
     });
 
     it('returns fewer than 25 rows verbatim (bounded, not padded)', () => {

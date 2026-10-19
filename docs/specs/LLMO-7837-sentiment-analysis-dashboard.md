@@ -179,7 +179,9 @@ The dashboard returns:
 - five Sentiment Change rows;
 - five product rows;
 - five tag rows;
-- the complete bounded brand leaderboard;
+- the complete bounded brand leaderboard, one row per brand, sorted by `total`
+  descending and then `brand` ascending (the Semrush chart order; Semrush returns
+  three rows per brand sorted by segment value, so SpaceCat sets the order, LLMO-8526);
 - bounded Sentiment Over Time points with actual ISO dates;
 - five concept explanation rows;
 - page metadata for every table;
@@ -204,7 +206,8 @@ The API does not return an exact total because Semrush does not provide one.
 - Maximum 2,000 characters for prompts.
 - Maximum 4,000 characters for quotes.
 - Maximum 100 nested text values.
-- Maximum 25 leaderboard brands.
+- Maximum 25 leaderboard brands. Semrush returns 10 brands; 25 is only an upper
+  bound, applied after sorting so it keeps the highest totals.
 - Maximum 366 daily, 262 weekly, or 61 monthly chart buckets.
 
 ### Authorization
