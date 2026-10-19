@@ -187,6 +187,8 @@ import {
   linkSiteToRow,
 } from '../support/serenity/mapping-rows.js';
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
+import { runCreateMarket } from '../support/serenity/handlers/create-market-orchestration.js';
+import { runActivateMarkets } from '../support/serenity/handlers/activate-markets-orchestration.js';
 
 const MAX_ERR_MSG_LEN = 500;
 const BEARER_PREFIX = 'Bearer ';
@@ -906,6 +908,61 @@ function SerenityController(context, log, env) {
     return brand;
   }
 
+  // Collaborators handed to the extracted orchestrations (handlers/*-orchestration.js)
+  // so they capture nothing from this closure.
+  const createMarketDeps = {
+    resolveSiteIdentity,
+    loadBrand,
+    resolveMarketIdentity,
+    getBrandAliases,
+    getBrandUrlSources,
+    getBrandCompetitors,
+    isAsyncPromptGenEnabled,
+    resolveDefaultModelIds,
+    handleCreateMarketSubworkspace,
+    handleCreateMarket,
+    brandPointerReloader,
+    resolveCallerId,
+    ensureMarketSite,
+    linkSiteToRow,
+    logMarketCreated,
+    maybeEnqueueMarketGeneration,
+    resolveBrandName,
+    collectAliasNames,
+    maxTopicsOnCreate: MAX_TOPICS_ON_CREATE,
+  };
+
+  const activateMarketsDeps = {
+    loadBrand,
+    brandPointerReloader,
+    reqCtxOf,
+    logUpstreamError,
+    getBrandIdentity,
+    getBrandBaseSiteId,
+    getBrandAliases,
+    getBrandUrlSources,
+    getBrandCompetitors,
+    updateBrand,
+    persistSemrushBrandBinding,
+    isAsyncPromptGenEnabled,
+    normalizeLanguageCode,
+    ensureSubworkspace,
+    resolveDefaultModelIds,
+    resolveCallerId,
+    handleCreateMarketSubworkspace,
+    ensureMarketSite,
+    linkSiteToLiveRows,
+    maybeEnqueueMarketGeneration,
+    resolveBrandName,
+    collectAliasNames,
+    maxMarkets: MAX_MARKETS,
+    maxTopicsOnCreate: MAX_TOPICS_ON_CREATE,
+    slackOnboardingCreatedBy: SLACK_ONBOARDING_CREATED_BY,
+    brandBaseSiteConflict: BRAND_BASE_SITE_CONFLICT,
+    brandDuplicateActiveName: BRAND_DUPLICATE_ACTIVE_NAME,
+    brandSiteOrgMismatch: BRAND_SITE_ORG_MISMATCH,
+  };
+
   /**
    * Builds the server-side `branded`/`non-branded` `type`-value classifier for the
    * manual prompt create/edit paths (serenity-docs#31). Loads the brand's display
@@ -1545,276 +1602,14 @@ function SerenityController(context, log, env) {
         return auth.error;
       }
       const transport = buildTransport(ctx, imsToken);
-      const requestBody = ctx.data || {};
-      // Optional siteId (LLMO-6405 Phase 2): a market created from an already-
-      // onboarded URL carries its SpaceCat Site UUID, so the client can send
-      // `siteId` instead of a raw `brandDomain`. Captured once for both the
-      // domain derivation and the direct site link below. Absent → unchanged.
-      const suppliedSiteId = hasText(requestBody.siteId) ? requestBody.siteId : null;
-      // A supplied Site is resolved and ownership-checked HERE, before either mode
-      // dispatches, because the id the caller names decides what the market's
-      // project analyses: it lands on `brand_to_semrush_projects.site_id`, the
-      // per-market source of truth for `settings.ai.primary_url`. Neither handler
-      // can make that check — the sub-workspace one has no Site access, and the
-      // flat one has no organization — so a Site from another organization would
-      // otherwise be recorded verbatim and point this project at someone else's
-      // site. Unresolvable and cross-org both answer the same 400: whether the id
-      // is unknown or simply not yours is not the caller's business.
-      let suppliedSiteIdentity = null;
-      if (suppliedSiteId) {
-        const orgId = ctx?.params?.spaceCatId;
-        suppliedSiteIdentity = await resolveSiteIdentity(
-          ctx.dataAccess,
-          suppliedSiteId,
-          log,
-          orgId,
-        );
-        if (!suppliedSiteIdentity?.domain || !hasText(suppliedSiteIdentity.domain)) {
-          return createResponse(
-            { error: 'invalidRequest', message: 'siteId did not resolve to a site domain' },
-            400,
-          );
-        }
-      }
-      let result;
-      if (auth.mode === 'subworkspace') {
-        const brand = await loadBrand(ctx, auth.brandUuid);
-        // The subworkspace create handler has no Site access (narrowed dataAccess),
-        // so derive the Semrush project domain HERE via the same shared rule the
-        // flat handler uses (resolveMarketIdentity, markets.js): a resolving siteId
-        // is authoritative over any brandDomain also sent; brandDomain is consulted
-        // only when no siteId was supplied; a supplied-but-unresolvable siteId is a
-        // hard 400 (see the pre-check above — suppliedSiteIdentity is already
-        // guaranteed non-null here whenever a siteId was supplied). Both branches go
-        // through the one function so this call site cannot silently diverge from
-        // the flat handler's. `primaryUrl` is always DERIVED here, never taken from
-        // the request — unlike the flat handler, which does trust a caller-supplied
-        // primaryUrl when deriving from brandDomain. That primaryUrl is not part of
-        // the documented create-market contract on this path, and passing a
-        // caller's value straight through would put an unvalidated string on the
-        // Semrush project, so it is deliberately omitted from the call below.
-        const identity = resolveMarketIdentity(
-          suppliedSiteIdentity,
-          !!suppliedSiteId,
-          requestBody.brandDomain,
-          undefined,
-        );
-        // Only `primaryUrl` can carry a subpath — `brandDomain` is a bare FQDN
-        // because a path there is rejected upstream. The two travel together —
-        // resolveMarketIdentity never resolves one without the other — so both
-        // are assigned the same way, with no separate null-coalescing on either.
-        const effectiveBody = {
-          ...requestBody,
-          brandDomain: identity.domain,
-          primaryUrl: identity.primaryUrl,
-        };
-        // Brand aliases are brand-level but region-scoped: the create handler
-        // clamps each to the new market's region before writing brand_names.
-        const brandAliases = await getBrandAliases(
-          auth.brandUuid,
-          ctx.dataAccess.services.postgrestClient,
-        );
-        // Brand URLs (own sites + social + earned) are brand-level too: read the
-        // persisted set and push it onto the new market.
-        const brandUrlSources = await getBrandUrlSources(
-          auth.brandUuid,
-          ctx.dataAccess.services.postgrestClient,
-        );
-        // Competitors ("other brands to track") merge into the new market's CI list.
-        const competitors = await getBrandCompetitors(
-          auth.brandUuid,
-          ctx.dataAccess.services.postgrestClient,
-        );
-        // Optional prompt/topic generation for this market, defaulting to off so
-        // the endpoint's behavior is unchanged unless the caller opts in.
-        const genMarketTopics = effectiveBody.generatePrompts === true;
-        // Async prompt generation (flag-gated, #3194): when on, the market is
-        // created WITHOUT synchronous generation, and prompts are generated by the
-        // async DRS-backed producer after the 201 below (additive `promptGeneration`
-        // handle). Default off → unchanged synchronous behavior.
-        const asyncGenMarket = isAsyncPromptGenEnabled(ctx.env) && genMarketTopics;
-        const syncGenMarketTopics = genMarketTopics && !asyncGenMarket;
-        // LLMO-6554: this brand is already active, so its sub-workspace (and
-        // likely other markets) already exists — mirror whichever models those
-        // markets already track, falling back to the canonical net-new default
-        // only if none of them has any (see resolveDefaultModelIds). Without
-        // this, "Add Market" on an active brand attached zero models and its publish hit the
-        // upstream project/prompt limit contract.
-        const newMarketModelIds = await resolveDefaultModelIds(
-          transport,
-          /** @type {string} */ (auth.workspaceId),
-          auth.brandUuid,
-          log,
-        );
-        result = await handleCreateMarketSubworkspace(
-          transport,
-          brand,
-          auth.parentWorkspaceId ?? '',
-          effectiveBody,
-          log,
-          null,
-          brandPointerReloader(ctx, auth.brandUuid),
-          {
-            modelIds: newMarketModelIds,
-            generateTopics: syncGenMarketTopics,
-            topicCap: syncGenMarketTopics ? MAX_TOPICS_ON_CREATE : 0,
-            brandAliases,
-            brandUrlSources,
-            competitors,
-            env: ctx.env,
-            writeDeadline,
-            // auth.brandUuid is an already-persisted brand row here (loadBrand
-            // above), so the mapping-row upsert's FK to brands is satisfied —
-            // see mapping-rows.js upsertMappingRow doc.
-            // Narrowed to the one model the mapping-row helpers touch (defense
-            // in depth: this options bag flows into markets-subworkspace.js and
-            // shouldn't carry access to unrelated tables).
-            dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
-            // Sub-workspace titles are bare brand names, so ensureSubworkspace needs the Brand
-            // collection to tell this brand's own interrupted create from a same-named sibling
-            // brand's workspace. Only consulted when this brand has no sub-workspace yet.
-            brandCollection: ctx.dataAccess.Brand,
-            // serenity-docs#72 §5: feeds the quota-rejection Slack alert (opt-in via
-            // SERENITY_QUOTA_ALERTS_ENABLED) — never required, a no-op when unset.
-            orgId: ctx?.params?.spaceCatId,
-            // Caller identity for the created_* stamp on any generated prompt
-            // (LLMO-6289) — from the auth profile, never the upstream bearer.
-            callerId: resolveCallerId(ctx),
-          },
-        );
-        // Mirror this market as a SpaceCat Site (+ brand_sites link), once its
-        // Semrush project is created. Best-effort: never fails a live market.
-        if (result?.status === 201) {
-          const linkedSiteId = await ensureMarketSite(ctx, {
-            // The org from the route, which is the same org the brand belongs to
-            // (resolveBrandUuid scopes the brand lookup to it). It cannot come
-            // from the Brand model: that schema deliberately does not map
-            // `organization_id` (brand.schema.js), so there is no accessor for it
-            // — and asking for one yields `undefined`, which `ensureMarketSite`
-            // treats as bad input and returns null for WITHOUT logging. That is
-            // the one silent path it has, which is why a market never carried a
-            // site despite every visible step succeeding.
-            organizationId: ctx?.params?.spaceCatId,
-            brandId: auth.brandUuid,
-            // The url this market TRACKS, which is what its Site must mirror —
-            // `brandDomain` is the host it is filed under and drops any subpath.
-            // The two coincide whenever both derive from one input; they part as
-            // soon as a market carries a url of its own, and the Site must follow
-            // the tracked value, never the host.
-            domain: effectiveBody.primaryUrl ?? effectiveBody.brandDomain,
-            // When the caller supplied a siteId, link THAT site directly (skip the
-            // domain→Site find-or-create); the client already holds the identity.
-            siteId: suppliedSiteId ?? undefined,
-            updatedBy: 'serenity-create-market',
-            // Market-create: the brand_sites mirror is best-effort, so bind the
-            // market↔site on the mapping row (what the DTO surfaces) even if that
-            // secondary mirror write doesn't land (LLMO-6405). Unlike activate, a
-            // mirror hiccup must not leave the just-created market with no siteId.
-            requireLink: false,
-            log,
-          });
-          // Bind the market↔site on THIS market's row — the per-market source of
-          // truth for the url its project tracks, and what the sub-workspace
-          // list/get enrichment surfaces. Scoped to the one row named by the new
-          // project id: a market created against its own url must not have that
-          // site spread across whichever sibling rows are unlinked (mapping-rows.js).
-          // `in` rather than a cast: the handler returns a success|error union
-          // that a `status === 201` test cannot narrow, and this both satisfies
-          // that and stays a real runtime guard — a future error shape reaching
-          // here feeds no id to the link instead of `undefined` silently.
-          const projectId = result.body && 'projectId' in result.body
-            ? result.body.projectId
-            : null;
-          if (projectId) {
-            await linkSiteToRow(ctx.dataAccess, projectId, linkedSiteId, log);
-          } else {
-            // Unreachable while the handler keeps its 201 contract (a created
-            // market always names its project). Worth a line if that ever
-            // changes: the market silently keeps no site otherwise, which is
-            // exactly the failure this whole path exists to have fixed.
-            log?.warn?.('serenity create-market: 201 without a projectId — market left unlinked', {
-              brandId: auth.brandUuid, siteId: linkedSiteId,
-            });
-          }
-          // Logged unconditionally on the outer `status === 201`, NOT nested inside
-          // `if (projectId)` — a malformed 201 body still deserves the create-market
-          // event (with `semrushProjectId: null`) so ops isn't blind to it, and it
-          // matches the flat handler's own unconditional log. The cast below is a
-          // type ASSERTION (not the `projectId` runtime guard above): TS accepts it
-          // directly off the `status === 201` narrowing without also needing the
-          // `'projectId' in` check, because that check exists for the DB link's
-          // runtime safety, not for this cast's type-checking.
-          {
-            const successBody = /** @type {MarketCreateSuccessBody} */ (result.body);
-            logMarketCreated(log, {
-              brandId: auth.brandUuid,
-              geoTargetId: successBody.geoTargetId,
-              languageCode: successBody.languageCode,
-              // The supplied/resolved siteId, not `linkedSiteId` — the brand_sites
-              // mirror write is best-effort and can fail independently of a valid
-              // siteId being supplied, which would otherwise log a null siteId for
-              // a market that in fact had one. Matches the flat handler's own
-              // telemetry, which reports the supplied siteId the same way.
-              siteId: suppliedSiteId ?? null,
-              brandDomain: effectiveBody.brandDomain,
-              primaryUrl: effectiveBody.primaryUrl,
-              semrushWorkspaceId: successBody.workspaceId,
-              semrushProjectId: projectId,
-              generatePrompts: genMarketTopics,
-              promptCount: successBody.promptCount,
-            });
-          }
-
-          // Async prompt generation: enqueue the DRS-backed producer for this
-          // just-created market and annotate the response so the UI can poll.
-          if (asyncGenMarket && projectId) {
-            // Best-effort: an async-generation enqueue failure must never 500 (or
-            // otherwise fail) a market that was already created + published — the
-            // same fault isolation activate/createBrandForOrg use. The market simply
-            // stands without a promptGeneration handle; the user can retry.
-            try {
-              const successBody2 = /** @type {MarketCreateSuccessBody} */ (result.body);
-              const org = await ctx.dataAccess.Organization.findById(ctx?.params?.spaceCatId);
-              const promptGeneration = await maybeEnqueueMarketGeneration(ctx, {
-                enabled: true,
-                generateRequested: true,
-                producerParams: {
-                  transport,
-                  brandId: auth.brandUuid,
-                  siteId: suppliedSiteId ?? undefined,
-                  imsOrgId: org?.getImsOrgId?.() ?? ctx?.params?.spaceCatId,
-                  workspaceId: successBody2.workspaceId ?? auth.workspaceId,
-                  geoTargetId: successBody2.geoTargetId,
-                  languageCode: successBody2.languageCode,
-                  market: effectiveBody.market,
-                  brandDomain: effectiveBody.brandDomain,
-                  baseUrl: effectiveBody.primaryUrl ?? effectiveBody.brandDomain,
-                  brand: resolveBrandName(effectiveBody),
-                  aliases: collectAliasNames(brandAliases),
-                  callerId: resolveCallerId(ctx),
-                },
-              });
-              if (promptGeneration) {
-                result.body = /** @type {any} */ ({ ...result.body, promptGeneration });
-              }
-            } catch (e) {
-              log?.warn?.('serenity create-market: async prompt-generation enqueue failed (non-fatal)', {
-                brandId: auth.brandUuid, market: effectiveBody.market, error: e?.message,
-              });
-            }
-          }
-        }
-      } else {
-        // Flat handler self-derives brandDomain from siteId (it has Site access).
-        result = await handleCreateMarket(
-          transport,
-          ctx.dataAccess,
-          auth.brandUuid,
-          auth.workspaceId,
-          requestBody,
-          log,
-        );
-      }
+      const result = await runCreateMarket({
+        ctx,
+        auth,
+        transport,
+        writeDeadline,
+        log,
+        deps: createMarketDeps,
+      });
       return createResponse(result.body, result.status);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2432,609 +2227,16 @@ function SerenityController(context, log, env) {
       if (auth.error) {
         return auth.error;
       }
-      // authorize() guarantees a resolved brand (it 404s a missing one), but the
-      // `{ error } | { brandUuid, ... }` union leaves `brandUuid` typed
-      // `string | undefined`. Assert the non-null invariant once for the typed
-      // data-access helpers below.
-      // eslint-disable-next-line prefer-destructuring
-      const brandUuid = /** @type {string} */ (auth.brandUuid);
-      const body = ctx.data || {};
       const transport = buildTransport(ctx, imsToken);
-      const brand = await loadBrand(ctx, brandUuid);
-      // SITES-49448: brands.pending_semrush_provisioning (the wizard's "Save as
-      // pending" stash) is retired — markets, primary URL, and generatePrompts
-      // come from the request body only. A reactivation re-supplies them.
-      // Whether to generate topics/prompts for the provisioned project(s);
-      // default false preserves the historical activate behavior (projects
-      // published without generated prompts).
-      const generatePrompts = body.generatePrompts === true;
-      // Async prompt generation (flag-gated, #3194): when on, markets publish
-      // without synchronous generation and the DRS-backed producer is enqueued
-      // per live market after the loop. Default off → unchanged behavior.
-      const asyncGenActivate = isAsyncPromptGenEnabled(ctx.env) && generatePrompts;
-      const syncGenPrompts = generatePrompts && !asyncGenActivate;
-      const wasPending = brand.getStatus?.() === 'pending';
-      const completeOnboarding = body.completeOnboarding === true;
-      let onboardingBaseSiteId = null;
-      if (completeOnboarding) {
-        const identity = await getBrandIdentity(
-          ctx?.params?.spaceCatId,
-          brandUuid,
-          ctx.dataAccess.services.postgrestClient,
-        );
-        if (identity?.createdBy !== SLACK_ONBOARDING_CREATED_BY) {
-          throw new ErrorWithStatusCode('Full pending-brand onboarding is only available for Slack-onboarded brands', 400);
-        }
-        if (!identity.baseSiteId || !hasText(body.brandDomain)
-          || !Array.isArray(body.markets) || body.markets.length === 0
-          || body.markets.length > MAX_MARKETS
-          || body.markets.some((m) => !m || !/^[A-Za-z]{2}$/.test(m.market)
-            || !normalizeLanguageCode(m.languageCode))) {
-          throw new ErrorWithStatusCode('Full onboarding requires a primary site, brandDomain, and explicit markets with languages', 400);
-        }
-        onboardingBaseSiteId = identity.baseSiteId;
-      }
-      // The Semrush project domain: the request's brandDomain.
-      // SITES-49448 retired the pending_semrush_provisioning stash, so brandDomain
-      // now comes from the request body only (no stashed-URL fallback).
-      const { brandDomain } = body;
-      const suppliedUrlOrDomain = hasText(brandDomain);
-      // serenity-docs#348: the FULL tracked URL (subdomain/subpath preserved),
-      // threaded to the market handler so it PATCHes `settings.ai.primary_url`.
-      // Unlike `brandDomain` above (host-only) this keeps the raw tracked URL
-      // intact; the handler normalizes it via `siteIdentityFromUrlString`.
-      // Precedence mirrors markets.js (body.primaryUrl > body.brandDomain): a
-      // body-threaded full URL wins, else the host-only body.brandDomain as a
-      // last resort. (The stashed-wizard-URL tier is gone with SITES-49448.)
-      const brandDomainFallback = hasText(brandDomain) ? brandDomain : null;
-      const brandPrimaryUrl = hasText(body.primaryUrl)
-        ? body.primaryUrl
-        : brandDomainFallback;
-
-      // Ordinary pending approval creates only the sub-workspace. Slack completion
-      // opts into the project path below. Both paths require a primary site before
-      // provisioning: the active-brand DB constraint rejects legacy drafts without one.
-      const ensureActivationSubworkspace = async (createReadiness) => {
-        try {
-          return await ensureSubworkspace(
-            transport,
-            brand,
-            auth.parentWorkspaceId ?? '',
-            log,
-            {},
-            brandPointerReloader(ctx, auth.brandUuid),
-            {
-              createReadiness,
-              brandCollection: ctx?.dataAccess?.Brand,
-              persistBinding: (model, id) => persistSemrushBrandBinding(
-                model,
-                id,
-                ctx.dataAccess.services.postgrestClient,
-              ),
-            },
-          );
-        } catch (e) {
-          const unwrapped = unwrapTransportCause(e);
-          if (isSemrushTransportError(unwrapped) && unwrapped.status === 403) {
-            const workspaceAuthError = new ErrorWithStatusCode(
-              'Semrush denied access while provisioning this brand\'s workspace. '
-                + 'The signed-in account may be missing workspace-admin access on '
-                + 'the brand\'s parent Semrush workspace.',
-              403,
-            );
-            workspaceAuthError.code = ERROR_CODES.SEMRUSH_WORKSPACE_ADMIN_REQUIRED;
-            /** @type {{ serenityLogged?: boolean }} */ (workspaceAuthError).serenityLogged = true;
-            logUpstreamError(log, 'Serenity upstream error', unwrapped, reqCtxOf(ctx, auth));
-            throw workspaceAuthError;
-          }
-          throw e;
-        }
-      };
-      if (wasPending && !completeOnboarding) {
-        const existingSiteId = await getBrandBaseSiteId(
-          /** @type {string} */ (ctx?.params?.spaceCatId),
-          brandUuid,
-          ctx.dataAccess.services.postgrestClient,
-        );
-        if (!existingSiteId) {
-          throw new ErrorWithStatusCode(`Brand has no onboarded primary site: ${brandUuid}`, 400);
-        }
-        // Approval without markets links the workspace immediately; project
-        // provisioning below uses the normal readiness poll before creating slices.
-        const pendingWorkspaceId = await ensureActivationSubworkspace('skip');
-        let pendingActivateSucceeded = true;
-        if (typeof brand.setStatus === 'function') {
-          brand.setStatus('active');
-        }
-        try {
-          await brand.save();
-        } catch (saveError) {
-          pendingActivateSucceeded = false;
-          log.error('serenity activate: SERENITY_ACTIVATE_SAVE_DIVERGENCE — sub-workspace ensured upstream but failed to persist active status', {
-            brandId: auth.brandUuid,
-            semrushWorkspaceId: pendingWorkspaceId,
-            error: saveError?.message,
-          });
-        }
-        log.info('serenity activate: completed (pending → active, sub-workspace only)', {
-          brandId: auth.brandUuid,
-          semrushWorkspaceId: pendingWorkspaceId,
-          fullySucceeded: pendingActivateSucceeded,
-        });
-        if (pendingActivateSucceeded) {
-          return createResponse(
-            { brandId: auth.brandUuid, status: 'active', markets: [] },
-            200,
-          );
-        }
-        // Sub-workspace ensured upstream but the active flip did not persist — the
-        // brand stays pending; a retry converges (the sub-workspace 409s idempotently).
-        return createResponse(
-          {
-            brandId: auth.brandUuid,
-            status: 'pending',
-            error: 'serenityActivationIncomplete',
-            message: 'Sub-workspace provisioned but the active status could not be persisted.',
-            markets: [],
-          },
-          502,
-        );
-      }
-
-      // ----- Sub-workspace-only activation (no primary URL → no project) -----
-      // Reactivation of an already-ACTIVE brand with no primary URL — a no-op flip.
-      // (A pending brand never reaches here; it returned above.) Ensure its
-      // sub-workspace and re-affirm active.
-      if (!hasText(brandDomain)) {
-        // A URL/domain WAS supplied but did not resolve to a hostname → bad input.
-        // Fail fast (a silent fallback would mask the typo).
-        if (suppliedUrlOrDomain) {
-          throw new ErrorWithStatusCode('brandDomain is required to provision a Semrush market', 400);
-        }
-        if (generatePrompts) {
-          throw new ErrorWithStatusCode('A primary URL is required to generate prompts', 400);
-        }
-        const bareWorkspaceId = await ensureSubworkspace(
-          transport,
-          brand,
-          auth.parentWorkspaceId ?? '',
-          log,
-          {},
-          brandPointerReloader(ctx, auth.brandUuid),
-          {
-            // createReadiness 'skip' (LLMO-6569): bare reactivation of an already-active brand is
-            // sub-workspace-only (no project/prompts), so skip the settle poll — same safety and
-            // orphan-window rationale as the pending→active branch above.
-            createReadiness: 'skip',
-            brandCollection: ctx?.dataAccess?.Brand,
-            persistBinding: (model, id) => persistSemrushBrandBinding(
-              model,
-              id,
-              ctx.dataAccess.services.postgrestClient,
-            ),
-          },
-        );
-        let bareSucceeded = true;
-        if (typeof brand.setStatus === 'function') {
-          brand.setStatus('active');
-        }
-        try {
-          await brand.save();
-        } catch (saveError) {
-          // An already-active brand's re-flip failed transiently; it stays active
-          // (the flip was a no-op anyway). Log and return 207.
-          bareSucceeded = false;
-          log.error('serenity activate: SERENITY_ACTIVATE_SAVE_DIVERGENCE — sub-workspace ensured upstream but failed to persist active status', {
-            brandId: auth.brandUuid,
-            semrushWorkspaceId: bareWorkspaceId,
-            error: saveError?.message,
-          });
-        }
-        log.info('serenity activate: completed (sub-workspace only, active reactivation)', {
-          brandId: auth.brandUuid,
-          semrushWorkspaceId: bareWorkspaceId,
-          fullySucceeded: bareSucceeded,
-        });
-        return createResponse(
-          { brandId: auth.brandUuid, status: 'active', markets: [] },
-          bareSucceeded ? 200 : 207,
-        );
-      }
-
-      // ----- Project activation (primary URL present) -----
-      // Markets come from the body (reactivation). A URL with no market supplied
-      // provisions a single US/EN fallback project — the same default
-      // brand-provisioning.js applies on the direct-create path.
-      const requestedMarkets = Array.isArray(body.markets) ? body.markets : [];
-      const markets = requestedMarkets.length > 0
-        ? requestedMarkets
-        : [{ market: 'US', languageCode: 'en' }];
-      if (markets.length > MAX_MARKETS) {
-        throw new ErrorWithStatusCode(`markets must not exceed ${MAX_MARKETS} entries`, 400);
-      }
-      // Read brand-level configuration once and apply it to every market.
-      const brandAliases = await getBrandAliases(
-        brandUuid,
-        ctx.dataAccess.services.postgrestClient,
-      );
-      // Brand URLs are brand-level: read once, push per market.
-      const brandUrlSources = await getBrandUrlSources(
-        brandUuid,
-        ctx.dataAccess.services.postgrestClient,
-      );
-      // Competitors are brand-level too: read once, merge per market.
-      const competitors = await getBrandCompetitors(
-        brandUuid,
-        ctx.dataAccess.services.postgrestClient,
-      );
-
-      // Ensure the sub-workspace ONCE for the whole batch, then create each market against the
-      // resolved workspace. (Calling ensureSubworkspace per market would re-poll N times —
-      // seconds of redundant settling that risks the Lambda timeout.)
-      const workspaceId = completeOnboarding
-        ? await ensureActivationSubworkspace(undefined)
-        : await ensureSubworkspace(
-          transport,
-          brand,
-          auth.parentWorkspaceId ?? '',
-          log,
-          {},
-          brandPointerReloader(ctx, auth.brandUuid),
-          {
-            brandCollection: ctx?.dataAccess?.Brand,
-            persistBinding: (model, id) => persistSemrushBrandBinding(
-              model,
-              id,
-              ctx.dataAccess.services.postgrestClient,
-            ),
-          },
-        );
-      // LLMO-6554: resolved ONCE for the whole batch (same brand, so every market
-      // in this request gets the same default) — mirrors whichever models the
-      // brand's existing markets already track, falling back to the canonical
-      // net-new default set when none do. A per-market `modelIds` in the body
-      // still wins when supplied (see marketModelIds below), preserving the
-      // override for any API-driven caller.
-      const defaultModelIds = await resolveDefaultModelIds(
+      const result = await runActivateMarkets({
+        ctx,
+        auth,
         transport,
-        workspaceId,
-        brandUuid,
+        writeDeadline,
         log,
-      );
-      // Caller identity for the created_* stamp on generated prompts, resolved
-      // ONCE for the whole activate batch (LLMO-6289) — from the auth profile,
-      // never the forwarded upstream bearer.
-      const callerId = resolveCallerId(ctx);
-      const results = [];
-      for (const m of markets) {
-        const createBody = {
-          market: m.market,
-          languageCode: m.languageCode,
-          brandDomain,
-          primaryUrl: brandPrimaryUrl ?? undefined,
-          brandNames: body.brandNames,
-          brandDisplayName: body.brandDisplayName,
-          name: m.name,
-        };
-        // AI models (LLMs) the draft staged for this market (or that the activate
-        // request supplied). handleCreateMarketSubworkspace reads them from its
-        // OPTIONS arg (NOT the body) and attaches them to the project before
-        // publish; omitted/empty → the resolved default (LLMO-6554) applies.
-        const marketModelIds = Array.isArray(m.modelIds) && m.modelIds.length > 0
-          ? m.modelIds
-          : defaultModelIds;
-        let r;
-        try {
-          // eslint-disable-next-line no-await-in-loop
-          r = await handleCreateMarketSubworkspace(
-            transport,
-            brand,
-            auth.parentWorkspaceId ?? '',
-            createBody,
-            log,
-            workspaceId,
-            null,
-            {
-              modelIds: marketModelIds,
-              // Generate topics/prompts only when the brand opted in. When false
-              // the project is published empty (no prompts) — today's default.
-              // Under async generation the synchronous path is skipped here and
-              // the producer runs after the loop.
-              generateTopics: syncGenPrompts,
-              topicCap: syncGenPrompts ? MAX_TOPICS_ON_CREATE : 0,
-              // SITES-49206: Semrush no longer enforces AI limits, so an empty-units
-              // publish no longer 405s — every market now publishes with 'require'
-              // regardless of whether it has models/prompts attached.
-              publishMode: 'require',
-              confirmPublish: true,
-              brandAliases,
-              brandUrlSources,
-              competitors,
-              env: ctx.env,
-              writeDeadline,
-              // `brand` was loaded via loadBrand above — an already-persisted
-              // row, so the mapping-row upsert's FK to brands is satisfied.
-              // Narrowed to the one model the mapping-row helpers touch — see
-              // the single-market create call site for the same rationale.
-              dataAccess: { BrandSemrushProject: ctx.dataAccess.BrandSemrushProject },
-              // serenity-docs#72 §5: feeds the quota-rejection Slack alert (opt-in via
-              // SERENITY_QUOTA_ALERTS_ENABLED) — never required, a no-op when unset.
-              orgId: ctx?.params?.spaceCatId,
-              callerId,
-            },
-          );
-        } catch (e) {
-          // A single market failing must NOT abort the batch: markets already
-          // published in this loop are live upstream, and aborting would leave
-          // them live while the brand stays pending with no per-market record.
-          // Record the failure and continue; the multi-status response reports
-          // it per market. (A generic message - never the upstream error text,
-          // which carries the gateway URL.)
-          log?.error?.('serenity activate: market create failed', {
-            market: m.market,
-            languageCode: m.languageCode,
-            status: e?.status,
-          });
-          r = {
-            status: e?.status || 502,
-            body: { error: 'serenityUpstreamError', message: 'Market activation failed' },
-          };
-        }
-        // A 202 means accepted, never live. Existing 409 slices require a readable latest `done`,
-        // except a v1-published live project whose async status endpoint returns 404 because it has
-        // never been published through v2.
-        results.push({
-          market: m.market,
-          languageCode: m.languageCode,
-          status: r.status,
-          body: r.body,
-        });
-      }
-
-      // ALL-OR-NOTHING activation. The brand flips to 'active' ONLY when the
-      // full provisioning chain succeeded:
-      //   1. sub-workspace ensured (above; throws → caught → error response),
-      //   2. EVERY market's latest async attempt confirmed done,
-      //   3. the brand is linked to its sub-workspace (semrushWorkspaceId,
-      //      persisted by ensureSubworkspace above), AND
-      //   4. every provisioned market is mirrored as a Site + brand_sites row
-      //      (type='serenity').
-      // If ANY step fails, a brand that was pending STAYS pending — its workspace
-      // pointer is left intact so a retry converges idempotently (live markets
-      // return 409; the site-link re-runs) — and the response is an error. (An
-      // already-active brand re-supplying markets is never downgraded.)
-      const isMarketLive = (result) => {
-        if (result.status !== 201 && result.status !== 409) {
-          return false;
-        }
-        const { body: resultBody } = result;
-        const confirmed = 'publishStatus' in resultBody && resultBody.publishStatus === 'done';
-        const legacyLive = 'alreadyLive' in resultBody && resultBody.alreadyLive === true;
-        return confirmed || legacyLive;
-      };
-      const allMarketsLive = results.length > 0 && results.every(isMarketLive);
-
-      // The brand_sites mirror is now a REQUIRED activation step (NOT
-      // best-effort): run it only once every market is live. Every market in
-      // this batch was provisioned against the single resolved `brandPrimaryUrl`
-      // (the body's tracked URL), so one idempotent ensure on that url links
-      // them all. A null return (any failure: bad input, cross-org, write error)
-      // keeps the brand pending below.
-      //
-      // Mirror the url the projects TRACK, not the host they are filed under.
-      // These markets were just provisioned on `brandPrimaryUrl`; anchoring their
-      // Site — which becomes `brands.site_id` via `baseSiteId` below, and the link
-      // `linkSiteToLiveRows` writes onto the mapping rows — to `brandDomain`
-      // instead would leave a brand analysing `nba.com/kings` recorded against the
-      // root `nba.com` Site. It also stops sibling brands on one apex from
-      // colliding on `brands_base_site_unique`. Identical for a body-supplied
-      // `brandDomain` (a bare FQDN by contract, whose identity is itself); only a
-      // body-threaded `primaryUrl` carrying a subpath moves. A null value is the
-      // same malformed input the project provisioning above already rejected, and
-      // resolves to null here, keeping the brand pending.
-      // Slack completion instead links the existing primary site by id; the caller's
-      // tracked URL must not replace the site already onboarded for that draft.
-      let siteLinked = false;
-      let linkedSiteId = null;
-      if (allMarketsLive) {
-        linkedSiteId = await ensureMarketSite(ctx, {
-          // From the route, not the Brand entity: `brand.schema.js` deliberately
-          // does not map `organization_id`, so no accessor is generated for it and
-          // `brand.getOrganizationId?.()` is always `undefined`. `ensureMarketSite`
-          // reads that as bad input and returns null through its one early return
-          // that logs nothing — every market goes live upstream while the site
-          // link never lands, so activation answers a permanent 207 with
-          // `baseSiteId` never written and nothing warning. The route org is
-          // exact here: authorize() resolved the brand scoped to it.
-          organizationId: ctx?.params?.spaceCatId,
-          brandId: auth.brandUuid,
-          domain: brandPrimaryUrl,
-          // Slack completion must retain the site already onboarded for this brand.
-          ...(onboardingBaseSiteId ? { siteId: onboardingBaseSiteId } : {}),
-          updatedBy: 'serenity-activate',
-          log,
-        });
-        siteLinked = !!linkedSiteId && hasText(linkedSiteId);
-        // Best-effort, scope-guarded to unlinked live rows (mapping-rows.js) —
-        // never overwrites an existing link. All markets in this batch share
-        // one resolved primary URL and thus one mirror Site, so by-brand picks
-        // up every row this batch wrote (including 409/already-live ones).
-        await linkSiteToLiveRows(ctx.dataAccess, auth.brandUuid, linkedSiteId, log);
-      }
-
-      // Async prompt generation: enqueue the DRS-backed producer per freshly-created
-      // market (status 201; a 409 is an already-live idempotent re-activate whose
-      // prompts were handled at first create). Best-effort — a producer hiccup must
-      // never downgrade a live market. Annotates each market's body so the UI polls.
-      if (asyncGenActivate) {
-        const org = await ctx.dataAccess.Organization.findById(ctx?.params?.spaceCatId);
-        const imsOrgId = org?.getImsOrgId?.() ?? ctx?.params?.spaceCatId;
-        const aliases = collectAliasNames(brandAliases);
-        for (const r of results) {
-          if (r.status !== 201 || !r.body || !('geoTargetId' in r.body)) {
-            // eslint-disable-next-line no-continue
-            continue;
-          }
-          const successBody = /** @type {MarketCreateSuccessBody} */ (r.body);
-          try {
-            // eslint-disable-next-line no-await-in-loop
-            const promptGeneration = await maybeEnqueueMarketGeneration(ctx, {
-              enabled: true,
-              generateRequested: true,
-              producerParams: {
-                transport,
-                brandId: auth.brandUuid,
-                siteId: linkedSiteId ?? undefined,
-                imsOrgId,
-                workspaceId: successBody.workspaceId ?? workspaceId,
-                geoTargetId: successBody.geoTargetId,
-                languageCode: successBody.languageCode,
-                market: r.market,
-                brandDomain,
-                baseUrl: brandPrimaryUrl ?? brandDomain,
-                brand: resolveBrandName(body),
-                aliases,
-                callerId,
-              },
-            });
-            if (promptGeneration) {
-              r.body = /** @type {any} */ ({ ...r.body, promptGeneration });
-            }
-          } catch (e) {
-            log?.warn?.('serenity activate: async prompt-generation enqueue failed (non-fatal)', {
-              market: r.market, languageCode: r.languageCode, error: e?.message,
-            });
-          }
-        }
-      }
-
-      let fullySucceeded = allMarketsLive && siteLinked;
-
-      if (fullySucceeded) {
-        try {
-          // Persist status + primary site in ONE atomic write via the
-          // storage helper (the Brand model exposes no site_id setter, so a
-          // model.save() can't set it — this is why Serenity historically never
-          // populated brands.site_id). baseSiteId is the primary domain's mirror
-          // Site (linkedSiteId): a NULL->value first set, allowed on the pending
-          // brand. updateBrand's own guard rejects activating without a base site,
-          // so this is where an active Serenity brand becomes site-anchored — same
-          // authoritative brands.site_id contract as the brandalf activate path.
-          const activatedBrand = await updateBrand({
-            organizationId: ctx?.params?.spaceCatId,
-            brandId: brandUuid,
-            updates: {
-              status: 'active',
-              baseSiteId: linkedSiteId,
-            },
-            postgrestClient: ctx.dataAccess.services.postgrestClient,
-            updatedBy: 'serenity-activate',
-            log,
-          });
-          if (!activatedBrand) {
-            throw new Error('Activation status was not persisted');
-          }
-        } catch (saveError) {
-          fullySucceeded = false;
-          // A primary-site collision requires a different URL, not a blind retry.
-          // Retain the brand's status and the upstream market results.
-          if (saveError?.status === 409
-            && [BRAND_BASE_SITE_CONFLICT, 'siteUrlTaken'].includes(saveError?.code)) {
-            log.info('serenity activate: SERENITY_ACTIVATE_SITE_CONFLICT — primary site already owned by another active brand; status retained', {
-              brandId: auth.brandUuid,
-              semrushWorkspaceId: workspaceId,
-              siteId: linkedSiteId,
-            });
-            return createResponse(
-              {
-                brandId: auth.brandUuid,
-                status: wasPending ? 'pending' : 'active',
-                error: 'serenityActivationSiteConflict',
-                message: 'This site is already the primary URL for another brand',
-                markets: results,
-              },
-              409,
-            );
-          }
-          if (saveError?.status === 409
-            && [
-              BRAND_DUPLICATE_ACTIVE_NAME,
-              BRAND_SITE_ORG_MISMATCH,
-              'shared_sites_not_enabled',
-              'shared_site_not_eligible',
-            ].includes(saveError?.code)) {
-            let { message } = saveError;
-            if (saveError.code === BRAND_DUPLICATE_ACTIVE_NAME) {
-              message = 'A brand with this name is already active in this organization. Rename the brand or reuse the existing one.';
-            } else if (saveError.code === BRAND_SITE_ORG_MISMATCH) {
-              message = 'The primary site must exist and belong to this organization. Choose a primary URL or domain in this organization.';
-            }
-            log.info('serenity activate: SERENITY_ACTIVATE_GUARD_CONFLICT — activation requires corrective action', {
-              brandId: auth.brandUuid,
-              semrushWorkspaceId: workspaceId,
-              siteId: linkedSiteId,
-              code: saveError.code,
-              status: saveError.status,
-            });
-            return createResponse({
-              brandId: auth.brandUuid,
-              status: wasPending ? 'pending' : 'active',
-              error: saveError.code,
-              message,
-              markets: results,
-            }, 409);
-          }
-          // Markets are live upstream, but the status write did not complete.
-          // Each activation request re-reads state before its guarded write.
-          // Preserve per-market results and alert on the divergence.
-          log.error('serenity activate: SERENITY_ACTIVATE_SAVE_DIVERGENCE — markets live + site linked upstream but failed to persist active status', {
-            brandId: auth.brandUuid,
-            semrushWorkspaceId: workspaceId,
-            marketsLive: results.filter(isMarketLive).length,
-            error: saveError?.message,
-            code: saveError?.code,
-            status: saveError?.status,
-          });
-        }
-      }
-
-      const marketsLiveCount = results.filter(isMarketLive).length;
-      log.info('serenity activate: completed', {
-        brandId: auth.brandUuid,
-        semrushWorkspaceId: workspaceId,
-        fullySucceeded,
-        siteLinked,
-        marketsTotal: results.length,
-        marketsLive: marketsLiveCount,
-        marketsFailed: results.length - marketsLiveCount,
+        deps: activateMarketsDeps,
       });
-
-      if (fullySucceeded) {
-        return createResponse(
-          {
-            brandId: auth.brandUuid,
-            status: 'active',
-            baseSiteId: linkedSiteId,
-            markets: results,
-          },
-          200,
-        );
-      }
-
-      // A Slack draft stays pending until every selected market and the site link
-      // succeed. Existing active brands are never demoted on partial failure.
-      return createResponse(
-        {
-          brandId: auth.brandUuid,
-          status: wasPending ? 'pending' : 'active',
-          ...(wasPending ? {
-            error: 'serenityActivationIncomplete',
-            message: 'Activation could not be completed. Check the per-market results and retry onboarding.',
-          } : {}),
-          markets: results,
-        },
-        wasPending ? 502 : 207,
-      );
+      return createResponse(result.body, result.status);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
     }
