@@ -3733,7 +3733,13 @@ describe('SerenityController', () => {
     });
 
     it('activate maps a terminal subworkspace creation failure to its stable 502 token', async () => {
-      const error = new ErrorWithStatusCode('Subworkspace creation failed', 502);
+      // The message here is SYNTHETIC on purpose. This pins mapError's passthrough (status,
+      // `error` token, message) -- NOT workspace-lifecycle's wording, which this test never
+      // invokes because ensureSubworkspace is stubbed. It previously copied the real factory's
+      // text; LLMO-7352 changed that text and the assertion kept passing, quietly documenting a
+      // message the code no longer produces. The stable contract callers branch on is the status
+      // and the token, so the literal is now obviously a fixture.
+      const error = new ErrorWithStatusCode('synthetic upstream failure text', 502);
       error.code = ERROR_CODES.SUBWORKSPACE_CREATION_FAILED;
       ensureSubworkspaceStub.rejects(error);
       getBrandBaseSiteIdStub.resolves('primary-site');
@@ -3744,11 +3750,12 @@ describe('SerenityController', () => {
 
       expect(response.status).to.equal(502);
       expect(body.error).to.equal(ERROR_CODES.SUBWORKSPACE_CREATION_FAILED);
-      expect(body.message).to.equal('Subworkspace creation failed');
+      expect(body.message).to.equal('synthetic upstream failure text');
     });
 
     it('activate maps a workspace readiness timeout without exposing its workspace id', async () => {
-      const error = new ErrorWithStatusCode('Subworkspace creation timed out', 504);
+      // Synthetic message, same reasoning as the 502 case above.
+      const error = new ErrorWithStatusCode('synthetic upstream timeout text', 504);
       error.code = ERROR_CODES.SUBWORKSPACE_CREATION_TIMEOUT;
       ensureSubworkspaceStub.rejects(error);
       getBrandBaseSiteIdStub.resolves('primary-site');
@@ -3759,7 +3766,7 @@ describe('SerenityController', () => {
 
       expect(response.status).to.equal(504);
       expect(body.error).to.equal(ERROR_CODES.SUBWORKSPACE_CREATION_TIMEOUT);
-      expect(body.message).to.equal('Subworkspace creation timed out');
+      expect(body.message).to.equal('synthetic upstream timeout text');
       expect(JSON.stringify(body)).to.not.include(SUBWS);
     });
 

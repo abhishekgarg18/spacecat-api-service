@@ -1180,7 +1180,7 @@ linked Site per distinct market domain.)
 | 404 | `{ message: "Organization has no semrush_workspace_id" }` or `{ error: "marketNotFound" | "promptNotFound" }` | Missing workspace, no `BrandSemrushProject` row for the slice, or upstream prompt id not in the slice |
 | 409 | `{ error: "sliceExists", message }` | `findBySlice` returned a row before the upstream call |
 | 502 | `{ error: "serenityUpstreamError", message }` | Upstream returned a non-2xx; provider-specific detail is logged server-side, not echoed to the client |
-| 502 | `{ error: "subworkspaceCreationFailed", message }` | A readiness check observed the exact terminal status `creation failed` or `invalid subscription`; deactivate the brand before retrying activation |
+| 502 | `{ error: "subworkspaceCreationFailed", message }` | A readiness check observed a TERMINAL sub-workspace status and failed fast rather than polling to the timeout (LLMO-7352). The terminal set is `creation_failed`, `creation failed`, `failed`, `error`, `invalid subscription`, matched after trimming and lower-casing, and is shared with the family-adoption filter so the two cannot disagree. Waiting does not recover it -- the workspace must be re-created; deactivate the brand before retrying activation |
 | 502 | `{ error: "mainBrandBenchmarkInvariant", message }` | LLMO-7421: market create/publish blocked because the project's DRAFT benchmark state does not carry exactly one `main_brand: true` benchmark (see The onboarding flow, step 7). Retryable — a retry re-attempts the ensure/repair. |
 | 504 | `{ error: "subworkspaceCreationTimeout", message }` | A sub-workspace remained in a transient state through the bounded readiness poll |
 | 500 | `{ message }` | Unexpected error; logged with stack via `log.error` |
