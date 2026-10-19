@@ -108,6 +108,45 @@ describe('handlers/classify-prompts-job.js (serenity-docs#33)', () => {
   }
 
   describe('mode: create (default) — CSV-import path', () => {
+    it('updates an existing prompt found after a full first search page', async () => {
+      transport.listPromptsByTags = sinon.stub();
+      transport.listPromptsByTags.onFirstCall().resolves({
+        items: Array.from({ length: 25 }, (_, i) => ({ id: `other-${i}`, name: `great product ${i}`, tags: [] })),
+      });
+      transport.listPromptsByTags.onSecondCall().resolves({
+        items: [{ id: 'existing-prompt', name: ' Great Product ', tags: [] }],
+      });
+      const { classifyPromptsHandler } = await load({
+        intentByTextMap: new Map([['great product', 'Task']]),
+        createAndEnqueueJobStub: sinon.stub(),
+        transport,
+      });
+      const project = { getGeoTargetId: () => 2840, getLanguageCode: () => 'en', getSemrushProjectId: () => 'proj-1' };
+      const result = await classifyPromptsHandler({
+        env: {}, log: fakeLog(), dataAccess: dataAccessFor([project]),
+      }, makeJob({
+        brandId: 'brand-1',
+        semrushWorkspaceId: WORKSPACE,
+        mode: 'promptImport',
+        acceptedAt: new Date().toISOString(),
+        deadlineAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+        input: {
+          kind: 'manual',
+          prompts: [{
+            text: 'great product', geoTargetId: 2840, languageCode: 'en', tagIds: [TAG_IDS.categoryRunningShoes],
+          }],
+        },
+      }), 'token');
+
+      expect(transport.listPromptsByTags).to.have.callCount(2);
+      expect(transport.listPromptsByTags.secondCall.args[2]).to.include({ page: 2, search: 'great product' });
+      expect(result.updated).to.have.lengthOf(1);
+      expect(result.updated[0].semrushPromptId).to.equal('existing-prompt');
+      expect(result.failed).to.be.empty;
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(transport.updatePromptTagsByIds).to.have.been.called;
+    });
+
     it('creates every prompt WITH its classified intent and publishes once per affected project', async () => {
       const intentByTextMap = new Map([['great product', 'Task']]);
       const createAndEnqueueJobStub = sinon.stub();

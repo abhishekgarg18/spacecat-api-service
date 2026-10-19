@@ -44,6 +44,8 @@ import {
   buildExistingPromptIndex,
   MAX_PAGE_LIMIT,
   MAX_PROMPT_INDEX_PAGES,
+  TARGETED_LOOKUP_MAX_PAGES,
+  TARGETED_LOOKUP_LIMIT,
 } from '../../../../src/support/serenity/handlers/prompts.js';
 import { ErrorWithStatusCode } from '../../../../src/support/utils.js';
 import { SerenityTransportError } from '../../../../src/support/serenity/rest-transport.js';
@@ -4677,9 +4679,8 @@ describe('handlers/prompts.js — create is an upsert (existing text replaces ta
     expect(result.failed[0].status).to.equal(502);
   });
 
-  it('targeted lookup: a full page with no exact hit degrades the project (never a false "new")', async () => {
-    // 25 non-matching rows fill the page; the row could be on page 2, so "not found"
-    // is not safe to conclude — the project degrades rather than tag-stack.
+  it('targeted lookup: repeating pages degrade the project (never a false "new")', async () => {
+    // Upstream ignoring page numbers must not be mistaken for a complete search.
     const fullPage = Array.from({ length: 25 }, (_, i) => storedPrompt({ id: `x${i}`, name: `other ${i}` }));
     const listPromptsByTags = sinon.stub().resolves({ items: fullPage });
     const { transport, dataAccess } = setup([], { listPromptsByTags });
@@ -4689,6 +4690,103 @@ describe('handlers/prompts.js — create is an upsert (existing text replaces ta
     expect(transport.createPromptsWithMetadata).to.not.have.been.called;
     expect(result.failed).to.have.lengthOf(1);
     expect(result.failed[0].status).to.equal(502);
+  });
+
+  it('targeted lookup updates a trimmed case-insensitive exact match on page two', async () => {
+    const fullPage = Array.from({ length: 25 }, (_, i) => storedPrompt({ id: `x${i}`, name: `best shoes ${i}` }));
+    const listPromptsByTags = sinon.stub();
+    listPromptsByTags.onFirstCall().resolves({ items: fullPage });
+    listPromptsByTags.onSecondCall().resolves({ items: [storedPrompt({ name: ' Best Shoes ' })] });
+    const { transport, dataAccess } = setup([], { listPromptsByTags });
+
+    const result = await runImport(transport, dataAccess, [importRow('best shoes', ['cat-a'])]);
+
+    expect(listPromptsByTags).to.have.callCount(2);
+    expect(listPromptsByTags.secondCall.args[2]).to.deep.equal({
+      tag_ids: [], search: 'best shoes', page: 2, limit: 25,
+    });
+    expect(result.updated).to.have.lengthOf(1);
+    expect(result.updated[0].semrushPromptId).to.equal(PROMPT_ID);
+    expect(result.failed).to.be.empty;
+    expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+  });
+
+  it('targeted lookup creates only after a short terminal page proves absence', async () => {
+    const listPromptsByTags = sinon.stub();
+    listPromptsByTags.onFirstCall().resolves({ items: Array.from({ length: 25 }, (_, i) => storedPrompt({ id: `x${i}`, name: `best shoes ${i}` })) });
+    listPromptsByTags.onSecondCall().resolves({ items: [] });
+    const { transport, dataAccess } = setup([], { listPromptsByTags });
+
+    const result = await runImport(transport, dataAccess, [importRow('best shoes', ['cat-a'])]);
+
+    expect(listPromptsByTags).to.have.callCount(2);
+    expect(result.created).to.have.lengthOf(1);
+    expect(result.failed).to.be.empty;
+    expect(transport.updatePromptTagsByIds).to.not.have.been.called;
+  });
+
+  for (const failure of ['read error', 'malformed page', 'oversized page', 'malformed row', 'duplicate same-page row', 'repeated short page', 'page cap']) {
+    it(`targeted lookup never creates after a later ${failure}`, async () => {
+      const fullPage = Array.from({ length: 25 }, (_, i) => storedPrompt({ id: `x${i}`, name: `best shoes ${i}` }));
+      const listPromptsByTags = sinon.stub().callsFake((_ws, _pid, { page }) => Promise.resolve({
+        items: fullPage.map((item) => ({ ...item, id: `${page}-${item.id}` })),
+      }));
+      listPromptsByTags.onFirstCall().resolves({ items: fullPage });
+      if (failure === 'read error') {
+        listPromptsByTags.onSecondCall().rejects(new Error('upstream read failed'));
+      }
+      if (failure === 'malformed page') {
+        listPromptsByTags.onSecondCall().resolves({});
+      }
+      if (failure === 'repeated short page') {
+        listPromptsByTags.onSecondCall().resolves({ items: [fullPage[0]] });
+      }
+      if (failure === 'oversized page') {
+        listPromptsByTags.onSecondCall().resolves({
+          items: Array(TARGETED_LOOKUP_LIMIT + 1).fill(fullPage[0]),
+        });
+      }
+      if (failure === 'malformed row') {
+        listPromptsByTags.onSecondCall().resolves({ items: [{ id: 'bad-row', name: null }] });
+      }
+      if (failure === 'duplicate same-page row') {
+        listPromptsByTags.onSecondCall().resolves({
+          items: [
+            storedPrompt({ id: 'new-id', name: 'other' }),
+            storedPrompt({ id: 'new-id', name: 'other' }),
+          ],
+        });
+      }
+      const { transport, dataAccess } = setup([], { listPromptsByTags });
+
+      const result = await runImport(transport, dataAccess, [importRow('best shoes', ['cat-a'])]);
+
+      expect(result.failed).to.have.lengthOf(1);
+      expect(result.created).to.be.empty;
+      expect(transport.createPromptsWithMetadata).to.not.have.been.called;
+      expect(listPromptsByTags.callCount).to.equal(failure === 'page cap' ? TARGETED_LOOKUP_MAX_PAGES : 2);
+    });
+  }
+
+  it('bounds endless full-page searches for multiple texts independently of the corpus cap', async () => {
+    const texts = ['first', 'second', 'third'];
+    const listPromptsByTags = sinon.stub().callsFake(async (_ws, _pid, { page, search }) => ({
+      items: Array.from({ length: TARGETED_LOOKUP_LIMIT }, (_, i) => ({
+        id: `${search}-${page}-${i}`, name: `${search} sibling ${i}`,
+      })),
+    }));
+    const log = fakeLog();
+    await expect(buildTargetedPromptIndex({ listPromptsByTags }, WORKSPACE, 'proj-us-en', texts, log)).to.be.rejectedWith(ErrorWithStatusCode, 'existing-prompt lookup unavailable');
+
+    expect(TARGETED_LOOKUP_MAX_PAGES).to.be.lessThan(MAX_PROMPT_INDEX_PAGES);
+    expect(listPromptsByTags).to.have.callCount(texts.length * TARGETED_LOOKUP_MAX_PAGES);
+    for (const text of texts) {
+      expect(listPromptsByTags.getCalls().filter((call) => call.args[2].search === text))
+        .to.have.lengthOf(TARGETED_LOOKUP_MAX_PAGES);
+    }
+    expect(log.warn).to.have.been.calledWithExactly('serenity upsert: targeted lookup unavailable', {
+      projectId: 'proj-us-en', page: TARGETED_LOOKUP_MAX_PAGES, reason: 'page cap',
+    });
   });
 
   it('marks inputs failed (503) when the write budget is already exhausted (2xx partial, no half-write)', async () => {
@@ -4757,7 +4855,7 @@ describe('handlers/prompts.js — create is an upsert (existing text replaces ta
     expect(result.failed[0].message).to.equal('existing-prompt lookup unavailable');
   });
 
-  it('targeted lookup: the full-page degrade surfaces a redaction-safe client message (no internal wording)', async () => {
+  it('targeted lookup: repeated-page failure surfaces a redaction-safe client message', async () => {
     const fullPage = Array.from({ length: 25 }, (_, i) => storedPrompt({ id: `x${i}`, name: `other ${i}` }));
     const listPromptsByTags = sinon.stub().resolves({ items: fullPage });
     const { transport, dataAccess } = setup([], { listPromptsByTags });
@@ -4811,6 +4909,20 @@ describe('handlers/prompts.js — create is an upsert (existing text replaces ta
       expect(result.failed[0].status).to.equal(503);
       // The later per-item guard, distinct from the build-phase 'during'/'before lookup' messages.
       expect(result.failed[0].message).to.equal('write budget exhausted before processing');
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('buildTargetedPromptIndex checks the deadline before reading the next page', async () => {
+    const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
+    try {
+      const listPromptsByTags = sinon.stub().callsFake(async () => {
+        clock.tick(100);
+        return { items: Array.from({ length: 25 }, (_, i) => ({ id: `p${i}`, name: `other ${i}` })) };
+      });
+      await expect(buildTargetedPromptIndex({ listPromptsByTags }, WORKSPACE, 'proj-us-en', ['best shoes'], fakeLog(), { writeDeadline: 1050 })).to.be.rejectedWith(ErrorWithStatusCode, /write budget exhausted/);
+      expect(listPromptsByTags).to.have.been.calledOnce;
     } finally {
       clock.restore();
     }

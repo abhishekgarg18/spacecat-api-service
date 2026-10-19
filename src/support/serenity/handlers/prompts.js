@@ -1922,8 +1922,9 @@ function carryOverTagIdsOf(item, log, projectId) {
  */
 export const MAX_PROMPT_INDEX_PAGES = 100;
 
-/** Per-input targeted-lookup page size — one `search` call classifies one text. */
+/** Targeted searches read at most four 25-row pages per distinct input text. */
 export const TARGETED_LOOKUP_LIMIT = 25;
+export const TARGETED_LOOKUP_MAX_PAGES = 4;
 
 /**
  * Create/upsert dedup-lookup kill-switch. DEFAULT ON — absent, or any value other
@@ -2056,16 +2057,16 @@ export async function buildExistingPromptIndex(
 
 /**
  * Builds the same `text -> stored prompt` index as {@link buildExistingPromptIndex},
- * but by looking up ONLY the incoming texts via upstream `search` — one `search`
- * call per distinct input text, run at `BULK_CREATE_CONCURRENCY`. Cost scales with
- * the INPUT, not the corpus, so a 1- or 16-prompt add against a 38k-prompt project
- * costs 1 or 16 light calls instead of a ~40-page corpus walk. This is the DEFAULT
- * path (kill-switch ON).
+ * but by looking up ONLY the incoming texts via upstream `search`, run at
+ * `BULK_CREATE_CONCURRENCY`. Each distinct text costs one call normally and at
+ * most `TARGETED_LOOKUP_MAX_PAGES` calls, independent of corpus size. Exhausting
+ * that small budget fails closed rather than starting a corpus walk. This is
+ * the DEFAULT path (kill-switch ON), also used by async imports.
  *
- * `search` is upstream literal substring matching (verified 2026-09-17): a full
- * exact text returns the row at position 0. We keep ONLY a row whose trimmed
- * `name` equals the trimmed input text, so a substring over-match cannot upsert
- * the wrong row.
+ * `search` is upstream literal substring matching. Exact rows need not appear on
+ * the first page, so page through full results until a match or a short terminal
+ * page. We keep ONLY a row whose trimmed `name` equals the trimmed input text
+ * case-insensitively, so a substring over-match cannot upsert the wrong row.
  *
  * Failure/ambiguity semantics — this throws (so {@link buildPromptIndexByProject}
  * degrades the WHOLE project to an index error, itemizing its inputs as failed
@@ -2073,14 +2074,11 @@ export async function buildExistingPromptIndex(
  * because a false "new" pushes an existing prompt down the create path and
  * silently stacks a second tag (rest-transport create folds a repeated text into
  * `existing_count` but still attaches the given tags). Guards that throw:
- *  - a full page (`items.length >= TARGETED_LOOKUP_LIMIT`) without an exact hit —
- *    the row could be on page 2, so "not found" is not safe to conclude. NOTE:
- *    a short, common exact text with more than `TARGETED_LOOKUP_LIMIT` substring
- *    siblings can trip this and false-degrade a LEGITIMATE upsert to a failure;
- *    that is fail-safe (never a wrong write), and the kill-switch walk is the
- *    recovery. Real prompts are full sentences, so this is low-probability;
- *  - an exact-name match with no usable `id` — storing nothing here would let the
- *    input fall through to create-as-new and tag-stack, so treat it as ambiguous;
+ *  - malformed or repeating pages, or a full page at the page cap without an
+ *    exact hit. Full pages otherwise advance until an exact match or a short
+ *    terminal page proves absence;
+ *  - any row with no string name or usable `id`, even if apparently non-matching:
+ *    unreadable rows cannot safely exclude an existing exact match;
  *  - a `writeDeadline` crossed mid-build (a large single-project add), so the
  *    build cannot run the edge budget out before the fan-out even starts; and
  *  - any upstream error on the `search` call (e.g. a body-size limit on a
@@ -2090,10 +2088,11 @@ export async function buildExistingPromptIndex(
  * conclusion assumes upstream `search` returns ALL substring matches up to the
  * requested `limit`, UNRANKED. Verified substring/unranked 2026-09-17. If the
  * vendor ever narrows to relevance-ranked or caps below `limit`, an exact row
- * could be absent from a NON-full (< limit) result set — the full-page guard
- * would not fire, and the input would silently tag-stack. That drift is not
- * caught at runtime today (it surfaces only as a created:updated ratio shift);
- * re-verify this contract if the vendor changes, and flip the kill-switch off.
+ * could be absent from a short result set that appears terminal, causing a false
+ * absence. Offset pagination also assumes a stable result set: concurrent deletes
+ * can shift an exact row behind the next offset without repeating an ID. These
+ * vendor-contract risks are not detected at runtime; re-verify the contract if
+ * the vendor changes. The sync-path kill-switch does not affect async imports.
  *
  * @param {SerenityTransport} transport
  * @param {string} semrushWorkspaceId
@@ -2122,45 +2121,53 @@ export async function buildTargetedPromptIndex(
   )];
   // eslint-disable-next-line no-use-before-define -- mapLimit is hoisted
   await mapLimit(distinct, BULK_CREATE_CONCURRENCY, async (text) => {
-    if (writeDeadline !== undefined && Date.now() >= writeDeadline) {
-      // Budget spent mid-build: throw so the project degrades to an index error
-      // rather than running the edge budget out inside the build phase.
-      throw new ErrorWithStatusCode('write budget exhausted during existing-prompt lookup', 503);
-    }
-    onUpstreamCall?.();
-    const resp = await transport.listPromptsByTags(semrushWorkspaceId, projectId, {
-      tag_ids: [], search: text, page: 1, limit: TARGETED_LOOKUP_LIMIT,
-    });
-    const items = Array.isArray(resp?.items) ? resp.items : [];
-    // Case-INSENSITIVE match, mirroring the walk path's byText/byLower dedup:
-    // upstream's own dedupe is case-insensitive, so a case-sensitive === here would
-    // send a case variant (stored "Best Shoes" vs input "best shoes") back down the
-    // create path and straight into the additive tag attach.
-    const exact = items.find(
-      (it) => String(it?.name ?? '').trim().toLowerCase() === text.trim().toLowerCase(),
-    );
-    if (!exact && items.length >= TARGETED_LOOKUP_LIMIT) {
-      // Full page, no exact hit: cannot safely conclude "not found" (the row may
-      // be on a later page). Log the specifics; throw a redaction-safe client
-      // message (no page-size constant / internal wording reaches failed[].message).
-      log?.warn?.('serenity upsert: targeted lookup returned a full page with no exact match', {
-        projectId, limit: TARGETED_LOOKUP_LIMIT,
+    let exact;
+    const seenIds = new Set();
+    for (let page = 1; page <= TARGETED_LOOKUP_MAX_PAGES; page += 1) {
+      if (writeDeadline !== undefined && Date.now() >= writeDeadline) {
+        throw new ErrorWithStatusCode('write budget exhausted during existing-prompt lookup', 503);
+      }
+      onUpstreamCall?.();
+      // eslint-disable-next-line no-await-in-loop
+      const resp = await transport.listPromptsByTags(semrushWorkspaceId, projectId, {
+        tag_ids: [], search: text, page, limit: TARGETED_LOOKUP_LIMIT,
       });
-      throw new ErrorWithStatusCode('existing-prompt lookup unavailable', 502);
+      // A malformed response or repeated rows cannot prove absence, even on a
+      // short page. Fail closed if upstream ignores pagination or changes shape.
+      const unavailable = (reason) => {
+        log?.warn?.('serenity upsert: targeted lookup unavailable', { projectId, page, reason });
+        return new ErrorWithStatusCode('existing-prompt lookup unavailable', 502);
+      };
+      if (!Array.isArray(resp?.items)) {
+        throw unavailable('malformed page');
+      }
+      if (resp.items.length > TARGETED_LOOKUP_LIMIT) {
+        throw unavailable('oversized page');
+      }
+      const { items } = resp;
+      for (const item of items) {
+        if (typeof item?.name !== 'string' || !item.id) {
+          throw unavailable('malformed row');
+        }
+        if (seenIds.has(String(item.id))) {
+          throw unavailable('repeated row');
+        }
+        seenIds.add(String(item.id));
+      }
+      // Upstream dedupe is case-insensitive; never create a stored case variant.
+      exact = items.find((it) => it.name.trim().toLowerCase() === text.toLowerCase());
+      if (exact || items.length < TARGETED_LOOKUP_LIMIT) {
+        break;
+      }
+      if (page === TARGETED_LOOKUP_MAX_PAGES) {
+        throw unavailable('page cap');
+      }
     }
-    if (exact && !exact.id) {
-      // Exact name matched but the row carries no usable id: storing nothing would
-      // let this input fall through to create-as-new and tag-stack. Degrade instead.
-      log?.warn?.('serenity upsert: targeted lookup matched an existing prompt with no usable id', {
-        projectId,
-      });
-      throw new ErrorWithStatusCode('existing-prompt lookup unavailable', 502);
-    }
-    if (exact && exact.id) {
+    if (exact) {
       // Key by the matched STORED name (like buildExistingPromptIndex), not the
       // input text: byText resolves an exact-case input, byLower resolves a case
       // variant via findStoredPrompt's `byLower.get(text.toLowerCase())` fallback.
-      const storedName = String(exact.name ?? '').trim();
+      const storedName = exact.name.trim();
       const entry = {
         semrushPromptId: String(exact.id),
         carryOverTagIds: carryOverTagIdsOf(exact, log, projectId),
