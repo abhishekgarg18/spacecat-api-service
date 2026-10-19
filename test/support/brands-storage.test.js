@@ -375,6 +375,21 @@ describe('brands-storage', () => {
       expect(result[0].businessGoals).to.equal('Win the modular sofa business');
     });
 
+    it('maps brand_context_status, defaulting to active', async () => {
+      const query = createChainableQuery({
+        data: [
+          makeBrandRow({ brand_context_status: 'pending' }),
+          makeBrandRow({ id: 'b2', name: 'B2' }),
+        ],
+        error: null,
+      });
+      const postgrestClient = { from: sinon.stub().returns(query) };
+
+      const result = await listBrands(ORG_ID, postgrestClient);
+      expect(result[0].brandContextStatus).to.equal('pending');
+      expect(result[1].brandContextStatus).to.equal('active');
+    });
+
     it('preserves empty string guidance values from the database', async () => {
       const dbRow = makeBrandRow({
         brand_context: '',
@@ -4802,6 +4817,71 @@ describe('brands-storage', () => {
       const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
       expect(brandsUpsert.row).to.not.have.property('brand_context');
       expect(brandsUpsert.row).to.not.have.property('mention_sentiment_guidance');
+      expect(brandsUpsert.row).to.not.have.property('brand_context_status');
+    });
+
+    it('writes brand_context_status active on upsert, ignores an echoed pending and rejects unknown values', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: { site_id: 'existing-site' }, error: null },
+          { data: [], error: null },
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow({ name: 'Test' }), error: null },
+        ],
+      });
+
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', brandContextStatus: 'active' },
+        postgrestClient: client,
+      });
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpsert.row.brand_context_status).to.equal('active');
+
+      const echoClient = createCapturingClient({
+        brands: [
+          { data: { site_id: 'existing-site' }, error: null },
+          { data: [], error: null },
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow({ name: 'Test' }), error: null },
+        ],
+      });
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', brandContextStatus: 'pending' },
+        postgrestClient: echoClient,
+      });
+      const echoUpsert = echoClient.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(echoUpsert.row).to.not.have.property('brand_context_status');
+
+      const caught = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', brandContextStatus: 'draft' },
+        postgrestClient: createCapturingClient({
+          brands: [{ data: { site_id: 'existing-site' }, error: null }, { data: [], error: null }],
+        }),
+      }).catch((e) => e);
+      expect(caught.status).to.equal(400);
+      expect(caught.message).to.equal("brandContextStatus must be 'pending' or 'active'");
+    });
+
+    it('sets brand_context_status active on upsert when brandContext is cleared', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: { site_id: 'existing-site' }, error: null },
+          { data: [], error: null },
+          { data: { id: BRAND_ID, name: 'Test' }, error: null },
+          { data: makeBrandRow({ name: 'Test' }), error: null },
+        ],
+      });
+      await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Test', brandContext: '  ', brandContextStatus: 'pending' },
+        postgrestClient: client,
+      });
+      const brandsUpsert = client.capturedCalls.update.find((c) => c.table === 'brands');
+      expect(brandsUpsert.row.brand_context).to.equal(null);
+      expect(brandsUpsert.row.brand_context_status).to.equal('active');
     });
 
     it('rejects non-string brand guidance with a 400-tagged error', async () => {
@@ -6328,6 +6408,7 @@ describe('brands-storage', () => {
         expect(postgrestClient.from).to.have.been.calledOnceWith('brands');
         expect(updateQuery.update).to.have.been.calledOnceWith({
           brand_context: 'Who we are',
+          brand_context_status: 'pending',
           brand_context_prefilled_at: '2026-10-13T12:00:00.000Z',
           updated_by: 'brand-context-prefill',
         });
@@ -6988,6 +7069,47 @@ describe('brands-storage', () => {
       expect(result.brandContext).to.equal(null);
       expect(result.mentionSentimentGuidance).to.equal('Keep this guidance');
       expect(result.businessGoals).to.equal('Grow modular sofa share');
+    });
+
+    it('sets brand_context_status to active, ignores an echoed pending and rejects unknown values', async () => {
+      const update = async (updates) => {
+        const client = createCapturingClient({
+          brands: [{ data: makeBrandRow({ brand_context_status: 'pending' }), error: null }],
+        });
+        await updateBrand({
+          organizationId: ORG_ID, brandId: BRAND_ID, updates, postgrestClient: client,
+        });
+        return client.capturedCalls.update.find((c) => c.table === 'brands').row;
+      };
+
+      expect((await update({ brandContext: 'Edited', brandContextStatus: 'active' })).brand_context_status)
+        .to.equal('active');
+      expect(await update({ brandContext: 'Same', brandContextStatus: 'pending' }))
+        .to.not.have.property('brand_context_status');
+
+      const caught = await updateBrand({
+        organizationId: ORG_ID,
+        brandId: BRAND_ID,
+        updates: { brandContextStatus: 'draft' },
+        postgrestClient: createCapturingClient({ brands: [] }),
+      }).catch((e) => e);
+      expect(caught.status).to.equal(400);
+      expect(caught.message).to.equal("brandContextStatus must be 'pending' or 'active'");
+    });
+
+    it('sets brand_context_status active when brandContext is cleared, even if pending is echoed', async () => {
+      for (const updates of [{ brandContext: null }, { brandContext: '   ', brandContextStatus: 'pending' }]) {
+        const client = createCapturingClient({
+          brands: [{ data: makeBrandRow({ brand_context: null }), error: null }],
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await updateBrand({
+          organizationId: ORG_ID, brandId: BRAND_ID, updates, postgrestClient: client,
+        });
+        const { row } = client.capturedCalls.update.find((c) => c.table === 'brands');
+        expect(row.brand_context).to.equal(null);
+        expect(row.brand_context_status).to.equal('active');
+      }
     });
 
     it('omits brand guidance columns in update patch when fields are omitted', async () => {

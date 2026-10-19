@@ -482,6 +482,7 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const afterFirst = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
       expect(afterFirst.body.brandContext).to.equal('Generated draft');
       expect(afterFirst.body.updatedBy).to.equal('brand-context-prefill');
+      expect(afterFirst.body.brandContextStatus).to.equal('pending');
       expect(afterFirst.body.updatedAt).to.not.equal(createdAt);
 
       const second = await http.admin.post(prefillUrl(brandId), { brandContext: 'Another draft' });
@@ -491,6 +492,34 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       const afterSecond = await http.admin.get(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`);
       expect(afterSecond.body.brandContext).to.equal('Generated draft');
       expect(afterSecond.body.updatedAt).to.equal(afterFirst.body.updatedAt);
+    });
+
+    it('keeps a prefilled draft pending until the customer edits it', async () => {
+      const http = getHttpClient();
+      const { id: brandId } = await createBlankBrand(http, 'Brand Context Status Brand');
+      const brandUrl = `/v2/orgs/${ORG_1_ID}/brands/${brandId}`;
+      await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
+
+      const echoed = await http.admin.patch(brandUrl, { brandContext: 'Generated draft', brandContextStatus: 'pending' });
+      expect(echoed.status).to.equal(200);
+      expect(echoed.body.brandContextStatus).to.equal('pending');
+
+      const invalid = await http.admin.patch(brandUrl, { brandContextStatus: 'draft' });
+      expect(invalid.status).to.equal(400);
+
+      const edited = await http.admin.patch(brandUrl, { brandContext: 'Customer edit', brandContextStatus: 'active' });
+      expect(edited.status).to.equal(200);
+      expect(edited.body.brandContextStatus).to.equal('active');
+    });
+
+    it('ends the pending state when the customer clears the draft', async () => {
+      const http = getHttpClient();
+      const { id: brandId } = await createBlankBrand(http, 'Brand Context Status Cleared Brand');
+      await http.admin.post(prefillUrl(brandId), { brandContext: 'Generated draft' });
+
+      const cleared = await http.admin.patch(`/v2/orgs/${ORG_1_ID}/brands/${brandId}`, { brandContext: '' });
+      expect(cleared.status).to.equal(200);
+      expect(cleared.body.brandContextStatus).to.equal('active');
     });
 
     it('does not pre-fill again after the customer clears the draft', async () => {

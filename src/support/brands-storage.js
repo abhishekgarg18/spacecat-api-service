@@ -165,6 +165,23 @@ function rethrowCheckViolation(error, fallbackMessage) {
   throw new Error(fallbackMessage);
 }
 
+export const BRAND_CONTEXT_STATUSES = ['pending', 'active'];
+export const INVALID_BRAND_CONTEXT_STATUS_MESSAGE = "brandContextStatus must be 'pending' or 'active'";
+
+/**
+ * A brand save can only end the draft state: 'active' is written, while 'pending' (echoed
+ * from a read) is a no-op because only the prefill route sets it. Returns the status to write,
+ * or undefined to leave it unchanged; anything else is a 400.
+ */
+function resolveBrandContextStatusWrite(value) {
+  if (!BRAND_CONTEXT_STATUSES.includes(value)) {
+    const error = new Error(INVALID_BRAND_CONTEXT_STATUS_MESSAGE);
+    error.status = 400;
+    throw error;
+  }
+  return value === 'active' ? 'active' : undefined;
+}
+
 function normalizeNullableText(value, fieldName) {
   if (value === undefined) {
     return undefined;
@@ -492,6 +509,8 @@ function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
     origin: row.origin || 'human',
     description: row.description || null,
     brandContext: row.brand_context ?? null,
+    // 'pending' = unreviewed Mystique draft (UI shows the AI icon); 'active' = customer-owned.
+    brandContextStatus: row.brand_context_status || 'active',
     mentionSentimentGuidance: row.mention_sentiment_guidance ?? null,
     businessGoals: row.business_goals ?? null,
     // Mined prompt-generation preferences (structure/phrasing/topic/branding/products/
@@ -2284,6 +2303,7 @@ export async function prefillBrandContext({
     .from('brands')
     .update({
       brand_context: value,
+      brand_context_status: 'pending',
       brand_context_prefilled_at: new Date().toISOString(),
       updated_by: BRAND_CONTEXT_PREFILL_UPDATED_BY,
     })
@@ -2737,6 +2757,13 @@ export async function upsertBrand({
   if (brandContext !== undefined) {
     row.brand_context = brandContext;
   }
+  // Clearing the text leaves no draft to review.
+  if (brand.brandContextStatus !== undefined
+    && resolveBrandContextStatusWrite(brand.brandContextStatus) === 'active') {
+    row.brand_context_status = 'active';
+  } else if (brandContext === null) {
+    row.brand_context_status = 'active';
+  }
 
   const mentionSentimentGuidance = normalizeNullableText(
     brand.mentionSentimentGuidance,
@@ -2959,6 +2986,13 @@ export async function updateBrand({
   }
   if (updates.brandContext !== undefined) {
     patch.brand_context = normalizeNullableText(updates.brandContext, 'brandContext');
+  }
+  // Clearing the text leaves no draft to review.
+  if (updates.brandContextStatus !== undefined
+    && resolveBrandContextStatusWrite(updates.brandContextStatus) === 'active') {
+    patch.brand_context_status = 'active';
+  } else if (patch.brand_context === null) {
+    patch.brand_context_status = 'active';
   }
   if (updates.mentionSentimentGuidance !== undefined) {
     patch.mention_sentiment_guidance = normalizeNullableText(

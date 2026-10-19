@@ -10151,6 +10151,18 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(400);
     });
 
+    it('rejects an unknown brandContextStatus', async () => {
+      const response = await brandsController.createBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID },
+        data: { name: 'New Brand', brandContextStatus: 'draft' },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal("brandContextStatus must be 'pending' or 'active'");
+    });
+
     it('accepts brand guidance that trims to within the limit despite surrounding whitespace', async () => {
       // 4004 raw characters, but 4000 after trim — storage trims before persisting,
       // so the controller validates the trimmed length and must not reject this.
@@ -10522,6 +10534,56 @@ describe('Brands Controller', () => {
         })),
       };
       brandsController = BrandsController(context, loggerStub, mockEnv);
+    });
+
+    describe('brandContextStatus', () => {
+      const captureBrandUpdates = () => {
+        const updates = [];
+        const baseFrom = mockDataAccess.services.postgrestClient.from;
+        mockDataAccess.services.postgrestClient.from = sandbox.stub().callsFake((table) => {
+          const query = baseFrom(table);
+          query.update = sandbox.stub().callsFake((row) => {
+            if (table === 'brands') {
+              updates.push(row);
+            }
+            return query;
+          });
+          return query;
+        });
+        brandsController = BrandsController(context, loggerStub, mockEnv);
+        return updates;
+      };
+      const update = (data) => brandsController.updateBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data,
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+
+      it('accepts an echoed pending alongside an unrelated edit and leaves the status untouched', async () => {
+        const updates = captureBrandUpdates();
+        const response = await update({
+          name: 'Updated Brand', brandContext: 'Draft', brandContextStatus: 'pending',
+        });
+        expect(response.status).to.equal(200);
+        expect(updates[0]).to.not.have.property('brand_context_status');
+      });
+
+      it('writes active when the customer edited the text', async () => {
+        const updates = captureBrandUpdates();
+        const response = await update({ brandContext: 'Edited', brandContextStatus: 'active' });
+        expect(response.status).to.equal(200);
+        expect(updates[0].brand_context_status).to.equal('active');
+      });
+
+      it('rejects an unknown value and null with 400', async () => {
+        for (const brandContextStatus of ['draft', null]) {
+          // eslint-disable-next-line no-await-in-loop
+          const response = await update({ brandContextStatus });
+          expect(response.status).to.equal(400);
+        }
+      });
     });
 
     it('returns 200 when brand is updated', async () => {

@@ -99,6 +99,8 @@ import {
   readSerenityFlagScopes,
   setBrandPromptPreferences,
   prefillBrandContext,
+  BRAND_CONTEXT_STATUSES,
+  INVALID_BRAND_CONTEXT_STATUS_MESSAGE,
   withSerenityState,
 } from '../support/brands-storage.js';
 import { createBrandSiteAmbiguityResponse } from '../support/brand-site-ambiguity.js';
@@ -612,6 +614,13 @@ function BrandsController(ctx, log, env) {
       }
     }
     return null;
+  }
+
+  function validateBrandContextStatus(brandData = {}) {
+    return brandData.brandContextStatus === undefined
+      || BRAND_CONTEXT_STATUSES.includes(brandData.brandContextStatus)
+      ? null
+      : badRequest(INVALID_BRAND_CONTEXT_STATUS_MESSAGE);
   }
 
   // Associated brands (LLMO-7617): brand_associated_brands.url is NOT NULL with an
@@ -2596,6 +2605,7 @@ function BrandsController(ctx, log, env) {
         return invalidStatus;
       }
       const invalidGuidance = validateBrandGuidanceFields(brandData)
+        || validateBrandContextStatus(brandData)
         || validateRelatedBrands(brandData.relatedBrands);
       if (invalidGuidance) {
         return invalidGuidance;
@@ -2980,6 +2990,7 @@ function BrandsController(ctx, log, env) {
         return badRequest('Brand ID required');
       }
       const invalidGuidance = validateBrandGuidanceFields(updates)
+        || validateBrandContextStatus(updates)
         || validateRelatedBrands(updates.relatedBrands)
         || validateCompetitorAliases(updates.competitors);
       if (invalidGuidance) {

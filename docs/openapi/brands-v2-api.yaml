@@ -327,6 +327,11 @@ v2-brand-for-org:
       writer-side competitor snapshot and its final `updatedAt`, including review
       decisions made while competitor writes were in flight. Later concurrent
       decisions are not transactionally serialized with downstream benchmark sync.
+
+      `brandContextStatus` is optional: send `active` when the customer edited `brandContext`
+      to end its pending (AI draft) state. Omit it, or echo back `pending` from a read, to leave
+      the status unchanged; any other value returns `400`. Clearing `brandContext` also sets it
+      to `active`.
     operationId: updateBrandForOrgV2
     security:
       - session_token: []
@@ -337,6 +342,9 @@ v2-brand-for-org:
         application/json:
           schema:
             $ref: './schemas.yaml#/V2BrandUpdateInput'
+          examples:
+            editBrandContext:
+              $ref: './examples.yaml#/V2BrandUpdateBrandContextRequest'
     responses:
       '200':
         description: |
@@ -351,6 +359,9 @@ v2-brand-for-org:
           application/json:
             schema:
               $ref: './schemas.yaml#/V2BrandUpdateResponse'
+            examples:
+              editBrandContext:
+                $ref: './examples.yaml#/V2BrandUpdateBrandContextResponse'
       '400':
         $ref: './responses.yaml#/400'
       '401':
@@ -999,8 +1010,8 @@ v2-brand-context-prefill-for-org:
       nothing. A deleted brand is 404.
 
       Admin, or an S2S consumer holding `brand:write` (so the writer does not need
-      `organization:write`). A successful write sets `updatedBy` to `brand-context-prefill`
-      and moves `updatedAt`. An editor that saves with `expectedUpdatedAt` from before the
+      `organization:write`). A successful write sets `brandContextStatus` to `pending` and
+      `updatedBy` to `brand-context-prefill`, and moves `updatedAt`. An editor that saves with `expectedUpdatedAt` from before the
       prefill gets `409 brand_stale_write` instead of erasing the draft; a save without
       `expectedUpdatedAt` overwrites it.
     operationId: prefillBrandContextForOrgV2
