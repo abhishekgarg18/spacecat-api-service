@@ -1,3 +1,10 @@
+## [1.869.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.869.0...v1.869.1) (2026-10-19)
+
+
+### Bug Fixes
+
+* **serenity:** sort Brand Sentiment Leaderboard by total (LLMO-8526) ([#223](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/223)) ([6a1e541](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/6a1e5415cb064ee7e0e85395c060586c0c670d1e)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.869.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.868.2...v1.869.0) (2026-10-19)
 
 
