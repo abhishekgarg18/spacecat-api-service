@@ -1,3 +1,10 @@
+# [1.873.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.872.1...v1.873.0) (2026-10-20)
+
+
+### Features
+
+* **opportunity-view:** card mode returns the card thumbnail (LLMO-8468) ([#236](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/236)) ([82293fa](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/82293faa71f96374a551b0d0c71d78224f43948f)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.872.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.872.0...v1.872.1) (2026-10-20)
 
 
