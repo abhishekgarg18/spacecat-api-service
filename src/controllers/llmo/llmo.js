@@ -1042,6 +1042,7 @@ function LlmoController(ctx) {
           brandProfileExecutionName = await triggerBrandProfileAgent({
             context,
             site,
+            brandId: result.brandActivation?.brandId,
             reason: 'llmo-http',
           });
         }

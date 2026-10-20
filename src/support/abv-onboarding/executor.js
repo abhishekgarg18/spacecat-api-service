@@ -99,7 +99,13 @@ async function finishOnboarding(fact, context) {
 
   // Best-effort: never fails the onboarding.
   try {
-    await triggerBrandProfileAgent({ context, site: result.site, reason: 'abv-onboarding' });
+    await triggerBrandProfileAgent({
+      context,
+      site: result.site,
+      siteId: result.siteId,
+      brandId: result.brandActivation?.brandId,
+      reason: 'abv-onboarding',
+    });
   } catch (hookErr) {
     log.warn(`ABV: brand-profile trigger failed for ${result.siteId}: ${hookErr.message}`);
   }

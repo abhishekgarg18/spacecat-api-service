@@ -379,6 +379,19 @@ describe('ABV onboarding - runOnboarding (executor)', () => {
     expect(pushCompletion).to.have.been.calledOnce.and.have.been.calledWithMatch({ status: 'ONBOARDED' });
   });
 
+  it('passes the activated UUID to profile work without reselecting a sibling', async () => {
+    const brandId = '33333333-3333-4333-8333-333333333333';
+    AbvOnboardingClaim.acquire.resolves(acquired());
+    validateSiteNotOnboarded.resolves({ isValid: true });
+    performLlmoOnboarding.resolves({
+      site: {}, siteId: 's1', organizationId: 'o1', brandActivation: { brandId },
+    });
+    const { runOnboarding } = await loadWithStubs();
+    await runOnboarding(fact, ctx);
+    expect(triggerBrandProfileAgent.firstCall.args[0].brandId).to.equal(brandId);
+    expect(triggerBrandProfileAgent.firstCall.args[0].siteId).to.equal('s1');
+  });
+
   it('missing entitlement -> release local claim and retry without a BEP completion', async () => {
     AbvOnboardingClaim.acquire.resolves(acquired());
     validateSiteNotOnboarded.resolves({ isValid: true });

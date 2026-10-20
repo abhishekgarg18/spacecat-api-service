@@ -10,8 +10,11 @@
  * governing permissions and limitations under the License.
  */
 
-import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+import { randomUUID } from 'node:crypto';
+import { hasText, isValidUUID } from '@adobe-aem-sites/spacecat-shared-utils';
 import { startAgentWorkflow } from './agent-workflow.js';
+import { resolveBrandExecutionTarget } from './brand-execution-target.js';
+import { createBrandTargetError } from './brand-target-error.js';
 
 const AGENT_ID = 'brand-profile';
 
@@ -31,15 +34,18 @@ const buildSlackContext = (slackContext) => {
  * @param {object} options
  * @param {object} options.context - Lambda/controller context (env/log/data access)
  * @param {object} options.site - Site entity (must expose getId/getBaseURL)
+ * @param {string} [options.siteId] - Canonical Site UUID for callers without a Site entity
+ * @param {string} [options.brandId] - Brand UUID; omitted for unique primary or unbound Site
  * @param {object} [options.slackContext] - Slack metadata for notifications
  * @param {string} [options.reason='manual'] - Reason suffix used for idempotency key/name
- * @returns {Promise<string|null>} Execution name if triggered, otherwise null
+ * @returns {Promise<string|null>} Execution name, or null only when disabled/unconfigured
+ * @throws {Error} Invalid/unavailable target or unconfirmed workflow dispatch
  */
 export const triggerBrandProfileAgent = async ({
   context,
   site,
   siteId,
-  baseURL,
+  brandId,
   slackContext,
   reason = 'manual',
 }) => {
@@ -55,62 +61,46 @@ export const triggerBrandProfileAgent = async ({
     return null;
   }
 
-  let resolvedSite = site;
-  let resolvedSiteId = site?.getId?.() || siteId;
-  let resolvedBaseURL = site?.getBaseURL?.() || baseURL;
-
-  if (!resolvedSite && hasText(resolvedSiteId) && context?.dataAccess?.Site?.findById) {
-    try {
-      resolvedSite = await context.dataAccess.Site.findById(resolvedSiteId);
-      resolvedSiteId = resolvedSite?.getId?.() || resolvedSiteId;
-      resolvedBaseURL = resolvedSite?.getBaseURL?.() || resolvedBaseURL;
-    } catch (error) {
-      log?.warn?.(`brand-profile trigger: failed to load site ${resolvedSiteId}`, error);
-    }
+  const resolvedSiteId = site?.getId?.() ?? siteId;
+  if (!isValidUUID(resolvedSiteId)
+    || (siteId !== undefined && (!isValidUUID(siteId)
+      || siteId.toLowerCase() !== resolvedSiteId.toLowerCase()))) {
+    throw createBrandTargetError('Invalid profile site target.', 422, 'brand_target_invalid');
   }
-
-  if (!hasText(resolvedSiteId) || !hasText(resolvedBaseURL)) {
-    log?.warn?.('brand-profile trigger skipped: missing site identifier/baseURL', {
-      siteId: resolvedSiteId,
-      baseURL: resolvedBaseURL,
-    });
-    return null;
-  }
-
-  const uniqueSuffix = Date.now().toString(36);
-  const idempotencyKey = `${AGENT_ID}-${resolvedSiteId}-${reason}-${uniqueSuffix}`;
-  // Step Functions execution names must be unique for a long retention window (~90 days),
-  // so include a short suffix to avoid ExecutionAlreadyExists when triggered repeatedly.
-  const executionName = `${AGENT_ID}-${resolvedSiteId}-${reason}-${uniqueSuffix}`.slice(0, 80);
-
+  let canonicalSite;
   try {
-    const payload = {
-      agentId: AGENT_ID,
-      siteId: resolvedSiteId,
-      context: {
-        baseURL: resolvedBaseURL,
-      },
-      idempotencyKey,
-    };
-
-    const slackMeta = buildSlackContext(slackContext);
-    payload.slackContext = slackMeta || {};
-
-    const startedExecution = await startAgentWorkflow(context, payload, {
-      executionName,
-    });
-
-    log?.info?.('brand-profile agent workflow triggered', {
-      siteId: resolvedSiteId,
-      reason,
-      executionName: startedExecution,
-    });
-
-    return startedExecution;
+    canonicalSite = await context.dataAccess.Site.findById(resolvedSiteId.toLowerCase());
   } catch (error) {
-    log?.warn?.(`Failed to trigger brand-profile workflow for site ${resolvedSiteId}`, error);
-    return null;
+    throw createBrandTargetError('Profile site lookup is unavailable. Retry the request.', 503, 'brand_target_lookup_unavailable', error);
   }
+  if (!canonicalSite || !hasText(canonicalSite.getBaseURL())) {
+    throw createBrandTargetError('Profile site target not found.', 422, 'brand_target_invalid');
+  }
+  const target = await resolveBrandExecutionTarget(context, canonicalSite, {
+    brandId, allowUnboundSite: true,
+  });
+  const uniqueSuffix = randomUUID();
+  const executionName = `${AGENT_ID}-${target.brandId ?? target.siteId}-${uniqueSuffix.slice(0, 16)}`;
+  const payload = {
+    agentId: AGENT_ID,
+    siteId: target.siteId,
+    context: {
+      baseURL: canonicalSite.getBaseURL(),
+      organizationId: target.organizationId,
+      ...(target.brandId ? { brandId: target.brandId } : { profileTargetType: 'site' }),
+      profileTargetVersion: 1,
+    },
+    idempotencyKey: `${AGENT_ID}-${target.organizationId}-${target.siteId}-${target.brandId ?? 'site'}-${uniqueSuffix}`,
+    slackContext: buildSlackContext(slackContext) || {},
+  };
+  const startedExecution = await startAgentWorkflow(context, payload, { executionName });
+  if (!hasText(startedExecution)) {
+    throw new Error('Profile workflow did not confirm dispatch');
+  }
+  log?.info?.('brand-profile agent workflow triggered', {
+    siteId: target.siteId, brandId: target.brandId, reason, executionName: startedExecution,
+  });
+  return startedExecution;
 };
 
 export default triggerBrandProfileAgent;

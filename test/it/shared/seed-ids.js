@@ -36,6 +36,7 @@ export const SITE_2_BASE_URL = 'https://site2.example.com';
 
 export const SITE_3_ID = '55555555-5555-4555-9555-555555555555';
 export const SITE_3_BASE_URL = 'https://site3-denied.example.com';
+export const UNBOUND_PROFILE_SITE_ID = 'ab840600-0000-4000-8000-000000000001';
 
 export const GEO_EXP_1_ID = 'ea111111-1111-4111-b111-111111111111';
 export const GEO_EXP_3_ID = 'ea333333-3333-4333-b333-333333333333';
@@ -428,6 +429,7 @@ export const INDEX_OPPTY = Object.freeze({
 export const FACS_LLMO_VIEWER_SUBJECT = 'facs-llmo-viewer@AdobeID'; // llmo/can_view on BRAND_1
 export const FACS_LLMO_CONFIGURE_ONLY_SUBJECT = 'facs-llmo-configure-only@AdobeID'; // llmo/can_configure on BRAND_1
 export const FACS_LLMO_OTHER_BRAND_SUBJECT = 'facs-llmo-other-brand@AdobeID'; // llmo/can_view on FACS_OTHER_BRAND_ID
+export const FACS_PROFILE_OWNER_SUBJECT = 'facs-profile-owner@AdobeID';
 export const FACS_LLMO_NO_GRANT_SUBJECT = 'facs-llmo-no-grant@AdobeID'; // no binding at all
 export const FACS_ASO_CODE_SUBJECT = 'facs-aso-code@AdobeID'; // aso/can_view on SITE_1: code-suggestions only
 export const FACS_ASO_FAQ_SUBJECT = 'facs-aso-faq@AdobeID'; // aso/can_view on SITE_1: faq only

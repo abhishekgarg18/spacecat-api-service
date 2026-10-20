@@ -4167,6 +4167,7 @@ function BrandsController(ctx, log, env) {
             brandProfileExecutionName = await triggerBrandProfileAgent({
               context,
               site: activatedSite,
+              brandId: brandUuid,
               reason: 'brand-activation',
             });
             if (brandProfileExecutionName) {

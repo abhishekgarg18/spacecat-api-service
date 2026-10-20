@@ -58,6 +58,8 @@ import { auditTargetURLsPatchGuard } from '../support/audit-target-urls-validati
 import { detectedCdnPatchGuard } from '../support/detected-cdn-validation.js';
 import { updateRumConfig } from '../support/rum-config-service.js';
 import { triggerBrandProfileAgent } from '../support/brand-profile-trigger.js';
+import { readBrandProfile } from '../support/brand-profile-storage.js';
+import { getBrandTargetErrorDiagnostic, isBrandTargetError } from '../support/brand-target-error.js';
 import {
   ensureSiteEntitlementAndEnrollment,
   logSiteOrphanedAfterCreate,
@@ -1107,13 +1109,22 @@ function SitesController(ctx, log, env) {
       return forbidden('Only users belonging to the organization can view its sites');
     }
 
-    const config = site.getConfig();
-    const profile = config?.getBrandProfile?.();
-    if (!isNonEmptyObject(profile)) {
-      return noContent();
+    try {
+      const profile = await readBrandProfile({ ...ctx, ...context }, site, context.data?.brandId);
+      if (!isNonEmptyObject(profile)) {
+        return noContent();
+      }
+      return ok({ brandProfile: profile });
+    } catch (error) {
+      const diagnostic = isBrandTargetError(error) ? getBrandTargetErrorDiagnostic(error) : '';
+      log.error(`Failed to read brand profile${diagnostic}`, {
+        siteId, code: error.code, operation: 'readBrandProfile',
+      });
+      return createResponse(
+        { message: isBrandTargetError(error) ? error.message : 'Failed to read brand profile' },
+        isBrandTargetError(error) ? error.status : 503,
+      );
     }
-
-    return ok({ brandProfile: profile });
   };
 
   const triggerBrandProfile = async (context) => {
@@ -1136,6 +1147,7 @@ function SitesController(ctx, log, env) {
       const executionName = await triggerBrandProfileAgent({
         context: ctx,
         site,
+        brandId: context.data?.brandId,
         slackContext: context.data?.slackContext,
         reason: 'sites-http',
       });
@@ -1150,6 +1162,9 @@ function SitesController(ctx, log, env) {
       });
     } catch (error) {
       log.error(`Failed to trigger ${BRAND_PROFILE_AGENT_ID} agent for site ${siteId}`, error);
+      if (isBrandTargetError(error)) {
+        return createResponse({ message: error.message }, error.status);
+      }
       return internalServerError('Failed to trigger brand profile agent');
     }
   };

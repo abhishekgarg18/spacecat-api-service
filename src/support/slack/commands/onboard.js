@@ -99,6 +99,7 @@ function OnboardCommand(context) {
       await triggerBrandProfileAgent({
         context: ctx,
         siteId: reportLine.siteId,
+        brandId: reportLine.brandActivation?.brandId,
         baseURL: reportLine.site,
         slackContext: {
           channelId: slackCtx.channelId,

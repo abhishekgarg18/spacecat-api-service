@@ -3285,7 +3285,7 @@ describe('LLMO Onboarding Functions', () => {
       expect(mockLog.warn).to.have.been.calledWithMatch('CDN detection failed');
     });
 
-    it('should skip v2 initialization and Brandalf in v1 onboarding mode', async () => {
+    it('should skip v2 and Brandalf and ignore an unvalidated site-wide audience in v1', async () => {
       const mockOrganization = {
         getId: sinon.stub().returns('org123'),
         getImsOrgId: sinon.stub().returns('ABC123@AdobeOrg'),
@@ -3371,8 +3371,10 @@ describe('LLMO Onboarding Functions', () => {
         brandName: 'Test Brand',
         siteId: 'site123',
         imsOrgId: 'ABC123@AdobeOrg',
-        audience: 'Tech-savvy professionals',
+        audience: 'General consumers interested in Test Brand products and services',
       });
+      expect(mockSite.getConfig().getBrandProfile).not.to.have.been.called;
+      expect(mockLog.warn).to.have.been.calledWithMatch('V1 onboarding profile audience unavailable');
       // LLMO-4683: when the caller does not supply a region, the V1 path must NOT
       // pass `region` so the DRS client's existing default ('US') applies. This
       // locks in additive behavior — non-US callers must opt in.

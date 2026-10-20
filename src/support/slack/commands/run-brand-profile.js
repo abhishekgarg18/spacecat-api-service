@@ -19,6 +19,7 @@ import {
   postSiteNotFoundMessage,
 } from '../../../utils/slack/base.js';
 import { triggerBrandProfileAgent } from '../../brand-profile-trigger.js';
+import { isBrandTargetError } from '../../brand-target-error.js';
 
 const COMMAND_ID = 'run-brand-profile';
 const PHRASES = ['brand profile', 'run brand profile'];
@@ -30,7 +31,7 @@ function RunBrandProfileCommand(context) {
     name: 'Brand Profile Agent',
     description: 'Trigger the brand-profile agent for a specific site.',
     phrases: PHRASES,
-    usageText: `${PHRASES[0]} {baseURL}`,
+    usageText: `${PHRASES[0]} {baseURL} [brandId:UUID]`,
   });
 
   const { dataAccess, log, env } = context;
@@ -49,19 +50,22 @@ function RunBrandProfileCommand(context) {
     threadTs: slackContext.threadTs,
   } : undefined);
 
-  const triggerAgentForSite = async (site, slackContext) => {
-    await triggerBrandProfileAgent({
+  const triggerAgentForSite = async (site, brandId, slackContext) => (
+    triggerBrandProfileAgent({
       context,
       site,
+      brandId,
       slackContext: buildSlackContext(slackContext),
       reason: BRAND_PROFILE_SLACK_REASON,
-    });
-  };
+    })
+  );
 
   const handleSingleSite = async (args, slackContext) => {
     const { say } = slackContext;
-    const baseURL = extractURLFromSlackInput(args[0]);
-    if (!isValidUrl(baseURL)) {
+    const [target, brandArg, ...extra] = args.join(' ').match(/<[^>]+>|\S+/g) ?? [];
+    const baseURL = extractURLFromSlackInput(target);
+    if (!isValidUrl(baseURL) || extra.length
+      || (brandArg !== undefined && !brandArg.startsWith('brandId:'))) {
       await say(baseCommand.usage());
       return;
     }
@@ -74,11 +78,18 @@ function RunBrandProfileCommand(context) {
 
     await say(`:adobe-run: Triggering brand-profile agent for \`${baseURL}\``);
     try {
-      await triggerAgentForSite(site, slackContext);
-      await say(':rocket: Brand-profile agent queued. Updates will be posted in this thread.');
+      const executionName = await triggerAgentForSite(site, brandArg?.slice('brandId:'.length), slackContext);
+      try {
+        await say(executionName
+          ? ':rocket: Brand-profile agent queued. Updates will be posted in this thread.'
+          : ':warning: Brand-profile workflow skipped: autorun is disabled or the workflow is not configured.');
+      } catch (replyError) {
+        log.error('brand-profile command: dispatch outcome Slack reply failed', { executionName });
+      }
     } catch (error) {
       log.error(`brand-profile command: failed for site ${baseURL}`, error);
-      await postErrorMessage(say, error);
+      await postErrorMessage(say, isBrandTargetError(error)
+        ? error : new Error('Brand profile dispatch could not be confirmed. Check service logs before retrying.'));
     }
   };
 
@@ -97,7 +108,8 @@ function RunBrandProfileCommand(context) {
       await handleSingleSite(args, slackContext);
     } catch (error) {
       log.error('brand-profile command encountered an error', error);
-      await postErrorMessage(say, error);
+      await postErrorMessage(say, isBrandTargetError(error)
+        ? error : new Error('Brand profile dispatch could not be confirmed. Check service logs before retrying.'));
     }
   };
 

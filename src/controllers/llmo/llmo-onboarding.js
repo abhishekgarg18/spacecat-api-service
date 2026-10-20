@@ -19,6 +19,8 @@ import { composeBaseURL, tracingFetch as fetch, isNonEmptyArray } from '@adobe-a
 import SeoClient from '@adobe-aem-sites/mysticat-shared-seo-client';
 import DrsClient from '@adobe-aem-sites/spacecat-shared-drs-client';
 import { parse as parseDomain } from 'tldts';
+import { isBrandTargetError } from '../../support/brand-target-error.js';
+import { readBrandProfile } from '../../support/brand-profile-storage.js';
 import { postSlackMessage } from '../../utils/slack/base.js';
 import {
   readCustomerConfigV2FromPostgres,
@@ -1682,7 +1684,15 @@ export async function activateBrandAndGeneratePrompts({
       const drsClient = DrsClient.createFrom(context);
       if (drsClient.isConfigured()) {
         const trimmedBrand = brandName.trim();
-        const brandProfile = siteConfig.getBrandProfile?.();
+        let brandProfile;
+        try {
+          brandProfile = await readBrandProfile(context, site, provisionedBrandId ?? undefined);
+        } catch (error) {
+          if (!isBrandTargetError(error) || error.retryable) {
+            throw error;
+          }
+          log.warn(`V1 onboarding profile audience unavailable: ${error.code}; using brand-specific default audience`);
+        }
         // LLMO-4534: v1 fallback audience is English-only. v2 onboardings get a
         // locale-aware audience from brand_profile.main_profile.target_audience.
         const audience = brandProfile?.main_profile?.target_audience

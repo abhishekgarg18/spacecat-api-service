@@ -15151,14 +15151,14 @@ describe('Brands Controller', () => {
         triggerBrandProfileAgentStub: sinon.stub().resolves('brand-profile-site-123-brand-activation-abc'),
       });
 
-      const response = await controller.activateBrandForOrg(
-        buildActivateRequest({ generatePrompts: true }),
-      );
+      const request = buildActivateRequest({ generatePrompts: true });
+      const response = await controller.activateBrandForOrg(request);
 
       expect(response.status).to.equal(200);
       expect(triggerBrandProfileAgentStub).to.have.been.calledOnce;
       const args = triggerBrandProfileAgentStub.firstCall.args[0];
       expect(args.site).to.exist;
+      expect(args.brandId).to.equal(request.params.brandId);
       expect(args.reason).to.equal('brand-activation');
       const body = await response.json();
       expect(body.brandProfileExecutionName).to.equal('brand-profile-site-123-brand-activation-abc');

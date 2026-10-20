@@ -96,10 +96,12 @@ describe('routeFacsCapabilities', () => {
     const claimsReads = [...loadAllDeclaredRoutes()].filter(
       (route) => /^GET \/sites\/:siteId\/llmo\/brand-claims(?:\/weeks)?$/.test(route),
     );
-    expect(Object.keys(SITE_BRAND_DATA_ROUTES)).to.have.members(claimsReads);
+    expect(Object.keys(SITE_BRAND_DATA_ROUTES)).to.include.members(claimsReads);
     expect(SITE_BRAND_DATA_ROUTES).to.deep.equal({
       'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
       'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
+      'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
+      'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
     });
     for (const route of claimsReads) {
       expect(routeFacsCapabilities.PRODUCTS_ROUTES.LLMO[route]).to.equal('llmo/can_view');

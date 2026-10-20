@@ -2980,6 +2980,13 @@ describe('LlmoController', () => {
     });
 
     it('should successfully onboard a new customer', async () => {
+      const brandId = '33333333-3333-4333-8333-333333333333';
+      performLlmoOnboardingStub.resolves({
+        siteId: 'new-site-id',
+        organizationId: 'new-org-id',
+        baseURL: 'https://example.com',
+        brandActivation: { brandId },
+      });
       const LlmoControllerOnboard = await esmock('../../../src/controllers/llmo/llmo.js', {
         '../../../src/controllers/llmo/llmo-onboarding.js': {
           validateSiteNotOnboarded: validateSiteNotOnboardedStub,
@@ -3019,6 +3026,7 @@ describe('LlmoController', () => {
       expect(validateSiteNotOnboardedStub).to.have.been.calledOnce;
       expect(performLlmoOnboardingStub).to.have.been.calledOnce;
       expect(triggerBrandProfileAgentStub).to.have.been.calledOnce;
+      expect(triggerBrandProfileAgentStub.firstCall.args[0].brandId).to.equal(brandId);
     });
 
     it('should ignore a temp-onboarding body field (LLMO-7141: flag removed, registration always runs)', async () => {

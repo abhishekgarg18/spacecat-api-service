@@ -45,7 +45,7 @@ async function readIdentity(read) {
  */
 async function resolveTarget(
   site,
-  { brandId, operation = 'primary' },
+  { brandId, operation = 'primary', allowUnboundSite = false },
   client,
 ) {
   const siteId = site?.getId?.();
@@ -80,6 +80,9 @@ async function resolveTarget(
         409,
         'brand_site_ambiguous',
       );
+    }
+    if (allowUnboundSite && operation === 'primary' && binding.count === 0) {
+      return { organizationId, siteId };
     }
     brand = binding.brand;
   }

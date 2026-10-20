@@ -1564,6 +1564,8 @@ export function isFacsRebacResource(product, resourceType) {
 export const SITE_BRAND_DATA_ROUTES = {
   'GET /sites/:siteId/llmo/brand-claims': { modelPrecedence: true },
   'GET /sites/:siteId/llmo/brand-claims/weeks': { modelPrecedence: false },
+  'GET /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
+  'POST /sites/:siteId/brand-profile': { modelPrecedence: false, primaryTarget: true },
 };
 
 export default routeFacsCapabilities;

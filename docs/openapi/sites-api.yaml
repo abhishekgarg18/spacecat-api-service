@@ -6,11 +6,24 @@ site-brand-profile:
       description: ID of the site whose brand profile should be fetched or updated
       schema:
         $ref: './schemas.yaml#/Id'
+    - name: brandId
+      in: query
+      required: false
+      description: Active primary brand UUID. Required for shared primary sites; omitted for a unique active primary or an existing site-only caller with zero non-deleted primary bindings. Never selects a linked or sibling brand implicitly.
+      schema:
+        $ref: './schemas.yaml#/Id'
   get:
     tags:
       - site
     summary: Get the brand profile for a site
     operationId: getBrandProfile
+    description: |
+      Reads only the validated organization's selected primary brand profile.
+      A missing scoped profile may use read-only legacy Site data only when a fresh
+      unique-active-primary check matches the target. Shared sites never use that fallback.
+      Existing site-only callers with zero non-deleted primary bindings read Site
+      configuration directly. Pending, inactive or null-status bindings exclude
+      this compatibility path; explicit invalid targets never downgrade.
     responses:
       '200':
         description: Brand profile found
@@ -31,6 +44,12 @@ site-brand-profile:
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404-site-not-found-with-id'
+      '409':
+        description: An explicit UUID is required for a shared site, or stored profile identity is inconsistent.
+      '422':
+        description: Invalid, inactive, detached, cross-organization or non-primary brand target.
+      '503':
+        description: Brand validation or profile storage is temporarily unavailable.
       '500':
         $ref: './responses.yaml#/500'
     security:
@@ -43,7 +62,20 @@ site-brand-profile:
     summary: Trigger a brand-profile agent run for a site
     operationId: triggerBrandProfileUpdate
     description: |
-      Starts the asynchronous brand-profile agent workflow for the specified site. The caller receives a 202 response containing the Step Functions execution name.
+      Starts the asynchronous workflow for one validated primary brand. An optional
+      JSON body brandId uses the same parsed selector as authorization. The caller
+      receives 202 only after dispatch is confirmed, not as proof of persisted writeback.
+      Existing site-only callers with zero non-deleted primary bindings dispatch
+      an explicit version-1 site target without a brandId, preserving ASO/PLG
+      Site-profile generation. The additive consumer must be qualified before
+      enabling this producer. Pending, inactive or null-status bindings exclude
+      compatibility; explicit invalid targets never downgrade.
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/BrandProfileTriggerRequest'
     responses:
       '202':
         description: Request accepted and queued.
@@ -65,6 +97,12 @@ site-brand-profile:
         $ref: './responses.yaml#/403'
       '404':
         $ref: './responses.yaml#/404-site-not-found-with-id'
+      '409':
+        description: An explicit UUID is required for a shared primary site.
+      '422':
+        description: Invalid, inactive, detached, cross-organization or non-primary brand target.
+      '503':
+        description: Brand target validation is temporarily unavailable.
       '500':
         $ref: './responses.yaml#/500'
     security:

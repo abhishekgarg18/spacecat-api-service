@@ -64,7 +64,6 @@ export const ESMOCK_BEFORE_EACH_LEGACY_BASELINE = [
   { file: 'test/support/edge-routing-auth.test.js', target: '../../src/support/edge-routing-auth.js', count: 1 },
   { file: 'test/support/edge-routing-utils.test.js', target: '../../src/support/edge-routing-utils.js', count: 3 },
   { file: 'test/support/facs-composite-resolvers.test.js', target: '../../src/support/facs-composite-resolvers.js', count: 1 },
-  { file: 'test/support/facs-secondary-resolvers.test.js', target: '../../src/support/facs-secondary-resolvers.js', count: 1 },
   { file: 'test/support/lookup-by-url.test.js', target: '../../src/support/lookup-by-url.js', count: 1 },
   { file: 'test/support/onboarding/slack-notifier.test.js', target: '../../../src/support/onboarding/slack-notifier.js', count: 1 },
   { file: 'test/support/onboarding/workspace-provisioning.test.js', target: '../../../src/support/onboarding/workspace-provisioning.js', count: 1 },

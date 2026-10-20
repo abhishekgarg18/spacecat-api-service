@@ -124,6 +124,29 @@ describe('RunBrandProfileCommand', () => {
     expect(postErrorMessageStub).to.have.been.calledOnce;
   });
 
+  it('propagates an explicit UUID without selecting another brand', async () => {
+    const site = buildSite('site-1', 'https://example.com');
+    context.dataAccess.Site.findByBaseURL.resolves(site);
+    const command = RunBrandProfileCommand(context);
+    await command.handleExecution(['https://example.com', 'brandId:33333333-3333-4333-8333-333333333333'], slackContext);
+    expect(triggerBrandProfileAgentStub.firstCall.args[0].brandId)
+      .to.equal('33333333-3333-4333-8333-333333333333');
+  });
+
+  it('never claims queued when the helper skipped the workflow', async () => {
+    context.dataAccess.Site.findByBaseURL.resolves(buildSite('site-1', 'https://example.com'));
+    triggerBrandProfileAgentStub.resolves(null);
+    await RunBrandProfileCommand(context).handleExecution(['https://example.com'], slackContext);
+    expect(slackContext.say).to.have.been.calledWithMatch('workflow skipped');
+    expect(slackContext.say).not.to.have.been.calledWithMatch(':rocket:');
+  });
+
+  it('rejects unknown options and extra targets before dispatch', async () => {
+    await RunBrandProfileCommand(context).handleExecution(['https://example.com', 'BrandId:bad'], slackContext);
+    await RunBrandProfileCommand(context).handleExecution(['https://example.com', 'brandId:bad', 'extra'], slackContext);
+    expect(triggerBrandProfileAgentStub).not.to.have.been.called;
+  });
+
   it('warns when the workflow ARN is not configured', async () => {
     context.env = {};
     const command = RunBrandProfileCommand(context);
@@ -138,7 +161,10 @@ describe('RunBrandProfileCommand', () => {
     const command = RunBrandProfileCommand(context);
     await command.handleExecution(['https://example.com'], slackContext);
     expect(context.log.error).to.have.been.calledWith('brand-profile command encountered an error', boom);
-    expect(postErrorMessageStub).to.have.been.calledWith(slackContext.say, boom);
+    expect(postErrorMessageStub).to.have.been.calledWith(
+      slackContext.say,
+      sinon.match.instanceOf(Error).and(sinon.match.has('message', sinon.match('could not be confirmed'))),
+    );
   });
 
   it('omits slackContext when channelId is missing', async () => {

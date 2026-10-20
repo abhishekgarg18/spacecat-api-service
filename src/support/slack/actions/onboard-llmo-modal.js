@@ -517,6 +517,7 @@ The LLMO Customer Analysis handler has been triggered. It will take a few minute
     await triggerBrandProfileAgent({
       context: lambdaCtx,
       site,
+      brandId: result.brandActivation?.brandId,
       slackContext: {
         channelId: slackCtx.channelId,
         threadTs: slackCtx.threadTs,

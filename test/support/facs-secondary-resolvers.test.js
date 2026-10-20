@@ -19,6 +19,8 @@ describe('facs-secondary-resolvers', () => {
   let sandbox;
   let listBrandIdsForSiteStub;
   let listResourceIdsWithCapabilityStub;
+  let resolveTarget;
+  let getBrandById;
   let mod;
   let context;
 
@@ -28,19 +30,28 @@ describe('facs-secondary-resolvers', () => {
     siteId: 's1', product: 'LLMO', subjectId: 'u@AdobeID', capability: 'llmo/can_view',
   };
 
-  beforeEach(async () => {
-    sandbox = sinon.createSandbox();
-    listBrandIdsForSiteStub = sandbox.stub();
-    listResourceIdsWithCapabilityStub = sandbox.stub();
+  before(async () => {
     mod = await esmock('../../src/support/facs-secondary-resolvers.js', {
+      '../../src/support/brand-execution-target.js': {
+        resolveBrandExecutionTarget: (...values) => resolveTarget(...values),
+      },
       '../../src/support/brands-storage.js': {
-        listBrandIdsForSite: listBrandIdsForSiteStub,
+        listBrandIdsForSite: (...values) => listBrandIdsForSiteStub(...values),
+        getBrandById: (...values) => getBrandById(...values),
       },
       '../../src/support/state-access-mapping-utils.js': {
-        listResourceIdsWithCapability: listResourceIdsWithCapabilityStub,
+        listResourceIdsWithCapability: (...values) => listResourceIdsWithCapabilityStub(...values),
         resolveSubjectGroupIds: (ctx) => ctx.attributes?.facs?.subjectGroupIds ?? [],
       },
     });
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    listBrandIdsForSiteStub = sandbox.stub();
+    listResourceIdsWithCapabilityStub = sandbox.stub();
+    resolveTarget = sandbox.stub();
+    getBrandById = sandbox.stub();
     context = {
       log: { warn: sandbox.stub(), info: sandbox.stub(), debug: sandbox.stub() },
       dataAccess: {
@@ -125,6 +136,62 @@ describe('facs-secondary-resolvers', () => {
   });
 
   describe('secondaryResolvers.llmoSiteToBrands', () => {
+    [
+      { method: 'GET', capability: 'llmo/can_view' },
+      { method: 'POST', capability: 'llmo/can_onboard' },
+    ].forEach(({ method, capability }) => {
+      [true, false].forEach((explicit) => {
+        it(`requires the exact ${explicit ? 'explicit' : 'implicit'} profile brand for ${method}`, async () => {
+          const brandId = '33333333-3333-4333-8333-333333333333';
+          const siblingId = '44444444-4444-4444-8444-444444444444';
+          resolveTarget.resolves({ brandId });
+          getBrandById.resolves({ status: 'active', baseSiteId: 's1' });
+          context.pathInfo = { method, suffix: '/sites/s1/brand-profile' };
+          context.data = explicit ? { brandId } : {};
+          listResourceIdsWithCapabilityStub.resolves(new Set([siblingId]));
+          const requestArgs = {
+            resourceId: 's1',
+            capability,
+            product: 'LLMO',
+            subjectId: 'u@AdobeID',
+            orgId: 'IMS@AdobeOrg',
+          };
+          expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs))
+            .to.equal(false);
+          expect(resolveTarget.firstCall.args[2]).to.deep.equal({
+            brandId: explicit ? brandId : undefined,
+            allowUnboundSite: true,
+          });
+          expect(context.data.brandId).to.equal(brandId);
+          expect(listResourceIdsWithCapabilityStub.firstCall.args[1])
+            .to.include({ resourceId: brandId, capability });
+          listResourceIdsWithCapabilityStub.resolves(new Set([brandId]));
+          expect(await mod.secondaryResolvers.llmoSiteToBrands(context, requestArgs))
+            .to.equal(true);
+        });
+      });
+    });
+
+    ['GET', 'POST'].forEach((method) => {
+      it(`denies ${method} unbound profile authorization through linked Brands`, async () => {
+        resolveTarget.resolves({ organizationId: 'org1', siteId: 's1' });
+        listBrandIdsForSiteStub.resolves(new Set(['linked-b']));
+        listResourceIdsWithCapabilityStub.resolves(new Set(['linked-b']));
+        context.pathInfo = { method, suffix: '/sites/s1/brand-profile' };
+        context.data = {};
+        const granted = await mod.secondaryResolvers.llmoSiteToBrands(context, {
+          resourceId: 's1',
+          product: 'LLMO',
+          capability: method === 'GET' ? 'llmo/can_view' : 'llmo/can_onboard',
+          subjectId: 'u@AdobeID',
+          orgId: 'IMS@AdobeOrg',
+        });
+        expect(granted).to.equal(false);
+        expect(listBrandIdsForSiteStub).not.to.have.been.called;
+        expect(listResourceIdsWithCapabilityStub).not.to.have.been.called;
+      });
+    });
+
     ['config', 'cdn-logs-bucket-config', 'opportunities'].forEach((surface) => {
       it(`keeps ${surface} site-shared despite an incidental brand selector`, async () => {
         listBrandIdsForSiteStub.resolves(new Set(['b1', 'b2']));

@@ -16,6 +16,7 @@ import OrganizationSchema from '@adobe-aem-sites/spacecat-shared-data-access/src
 import SiteSchema from '@adobe-aem-sites/spacecat-shared-data-access/src/models/site/site.schema.js';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import TierClient from '@adobe-aem-sites/spacecat-shared-tier-client';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
 
 import { fileURLToPath } from 'url';
 
@@ -9601,23 +9602,103 @@ describe('Sites Controller', () => {
 
     it('returns 204 when no brand profile is stored', async () => {
       const site = sites[0];
+      const brandId = '33333333-3333-4333-8333-333333333333';
+      sandbox.stub(site, 'getOrganizationId').returns('22222222-2222-4222-8222-222222222222');
+      const row = { id: brandId, site_id: SITE_IDS[0], status: 'active' };
+      const query = {
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        or: sandbox.stub().returnsThis(),
+        maybeSingle: async () => ({ data: row }),
+        limit: async () => ({ data: [row], count: 1 }),
+      };
+      mockDataAccess.services = { postgrestClient: { from: () => query } };
+      const s3 = {
+        GetObjectCommand,
+        s3Bucket: 'local-test-only',
+        s3Client: { send: sandbox.stub().rejects(Object.assign(new Error('missing'), { name: 'NoSuchKey' })) },
+      };
       sandbox.stub(site, 'getConfig').returns({
         getBrandProfile: () => null,
       });
 
-      const response = await sitesController.getBrandProfile({ params: { siteId: SITE_IDS[0] } });
+      const response = await sitesController.getBrandProfile({
+        params: { siteId: SITE_IDS[0] }, data: { brandId }, s3,
+      });
 
       expect(response.status).to.equal(204);
+    });
+
+    it('logs allowlisted dependency diagnostics without the storage error payload', async () => {
+      const site = sites[0];
+      const brandId = '33333333-3333-4333-8333-333333333333';
+      sandbox.stub(site, 'getOrganizationId').returns('22222222-2222-4222-8222-222222222222');
+      const query = {
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        maybeSingle: async () => ({
+          data: { id: brandId, site_id: SITE_IDS[0], status: 'active' },
+        }),
+      };
+      mockDataAccess.services = { postgrestClient: { from: () => query } };
+      const s3 = {
+        GetObjectCommand,
+        s3Bucket: 'local-test-only',
+        s3Client: { send: sandbox.stub().rejects(new TypeError('private transport payload')) },
+      };
+
+      const response = await sitesController.getBrandProfile({
+        params: { siteId: SITE_IDS[0] }, data: { brandId }, s3,
+      });
+
+      expect(response.status).to.equal(503);
+      expect(context.log.error).to.have.been.calledWith(
+        'Failed to read brand profile errorCategory=unknown causeName=TypeError',
+        { siteId: SITE_IDS[0], code: 'brand_profile_storage_unavailable', operation: 'readBrandProfile' },
+      );
+      expect(JSON.stringify(context.log.error.args)).not.to.include('private transport payload');
+      expect(await response.json()).to.deep.equal({ message: 'Brand profile storage is unavailable.' });
     });
 
     it('returns the stored brand profile', async () => {
       const site = sites[0];
       const profile = { version: 2, summary: 'test profile' };
+      const brandId = '33333333-3333-4333-8333-333333333333';
+      const organizationId = '22222222-2222-4222-8222-222222222222';
+      sandbox.stub(site, 'getOrganizationId').returns(organizationId);
+      const query = {
+        select: sandbox.stub().returnsThis(),
+        eq: sandbox.stub().returnsThis(),
+        maybeSingle: async () => ({
+          data: { id: brandId, site_id: SITE_IDS[0], status: 'active' },
+        }),
+      };
+      mockDataAccess.services = { postgrestClient: { from: () => query } };
+      const s3 = {
+        GetObjectCommand,
+        s3Bucket: 'local-test-only',
+        s3Client: {
+          send: async () => ({
+            Body: {
+              transformToString: async () => JSON.stringify({
+                schemaVersion: 1,
+                organizationId,
+                siteId: SITE_IDS[0],
+                brandId,
+                executionId: 'test-execution',
+                profile,
+              }),
+            },
+          }),
+        },
+      };
       sandbox.stub(site, 'getConfig').returns({
         getBrandProfile: () => profile,
       });
 
-      const response = await sitesController.getBrandProfile({ params: { siteId: SITE_IDS[0] } });
+      const response = await sitesController.getBrandProfile({
+        params: { siteId: SITE_IDS[0] }, data: { brandId }, s3,
+      });
       const body = await response.json();
 
       expect(response.status).to.equal(200);

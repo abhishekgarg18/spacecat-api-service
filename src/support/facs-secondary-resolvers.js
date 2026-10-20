@@ -17,6 +17,8 @@ import { SITE_BRAND_DATA_ROUTES } from '../routes/facs-capabilities.js';
 import matchPath, { extractParamNames } from '../utils/route-utils.js';
 import { brandBelongsToSite, getBrandById, listBrandIdsForSite } from './brands-storage.js';
 import { selectedBrandId, SiteBrandDataError } from './site-brand-data.js';
+import { resolveBrandExecutionTarget } from './brand-execution-target.js';
+import { isBrandTargetError } from './brand-target-error.js';
 import AccessControlUtil from './access-control-util.js';
 import {
   listResourceIdsWithCapability,
@@ -187,20 +189,48 @@ export async function hasCapabilityOnSiteBrands(context, {
  * their controller, rather than granting a site. `false` or a thrown error denies.
  */
 export const secondaryResolvers = {
-  llmoSiteToBrands: (context, args) => {
+  llmoSiteToBrands: async (context, args) => {
     const {
       resourceId, capability, product, subjectId, subjectGroupIds,
     } = args;
     const { method, suffix } = context.pathInfo ?? {};
-    if (product === 'LLMO' && capability === 'llmo/can_view'
+    if (product === 'LLMO' && ['llmo/can_view', 'llmo/can_onboard'].includes(capability)
       && hasText(method) && hasText(suffix)) {
       const route = matchPath(method, suffix, brandDataRoutes);
       if (route) {
-        const brandId = selectedBrandId(context.data, route.handler());
+        const policy = route.handler();
+        let brandId = selectedBrandId(context.data, policy);
+        if (policy.primaryTarget) {
+          try {
+            const site = await context.dataAccess.Site.findById(resourceId);
+            const target = await resolveBrandExecutionTarget(context, site, {
+              brandId: context.data?.brandId,
+              allowUnboundSite: true,
+            });
+            brandId = target.brandId;
+            if (!brandId) {
+              context.log?.info?.({
+                tag: 'facs-secondary', reason: 'profile-target-has-no-brand', siteId: resourceId,
+              }, 'FACS unbound profile target has no Brand grant to authorize');
+              return false;
+            }
+            context.data = { ...context.data, brandId };
+          } catch (error) {
+            context.log?.warn?.(
+              { tag: 'facs-secondary', reason: error.code ?? 'profile-target-lookup-failed' },
+              'FACS profile target validation failed',
+            );
+            throw new SiteBrandDataError(
+              isBrandTargetError(error) ? error.message : 'Profile target validation unavailable',
+              isBrandTargetError(error) ? error.status : 503,
+              { cause: error },
+            );
+          }
+        }
         if (brandId) {
           context.log?.debug?.({
             tag: 'facs-secondary', scope: 'selected-brand', siteId: resourceId, brandId,
-          }, 'FACS site read requires the selected brand capability');
+          }, 'FACS site operation requires the selected brand capability');
           return hasCapabilityOnSelectedBrand(context, args, brandId);
         }
       }

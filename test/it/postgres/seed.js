@@ -94,6 +94,9 @@ import { consumers } from './seed-data/consumers.js';
 import { plgOnboardings } from './seed-data/plg-onboardings.js';
 import { siteImsOrgAccesses } from './seed-data/site-ims-org-accesses.js';
 import { brands } from './seed-data/brands.js';
+import {
+  profileBrands, profileBrandSites, profileMappings, profileSites,
+} from './seed-data/brand-profile.js';
 import { brandSites } from './seed-data/brand-sites.js';
 import { projectionAudits } from './seed-data/projection-audits.js';
 import { featureFlags } from './seed-data/feature-flags.js';
@@ -782,6 +785,15 @@ export async function seedAbvOnboardingConsumer() {
     updated_at: '2026-01-15T10:00:00.000Z',
     updated_by: 'system',
   }]);
+}
+
+export async function seedBrandProfileFixture() {
+  await insertRows('sites', profileSites);
+  await insertRows('brands', profileBrands);
+  await Promise.all([
+    insertRows('brand_sites', profileBrandSites),
+    insertRows('facs_access_mappings', profileMappings),
+  ]);
 }
 
 /**
