@@ -371,13 +371,18 @@ export default function opportunityViewIndexTests(getHttpClient, resetData) {
         key: 'techgeo-llm-blocked', section: 'technical', list: 'tech-geo', category: 'tech-geo',
       });
       expect(robots[0].card.tags).to.deep.equal(['isElmo', 'tech-geo']);
+      expect(robots[0].card.thumbnail).to.equal(null);
     });
 
     it('enterpriseUser: carries the card fields, the figures and no record content', async () => {
       const res = await getHttpClient().enterpriseUser.get(CARDS);
       const byKey = new Map(res.body.rows.map((row) => [row.card.key, row]));
       expect(byKey.get(INDEX_OPPTY.wikipediaNoSuggestions).card).to.deep.include({
-        section: 'offsite', list: 'earned', category: 'earned', displayType: 'wikipedia-analysis',
+        section: 'offsite',
+        list: 'earned',
+        category: 'earned',
+        displayType: 'wikipedia-analysis',
+        thumbnail: 'https://index-a.example.test/images/opportunity.png',
       });
       expect(byKey.get(INDEX_OPPTY.wikipediaNoSuggestions).card.figures)
         .to.deep.equal({ issues: 2, projectedTrafficLost: 1200, projectedTrafficValue: 5400.5 });
@@ -391,6 +396,12 @@ export default function opportunityViewIndexTests(getHttpClient, resetData) {
       expect(byKey.get(INDEX_OPPTY.citedPending).card.figures.issues).to.equal(null);
       expect(byKey.get(INDEX_OPPTY.prerenderLarge).activeSuggestions).to.equal(1100);
       expect(byKey.get(INDEX_OPPTY.prerenderLarge).card.tags).to.deep.equal(['isElmo', 'tech-geo']);
+      expect(byKey.get(INDEX_OPPTY.prerenderLarge).card.thumbnail).to.equal(null);
+      // The llm-blocked record's own card keeps its thumbnail; the Robots card built from it
+      // does not.
+      expect(byKey.get(INDEX_OPPTY.llmBlockedTagged).card.thumbnail)
+        .to.equal('https://index-b.example.test/images/robots.png');
+      expect(byKey.get(INDEX_OPPTY.citedPending).card.thumbnail).to.equal(null);
       const serialized = JSON.stringify(res.body);
       ['padding', 'never part of a row', 'never part of a card', 'private-seeder'].forEach((text) => {
         expect(serialized, text).to.not.include(text);

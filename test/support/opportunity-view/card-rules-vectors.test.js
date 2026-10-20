@@ -39,6 +39,7 @@ function fieldsOf(feed) {
     scrapeForbidden: record.data?.scrapeForbidden,
     totalTags: record.data?.total_tags,
     tagsWithFixes: record.data?.tags_with_fixes,
+    thumbnail: record.data?.thumbnail,
   })]));
 }
 
@@ -69,11 +70,21 @@ function firstCardPerKey(cards) {
 }
 
 /**
- * The page's expected cards with the approved differences applied: X1 (one card per key) and X5
- * (no prerender figures in the index, so a prerender card shows no metric here).
+ * The thumbnail rule (LLMO-8468): card mode returns the normalized href of an https URL without a
+ * user part, a valid RFC 3986 URI of at most 2048 characters; else null. It is taken from the code
+ * under test, so the vectors only check which cards carry a thumbnail and that built cards carry
+ * none; the rule itself is tested in index-sources.test.js.
+ */
+const allowedThumbnail = (thumbnail) => toCardFields({ thumbnail }).thumbnail;
+
+/**
+ * The page's expected cards with the approved differences applied: X1 (one card per key), X5
+ * (no prerender figures in the index, so a prerender card shows no metric here) and the thumbnail
+ * rule (the page shows any stored `data.thumbnail`; card mode keeps only a safe https URL).
  */
 const approved = (expected) => firstCardPerKey(expected)
-  .map((card) => (card.type === 'prerender' ? { ...card, metrics: [] } : card));
+  .map((card) => (card.type === 'prerender' ? { ...card, metrics: [] } : card))
+  .map((card) => ({ ...card, thumbnail: allowedThumbnail(card.thumbnail) }));
 
 /**
  * The figures a card shows, as the page labels and prints them (`formatContentOptimizationMetrics`
@@ -95,6 +106,7 @@ const project = (rows) => rows.map((row) => ({
   synthetic: row.card.synthetic,
   issues: row.card.figures.issues,
   metrics: shownMetrics(row.card.figures),
+  thumbnail: row.card.thumbnail,
 }));
 
 describe('opportunity index card mode: UI vectors', () => {
@@ -127,6 +139,16 @@ describe('opportunity index card mode: UI vectors', () => {
     vectors.cases.filter((vector) => vector !== twoLists).forEach((vector) => {
       expect(firstCardPerKey(vector.expected)).to.deep.equal(vector.expected);
     });
+  });
+
+  it('compares thumbnails for real: the page shows some, card mode keeps the safe ones and drops the rest', () => {
+    const expected = vectors.cases.flatMap((vector) => vector.expected);
+    const shown = expected.filter((card) => card.thumbnail !== null);
+    expect(shown.some((card) => allowedThumbnail(card.thumbnail) !== null), 'a kept https thumbnail').to.equal(true);
+    expect(shown.some((card) => allowedThumbnail(card.thumbnail) === null), 'a dropped unsafe thumbnail').to.equal(true);
+    // Built cards: the page builds the Robots and prerender cards without `data`.
+    expect(expected.filter((card) => card.synthetic === 'llm-blocked' || card.type === 'prerender')
+      .every((card) => card.thumbnail === null)).to.equal(true);
   });
 
   it('exercises the approved X5 and the known edge, so neither exemption is vacuous', () => {

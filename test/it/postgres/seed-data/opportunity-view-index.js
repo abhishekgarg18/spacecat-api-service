@@ -146,11 +146,17 @@ export const indexOpportunities = [
     tags: ['isElmo', 'earned'],
     // Card-mode figures: two recommendations ("2 issues") and the two traffic values.
     guidance: { recommendations: [{ insight: 'never part of a card' }, { insight: 'never part of a card' }] },
-    data: { projectedTrafficLost: 1200, projectedTrafficValue: 5400.5 },
+    data: {
+      projectedTrafficLost: 1200,
+      projectedTrafficValue: 5400.5,
+      thumbnail: 'https://index-a.example.test/images/opportunity.png',
+    },
     at: '2026-10-10T00:00:05.000Z',
   }),
+  // Thumbnails on the prerender and llm-blocked records: the built cards (prerender, synthetic
+  // Robots) must still answer `card.thumbnail: null`, as the page builds them without `data`.
   record({
-    id: INDEX_OPPTY.prerenderLarge, siteId: INDEX_SITE_A_ID, type: 'prerender', at: '2026-10-10T00:00:04.000Z',
+    id: INDEX_OPPTY.prerenderLarge, siteId: INDEX_SITE_A_ID, type: 'prerender', data: { thumbnail: 'https://index-a.example.test/images/prerender.png' }, at: '2026-10-10T00:00:04.000Z',
   }),
   record({
     id: INDEX_OPPTY.metaTags, siteId: INDEX_SITE_A_ID, type: 'meta-tags', at: '2026-10-10T00:00:03.000Z',
@@ -162,10 +168,10 @@ export const indexOpportunities = [
     id: INDEX_OPPTY.ignored, siteId: INDEX_SITE_A_ID, type: 'faq', status: 'IGNORED', at: '2026-10-10T00:00:01.000Z',
   }),
   record({
-    id: INDEX_OPPTY.llmBlockedTagged, siteId: INDEX_SITE_B_ID, type: 'llm-blocked', at: '2026-10-09T00:00:09.000Z',
+    id: INDEX_OPPTY.llmBlockedTagged, siteId: INDEX_SITE_B_ID, type: 'llm-blocked', data: { thumbnail: 'https://index-b.example.test/images/robots.png' }, at: '2026-10-09T00:00:09.000Z',
   }),
   record({
-    id: INDEX_OPPTY.llmBlockedUntagged, siteId: INDEX_SITE_B_ID, type: 'llm-blocked', tags: [], at: '2026-10-09T00:00:08.000Z',
+    id: INDEX_OPPTY.llmBlockedUntagged, siteId: INDEX_SITE_B_ID, type: 'llm-blocked', tags: [], data: { thumbnail: 'https://index-b.example.test/images/robots.png' }, at: '2026-10-09T00:00:08.000Z',
   }),
   record({
     id: INDEX_OPPTY.prerenderUntagged, siteId: INDEX_SITE_B_ID, type: 'prerender', tags: ['Content Gain'], at: '2026-10-09T00:00:07.000Z',

@@ -103,6 +103,7 @@ resolves the same scope (`brand-sites.js`).
       "card": {
         "key": "…", "section": "offsite", "list": "social", "category": "social",
         "tags": ["isElmo", "social"], "displayType": "social-community", "synthetic": null,
+        "thumbnail": null,
         "figures": { "issues": 2, "projectedTrafficLost": null, "projectedTrafficValue": null }
       }
     }
@@ -161,6 +162,7 @@ resolves the same scope (`brand-sites.js`).
 | `issues` (R12) | `guidance->recommendations` | one JSON-path read per 100 shown ids (a GET `in` filter) |
 | traffic (R13) | `data->projectedTrafficLost`, `data->projectedTrafficValue` | same read |
 | R5 V2 test, R7 `scrapeForbidden` | `data->total_tags`, `data->tags_with_fixes`, `data->scrapeForbidden` | same read |
+| `thumbnail` (the card image, LLMO-8468) | `data->thumbnail`: the page shows any stored value on every record card; card mode keeps it only as a normalized `https:` URL without a user part, of at most 2048 characters (a site editor can write it, every org user sees the card). `null` on the Robots and prerender cards, which the page builds without `data` | same read |
 | R7 card existence | suggestion count in the six prerender statuses | one `rpc_opportunity_suggestion_counts` call per 500 prerender ids |
 | R14 prerender `totalUrls`, `estimatedContentGain` | suggestion content, `status.json`, deployed-URL files, per site | **not in the index** |
 

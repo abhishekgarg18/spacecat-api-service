@@ -455,8 +455,9 @@ const finiteOrNull = (value) => (typeof value === 'number' && Number.isFinite(va
 /**
  * The card fields of one record, from the JSON-path read: `null` when the read failed.
  *
- * @typedef {{ recommendations: number|null, projectedTrafficLost: number|null,
- *   projectedTrafficValue: number|null, scrapeForbidden: boolean, metaTagsV2: boolean }} CardFields
+ * @typedef {{ thumbnail: string|null, recommendations: number|null,
+ *   projectedTrafficLost: number|null, projectedTrafficValue: number|null,
+ *   scrapeForbidden: boolean, metaTagsV2: boolean }} CardFields
  */
 
 /**
@@ -563,6 +564,7 @@ export function buildCardIndex({
         tags: fixCardTags(record.tags, record.type),
         displayType,
         synthetic: null,
+        thumbnail: known?.thumbnail ?? null,
         figures: {
           issues: known?.recommendations ?? null,
           projectedTrafficLost: technical ? null : finiteOrNull(known?.projectedTrafficLost),
@@ -582,6 +584,7 @@ export function buildCardIndex({
       tags,
       displayType: record.type,
       synthetic,
+      thumbnail: null,
       figures: { ...NO_FIGURES },
     },
   });

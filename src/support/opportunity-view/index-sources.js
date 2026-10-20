@@ -465,9 +465,15 @@ export const CARD_FIELDS_CONCURRENCY = 3;
  * One path returns an array, not a scalar: `guidance->recommendations`, read only for its length
  * ("N issues"). PostgREST cannot select `jsonb_array_length`, and the array is small (at most
  * about 1.5 KB in production on 2026-10-16), so the length is taken here.
+ *
+ * `data->thumbnail` is a stored string with no length limit (a site editor can write it), so
+ * {@link toCardFields} keeps it only as an `https:` URL of at most
+ * {@link CARD_THUMBNAIL_MAX_LENGTH} characters. One active record had a thumbnail in production
+ * on 2026-10-20.
  */
 export const CARD_FIELDS_SELECT = [
   'id',
+  'thumbnail:data->thumbnail',
   'recommendations:guidance->recommendations',
   'projectedTrafficLost:data->projectedTrafficLost',
   'projectedTrafficValue:data->projectedTrafficValue',
@@ -476,6 +482,42 @@ export const CARD_FIELDS_SELECT = [
   'tagsWithFixes:data->tags_with_fixes',
 ].join(',');
 
+/** The longest `card.thumbnail` card mode returns; a longer stored value reads as none. */
+export const CARD_THUMBNAIL_MAX_LENGTH = 2048;
+
+/**
+ * RFC 3986 characters of a path, query or fragment: unreserved, sub-delims, `:`, `@`, `/`, `?`
+ * and a complete percent-escape. The URL parser leaves some characters raw (`|`, `{`, `}`, `[`,
+ * `]`, a stray `%`), which `format: uri` rejects; such a value reads as none.
+ */
+const RFC3986_TAIL = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
+
+/**
+ * The card image: the parsed, normalized `href` of an absolute `https:` URL, when that `href` is a
+ * valid RFC 3986 URI of at most {@link CARD_THUMBNAIL_MAX_LENGTH} characters; else `null`. The
+ * normalized form is returned, never the stored text: the URL parser trims surrounding spaces and
+ * percent-encodes spaces, quotes and angle brackets. Every org user sees the card, so a `data:`
+ * URI, a non-https scheme, a URL with a user part (`https://a.com@b.com/`, which reads as one host
+ * and loads from another) or an unbounded string never reaches the response.
+ */
+function cardThumbnail(value) {
+  // Intentional: a stored value over the cap is dropped before parsing, even when trimming would
+  // make it fit (CONTRACT.md: "of at most 2048 characters"); this also bounds the parser's input.
+  if (typeof value !== 'string' || value.length === 0 || value.length > CARD_THUMBNAIL_MAX_LENGTH) {
+    return null;
+  }
+  try {
+    const {
+      protocol, username, password, pathname, search, hash, href,
+    } = new URL(value);
+    const safe = protocol === 'https:' && !username && !password
+      && RFC3986_TAIL.test(`${pathname}${search}`) && RFC3986_TAIL.test(hash.slice(1));
+    return safe && href.length <= CARD_THUMBNAIL_MAX_LENGTH ? href : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One answer row as the builder's card fields. `metaTagsV2` is the UI's
  * `isMetaTagsV2OpportunityData` (`'total_tags' in data || 'tags_with_fixes' in data`); a JSON path
@@ -483,6 +525,7 @@ export const CARD_FIELDS_SELECT = [
  */
 export function toCardFields(row) {
   return {
+    thumbnail: cardThumbnail(row.thumbnail),
     recommendations: Array.isArray(row.recommendations) ? row.recommendations.length : null,
     projectedTrafficLost: row.projectedTrafficLost,
     projectedTrafficValue: row.projectedTrafficValue,
@@ -516,8 +559,9 @@ async function cardFieldsChunk(postgrestClient, chunk) {
 }
 
 /**
- * The card fields (figures, the meta-tags V2 test, `scrapeForbidden`) of the given opportunities,
- * by JSON path. Only ids of records already in scope are ever sent. A missing id gets no fields.
+ * The card fields (figures, thumbnail, the meta-tags V2 test, `scrapeForbidden`) of the given
+ * opportunities, by JSON path. Only ids of records already in scope are ever sent. A missing id
+ * gets no fields.
  *
  * Never throws: any failed chunk makes the whole answer `null` (unknown), because a figure, a V2
  * test or a `scrapeForbidden` read from half the records would be silently wrong for the rest.

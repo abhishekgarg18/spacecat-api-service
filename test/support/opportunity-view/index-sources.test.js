@@ -20,6 +20,7 @@ import {
   CARD_FIELDS_CONCURRENCY,
   CARD_FIELDS_MAX_IDS,
   CARD_FIELDS_SELECT,
+  CARD_THUMBNAIL_MAX_LENGTH,
   COUNT_RPC_CONCURRENCY,
   COUNT_RPC_MAX_IDS,
   COUNT_RPC_NAME,
@@ -127,6 +128,7 @@ describe('opportunity index sources: card mode reads', () => {
         totalTags: 0,
         tagsWithFixes: null,
       })).to.deep.equal({
+        thumbnail: null,
         recommendations: 2,
         projectedTrafficLost: 10,
         projectedTrafficValue: 0,
@@ -136,6 +138,56 @@ describe('opportunity index sources: card mode reads', () => {
       expect(toCardFields({ recommendations: [], totalTags: null, tagsWithFixes: [] }))
         .to.deep.include({ recommendations: 0, scrapeForbidden: false, metaTagsV2: true });
       expect(toCardFields({ totalTags: undefined, tagsWithFixes: 0 }).metaTagsV2).to.equal(true);
+    });
+
+    it('keeps an already-normalized https URL, up to the length cap', () => {
+      const thumbnail = 'https://www.example.com/images/opportunity.png';
+      expect(toCardFields({ thumbnail }).thumbnail).to.equal(thumbnail);
+      const longest = `https://www.example.com/${'a'.repeat(CARD_THUMBNAIL_MAX_LENGTH - 24)}`;
+      expect(longest).to.have.length(CARD_THUMBNAIL_MAX_LENGTH);
+      expect(toCardFields({ thumbnail: longest }).thumbnail).to.equal(longest);
+    });
+
+    it('returns the normalized URL, never the stored text', () => {
+      expect(toCardFields({ thumbnail: '  https://cdn.example.com/a.png\n' }).thumbnail)
+        .to.equal('https://cdn.example.com/a.png');
+      expect(toCardFields({ thumbnail: 'https://cdn.example.com/my image.png' }).thumbnail)
+        .to.equal('https://cdn.example.com/my%20image.png');
+      expect(toCardFields({ thumbnail: 'https://cdn.example.com/a.png"onerror="x' }).thumbnail)
+        .to.equal('https://cdn.example.com/a.png%22onerror=%22x');
+      expect(toCardFields({ thumbnail: 'HTTPS://WWW.EXAMPLE.COM/a.png' }).thumbnail)
+        .to.equal('https://www.example.com/a.png');
+    });
+
+    it('applies the length cap to the normalized URL', () => {
+      // Within the cap as stored, over it once each space is percent-encoded.
+      const spaced = `https://www.example.com/${' a'.repeat(1000)}`;
+      expect(spaced.length).to.be.at.most(CARD_THUMBNAIL_MAX_LENGTH);
+      expect(toCardFields({ thumbnail: spaced }).thumbnail).to.equal(null);
+    });
+
+    [
+      '', ' ', null, undefined, 123, {},
+      'http://www.example.com/images/opportunity.png',
+      'data:image/png;base64,iVBORw0KGgo=',
+      'ftp://www.example.com/images/opportunity.png',
+      // Built in parts: the lint rule `no-script-url` forbids the literal.
+      ['javascript', ':alert(1)'].join(''),
+      'https://trusted.example.com@evil.example.com/a.png',
+      'https://user:secret@www.example.com/a.png',
+      // The URL parser leaves these raw in the href; `format: uri` rejects them.
+      'https://cdn.example.com/a|b.png',
+      'https://cdn.example.com/a.png?v={1}',
+      'https://cdn.example.com/a[1].png',
+      'https://cdn.example.com/a%zz.png',
+      'https://cdn.example.com/a.png#x#y',
+      '/images/opportunity.png',
+      'not a url',
+      `https://www.example.com/${'a'.repeat(CARD_THUMBNAIL_MAX_LENGTH)}`,
+    ].forEach((thumbnail) => {
+      it(`normalizes thumbnail ${inspect(thumbnail).slice(0, 60)} to null`, () => {
+        expect(toCardFields({ thumbnail }).thumbnail).to.equal(null);
+      });
     });
 
     [undefined, null, {}, 'text', 0].forEach((recommendations) => {
@@ -160,7 +212,7 @@ describe('opportunity index sources: card mode reads', () => {
       expect(CARD_FIELDS_MAX_IDS).to.equal(100);
       expect(CARD_FIELDS_CONCURRENCY).to.equal(3);
       expect(CARD_FIELDS_SELECT).to.equal([
-        'id', 'recommendations:guidance->recommendations',
+        'id', 'thumbnail:data->thumbnail', 'recommendations:guidance->recommendations',
         'projectedTrafficLost:data->projectedTrafficLost',
         'projectedTrafficValue:data->projectedTrafficValue',
         'scrapeForbidden:data->scrapeForbidden',

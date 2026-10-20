@@ -25132,7 +25132,7 @@ LeanOpportunityIndexCardRow:
 LeanOpportunityIndexCard:
   type: object
   additionalProperties: false
-  required: [key, section, list, category, tags, displayType, synthetic, figures]
+  required: [key, section, list, category, tags, displayType, synthetic, thumbnail, figures]
   properties:
     key:
       type: string
@@ -25172,6 +25172,14 @@ LeanOpportunityIndexCard:
         `llm-blocked` for the one Robots card the page builds from the first `llm-blocked`
         record (key `techgeo-llm-blocked`), next to that record's own card when it is tagged.
         `null` for every other card.
+    thumbnail:
+      type: [string, 'null']
+      format: uri
+      maxLength: 2048
+      description: |
+        The record's `data.thumbnail` as a normalized absolute `https:` URL without a user part, a
+        valid RFC 3986 URI of at most 2048 characters; else `null`. `null` on the synthetic Robots and prerender cards and
+        under `card-fields-unavailable`.
     figures:
       $ref: '#/LeanOpportunityIndexCardFigures'
 

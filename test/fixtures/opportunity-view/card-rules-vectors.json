@@ -12,7 +12,7 @@
       "src/hooks/useNewOpportunities.ts (the lists, the Robots record, the per-site prerender cards, the offsite lists)",
       "src/components/dashboards/opportunities/OpportunitiesDashboard.tsx (techGeoOpportunities, allOpportunities, categorizeOpp, the \"all\" sections, the list membership and metrics of renderOpportunityCard)"
     ],
-    "note": "Expected cards were produced by running the UI code itself over these cases, on the brand-aggregated production path. `metrics` are the figures the page shows: their label key and their value, printed with an identity number formatter. Three differences are approved and applied by the test: a record in two lists yields two cards here, card mode keeps the first (X1); prerender figures are not in the index (X5); a prerender card whose suggestions have no URL is kept by card mode (the known edge). Regenerate with generate-card-rules-vectors.mjs in this directory when the UI rules change."
+    "note": "Expected cards were produced by running the UI code itself over these cases, on the brand-aggregated production path. `metrics` are the figures the page shows: their label key and their value, printed with an identity number formatter. `thumbnail` is the image the page shows (`data.thumbnail`). Four differences are approved and applied by the test: a record in two lists yields two cards here, card mode keeps the first (X1); prerender figures are not in the index (X5); card mode returns a thumbnail only as the normalized href of an https URL without a user part, a valid RFC 3986 URI of at most 2048 characters (LLMO-8468); a prerender card whose suggestions have no URL is kept by card mode (the known edge). Regenerate with generate-card-rules-vectors.mjs in this directory when the UI rules change."
   },
   "cases": [
     {
@@ -37,7 +37,8 @@
           "updatedAt": "2026-10-02T00:00:00.000Z",
           "data": {
             "projectedTrafficLost": 1200,
-            "projectedTrafficValue": 0
+            "projectedTrafficValue": 0,
+            "thumbnail": "http://a.example.com/img/plain-http.png"
           },
           "guidance": {
             "recommendations": [
@@ -155,7 +156,8 @@
           "updatedAt": "2026-10-02T00:00:00.000Z",
           "data": {
             "projectedTrafficLost": 10,
-            "projectedTrafficValue": 20
+            "projectedTrafficValue": 20,
+            "thumbnail": "https://a.example.com/img/headings.png"
           },
           "guidance": null
         },
@@ -235,7 +237,9 @@
           ],
           "createdAt": "2026-10-01T00:00:00.000Z",
           "updatedAt": "2026-10-02T00:00:00.000Z",
-          "data": {},
+          "data": {
+            "thumbnail": "data:image/png;base64,AAAA"
+          },
           "guidance": null
         },
         {
@@ -311,7 +315,9 @@
           ],
           "createdAt": "2026-10-01T00:00:00.000Z",
           "updatedAt": "2026-10-02T00:00:00.000Z",
-          "data": {},
+          "data": {
+            "thumbnail": "https://a.example.com/img/prerender.png"
+          },
           "guidance": null
         },
         {
@@ -343,7 +349,9 @@
           ],
           "createdAt": "2026-10-01T00:00:00.000Z",
           "updatedAt": "2026-10-02T00:00:00.000Z",
-          "data": {},
+          "data": {
+            "thumbnail": "https://a.example.com/img/robots.png"
+          },
           "guidance": null
         },
         {
@@ -417,7 +425,8 @@
               "label": "projectedTrafficLostLabel",
               "value": "1200"
             }
-          ]
+          ],
+          "thumbnail": "http://a.example.com/img/plain-http.png"
         },
         {
           "section": "onsite",
@@ -430,7 +439,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -443,7 +453,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -456,7 +467,8 @@
           "category": "commerce",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -469,7 +481,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -482,7 +495,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -495,7 +509,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -508,7 +523,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": "https://a.example.com/img/robots.png"
         },
         {
           "section": "technical",
@@ -521,7 +537,8 @@
           "category": "tech-geo",
           "synthetic": "llm-blocked",
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -543,7 +560,8 @@
               "label": "estimatedContentGainMetric",
               "value": "+1x"
             }
-          ]
+          ],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -556,7 +574,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -569,7 +588,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": "https://a.example.com/img/headings.png"
         },
         {
           "section": "technical",
@@ -582,7 +602,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -595,7 +616,8 @@
           "category": "social",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -613,7 +635,8 @@
               "label": "projectedRevenueImpactLabel",
               "value": "$5400.5"
             }
-          ]
+          ],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -626,7 +649,8 @@
           "category": "earned",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": "data:image/png;base64,AAAA"
         },
         {
           "section": "offsite",
@@ -639,7 +663,8 @@
           "category": "earned",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -665,7 +690,8 @@
           "updatedAt": "2026-10-02T00:00:00.000Z",
           "data": {
             "projectedTrafficLost": 1200,
-            "projectedTrafficValue": 0
+            "projectedTrafficValue": 0,
+            "thumbnail": "http://a.example.com/img/plain-http.png"
           },
           "guidance": {
             "recommendations": [
@@ -783,7 +809,8 @@
           "updatedAt": "2026-10-02T00:00:00.000Z",
           "data": {
             "projectedTrafficLost": 10,
-            "projectedTrafficValue": 20
+            "projectedTrafficValue": 20,
+            "thumbnail": "https://a.example.com/img/headings.png"
           },
           "guidance": null
         },
@@ -863,7 +890,9 @@
           ],
           "createdAt": "2026-10-01T00:00:00.000Z",
           "updatedAt": "2026-10-02T00:00:00.000Z",
-          "data": {},
+          "data": {
+            "thumbnail": "data:image/png;base64,AAAA"
+          },
           "guidance": null
         },
         {
@@ -939,7 +968,9 @@
           ],
           "createdAt": "2026-10-01T00:00:00.000Z",
           "updatedAt": "2026-10-02T00:00:00.000Z",
-          "data": {},
+          "data": {
+            "thumbnail": "https://a.example.com/img/prerender.png"
+          },
           "guidance": null
         },
         {
@@ -971,7 +1002,9 @@
           ],
           "createdAt": "2026-10-01T00:00:00.000Z",
           "updatedAt": "2026-10-02T00:00:00.000Z",
-          "data": {},
+          "data": {
+            "thumbnail": "https://a.example.com/img/robots.png"
+          },
           "guidance": null
         },
         {
@@ -1038,7 +1071,8 @@
               "label": "projectedTrafficLostLabel",
               "value": "1200"
             }
-          ]
+          ],
+          "thumbnail": "http://a.example.com/img/plain-http.png"
         },
         {
           "section": "onsite",
@@ -1051,7 +1085,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -1064,7 +1099,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -1077,7 +1113,8 @@
           "category": "commerce",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -1090,7 +1127,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -1103,7 +1141,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -1116,7 +1155,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1129,7 +1169,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1142,7 +1183,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1155,7 +1197,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": "https://a.example.com/img/robots.png"
         },
         {
           "section": "technical",
@@ -1168,7 +1211,8 @@
           "category": "tech-geo",
           "synthetic": "llm-blocked",
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1190,7 +1234,8 @@
               "label": "estimatedContentGainMetric",
               "value": "+1x"
             }
-          ]
+          ],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1203,7 +1248,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1216,7 +1262,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": "https://a.example.com/img/headings.png"
         },
         {
           "section": "technical",
@@ -1229,7 +1276,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1242,7 +1290,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -1255,7 +1304,8 @@
           "category": "social",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -1273,7 +1323,8 @@
               "label": "projectedRevenueImpactLabel",
               "value": "$5400.5"
             }
-          ]
+          ],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -1286,7 +1337,8 @@
           "category": "earned",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": "data:image/png;base64,AAAA"
         },
         {
           "section": "offsite",
@@ -1299,7 +1351,8 @@
           "category": "earned",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -1374,7 +1427,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -1490,7 +1544,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1503,7 +1558,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1516,7 +1572,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -1653,7 +1710,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1666,7 +1724,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1679,7 +1738,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1692,7 +1752,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -1749,7 +1810,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1762,7 +1824,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -1937,7 +2000,8 @@
               "label": "estimatedContentGainMetric",
               "value": "+1x"
             }
-          ]
+          ],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -1959,7 +2023,8 @@
               "label": "estimatedContentGainMetric",
               "value": "+1x"
             }
-          ]
+          ],
+          "thumbnail": null
         }
       ]
     },
@@ -2029,7 +2094,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -2042,7 +2108,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -2055,7 +2122,8 @@
           "category": "tech-geo",
           "synthetic": "llm-blocked",
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -2134,7 +2202,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -2148,7 +2217,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -2162,7 +2232,8 @@
           "category": "tech-geo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "technical",
@@ -2176,7 +2247,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -2190,7 +2262,8 @@
           "category": "social",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -2204,7 +2277,8 @@
           "category": "social",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -2318,7 +2392,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -2331,7 +2406,8 @@
           "category": "commerce",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "onsite",
@@ -2344,7 +2420,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -2357,7 +2434,8 @@
           "category": "tech-seo",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         },
         {
           "section": "offsite",
@@ -2370,7 +2448,8 @@
           "category": "earned",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     },
@@ -2457,7 +2536,8 @@
           "category": "content",
           "synthetic": null,
           "issues": null,
-          "metrics": []
+          "metrics": [],
+          "thumbnail": null
         }
       ]
     }

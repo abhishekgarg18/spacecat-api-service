@@ -230,6 +230,8 @@ ${dashboardCardMetrics}
     synthetic: card.id === 'techgeo-llm-blocked' ? 'llm-blocked' : null,
     issues: isMultiRecommendationGuidance(card.guidance) ? card.guidance.recommendations.length : null,
     metrics: metricsOf(card),
+    // \`renderOpportunityCard\` passes \`thumbnailUrl={opportunity.data?.thumbnail}\` on every card.
+    thumbnail: card.data?.thumbnail ?? null,
   })))
 }
 `;
@@ -281,7 +283,7 @@ function mixed() {
   const feed = [
     record(SITE_A, 'generic-opportunity', {
       guidance: { recommendations: [{}, {}] },
-      data: { projectedTrafficLost: 1200, projectedTrafficValue: 0 },
+      data: { projectedTrafficLost: 1200, projectedTrafficValue: 0, thumbnail: 'http://a.example.com/img/plain-http.png' },
     }),
     record(SITE_A, 'faq', { status: 'IN_PROGRESS', tags: ['isElmo', 'content', 'faq'] }),
     record(SITE_A, 'summarization', { tags: ['isElmo', 'tech-geo'] }),
@@ -291,7 +293,7 @@ function mixed() {
     record(SITE_B, 'llm-error-pages-5xx'),
     record(SITE_A, 'headings', {
       tags: ['isElmo', 'Content', 'headings'],
-      data: { projectedTrafficLost: 10, projectedTrafficValue: 20 },
+      data: { projectedTrafficLost: 10, projectedTrafficValue: 20, thumbnail: 'https://a.example.com/img/headings.png' },
     }),
     record(SITE_A, 'toc'),
     record(SITE_A, 'meta-tags'),
@@ -300,14 +302,14 @@ function mixed() {
       tags: ['isElmo', ' Social '],
       data: { projectedTrafficLost: 0, projectedTrafficValue: 5400.5 },
     }),
-    record(SITE_A, 'wikipedia-analysis'),
+    record(SITE_A, 'wikipedia-analysis', { data: { thumbnail: 'data:image/png;base64,AAAA' } }),
     record(SITE_B, 'generic-opportunity', { tags: ['ISELMO', 'earned'] }),
     record(SITE_A, 'content-freshness'),
     record(SITE_A, 'offsite-competitor-analysis'),
     record(SITE_A, 'llm-content-gaps'),
-    record(SITE_A, 'prerender', { data: {} }),
+    record(SITE_A, 'prerender', { data: { thumbnail: 'https://a.example.com/img/prerender.png' } }),
     record(SITE_B, 'prerender', { data: { scrapeForbidden: true } }),
-    record(SITE_A, 'llm-blocked'),
+    record(SITE_A, 'llm-blocked', { data: { thumbnail: 'https://a.example.com/img/robots.png' } }),
     record(SITE_B, 'unknown-future-type'),
     record(SITE_A, 'readability', { tags: ['notElmo'] }),
   ];
@@ -447,7 +449,7 @@ writeFileSync(OUTPUT, `${JSON.stringify({
       'src/hooks/useNewOpportunities.ts (the lists, the Robots record, the per-site prerender cards, the offsite lists)',
       'src/components/dashboards/opportunities/OpportunitiesDashboard.tsx (techGeoOpportunities, allOpportunities, categorizeOpp, the "all" sections, the list membership and metrics of renderOpportunityCard)',
     ],
-    note: 'Expected cards were produced by running the UI code itself over these cases, on the brand-aggregated production path. `metrics` are the figures the page shows: their label key and their value, printed with an identity number formatter. Three differences are approved and applied by the test: a record in two lists yields two cards here, card mode keeps the first (X1); prerender figures are not in the index (X5); a prerender card whose suggestions have no URL is kept by card mode (the known edge). Regenerate with generate-card-rules-vectors.mjs in this directory when the UI rules change.',
+    note: 'Expected cards were produced by running the UI code itself over these cases, on the brand-aggregated production path. `metrics` are the figures the page shows: their label key and their value, printed with an identity number formatter. `thumbnail` is the image the page shows (`data.thumbnail`). Four differences are approved and applied by the test: a record in two lists yields two cards here, card mode keeps the first (X1); prerender figures are not in the index (X5); card mode returns a thumbnail only as the normalized href of an https URL without a user part, a valid RFC 3986 URI of at most 2048 characters (LLMO-8468); a prerender card whose suggestions have no URL is kept by card mode (the known edge). Regenerate with generate-card-rules-vectors.mjs in this directory when the UI rules change.',
   },
   cases: vectors,
 }, null, 2)}\n`);

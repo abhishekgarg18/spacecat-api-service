@@ -17,6 +17,7 @@ import addFormats from 'ajv-formats';
 import { expect } from 'chai';
 import yaml from 'js-yaml';
 import { VIEWABLE_TYPES, hasOpportunityView } from '../../../src/controllers/opportunity-view.js';
+import { toCardFields } from '../../../src/support/opportunity-view/index-sources.js';
 import {
   ACTIVE_SUGGESTION_STATUSES,
   INDEX_EXCLUDED_TYPES,
@@ -303,8 +304,11 @@ describe('card mode', () => {
     const reddit = record({ type: 'reddit-analysis' });
     const body = cards([technical, social, robots, prerender, content, earned, reddit], {
       counts: new Map([[content.id, 0], [robots.id, 2]]),
-      fields: new Map([content, technical, social, earned].map((r) => [r.id, {
-        recommendations: 2, projectedTrafficLost: 15, projectedTrafficValue: 25,
+      fields: new Map([content, technical, social, earned, robots, prerender].map((r) => [r.id, {
+        thumbnail: 'https://www.example.com/images/opportunity.png',
+        recommendations: 2,
+        projectedTrafficLost: 15,
+        projectedTrafficValue: 25,
       }])),
     });
     expect(body.rows.map((r) => [r.card.key, r.card.section, r.card.list])).to.deep.equal([
@@ -327,6 +331,13 @@ describe('card mode', () => {
       key: 'techgeo-llm-blocked', synthetic: 'llm-blocked', category: 'tech-geo',
     });
     expect(synthetic.card.tags).to.deep.equal(['isElmo', 'tech-geo']);
+    const thumbnailOf = new Map(body.rows.map((r) => [r.card.key, r.card.thumbnail]));
+    const image = 'https://www.example.com/images/opportunity.png';
+    expect(thumbnailOf.get(content.id), 'content card').to.equal(image);
+    expect(thumbnailOf.get(robots.id), 'llm-blocked record card').to.equal(image);
+    expect(thumbnailOf.get(technical.id), 'technical card keeps its thumbnail').to.equal(image);
+    expect(thumbnailOf.get('techgeo-llm-blocked'), 'synthetic Robots card').to.equal(null);
+    expect(thumbnailOf.get(prerender.id), 'prerender card').to.equal(null);
     expect(body.rows[3].card.tags).to.deep.equal(['isElmo', 'tech-geo']);
     expect(body.rows[0].activeSuggestions).to.equal(0);
     expect(body.rows[4].activeSuggestions).to.equal(null);
@@ -459,9 +470,25 @@ describe('card mode', () => {
       entitlementFailed: true,
     });
     expect(body.rows).to.have.length(6);
+    expect(body.rows.every((r) => r.card.thumbnail === null)).to.equal(true);
     expect(validate(body), JSON.stringify(validate.errors)).to.equal(true);
     expect(validate(cards())).to.equal(true);
     expect(validate({ ...body, extra: true })).to.equal(false);
+
+    // Every thumbnail card mode keeps validates as `format: uri`, odd stored values included.
+    const stored = [
+      'https://cdn.example.com/a.png', ' https://cdn.example.com/a b.png ', 'HTTPS://CDN.EXAMPLE.COM/A.png',
+      'https://cdn.example.com/a.png"onerror="x', 'https://cdn.example.com/a.png?v=1&w=2#top',
+      'https://cdn.example.com/a|b.png', 'https://cdn.example.com/a.png?v={1}', 'https://[::1]/a.png',
+    ];
+    const withThumbnails = stored.map((thumbnail) => record({ data: { thumbnail } }));
+    const thumbnailBody = cards(withThumbnails, {
+      fields: new Map(withThumbnails
+        .map((r) => [r.id, toCardFields({ thumbnail: r.data.thumbnail })])),
+    });
+    const kept = thumbnailBody.rows.filter((r) => r.card.thumbnail !== null);
+    expect(kept).to.have.length.greaterThan(3);
+    expect(validate(thumbnailBody), JSON.stringify(validate.errors)).to.equal(true);
   });
 });
 

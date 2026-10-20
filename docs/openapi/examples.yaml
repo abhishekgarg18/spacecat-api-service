@@ -3246,6 +3246,7 @@ opportunity-index-cards-brand:
             - content
           displayType: generic-opportunity
           synthetic: null
+          thumbnail: https://www.example.com/images/opportunity.png
           figures:
             issues: 3
             projectedTrafficLost: 1200
@@ -3273,6 +3274,7 @@ opportunity-index-cards-brand:
             - tech-geo
           displayType: llm-error-pages-404
           synthetic: null
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
@@ -3299,6 +3301,7 @@ opportunity-index-cards-brand:
             - tech-geo
           displayType: llm-blocked
           synthetic: null
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
@@ -3325,6 +3328,7 @@ opportunity-index-cards-brand:
             - tech-geo
           displayType: llm-blocked
           synthetic: llm-blocked
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
@@ -3351,6 +3355,7 @@ opportunity-index-cards-brand:
             - tech-geo
           displayType: prerender
           synthetic: null
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
@@ -3378,6 +3383,7 @@ opportunity-index-cards-brand:
             - tech-seo
           displayType: toc
           synthetic: null
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
@@ -3405,6 +3411,7 @@ opportunity-index-cards-brand:
             - social
           displayType: social-community
           synthetic: null
+          thumbnail: null
           figures:
             issues: 1
             projectedTrafficLost: null
@@ -3432,6 +3439,7 @@ opportunity-index-cards-brand:
             - earned
           displayType: wikipedia-analysis
           synthetic: null
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
@@ -3475,6 +3483,7 @@ opportunity-index-cards-degraded:
             - tech-seo
           displayType: toc
           synthetic: null
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
@@ -3502,6 +3511,7 @@ opportunity-index-cards-degraded:
             - social
           displayType: social-community
           synthetic: null
+          thumbnail: null
           figures:
             issues: null
             projectedTrafficLost: null
