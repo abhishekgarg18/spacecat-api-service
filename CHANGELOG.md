@@ -1,3 +1,10 @@
+## [1.874.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.874.0...v1.874.1) (2026-10-20)
+
+
+### Bug Fixes
+
+* **fixes:** forward x-promise-token on dispatcher rollback (SITES-52668) ([#232](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/232)) ([f4d048c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f4d048c7084622d96a4852c34f65bd2d9970daad)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.874.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.873.0...v1.874.0) (2026-10-20)
 
 
