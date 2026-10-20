@@ -18,6 +18,7 @@ import sinon from 'sinon';
 import esmock from 'esmock';
 import AuthInfo from '@adobe-aem-sites/spacecat-shared-http-utils/src/auth/auth-info.js';
 import AccessControlUtil from '../src/support/access-control-util.js';
+import facsExemptRoutes from '../src/routes/facs-exempt-routes.js';
 import routeFacsCapabilities from '../src/routes/facs-capabilities.js';
 import { secondaryResolvers } from '../src/support/facs-secondary-resolvers.js';
 import { compositeResolvers } from '../src/support/facs-composite-resolvers.js';
@@ -630,6 +631,7 @@ describe('Index Tests', () => {
     expect(capturedOpts.routeFacsCapabilities).to.equal(routeFacsCapabilities);
     expect(capturedOpts.secondaryResolvers).to.equal(secondaryResolvers);
     expect(capturedOpts.compositeResolvers).to.equal(compositeResolvers);
+    expect(capturedOpts.facsExemptRoutes, 'facsExemptRoutes must be passed to facsWrapper').to.equal(facsExemptRoutes);
     expect(testMain).to.exist; // reference to satisfy no-unused-vars
   });
 });

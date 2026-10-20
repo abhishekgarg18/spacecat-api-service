@@ -111,7 +111,7 @@ Request → AWS Lambda → Middleware Stack → Route Matcher → Controller →
 12. `elevatedSlackClientWrapper` - Slack client
 13. `secrets` - AWS Secrets Manager
 14. `helixStatus` - Health checks
-15. `facsWrapper` - Local adapter in `src/support/facs-wrapper.js` around shared FACS/ReBAC customer-authorization enforcement for FACS-governed routes (innermost wrapper — attached first in the `wrap(...).with(...)` chain, so it runs last, immediately before the controller; configured with `routeFacsCapabilities` + `secondaryResolvers`; see Access Control → FACS-native authorization)
+15. `facsWrapper` - Local adapter in `src/support/facs-wrapper.js` around shared FACS/ReBAC customer-authorization enforcement for FACS-governed routes (innermost wrapper — attached first in the `wrap(...).with(...)` chain, so it runs last, immediately before the controller; configured with `routeFacsCapabilities` + `secondaryResolvers`, plus the per-product `facsExemptRoutes` exception list from `src/routes/facs-exempt-routes.js` (forwarded unchanged by the adapter; routes temporarily not under ReBAC, e.g. Preflight; exempt only when `x-product` matches, and the controller must enforce its own per-caller check); see Access Control → FACS-native authorization)
 
 The response path also runs `brandClaimsHeadResponseWrapper` outside the authentication,
 FACS, compression, and status wrappers. It makes returned Brand Claims HEAD responses

@@ -114,6 +114,7 @@ import DrsBpPgAuditController from './controllers/drs-bp-pg-audit.js';
 import LaunchDarklyController from './controllers/launchdarkly.js';
 import routeRequiredCapabilities, { INTERNAL_ROUTES } from './routes/required-capabilities.js';
 import routeFacsCapabilities from './routes/facs-capabilities.js';
+import facsExemptRoutes from './routes/facs-exempt-routes.js';
 import { secondaryResolvers } from './support/facs-secondary-resolvers.js';
 import { compositeResolvers } from './support/facs-composite-resolvers.js';
 import ContactSalesLeadsController from './controllers/contact-sales-leads.js';
@@ -473,7 +474,8 @@ const { WORKSPACE_EXTERNAL } = SLACK_TARGETS;
 //    (fail-closed), so unmapped routes are blocked for read-only admins
 // 4. facsWrapper — innermost (runs last, just before the route handler): enforces the
 //    hybrid MAC/FACS permission model (JWT facs_permissions ∪ state-layer grants) for
-//    FACS-governed external callers; internal identities and non-enrolled orgs bypass
+//    FACS-governed external callers; internal identities and non-enrolled orgs bypass,
+//    as do routes in facsExemptRoutes for the matching x-product (not yet under ReBAC)
 //
 // authHandlers order contract:
 //  - SkipAuthHandler first: local-dev escape hatch (no-op in Lambda).
@@ -528,7 +530,9 @@ const wrappedMain = wrap(run)
   // Enforces the hybrid MAC/FACS model (JWT facs_permissions ∪ state-layer grants)
   // for FACS-governed external callers; internal identities and non-enrolled orgs
   // bypass. See routeFacsCapabilities for route → capability classification.
-  .with(facsWrapper, { routeFacsCapabilities, secondaryResolvers, compositeResolvers })
+  .with(facsWrapper, {
+    routeFacsCapabilities, secondaryResolvers, compositeResolvers, facsExemptRoutes,
+  })
   .with(readOnlyAdminWrapper, {
     routeCapabilities: routeRequiredCapabilities,
     internalRoutes: INTERNAL_ROUTES,

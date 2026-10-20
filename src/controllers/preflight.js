@@ -14,9 +14,10 @@ import {
   hasText, isNonEmptyObject, isValidUUID, isValidUrl, isNonEmptyArray,
 } from '@adobe-aem-sites/spacecat-shared-utils';
 import {
-  badRequest, internalServerError, ok, accepted,
+  badRequest, internalServerError, ok, accepted, forbidden,
 } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { AsyncJob } from '@adobe-aem-sites/spacecat-shared-data-access';
+import AccessControlUtil from '../support/access-control-util.js';
 import { ErrorWithStatusCode } from '../support/utils.js';
 import { loadJobScopedToCaller } from '../support/async-job-access.js';
 import { getHeader } from '../support/http-headers.js';
@@ -252,6 +253,11 @@ function PreflightController(ctx, log, env) {
 
       if (!site) {
         throw new Error(`No site found for preview URL: ${previewBaseURL}`);
+      }
+
+      // Per-caller org check: this route is in facsExemptRoutes, so FACS does not gate it.
+      if (!await AccessControlUtil.fromContext(ctx).hasAccess(site)) {
+        return forbidden('Only users belonging to the organization can create preflight jobs');
       }
 
       const enableAuthentication = await checkEnableAuthentication(previewBaseURL);

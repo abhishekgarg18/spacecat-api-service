@@ -241,6 +241,34 @@ describe('Preflight Controller', () => {
       );
     });
 
+    it('returns 403 and creates no job when the caller has no access to the site org', async () => {
+      const nonMemberController = PreflightController(
+        {
+          dataAccess: mockDataAccess,
+          sqs: mockSqs,
+          attributes: { authInfo: { ...mockAuthInfo, hasOrganization: () => false } },
+          pathInfo: { headers: {} },
+        },
+        loggerStub,
+        { AUDIT_JOBS_QUEUE_URL: 'https://sqs.test.amazonaws.com/audit-queue', AWS_ENV: 'prod' },
+      );
+      const context = {
+        data: {
+          urls: ['https://main--example-site.aem.page/test.html'],
+          step: 'identify',
+          siteId: '123e4567-e89b-12d3-a456-426614174000',
+        },
+      };
+
+      const response = await nonMemberController.createPreflightJob(context);
+
+      expect(response.status).to.equal(403);
+      const body = await response.json();
+      expect(body.message).to.equal('Only users belonging to the organization can create preflight jobs');
+      expect(mockDataAccess.AsyncJob.create).to.not.have.been.called;
+      expect(mockSqs.sendMessage).to.not.have.been.called;
+    });
+
     it('includes traceId on SQS message when controller ctx includes traceId', async () => {
       const traceId = '1-6a141a79-44f2b03900247bc15c013d2e';
       const ctrlWithTrace = PreflightController(
