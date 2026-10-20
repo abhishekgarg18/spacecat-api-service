@@ -1,3 +1,11 @@
+## [1.872.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.872.0...v1.872.1) (2026-10-20)
+
+
+### Bug Fixes
+
+* allow repair of invalid LLMO configurations (LLMO-8533) ([#225](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/225)) ([b61bcf2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b61bcf23c1a76b4b4bc3bbc2bf358f7bb031a25d))
+* **brand-profile:** preserve validated identity (LLMO-8406) ([#213](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/213)) [skip ci] ([ffa1e5a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ffa1e5ad48366f012a47bb016ce6808d8d061978)), closes [Adobe-AEM-Sites/spacecat-task-processor#13](https://github.com/Adobe-AEM-Sites/spacecat-task-processor/issues/13) [Adobe-AEM-Sites/spacecat-audit-worker#63](https://github.com/Adobe-AEM-Sites/spacecat-audit-worker/issues/63)
+
 # [1.872.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.871.1...v1.872.0) (2026-10-20)
 
 
