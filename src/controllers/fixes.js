@@ -1030,6 +1030,7 @@ export class FixesController {
           fixIds: accepted.map(({ uuid }) => uuid),
           suggestionIds: suggestionsToUpdate.map((suggestion) => suggestion.getId()),
           ...getTriggeredBy(context),
+          ...getRevertPromiseToken(context),
         });
       } catch (e) {
         await restoreSuggestionStatuses(
@@ -1569,6 +1570,21 @@ function getTriggeredBy(context) {
     ?? context.attributes?.authInfo?.profile;
   const triggeredBy = profile?.email || profile?.user_id || profile?.name;
   return hasText(triggeredBy) ? { triggeredBy } : {};
+}
+
+/**
+ * Optional user promise token for a rollback, taken only from the UI's
+ * `x-promise-token` header. Unlike deploy there is no fallback to minting one:
+ * without it the rollback still runs, it just cannot pass Mystique's read-only
+ * guard. Never log the value.
+ *
+ * @param {RequestContext} context
+ * @returns {{promiseToken: {promise_token: string}} | {}}
+ */
+function getRevertPromiseToken(context) {
+  const headerToken = context.pathInfo?.headers?.['x-promise-token'];
+  const token = typeof headerToken === 'string' ? headerToken.trim() : '';
+  return hasText(token) ? { promiseToken: { promise_token: token } } : {};
 }
 
 /**

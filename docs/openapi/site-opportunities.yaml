@@ -2223,6 +2223,16 @@ site-opportunity-fixes-revert:
           enum:
             - ASO
             - LLMO
+      - name: x-promise-token
+        in: header
+        description: |
+          Optional user promise token (from `POST /auth/v2/promise`). When present it is forwarded
+          to the rollback job so the rollback can pass the read-only guard on read-only production
+          sites, the same way deploy does. When absent the rollback is still queued; the API does
+          not mint a token on the caller's behalf, and the rollback is refused on read-only sites.
+        required: false
+        schema:
+          type: string
     requestBody:
       required: true
       content:

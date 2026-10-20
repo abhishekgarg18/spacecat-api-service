@@ -64,7 +64,7 @@ function createAsoAccessControl() {
   };
 }
 
-function createRequestContext() {
+function createRequestContext(extraHeaders = {}) {
   return {
     params: {
       siteId: SITE_2_ID,
@@ -76,6 +76,7 @@ function createRequestContext() {
     pathInfo: {
       headers: {
         'x-product': 'ASO',
+        ...extraHeaders,
       },
     },
     attributes: {
@@ -142,6 +143,35 @@ describe('Fix revert PostgreSQL success path', () => {
       fixIds: [FIX_5_ID],
       suggestionIds: [SUGG_9_ID],
       triggeredBy: CALLER_ID,
+    });
+
+    const suggestion = await dataAccess.Suggestion.findById(SUGG_9_ID);
+    expect(suggestion.getStatus()).to.equal(Suggestion.STATUSES.IN_PROGRESS);
+  });
+
+  it('forwards x-promise-token into the queued revert message', async () => {
+    const sendMessage = sinon.stub().resolves();
+    const controller = new FixesController(
+      createContext(dataAccess, sendMessage),
+      createAsoAccessControl(),
+    );
+
+    const response = await controller.revertFixes(
+      createRequestContext({ 'x-promise-token': 'it-promise-token' }),
+    );
+
+    expect(response.status).to.equal(207);
+    const body = await response.json();
+    expect(body.metadata).to.deep.equal({ total: 1, success: 1, failed: 0 });
+
+    expect(sendMessage).to.have.been.calledOnceWithExactly(AUTOFIX_JOBS_QUEUE, {
+      siteId: SITE_2_ID,
+      opportunityId: OPPTY_6_ID,
+      action: 'revert',
+      fixIds: [FIX_5_ID],
+      suggestionIds: [SUGG_9_ID],
+      triggeredBy: CALLER_ID,
+      promiseToken: { promise_token: 'it-promise-token' },
     });
 
     const suggestion = await dataAccess.Suggestion.findById(SUGG_9_ID);

@@ -4083,6 +4083,33 @@ describe('Fixes Controller', () => {
       );
     });
 
+    it('forwards the x-promise-token header to the worker as promiseToken', async () => {
+      await createFix({ fixEntityId: fixId1 });
+      const suggestion1 = await createSuggestion('FIXED');
+      fixEntityCollection.getSuggestionsByFixEntityId.withArgs(fixId1).resolves([suggestion1]);
+      requestContext.pathInfo = { headers: { 'x-product': 'ASO', 'x-promise-token': 'sealed-promise' } };
+
+      const response = await fixesController.revertFixes(requestContext);
+
+      expect(response).includes({ status: 207 });
+      expect(sqs.sendMessage).to.have.been.calledOnce;
+      expect(sqs.sendMessage.firstCall.args[1].promiseToken).to.deep.equal({ promise_token: 'sealed-promise' });
+    });
+
+    [undefined, '', '   '].forEach((headerToken) => {
+      it(`sends no promiseToken when the x-promise-token header is ${JSON.stringify(headerToken)}`, async () => {
+        await createFix({ fixEntityId: fixId1 });
+        const suggestion1 = await createSuggestion('FIXED');
+        fixEntityCollection.getSuggestionsByFixEntityId.withArgs(fixId1).resolves([suggestion1]);
+        requestContext.pathInfo = { headers: { 'x-product': 'ASO', 'x-promise-token': headerToken } };
+
+        const response = await fixesController.revertFixes(requestContext);
+
+        expect(response).includes({ status: 207 });
+        expect(sqs.sendMessage.firstCall.args[1]).to.not.have.property('promiseToken');
+      });
+    });
+
     it('restores previous suggestion statuses and returns 500 when SQS send fails', async () => {
       await createFix({ fixEntityId: fixId1 });
       const suggestion1 = await createSuggestion('FIXED');
