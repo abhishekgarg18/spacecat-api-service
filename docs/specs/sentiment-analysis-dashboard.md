@@ -8,7 +8,7 @@
 | **Updated** | 2026-10-19 |
 | **Decided** | 2026-09-24 |
 | **Approvers** | API and ABV MCP owners |
-| **Jira** | LLMO-7837 |
+| **Jira** | LLMO-7837, LLMO-8522, LLMO-8524, LLMO-8526 |
 
 ## Summary
 
@@ -140,6 +140,8 @@ The filters route accepts:
 - `limit` and `offset`.
 
 SpaceCat maps public sort enums to fixed vendor columns and appends deterministic tie-breakers.
+The default-sorted Sentiment Change table is the exception. It uses the Semrush page order
+(see "Sentiment Change order and total").
 
 ### Vendor request grammar
 
@@ -152,7 +154,8 @@ SpaceCat maps public sort enums to fixed vendor columns and appends deterministi
 - Use `comparison_data_formatting: "join"` for tables and charts.
 - Use `comparison_data_formatting: "union"` for positive, neutral, and negative metrics.
 - Omit comparison formatting for Mentions by sentiment.
-- Send `pagination: {limit, offset, sort_columns}` for all table requests.
+- Send `pagination: {limit, offset, sort_columns}` for all table requests, except the
+  default-sorted Sentiment Change full fetch, which sends no `pagination` (LLMO-8522).
 
 ### Date and chart behavior
 
@@ -176,7 +179,8 @@ Week buckets start on Sunday.
 The dashboard returns:
 
 - positive, neutral, negative, and total mention metrics;
-- five Sentiment Change rows;
+- five Sentiment Change rows, in the Semrush page order with an exact `total`
+  (see "Sentiment Change order and total");
 - five product rows;
 - five tag rows;
 - the complete bounded brand leaderboard, one row per brand, sorted by `total`
@@ -195,7 +199,8 @@ Each page returns:
 - `limit`;
 - `offset`;
 - `hasMore`;
-- `nextOffset` only when a later page may exist.
+- `nextOffset` only when a later page may exist;
+- `total`, only on Sentiment Change pages served by the full fetch (see below).
 
 Sentiment Change pages, on both the sentiment-changes route and the dashboard
 block, also return `window: { startDate, endDate }` (YYYY-MM-DD). It is the
@@ -211,7 +216,92 @@ consumers should not fall back to `scope.window` for the column labels. When
 upstream sent closest dates that were dropped, the service logs them at debug
 level as a diagnostic aid (LLMO-8524).
 
-The API does not return an exact total because Semrush does not provide one.
+Semrush does not return a row count. The API therefore returns an exact `total`
+only where SpaceCat holds the whole table: the default-sorted Sentiment Change table.
+Every other page reports only `hasMore` and `nextOffset`.
+
+### Sentiment Change order and total
+
+Added for LLMO-8522. The Semrush page shows the Sentiment Change table in an order
+that SpaceCat did not reproduce, and it shows a row count ("1-10 of 192").
+
+Live findings (2026-10-19, Lovesac US-en, ChatGPT, last 30 days):
+
+- The Semrush page sends no `pagination` and no `sort_columns`. It downloads the whole
+  table and stable-sorts the rows by `sentiment_end` ascending in the browser. Tied rows
+  keep the server's order.
+- The unpaginated server order was the same on every call. A paginated request returns
+  a different order, and no `sort_columns` value reproduces the tie order.
+- Applying this order to the unpaginated response gave the same first 10 rows as the
+  Semrush page, and the row count matched the pager (192).
+- Server paging needs the SpaceCat tie-break. Without it, 25-row pages skipped 56 of 192
+  rows and repeated 56 rows.
+
+Behavior:
+
+- Without `sortBy`, the sentiment-changes route and the dashboard's Sentiment Change
+  block send one UNPAGINATED request. SpaceCat stable-sorts the rows by `sentiment_end`
+  ascending, compared by code unit, with non-string values last. Ties keep the server
+  order. SpaceCat then applies `offset` and `limit` in memory and returns an exact
+  `total`, `hasMore`, and `nextOffset`.
+- The full fetch is used for at most 1,000 rows. Above the cap, SpaceCat discards the
+  download and sends the current paged request with the tie-break
+  (`sentiment_end asc, concept asc, prompt asc`). That response has no `total`.
+- An explicit `sortBy` keeps server paging with the tie-break and no `total`.
+- `window` is returned the same way on both paths.
+
+Row-cap enforcement. Semrush cannot cap an unpaginated request by rows. SpaceCat
+therefore bounds the unpaginated download by bytes: 1 MiB, through the transport's
+`maxResponseBytes` limit. A body over the limit is cancelled and raises a typed
+`ElementsResponseTooLargeError`, a subclass of `ElementsTransportError`. SpaceCat then
+falls back to server paging. A body within the limit that has more than 1,000 rows also
+falls back. The cap counts the same object rows that `total` reports.
+
+Time budget. One Sentiment Change request, the full fetch plus any fallback, stays
+within the normal 12-second call budget, so the dashboard keeps its two-round bound
+(2 x 12 s). The full fetch has a 6-second timeout (the slowest measured full fetch took
+4.5 s). The fallback paged call gets only the time that remains. When less than 3
+seconds remain, SpaceCat skips the fallback and returns a 504 for that block. When
+SpaceCat's own full-fetch timeout fires (a typed `ElementsTimeoutError`), the request
+also falls back. A real 504 from Semrush does not fall back, so an overloaded Semrush
+gets no second call. The size check runs before the status check, so an upstream error
+body over 1 MiB also falls back; the paged call then reports the upstream status. Any
+other upstream failure is returned as is, without a second request. Each fallback writes
+an info log with the reason, workspace, project, and full-fetch duration.
+
+Measurements (2026-10-19, Lovesac US-en, from the Semrush page session):
+
+| Request | Rows | Bytes | Latency |
+|---|---|---|---|
+| 30 days, ChatGPT, unpaginated | 192 | 76 KB | 1.8 s |
+| 365 days, ChatGPT, unpaginated | 165 | 66 KB | 2.7 s |
+| 365 days, all models, unpaginated | 1,185 | 474 KB | 4.5 s |
+| 365 days, all models, paged, limit 1001 | 1,001 | 399 KB | 3.3 s |
+
+Rows are about 400 bytes each, so 1,000 rows are about 400 KB. The 1 MiB limit leaves
+headroom for longer prompts (up to 2,000 characters) and still stops a runaway download.
+
+Alternatives for the row cap:
+
+| Approach | Verdict |
+|---|---|
+| A: a paged count probe (limit 1001), then the unpaginated request | Rejected. The probe costs almost as much as the full fetch (399 KB, 3.3 s), so every request pays about twice. |
+| B: always unpaginated; the cap only decides whether to return `total` | Rejected. The download is unbounded on large projects. |
+| C: one unpaginated request with a byte limit, falling back on overrun or above 1,000 rows | Selected. One call in the normal case, and the download is bounded. |
+
+Under approach C, a table over the cap costs the full download plus one paged request,
+on every page request and every dashboard load. With about 400 bytes per row, this
+applies to tables of about 1,001 to 2,600 rows; larger tables stop at the 1 MiB limit
+and download less. The 365-day, all-models table above (1,185 rows) is in this range.
+This cost is accepted: the 1,000-row cap is the decided bound (LLMO-8522). Raising it
+or building the over-cap page from the downloaded rows would be a separate decision.
+
+Paging consistency. Every page is a separate request. Pages agree with each other only
+while the upstream tie order is stable and the table stays on the same side of the
+bounds. If `total` appears or disappears between pages, the table crossed a bound or a
+request fell back. Clients should restart paging from offset 0 once. If `total` changes
+again, they should keep paging without relying on `total`, because a slow upstream can
+make it flip on every page.
 
 ### Response bounds
 
@@ -243,7 +333,9 @@ Required capability is `brand:read`. FACS capability is `llmo/can_view`.
 
 ### Performance and errors
 
-- Per-call timeout is 12 seconds.
+- Per-call timeout is 12 seconds. A Sentiment Change request (full fetch plus any
+  fallback) shares one 12-second budget: 6 seconds for the full fetch, and the rest for
+  the fallback.
 - Per-call retries are zero.
 - Dashboard concurrency is five.
 - Ten dashboard calls need at most two bounded rounds.
@@ -287,6 +379,8 @@ SpaceCat already owns the authenticated Semrush Elements boundary. Curated route
 - [ ] Builder tests assert all 15 Element payloads.
 - [ ] Normalizer tests assert bounds and response fields.
 - [ ] Pagination tests cover offsets 0 and 10, deterministic repeats, a short last page, and no total.
+- [ ] Sentiment Change full-fetch tests cover the stable `sentiment_end` order with ties in the server order, an exact `total`, every row exactly once at limit 25, the 1,000-row cap boundary, the byte-limit fallback, and server paging for an explicit `sortBy` (LLMO-8522).
+- [ ] For the reference filters, on the same day, the first 10 Sentiment Change rows and `total` match the Semrush table and pager (LLMO-8522).
 - [ ] Concept pagination reaches data beyond offset 50,000.
 - [ ] Invalid columns, operators, sorts, dates, and incomplete pairs fail before transport.
 - [ ] Controller tests cover organization, brand, activation, sub-workspace, and project authorization.
@@ -327,8 +421,11 @@ authorization, and non-Elements network calls still use their real integration p
 |---|---|---|---|
 | Filter catalogs exceed response budgets | High | High | Paginate and search brands and products |
 | Concept dataset grows beyond browser limits | High | High | Vendor-side pagination with no exact total |
+| Large Sentiment Change table makes the full fetch slow or large | Medium | Medium | 1 MiB byte limit and 1,000-row cap; fall back to server paging with the tie-break |
+| Semrush changes its unpaginated tie order | Low | Low | Rows page exactly once only while the tie order is stable between requests; a change can repeat or skip tied rows across pages and would drift from the Semrush page. Re-run the LLMO-8521 parity check after Semrush changes |
+| A table crosses the full-fetch bounds while a client pages | Low | Low | `total` appears or disappears between pages; clients restart paging from offset 0 once, then keep paging without relying on `total` |
 | Semrush ignores malformed columns | Confirmed | High | Validate all fields before transport |
-| Ten calls exceed the gateway deadline | Medium | High | Concurrency five, no retries, 12-second call budget |
+| Ten calls exceed the gateway deadline | Medium | High | Concurrency five, no retries, 12-second call budget; the Sentiment Change full fetch and its fallback share one 12-second budget, so the dashboard keeps two bounded rounds |
 | Long date ranges create large charts | Medium | Medium | Aggregate daily rows into bounded week or month buckets |
 | One upstream block fails | Medium | Medium | Return partial results with safe block errors |
 
@@ -353,3 +450,5 @@ None.
 | 2026-09-28 | Copilot (PR review fixes) | Removed LLMO-7837 changes from repository-wide guidance and clarified that public brand filters use Semrush brand names (F-10, F-11, F-12) |
 | 2026-09-28 | Copilot (PR review fixes) | Added PostgreSQL integration coverage for all six routes, authorization denial, and malformed upstream handling |
 | 2026-10-19 | Char | Sentiment Change pages return the evaluated `window` from Semrush `closest_start_date`/`closest_end_date` (LLMO-8524) |
+| 2026-10-19 | Char | Default-sorted Sentiment Change uses the Semrush page order with an exact `total`, a 1,000-row cap enforced through a 1 MiB byte limit, and a server-paging fallback (LLMO-8522) |
+| 2026-10-19 | Char | Renamed from `LLMO-7837-sentiment-analysis-dashboard.md`: the spec covers several tickets, so its name no longer carries one |

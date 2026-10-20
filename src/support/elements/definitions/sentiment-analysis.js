@@ -48,11 +48,16 @@ import {
  *    Sentiment Over Time, Concept Sentiment Explained), `'union'` for the three metric
  *    cards (Positive/Neutral/Negative Sentiment), and OMITTED for Mentions by sentiment.
  *  - `pagination: { limit, offset, sort_columns }` is sent for the four caller-paginated
- *    table routes. The dashboard-only Brand Sentiment Leaderboard returns three sentiment
- *    rows per brand (10 brands, so 30 rows, in the live payloads) without request
- *    pagination. SpaceCat folds them into one row per brand, sorts by `total` descending
- *    then `brand` ascending (the Semrush chart order), and caps the result at
- *    {@link SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS} brands as an upper bound only.
+ *    table routes, except the default-sorted Sentiment Change table (LLMO-8522): it is
+ *    fetched UNPAGINATED, like the Semrush page, then stable-sorted by `sentiment_end`
+ *    ascending and paged in memory with an exact `total` (see
+ *    {@link normalizeSentimentChangesFullFetch}). Only the unpaginated request returns the
+ *    Semrush base order for tied rows. The dashboard-only Brand Sentiment Leaderboard
+ *    returns three sentiment rows per brand (10 brands, so 30 rows, in the live payloads)
+ *    without request pagination. SpaceCat folds them into one row per brand, sorts by
+ *    `total` descending then `brand` ascending (the Semrush chart order), and caps the
+ *    result at {@link SENTIMENT_ANALYSIS_LEADERBOARD_MAX_BRANDS} brands as an upper bound
+ *    only.
  *    Sentiment Over Time is also unpaginated: Semrush ignores `auto_bucketing` for this
  *    element and always returns one row per day for the requested window, so SpaceCat
  *    fetches the full daily series UNPAGINATED and aggregates it locally into day/week/
@@ -267,7 +272,10 @@ function dateFilters(filters) {
  * @typedef {object} SentimentAnalysisPage
  * @property {number} limit
  * @property {number} offset
- * @property {string[]} sortColumns
+ * @property {string[]} sortColumns - Also the server-paging fallback order when
+ *   `fullFetch` is set.
+ * @property {boolean} [fullFetch] - Sentiment Change only: fetch the whole table for the
+ *   Semrush order and an exact `total` (LLMO-8522).
  */
 
 function advancedFilterNodes(filters) {
@@ -558,6 +566,79 @@ export function normalizeSentimentAnalysisPage(elementKey, raw, page, key = 'dat
   return {
     ...envelope,
     rows: envelope.rows.map(normalize),
+    ...(evaluatedWindow ? { window: evaluatedWindow } : {}),
+  };
+}
+
+/**
+ * Row cap for the Sentiment Change full fetch (LLMO-8522). At or below it, SpaceCat
+ * downloads the whole table and returns an exact `total`. Above it, the route falls back
+ * to server paging with the tie-break and no total.
+ */
+export const SENTIMENT_CHANGES_FULL_FETCH_MAX_ROWS = 1000;
+
+/**
+ * Byte limit on the unpaginated Sentiment Change request. Semrush cannot cap an
+ * unpaginated request by rows, so this bounds the download instead. Measured on
+ * 2026-10-19: about 400 bytes per row (1,185 rows = 474 KB), so 1 MiB covers the row cap
+ * with headroom for longer prompts. A body over the limit is cancelled and the route
+ * falls back to server paging.
+ */
+export const SENTIMENT_CHANGES_FULL_FETCH_MAX_BYTES = 1024 * 1024;
+
+/**
+ * Comparator for the Semrush Sentiment Change order: `sentiment_end` ascending by code
+ * unit (locale-independent). A non-string value sorts after every string. Equal values
+ * compare as 0, so a stable sort keeps the server's order for ties, which is how the
+ * Semrush page orders them.
+ */
+function compareSentimentEnd(a, b) {
+  const x = typeof a.sentiment_end === 'string' ? a.sentiment_end : undefined;
+  const y = typeof b.sentiment_end === 'string' ? b.sentiment_end : undefined;
+  if (x === y) {
+    return 0;
+  }
+  if (x === undefined) {
+    return 1;
+  }
+  if (y === undefined) {
+    return -1;
+  }
+  return x < y ? -1 : 1;
+}
+
+/**
+ * Builds a Sentiment Change page from the UNPAGINATED element response, in the Semrush
+ * page order: the rows stable-sorted by `sentiment_end` ascending (ties keep the server
+ * order), then sliced by `offset`/`limit`. The whole table is in memory, so `total` and
+ * `hasMore` are exact. Returns `undefined` when upstream returned more than
+ * {@link SENTIMENT_CHANGES_FULL_FETCH_MAX_ROWS} object rows, so the caller falls back to
+ * server paging (LLMO-8522).
+ *
+ * @param {object} raw - Unpaginated Sentiment Change element response.
+ * @param {{limit: number, offset: number}} page
+ * @returns {{rows: object[], offset: number, limit: number, total: number,
+ *   hasMore: boolean, nextOffset?: number, window?: {startDate: string, endDate: string}}
+ *   |undefined}
+ */
+export function normalizeSentimentChangesFullFetch(raw, page) {
+  // The cap counts the same object rows that `total` reports, not raw upstream entries.
+  const rows = dataRows(raw, 'data');
+  if (rows.length > SENTIMENT_CHANGES_FULL_FETCH_MAX_ROWS) {
+    return undefined;
+  }
+  // Array.prototype.sort is stable (ES2019), which keeps the server order for ties.
+  const sorted = rows.sort(compareSentimentEnd);
+  const { offset, limit } = page;
+  const hasMore = offset + limit < sorted.length;
+  const evaluatedWindow = sentimentChangesWindow(raw);
+  return {
+    rows: sorted.slice(offset, offset + limit).map(normalizeSentimentChangeRow),
+    offset,
+    limit,
+    total: sorted.length,
+    hasMore,
+    ...(hasMore ? { nextOffset: offset + limit } : {}),
     ...(evaluatedWindow ? { window: evaluatedWindow } : {}),
   };
 }

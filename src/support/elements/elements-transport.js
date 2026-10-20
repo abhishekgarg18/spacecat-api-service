@@ -14,6 +14,8 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
 import { endpointOf } from '../url-utils.js';
 import { ElementsTransportError } from './errors.js';
+import { ElementsResponseTooLargeError } from './response-too-large-error.js';
+import { ElementsTimeoutError } from './timeout-error.js';
 
 const ELEMENTS_API_PATH = '/enterprise/pages/api/v3/workspaces';
 // S2S consumers hit a different Semrush gateway: same workspace/element path segments,
@@ -139,10 +141,9 @@ export async function readBoundedText(response, maxResponseBytes, requestInfo, s
     } catch {
       // Preserve the deterministic typed size error even if Undici cannot cancel the stream.
     }
-    throw new ElementsTransportError(
-      502,
+    throw new ElementsResponseTooLargeError(
+      limit,
       `${source} response exceeds configured ${limit}-byte limit`,
-      undefined,
       requestInfo(),
     );
   }
@@ -165,10 +166,9 @@ export async function readBoundedText(response, maxResponseBytes, requestInfo, s
         } catch {
           // Preserve the deterministic typed size error if stream cancellation fails.
         }
-        throw new ElementsTransportError(
-          502,
+        throw new ElementsResponseTooLargeError(
+          limit,
           `${source} response exceeds configured ${limit}-byte limit`,
-          undefined,
           requestInfo(),
         );
       }
@@ -185,10 +185,9 @@ export async function readBoundedText(response, maxResponseBytes, requestInfo, s
 
   const text = await response.text();
   if (limit && new TextEncoder().encode(text).byteLength > limit) {
-    throw new ElementsTransportError(
-      502,
+    throw new ElementsResponseTooLargeError(
+      limit,
       `${source} response exceeds configured ${limit}-byte limit`,
-      undefined,
       requestInfo(),
     );
   }
@@ -364,7 +363,7 @@ async function request(url, headers, body, {
       parsed = await parseBody(response, maxResponseBytes, requestInfo);
     } catch (e) {
       if (e?.name === 'AbortError') {
-        throw new ElementsTransportError(504, `Elements API POST ${errorUrl} timed out after ${timeoutMs}ms`, undefined, requestInfo());
+        throw new ElementsTimeoutError(timeoutMs, `Elements API POST ${errorUrl} timed out after ${timeoutMs}ms`, requestInfo());
       }
       throw e;
     } finally {

@@ -16,6 +16,8 @@ import sinonChai from 'sinon-chai';
 import sinon from 'sinon';
 import { createElementsTransport } from '../../../src/support/elements/elements-transport.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
+import { ElementsResponseTooLargeError } from '../../../src/support/elements/response-too-large-error.js';
+import { ElementsTimeoutError } from '../../../src/support/elements/timeout-error.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -246,9 +248,15 @@ describe('createElementsTransport', () => {
       const response = makeStreamingResponse(200, ['1234', '5678']);
       fetchStub.resolves(response);
       const transport = createElementsTransport({ env: ENV, imsToken: IMS_TOKEN });
-      await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
+      const error = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
         maxResponseBytes: 7,
-      })).to.be.rejectedWith(ElementsTransportError, /exceeds configured 7-byte limit/);
+      }).catch((e) => e);
+      expect(error).to.be.instanceOf(ElementsResponseTooLargeError);
+      // Still a transport error, so existing handlers map it to a 502 (LLMO-8522).
+      expect(error).to.be.instanceOf(ElementsTransportError);
+      expect(error.message).to.match(/exceeds configured 7-byte limit/);
+      expect(error).to.include({ status: 502, limit: 7, name: 'ElementsResponseTooLargeError' });
+      expect(error.elementId).to.equal(ELEMENT_ID);
       expect(response.cancel).to.have.been.calledOnce;
     });
 
@@ -260,7 +268,7 @@ describe('createElementsTransport', () => {
 
       await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
         maxResponseBytes: 7,
-      })).to.be.rejectedWith(ElementsTransportError, /exceeds configured 7-byte limit/);
+      })).to.be.rejectedWith(ElementsResponseTooLargeError, /exceeds configured 7-byte limit/);
       expect(response.cancel).to.have.been.calledOnce;
     });
 
@@ -276,7 +284,7 @@ describe('createElementsTransport', () => {
 
       await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}, {
         maxResponseBytes: 7,
-      })).to.be.rejectedWith(ElementsTransportError, /exceeds configured 7-byte limit/);
+      })).to.be.rejectedWith(ElementsResponseTooLargeError, /exceeds configured 7-byte limit/);
       expect(cancel).to.have.been.calledOnce;
     });
 
@@ -391,6 +399,10 @@ describe('createElementsTransport', () => {
       const noHeaders = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}).catch((e) => e);
       const timedOut = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}).catch((e) => e);
       expect(noHeaders.upstreamRequestIds).to.be.undefined;
+      // SpaceCat's own abort is typed, unlike a real upstream 504 (LLMO-8522).
+      expect(timedOut).to.be.instanceOf(ElementsTimeoutError);
+      expect(timedOut).to.be.instanceOf(ElementsTransportError);
+      expect(timedOut).to.include({ name: 'ElementsTimeoutError', timeoutMs: 30000 });
       expect(timedOut.status).to.equal(504);
       expect(timedOut.attempts).to.equal(1);
       expect(timedOut.upstreamRequestIds).to.be.undefined;

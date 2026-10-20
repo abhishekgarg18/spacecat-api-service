@@ -6531,8 +6531,8 @@ v2-serenity-sentiment-analysis-dashboard:
       upper bound (Semrush returns 10 brands), and Sentiment Over Time
       aggregated to day/week/month buckets (Semrush ignores the requested
       bucketing for this element).
-      The Sentiment Change block includes the same `window` as the
-      sentiment-changes route when upstream reports it.
+      The Sentiment Change block uses the same order, `total`, and `window`
+      as the default-sorted sentiment-changes route.
       Independent per-block failures are reported via `errors`/`partial` — a
       failed block is `null`, never a success-shaped empty dataset.
     operationId: getSerenitySentimentAnalysisDashboard
@@ -6580,9 +6580,17 @@ v2-serenity-sentiment-analysis-sentiment-changes:
     summary: Paginated Sentiment Change rows for a brand
     description: |
       Returns a bounded page of normalized Sentiment Change rows.
+      Without `sortBy`, the rows are in the Semrush page order (`sentiment`
+      ascending, ties in the Semrush server order) with an exact `total`, for
+      tables of at most 1,000 rows and 1 MiB. Outside those bounds (or when
+      the full fetch times out), the route uses server paging with the
+      tie-breaker below and returns no `total`. If `total` appears or
+      disappears while paging, restart from offset 0 once; if it changes
+      again, keep paging without relying on `total`.
       `sortBy`/`sortDirection` select from a server-owned allowlist plus a
       deterministic tie-breaker — never a caller-supplied Semrush column.
-      Reports `hasMore`/`nextOffset`, never a fabricated `total`.
+      An explicit `sortBy` uses server paging and reports
+      `hasMore`/`nextOffset`, never a fabricated `total`.
       Includes `window` (the date window Semrush evaluated, YYYY-MM-DD) when
       upstream reports it; omitted otherwise.
     operationId: listSerenitySentimentAnalysisChanges
@@ -6606,7 +6614,11 @@ v2-serenity-sentiment-analysis-sentiment-changes:
       - name: sortBy
         in: query
         required: false
-        description: Omitted uses the verified UI default `sentiment_end asc, concept asc, prompt asc`.
+        description: |
+          Omitted uses the Semrush page order: `sentiment_end` ascending, ties
+          in the Semrush server order, with an exact `total` (up to 1,000
+          rows and 1 MiB). Outside those bounds, the fallback order is
+          `sentiment_end asc, concept asc, prompt asc` with no `total`.
         schema: { type: string, enum: [sentiment, concept, prompt, model, product] }
       - *sentimentAnalysisSortDirectionParameter
       - *sentimentAnalysisLimitParameter

@@ -13,6 +13,8 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
+import { ElementsResponseTooLargeError } from './response-too-large-error.js';
+import { ElementsTimeoutError } from './timeout-error.js';
 import { createProductAnalysisService } from './product-analysis-service.js';
 import { ErrorWithStatusCode } from '../utils.js';
 import { SEP } from './constants.js';
@@ -113,6 +115,8 @@ import {
   buildSentimentAnalysisPayload,
   buildSentimentAnalysisFilterPayload,
   normalizeSentimentAnalysisPage,
+  normalizeSentimentChangesFullFetch,
+  SENTIMENT_CHANGES_FULL_FETCH_MAX_BYTES,
   sentimentChangesClosestDates,
   normalizeSentimentAnalysisLeaderboard,
   normalizeSentimentAnalysisMetric,
@@ -243,12 +247,17 @@ async function fetchUsableElement(transport, workspaceId, elementId, payload, op
  * programmer error, e.g. a bad payload) is NOT swallowed here — it rethrows so it surfaces
  * as a real 500 rather than a silently-partial dashboard.
  *
+ * A failed result also carries `error`: the original {@link ElementsTransportError}, or a
+ * 502 one for a malformed response, so a single-block route can rethrow it unchanged.
+ *
  * @param {string} workspaceId
  * @param {string} elementId
  * @param {object} payload
+ * @param {object} [options] - Transport call options.
  * @returns {Promise<
  *   {success: true, value: object}
- *   |{success: false, status: number|null, message: string}
+ *   |{success: false, status: number|null, message: string, logMessage: string,
+ *     error: ElementsTransportError}
  * >}
  */
 async function fetchSentimentAnalysisBlock(
@@ -256,13 +265,14 @@ async function fetchSentimentAnalysisBlock(
   workspaceId,
   elementId,
   payload,
+  options = SENTIMENT_ANALYSIS_CALL_OPTIONS,
 ) {
   try {
     const value = await transport.fetchElement(
       workspaceId,
       elementId,
       payload,
-      SENTIMENT_ANALYSIS_CALL_OPTIONS,
+      options,
     );
     const detail = malformedElementResponseDetail(value, elementId);
     if (detail) {
@@ -271,6 +281,7 @@ async function fetchSentimentAnalysisBlock(
         status: null,
         message: 'Upstream response was empty or malformed',
         logMessage: detail,
+        error: new ElementsTransportError(502, detail),
       };
     }
     return { success: true, value };
@@ -281,11 +292,28 @@ async function fetchSentimentAnalysisBlock(
         status: e.status,
         message: 'Upstream request failed',
         logMessage: e.message,
+        error: e,
       };
     }
     throw e;
   }
 }
+
+/**
+ * Time budget for one Sentiment Change request (LLMO-8522). The whole request, the full
+ * fetch plus any fallback paged call, gets the normal 12 s call budget, so a dashboard
+ * worker never holds the Sentiment Change block longer than any other block and the
+ * dashboard keeps its two-round (2 x 12 s) bound. The full fetch gets half (measured worst
+ * case 4.5 s for 1,185 rows); the fallback gets what remains, and is skipped with a 504
+ * block error when less than the minimum is left.
+ */
+const SENTIMENT_CHANGES_FULL_FETCH_TIMEOUT_MS = 6_000;
+const SENTIMENT_CHANGES_FALLBACK_MIN_TIMEOUT_MS = 3_000;
+const SENTIMENT_CHANGES_FULL_FETCH_CALL_OPTIONS = Object.freeze({
+  ...SENTIMENT_ANALYSIS_CALL_OPTIONS,
+  timeoutMs: SENTIMENT_CHANGES_FULL_FETCH_TIMEOUT_MS,
+  maxResponseBytes: SENTIMENT_CHANGES_FULL_FETCH_MAX_BYTES,
+});
 
 /**
  * Dimension key used to look up a Performance tab's page for the dashboard fetch, keyed
@@ -393,13 +421,12 @@ export function createElementsService(transport, log) {
   }
 
   /**
-   * Normalizes a Sentiment Change page. When upstream sent closest dates but `window` was
-   * dropped (invalid, incomplete, or reversed), logs the truncated values at debug level
-   * to help diagnose a Semrush format change. It is a debugging aid, not an alert
+   * When upstream sent closest dates but the normalized Sentiment Change page has no
+   * `window` (invalid, incomplete, or reversed dates), logs the truncated values at debug
+   * level to help diagnose a Semrush format change. It is a debugging aid, not an alert
    * (LLMO-8524).
    */
-  function normalizeSentimentChangesPage(raw, page, workspaceId) {
-    const normalized = normalizeSentimentAnalysisPage('sentimentChanges', raw, page);
+  function logDroppedSentimentChangesWindow(raw, normalized, workspaceId) {
     const closestDates = normalized.window ? undefined : sentimentChangesClosestDates(raw);
     if (closestDates) {
       const preview = (value) => (typeof value === 'string' ? value.slice(0, 40) : typeof value);
@@ -409,7 +436,98 @@ export function createElementsService(transport, log) {
         closestEndDate: preview(closestDates.end),
       });
     }
-    return normalized;
+  }
+
+  /**
+   * Fetches and normalizes one Sentiment Change page as a typed block result (see
+   * {@link fetchSentimentAnalysisBlock}).
+   *
+   * With `page.fullFetch` (the default sort, LLMO-8522), it first sends the UNPAGINATED
+   * request, like the Semrush page, bounded by
+   * `SENTIMENT_CHANGES_FULL_FETCH_MAX_BYTES`. The page is then built in memory in the
+   * Semrush order with an exact `total` (see `normalizeSentimentChangesFullFetch`). It
+   * falls back to the server-paged request with the tie-break and no total when the body
+   * is over the byte limit, the table is over the row cap, or SpaceCat's own full-fetch
+   * timeout fires (`ElementsTimeoutError`; a real 504 from Semrush does not fall back).
+   * The size check runs before the status check, so an upstream error body over the byte
+   * limit also falls back; the paged call then reports the upstream status. Any other
+   * upstream failure is returned as is, without a second request.
+   *
+   * The whole request stays within the normal 12 s call budget: the fallback gets only the
+   * time left after the full fetch, and is skipped with a 504 block error when less than
+   * `SENTIMENT_CHANGES_FALLBACK_MIN_TIMEOUT_MS` is left.
+   *
+   * @param {string} workspaceId
+   * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
+   * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisPage} page
+   * @returns {Promise<object>} A typed block result whose `value` is the normalized page.
+   */
+  async function fetchSentimentChangesBlock(workspaceId, filters, page) {
+    const elementId = SENTIMENT_ANALYSIS_ELEMENTS.sentimentChanges;
+    let pagedOptions = SENTIMENT_ANALYSIS_CALL_OPTIONS;
+    if (page.fullFetch) {
+      const startedAt = Date.now();
+      const full = await fetchSentimentAnalysisBlock(
+        transport,
+        workspaceId,
+        elementId,
+        buildSentimentAnalysisPayload('sentimentChanges', filters),
+        SENTIMENT_CHANGES_FULL_FETCH_CALL_OPTIONS,
+      );
+      const fallbackContext = {
+        workspaceId,
+        projectId: filters.projectId,
+        durationMs: Date.now() - startedAt,
+      };
+      if (full.success) {
+        const normalized = normalizeSentimentChangesFullFetch(full.value, page);
+        if (normalized) {
+          logDroppedSentimentChangesWindow(full.value, normalized, workspaceId);
+          return { success: true, value: normalized };
+        }
+        log?.info?.('Sentiment Change full fetch over the row cap; using server paging', {
+          ...fallbackContext,
+          rows: sourceAnalysisDataRows(full.value).length,
+        });
+      } else if (full.error instanceof ElementsResponseTooLargeError) {
+        log?.info?.('Sentiment Change full fetch over the byte limit; using server paging', {
+          ...fallbackContext,
+          maxBytes: full.error.limit,
+        });
+      } else if (full.error instanceof ElementsTimeoutError) {
+        log?.info?.('Sentiment Change full fetch timed out; using server paging', {
+          ...fallbackContext,
+          timeoutMs: full.error.timeoutMs,
+        });
+      } else {
+        return full;
+      }
+      const remainingMs = SENTIMENT_ANALYSIS_CALL_TIMEOUT_MS - (Date.now() - startedAt);
+      if (remainingMs < SENTIMENT_CHANGES_FALLBACK_MIN_TIMEOUT_MS) {
+        const message = 'Sentiment Change time budget exhausted before the paged fallback';
+        return {
+          success: false,
+          status: 504,
+          message: 'Upstream request failed',
+          logMessage: message,
+          error: new ElementsTransportError(504, message),
+        };
+      }
+      pagedOptions = { ...SENTIMENT_ANALYSIS_CALL_OPTIONS, timeoutMs: remainingMs };
+    }
+    const paged = await fetchSentimentAnalysisBlock(
+      transport,
+      workspaceId,
+      elementId,
+      buildSentimentAnalysisPayload('sentimentChanges', filters, { page }),
+      pagedOptions,
+    );
+    if (!paged.success) {
+      return paged;
+    }
+    const normalized = normalizeSentimentAnalysisPage('sentimentChanges', paged.value, page);
+    logDroppedSentimentChangesWindow(paged.value, normalized, workspaceId);
+    return { success: true, value: normalized };
   }
 
   return {
@@ -2139,16 +2257,20 @@ export function createElementsService(transport, log) {
         SENTIMENT_ANALYSIS_DATA_ELEMENT_KEYS,
         SENTIMENT_ANALYSIS_DASHBOARD_CONCURRENCY,
         async (elementKey) => {
-          const result = await fetchSentimentAnalysisBlock(
-            transport,
-            workspaceId,
-            SENTIMENT_ANALYSIS_ELEMENTS[elementKey],
-            buildSentimentAnalysisPayload(
-              elementKey,
-              filters,
-              { page: pageForElement(elementKey) },
-            ),
-          );
+          // Sentiment Change is normalized by its own loader (full fetch with fallback,
+          // LLMO-8522), so its `value` is already the normalized page.
+          const result = elementKey === 'sentimentChanges'
+            ? await fetchSentimentChangesBlock(workspaceId, filters, pages.sentimentChanges)
+            : await fetchSentimentAnalysisBlock(
+              transport,
+              workspaceId,
+              SENTIMENT_ANALYSIS_ELEMENTS[elementKey],
+              buildSentimentAnalysisPayload(
+                elementKey,
+                filters,
+                { page: pageForElement(elementKey) },
+              ),
+            );
           return { elementKey, result };
         },
       );
@@ -2173,7 +2295,7 @@ export function createElementsService(transport, log) {
         return entry.result.value;
       };
 
-      const sentimentChangesRaw = valueFor('sentimentChanges');
+      const sentimentChanges = valueFor('sentimentChanges');
       const productSentimentRaw = valueFor('productSentiment');
       const neutralRaw = valueFor('neutral');
       const tagSentimentRaw = valueFor('tagSentiment');
@@ -2193,13 +2315,7 @@ export function createElementsService(transport, log) {
             ? normalizeSentimentAnalysisMentions(mentionsRaw)
             : null,
         },
-        sentimentChanges: sentimentChangesRaw
-          ? normalizeSentimentChangesPage(
-            sentimentChangesRaw,
-            pages.sentimentChanges,
-            workspaceId,
-          )
-          : null,
+        sentimentChanges: sentimentChanges ?? null,
         productSentiment: productSentimentRaw
           ? normalizeSentimentAnalysisPage(
             'productSentiment',
@@ -2224,22 +2340,23 @@ export function createElementsService(transport, log) {
     },
 
     /**
-     * Fetches one page of the Sentiment Change table.
+     * Fetches one page of the Sentiment Change table. With `page.fullFetch` (the default
+     * sort), the page is in the Semrush order with an exact `total`, or falls back to
+     * server paging above the row cap (see fetchSentimentChangesBlock, LLMO-8522).
      *
      * @param {string} workspaceId - Semrush workspace UUID.
      * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
      * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisPage} page
-     * @returns {Promise<object>} Normalized page (see normalizeSentimentAnalysisPage).
+     * @returns {Promise<object>} Normalized page (see normalizeSentimentAnalysisPage and
+     *   normalizeSentimentChangesFullFetch).
+     * @throws {ElementsTransportError} When upstream fails or returns a malformed body.
      */
     async getSentimentAnalysisChanges(workspaceId, filters, page) {
-      const raw = await fetchUsableElement(
-        transport,
-        workspaceId,
-        SENTIMENT_ANALYSIS_ELEMENTS.sentimentChanges,
-        buildSentimentAnalysisPayload('sentimentChanges', filters, { page }),
-        SENTIMENT_ANALYSIS_CALL_OPTIONS,
-      );
-      return normalizeSentimentChangesPage(raw, page, workspaceId);
+      const result = await fetchSentimentChangesBlock(workspaceId, filters, page);
+      if (!result.success) {
+        throw result.error;
+      }
+      return result.value;
     },
 
     /**

@@ -23,6 +23,8 @@ import {
   buildSentimentAnalysisFilterPayload,
   normalizeSentimentAnalysisRow,
   normalizeSentimentAnalysisPage,
+  normalizeSentimentChangesFullFetch,
+  SENTIMENT_CHANGES_FULL_FETCH_MAX_ROWS,
   sentimentChangesClosestDates,
   normalizeSentimentAnalysisLeaderboard,
   normalizeSentimentAnalysisMetric,
@@ -454,6 +456,206 @@ describe('sentiment-analysis definitions', () => {
           expect(result).to.not.have.property('window');
         });
       });
+    });
+  });
+
+  describe('normalizeSentimentChangesFullFetch (LLMO-8522)', () => {
+    // `id` survives normalization only through `concept`, so each row carries its index
+    // there to make the order assertions exact.
+    const changeRow = (id, sentimentEnd) => ({
+      concept: `c${id}`, prompt: `p${id}`, sentiment_end: sentimentEnd,
+    });
+    const concepts = (result) => result.rows.map((row) => row.concept);
+
+    it('stable-sorts by sentiment_end ascending and keeps the server order for ties', () => {
+      const raw = {
+        blocks: {
+          data: [
+            changeRow(0, 'positive'),
+            changeRow(1, 'negative'),
+            changeRow(2, 'positive'),
+            changeRow(3, 'neutral'),
+            changeRow(4, 'negative'),
+          ],
+        },
+      };
+      const result = normalizeSentimentChangesFullFetch(raw, { limit: 10, offset: 0 });
+      expect(concepts(result)).to.deep.equal(['c1', 'c4', 'c3', 'c0', 'c2']);
+      expect(result).to.include({
+        offset: 0, limit: 10, total: 5, hasMore: false,
+      });
+      expect(result).to.not.have.property('nextOffset');
+    });
+
+    it('sorts a non-string sentiment_end after every string, keeping their server order', () => {
+      const raw = {
+        blocks: {
+          data: [
+            changeRow(0, null),
+            changeRow(1, 'positive'),
+            changeRow(2, undefined),
+            changeRow(3, 'negative'),
+            changeRow(4, 7),
+          ],
+        },
+      };
+      const result = normalizeSentimentChangesFullFetch(raw, { limit: 10, offset: 0 });
+      expect(concepts(result)).to.deep.equal(['c3', 'c1', 'c0', 'c2', 'c4']);
+    });
+
+    it('compares by code unit, not locale', () => {
+      const raw = { blocks: { data: [changeRow(0, 'b'), changeRow(1, 'B'), changeRow(2, 'a')] } };
+      const result = normalizeSentimentChangesFullFetch(raw, { limit: 10, offset: 0 });
+      expect(concepts(result)).to.deep.equal(['c1', 'c2', 'c0']);
+    });
+
+    it('normalizes the returned rows with the Sentiment Change row shape', () => {
+      const raw = {
+        blocks: {
+          data: [{
+            brand_name: 'Lovesac',
+            concept: 'price',
+            prompt: 'Is it worth it?',
+            model: 'search-gpt',
+            sentiment_start: null,
+            sentiment_end: 'negative',
+            sentiment_change: 'new negative',
+            product: 'Sactional',
+            value: 1,
+            model_cbf: 'internal',
+          }],
+        },
+      };
+      const result = normalizeSentimentChangesFullFetch(raw, { limit: 10, offset: 0 });
+      expect(result.rows).to.deep.equal([{
+        brandName: 'Lovesac',
+        concept: 'price',
+        prompt: 'Is it worth it?',
+        model: 'search-gpt',
+        sentimentStart: null,
+        sentimentEnd: 'negative',
+        sentimentChange: 'new negative',
+        product: 'Sactional',
+        value: 1,
+      }]);
+    });
+
+    it('applies offset and limit after sorting, with an exact hasMore and nextOffset', () => {
+      const raw = {
+        blocks: {
+          data: Array.from({ length: 12 }, (_, i) => changeRow(i, i % 2 ? 'negative' : 'positive')),
+        },
+      };
+      const first = normalizeSentimentChangesFullFetch(raw, { limit: 5, offset: 0 });
+      expect(concepts(first)).to.deep.equal(['c1', 'c3', 'c5', 'c7', 'c9']);
+      expect(first).to.include({ total: 12, hasMore: true, nextOffset: 5 });
+
+      const last = normalizeSentimentChangesFullFetch(raw, { limit: 5, offset: 10 });
+      expect(concepts(last)).to.deep.equal(['c8', 'c10']);
+      expect(last).to.include({ total: 12, hasMore: false });
+      expect(last).to.not.have.property('nextOffset');
+
+      const exact = normalizeSentimentChangesFullFetch(raw, { limit: 6, offset: 6 });
+      expect(exact.hasMore).to.equal(false);
+    });
+
+    it('returns an empty page past the end, still with the exact total', () => {
+      const raw = { blocks: { data: [changeRow(0, 'positive')] } };
+      const result = normalizeSentimentChangesFullFetch(raw, { limit: 25, offset: 50 });
+      expect(result).to.deep.equal({
+        rows: [], offset: 50, limit: 25, total: 1, hasMore: false,
+      });
+    });
+
+    it('returns every row exactly once across pages of 25, in the sorted order', () => {
+      const sentiments = ['positive', 'negative', 'neutral'];
+      const raw = {
+        blocks: {
+          data: Array.from({ length: 192 }, (_, i) => changeRow(i, sentiments[(i * 7) % 3])),
+        },
+      };
+      const seen = [];
+      let offset = 0;
+      let result;
+      do {
+        result = normalizeSentimentChangesFullFetch(raw, { limit: 25, offset });
+        seen.push(...concepts(result));
+        offset = result.nextOffset;
+      } while (result.hasMore);
+      expect(seen).to.have.lengthOf(192);
+      expect(new Set(seen).size).to.equal(192);
+      const expected = raw.blocks.data
+        .map((row, index) => ({ row, index }))
+        .sort((a, b) => (
+          a.row.sentiment_end.localeCompare(b.row.sentiment_end) || a.index - b.index
+        ))
+        .map(({ row }) => row.concept);
+      expect(seen).to.deep.equal(expected);
+    });
+
+    it('drops non-object rows from the page and the total', () => {
+      const raw = { blocks: { data: [changeRow(0, 'positive'), null, 'x', [], changeRow(1, 'negative')] } };
+      const result = normalizeSentimentChangesFullFetch(raw, { limit: 10, offset: 0 });
+      expect(concepts(result)).to.deep.equal(['c1', 'c0']);
+      expect(result.total).to.equal(2);
+    });
+
+    it('returns an empty first page for a body with no data array', () => {
+      const result = normalizeSentimentChangesFullFetch({ blocks: {} }, { limit: 5, offset: 0 });
+      expect(result).to.deep.equal({
+        rows: [], offset: 0, limit: 5, total: 0, hasMore: false,
+      });
+    });
+
+    it('accepts exactly the row cap and returns undefined one row above it', () => {
+      const rows = (n) => Array.from({ length: n }, (_, i) => changeRow(i, 'positive'));
+      const atCap = normalizeSentimentChangesFullFetch(
+        { blocks: { data: rows(SENTIMENT_CHANGES_FULL_FETCH_MAX_ROWS) } },
+        { limit: 5, offset: 0 },
+      );
+      expect(atCap.total).to.equal(1000);
+      expect(normalizeSentimentChangesFullFetch(
+        { blocks: { data: rows(SENTIMENT_CHANGES_FULL_FETCH_MAX_ROWS + 1) } },
+        { limit: 5, offset: 0 },
+      )).to.equal(undefined);
+    });
+
+    it('counts only object rows against the cap, like the total', () => {
+      const valid = Array.from(
+        { length: SENTIMENT_CHANGES_FULL_FETCH_MAX_ROWS },
+        (_, i) => changeRow(i, 'positive'),
+      );
+      const data = [...valid, null, 'junk'];
+      const result = normalizeSentimentChangesFullFetch(
+        { blocks: { data } },
+        { limit: 5, offset: 0 },
+      );
+      expect(result.total).to.equal(1000);
+    });
+
+    it('returns the evaluated window, and omits it when upstream reports none', () => {
+      const withWindow = normalizeSentimentChangesFullFetch({
+        blocks: {
+          data: [],
+          userVariables: [{
+            closest_start_date: '2026-09-20T00:00:00Z',
+            closest_end_date: '2026-10-19T00:00:00Z',
+          }],
+        },
+      }, { limit: 5, offset: 0 });
+      expect(withWindow.window).to.deep.equal({ startDate: '2026-09-20', endDate: '2026-10-19' });
+
+      const withoutWindow = normalizeSentimentChangesFullFetch(
+        { blocks: { data: [] } },
+        { limit: 5, offset: 0 },
+      );
+      expect(withoutWindow).to.not.have.property('window');
+    });
+
+    it('does not mutate the upstream rows', () => {
+      const data = [changeRow(0, 'positive'), changeRow(1, 'negative')];
+      normalizeSentimentChangesFullFetch({ blocks: { data } }, { limit: 5, offset: 0 });
+      expect(data.map((row) => row.concept)).to.deep.equal(['c0', 'c1']);
     });
   });
 

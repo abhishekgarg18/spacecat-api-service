@@ -140,6 +140,7 @@ export default function sentimentAnalysisIntegrationTests(
   describe('Serenity Sentiment Analysis routes (LLMO-7837)', () => {
     let originalFetch;
     let elementResponses;
+    let elementRequests;
 
     const base = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`
       + '/serenity/sentiment-analysis';
@@ -153,6 +154,7 @@ export default function sentimentAnalysisIntegrationTests(
       await resetData();
       await seedProject();
       elementResponses = defaultElementResponses();
+      elementRequests = [];
       originalFetch = globalThis.fetch;
       // The existing Counterfact containers mock Project Engine and User Manager only.
       // Intercept the exact Elements paths at the shared fetch seam. Every other request
@@ -168,6 +170,9 @@ export default function sentimentAnalysisIntegrationTests(
           return originalFetch(input, init);
         }
         const elementId = url.pathname.slice(elementsPrefix.length).split('/')[0];
+        // S2S calls wrap the Elements payload in `{ render_data }`; record the payload.
+        const requestBody = JSON.parse(init.body);
+        elementRequests.push({ elementId, body: requestBody.render_data ?? requestBody });
         if (!elementResponses.has(elementId)) {
           return new Response('Element fixture not found', { status: 404 });
         }
@@ -220,6 +225,69 @@ export default function sentimentAnalysisIntegrationTests(
       const changes = await getHttpClient().s2sSentimentRead.get(`${base}/sentiment-changes`);
       expect(changes.status).to.equal(200);
       expect(changes.body).to.not.have.property('window');
+    });
+
+    it('returns Sentiment Change rows in the Semrush order with an exact total (LLMO-8522)', async () => {
+      const row = (concept, sentimentEnd) => ({
+        brand_name: 'Test Brand',
+        concept,
+        prompt: `Prompt about ${concept}`,
+        model: 'ChatGPT',
+        sentiment_start: null,
+        sentiment_end: sentimentEnd,
+        sentiment_change: `new ${sentimentEnd}`,
+        product: 'Widget',
+        value: 1,
+      });
+      elementResponses.set(ELEMENT_IDS.SENTIMENT_ANALYSIS_SENTIMENT_CHANGE, {
+        blocks: {
+          data: [
+            row('zeta', 'positive'),
+            row('beta', 'negative'),
+            row('alpha', 'neutral'),
+            row('omega', 'negative'),
+          ],
+        },
+      });
+      const changeRequests = () => elementRequests.filter(
+        (r) => r.elementId === ELEMENT_IDS.SENTIMENT_ANALYSIS_SENTIMENT_CHANGE,
+      );
+
+      const firstPage = await getHttpClient().s2sSentimentRead.get(
+        `${base}/sentiment-changes?limit=2&offset=0`,
+      );
+      expect(firstPage.status).to.equal(200);
+      // Ties keep the upstream order (beta before omega), not the alphabetical tie-break.
+      expect(firstPage.body.rows.map((r) => r.concept)).to.deep.equal(['beta', 'omega']);
+      expect(firstPage.body).to.include({
+        offset: 0, limit: 2, total: 4, hasMore: true, nextOffset: 2,
+      });
+      expect(changeRequests()).to.have.lengthOf(1);
+      expect(changeRequests()[0].body.project_id).to.be.a('string');
+      expect(changeRequests()[0].body).to.not.have.property('pagination');
+
+      const lastPage = await getHttpClient().s2sSentimentRead.get(
+        `${base}/sentiment-changes?limit=2&offset=2`,
+      );
+      expect(lastPage.body.rows.map((r) => r.concept)).to.deep.equal(['alpha', 'zeta']);
+      expect(lastPage.body).to.include({ total: 4, hasMore: false });
+
+      const dashboard = await getHttpClient().s2sSentimentRead.get(`${base}/dashboard`);
+      expect(dashboard.status).to.equal(200);
+      expect(dashboard.body.sentimentChanges.rows.map((r) => r.concept))
+        .to.deep.equal(['beta', 'omega', 'alpha', 'zeta']);
+      expect(dashboard.body.sentimentChanges.total).to.equal(4);
+
+      elementRequests.length = 0;
+      const sorted = await getHttpClient().s2sSentimentRead.get(
+        `${base}/sentiment-changes?sortBy=concept&sortDirection=asc`,
+      );
+      expect(sorted.status).to.equal(200);
+      expect(sorted.body).to.not.have.property('total');
+      expect(changeRequests()).to.have.lengthOf(1);
+      expect(changeRequests()[0].body.pagination).to.deep.equal({
+        limit: 25, offset: 0, sort_columns: ['concept asc'],
+      });
     });
 
     it('forbids an S2S caller without brand:read before any Elements request', async () => {

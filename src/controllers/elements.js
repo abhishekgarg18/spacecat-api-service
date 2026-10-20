@@ -4302,7 +4302,9 @@ export default function ElementsController(context, log, env) {
    * the leaderboard sorted by total descending and capped at its own fixed 25-row upper
    * bound (Semrush returns 10 brands), and Sentiment Over Time aggregated to
    * day/week/month buckets (see elements-service.js's
-   * getSentimentAnalysisDashboard). Returns partial results with a per-block `errors`
+   * getSentimentAnalysisDashboard). The Sentiment Change block is in the Semrush page
+   * order with an exact `total`, like the default-sorted sentiment-changes route
+   * (LLMO-8522). Returns partial results with a per-block `errors`
    * entry for any element that failed upstream — never a success-shaped empty dataset for
    * a failed block.
    */
@@ -4333,7 +4335,9 @@ export default function ElementsController(context, log, env) {
         sortColumns: buildSentimentAnalysisSortColumns(route),
       });
       const pages = {
-        sentimentChanges: dashboardPage('sentimentChanges'),
+        // The default sort fetches the whole table for the Semrush order and an exact
+        // total (LLMO-8522).
+        sentimentChanges: { ...dashboardPage('sentimentChanges'), fullFetch: true },
         productSentiment: dashboardPage('productSentiment'),
         tagSentiment: dashboardPage('tagSentiment'),
         concepts: dashboardPage('concepts'),
@@ -4357,9 +4361,12 @@ export default function ElementsController(context, log, env) {
 
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/sentiment-changes
-   * Paginated, normalized Sentiment Change rows. Caller-selectable `sortBy` (validated
-   * against a server-owned allowlist) plus a deterministic tie-breaker; `hasMore`/
-   * `nextOffset`, never a fabricated `total`.
+   * Paginated, normalized Sentiment Change rows. Without `sortBy`, the rows are in the
+   * Semrush page order (`sentiment_end` ascending, ties in the server order) with an exact
+   * `total`, up to the full-fetch row cap; above it, server paging with the tie-break and
+   * no total (LLMO-8522). An explicit `sortBy` (validated against a server-owned
+   * allowlist) uses server paging plus a deterministic tie-breaker; `hasMore`/`nextOffset`,
+   * never a fabricated `total`.
    */
   /* c8 ignore start -- LLMO-7837 Sentiment Analysis POC handler; coverage intentionally
      excluded per product decision - behavior is covered by
@@ -4382,11 +4389,16 @@ export default function ElementsController(context, log, env) {
       const { projectId, markets } = marketRes;
       const filters = resolveSentimentAnalysisFilters(query, projectId);
       const sortColumns = resolveSentimentAnalysisSort('sentimentChanges', query);
-      const page = resolveSourceAnalysisPage(
-        query,
-        sortColumns,
-        SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE,
-      );
+      const page = {
+        ...resolveSourceAnalysisPage(
+          query,
+          sortColumns,
+          SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE,
+        ),
+        // The default sort fetches the whole table for the Semrush order and an exact
+        // total. An explicit sortBy keeps server paging with the tie-break (LLMO-8522).
+        fullFetch: !hasText(query.sortBy),
+      };
       const service = await buildService(ctx);
       const result = await service.getSentimentAnalysisChanges(workspaceId, filters, page);
       return ok({

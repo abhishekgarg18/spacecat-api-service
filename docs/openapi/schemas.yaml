@@ -20650,6 +20650,22 @@ SentimentAnalysisChangesPage:
           maxItems: 100
           items: { $ref: '#/SentimentAnalysisChangeRow' }
         window: { $ref: '#/SentimentAnalysisWindow' }
+        total:
+          type: integer
+          minimum: 0
+          description: |
+            Exact number of Sentiment Change rows for the filters. Present only for
+            the default sort (no `sortBy`) when the whole table fits the full-fetch
+            bounds (at most 1,000 rows and 1 MiB, fetched within 6 seconds):
+            SpaceCat then fetches the whole table, like the Semrush page, and
+            returns the rows in the Semrush order (`sentiment` ascending, ties in
+            the Semrush server order). Omitted for an explicit `sortBy` and outside
+            those bounds, where the rows come from server paging with a
+            deterministic tie-breaker and only `hasMore`/`nextOffset` are known.
+            Every page is a separate request. If `total` appears or disappears
+            while paging (the table crossed a bound, or a request fell back),
+            restart from offset 0 once; if it changes again, keep paging without
+            relying on `total`.
 
 SentimentAnalysisProductSentimentPage:
   allOf:

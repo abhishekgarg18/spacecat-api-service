@@ -450,6 +450,17 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
         .to.deep.equal(['date desc', 'concept asc', 'prompt asc']);
     });
 
+    it('asks for the Sentiment Change full fetch only (LLMO-8522)', async () => {
+      const ctx = dashboardCtx();
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      await ctrl.getSentimentAnalysisDashboard(ctx);
+      const [, , pages] = serviceStub.getSentimentAnalysisDashboard.firstCall.args;
+      expect(pages.sentimentChanges.fullFetch).to.equal(true);
+      expect(pages.productSentiment).to.not.have.property('fullFetch');
+      expect(pages.tagSentiment).to.not.have.property('fullFetch');
+      expect(pages.concepts).to.not.have.property('fullFetch');
+    });
+
     it('threads the inclusive span days as the 4th service argument (defaults to 30)', async () => {
       const ctx = dashboardCtx();
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
@@ -639,6 +650,58 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
         expect(filters.products).to.deep.equal([]);
         expect(filters.tags).to.deep.equal([]);
       });
+    });
+  });
+
+  describe('listSentimentChanges Semrush order and total (LLMO-8522)', () => {
+    const routeCtx = (overrides = {}) => fakeContext({
+      path: `/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/sentiment-analysis/sentiment-changes`,
+      brandSemrushProjects: [
+        makeBrandSemrushProject({ getSemrushProjectId: () => PROJECT_ID_A }),
+      ],
+      ...overrides,
+    });
+
+    it('asks for the full fetch when sortBy is omitted, keeping the tie-break fallback order', async () => {
+      const ctx = routeCtx({ query: '?limit=10&offset=20' });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      await ctrl.listSentimentChanges(ctx);
+      const [, , page] = serviceStub.getSentimentAnalysisChanges.firstCall.args;
+      expect(page).to.deep.equal({
+        limit: 10,
+        offset: 20,
+        sortColumns: ['sentiment_end asc', 'concept asc', 'prompt asc'],
+        fullFetch: true,
+      });
+    });
+
+    it('asks for the full fetch when sortBy is blank', async () => {
+      const ctx = routeCtx({ query: '?sortBy=' });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      await ctrl.listSentimentChanges(ctx);
+      const [, , page] = serviceStub.getSentimentAnalysisChanges.firstCall.args;
+      expect(page.fullFetch).to.equal(true);
+    });
+
+    it('keeps server paging for an explicit sortBy, even the default column', async () => {
+      const ctx = routeCtx({ query: '?sortBy=sentiment&sortDirection=asc' });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      await ctrl.listSentimentChanges(ctx);
+      const [, , page] = serviceStub.getSentimentAnalysisChanges.firstCall.args;
+      expect(page.fullFetch).to.equal(false);
+      expect(page.sortColumns).to.deep.equal(['sentiment_end asc', 'concept asc']);
+    });
+
+    it('returns the exact total from the service', async () => {
+      serviceStub.getSentimentAnalysisChanges.resolves({
+        rows: [{ concept: 'a' }], offset: 0, limit: 25, total: 192, hasMore: true, nextOffset: 25,
+      });
+      const ctx = routeCtx();
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listSentimentChanges(ctx);
+      expect(res.status).to.equal(200);
+      const body = await readBody(res);
+      expect(body).to.include({ total: 192, hasMore: true, nextOffset: 25 });
     });
   });
 
