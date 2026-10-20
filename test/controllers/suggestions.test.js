@@ -7641,7 +7641,7 @@ describe('Suggestions Controller', () => {
       };
       const suggUncovered = {
         ...suggs[2],
-        data: {},
+        data: { suggestionId: '' },
       };
       mockSuggestion.allByOpportunityId.resolves(
         [mockSuggestionEntity(suggCovered), mockSuggestionEntity(suggUncovered)],
@@ -15666,6 +15666,18 @@ describe('Suggestions Controller', () => {
       expect(body.message).to.equal('No data provided');
     });
 
+    it('should reject legacy URL-only requests', async () => {
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { url: 'https://example.com' },
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('Suggestion ID required');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
     it('should return 400 if suggestionIds is empty', async () => {
       const response = await suggestionsController.previewSuggestions({
         ...context,
@@ -15948,9 +15960,7 @@ describe('Suggestions Controller', () => {
           siteId: 'invalid-site-id',
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(400);
@@ -15965,9 +15975,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: 'invalid-opportunity-id',
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(400);
@@ -16068,51 +16076,50 @@ describe('Suggestions Controller', () => {
       expect(fetchStub).not.to.have.been.called;
     });
 
-    it('should use the suggestion URL when both suggestionId and url are provided', async () => {
-      fetchStub.resolves({
-        ok: true,
-        status: 200,
-        text: sandbox.stub().resolves('<html>Suggestion content</html>'),
-        headers: { get: sandbox.stub() },
-      });
-
-      const response = await suggestionsController.fetchFromEdge({
-        ...context,
-        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
-        data: { suggestionId: SUGGESTION_IDS[0], url: 'https://client.example/other' },
-      });
-
-      expect(response.status).to.equal(200);
-      expect(fetchStub).to.have.been.calledWith('https://example.com');
-    });
-
-    it('should return 400 if URL is missing', async () => {
+    it('should return 400 if an empty data object is provided', async () => {
       const response = await suggestionsController.fetchFromEdge({
         ...context,
         params: {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: '',
+        data: {},
+      });
+
+      expect(response.status).to.equal(400);
+      expect((await response.json()).message).to.equal('No data provided');
+      expect(fetchStub).not.to.have.been.called;
+    });
+
+    it('should return 400 if suggestionId is missing from a URL-only body', async () => {
+      const response = await suggestionsController.fetchFromEdge({
+        ...context,
+        params: {
+          siteId: SITE_ID,
+          opportunityId: OPPORTUNITY_ID,
         },
+        data: { url: 'https://example.com' },
       });
 
       expect(response.status).to.equal(400);
       const body = await response.json();
-      expect(body.message).to.equal('URL is required');
+      expect(body.message).to.equal('Suggestion ID required');
+      expect(fetchStub).not.to.have.been.called;
     });
 
-    it('should return 400 if URL format is invalid', async () => {
+    it('should return 400 if the resolved suggestion URL is invalid', async () => {
+      mockSuggestion.findById.withArgs(SUGGESTION_IDS[0]).resolves({
+        getOpportunityId: () => OPPORTUNITY_ID,
+        getData: () => ({ url: 'not-a-valid-url' }),
+      });
+
       const response = await suggestionsController.fetchFromEdge({
         ...context,
         params: {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'not-a-valid-url',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(400);
@@ -16120,16 +16127,19 @@ describe('Suggestions Controller', () => {
       expect(body.message).to.equal('Invalid URL format');
     });
 
-    it('should return 400 if URL protocol is not HTTP/HTTPS', async () => {
+    it('should return 400 if the resolved suggestion URL protocol is not HTTP/HTTPS', async () => {
+      mockSuggestion.findById.withArgs(SUGGESTION_IDS[0]).resolves({
+        getOpportunityId: () => OPPORTUNITY_ID,
+        getData: () => ({ url: 'ftp://example.com/file.txt' }),
+      });
+
       const response = await suggestionsController.fetchFromEdge({
         ...context,
         params: {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'ftp://example.com/file.txt',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(400);
@@ -16146,9 +16156,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(404);
@@ -16165,9 +16173,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(403);
@@ -16184,9 +16190,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(404);
@@ -16208,9 +16212,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(404);
@@ -16242,9 +16244,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(200);
@@ -16252,13 +16252,13 @@ describe('Suggestions Controller', () => {
       expect(body.status).to.equal('success');
       expect(body.statusCode).to.equal(200);
       expect(body.html).to.exist;
-      expect(body.html.url).to.equal('https://www.lovesac.com/sactionals');
+      expect(body.html.url).to.equal('https://example.com');
       expect(body.html.content).to.equal(mockContent);
 
       // Verify fetch was called with correct parameters
       expect(fetchStub).to.have.been.calledOnce;
       const fetchArgs = fetchStub.getCall(0).args;
-      expect(fetchArgs[0]).to.equal('https://www.lovesac.com/sactionals');
+      expect(fetchArgs[0]).to.equal('https://example.com');
       expect(fetchArgs[1].headers['User-Agent']).to.equal('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Spacecat/1.0 Tokowaka-AI AdobeEdgeOptimize-AI');
     });
 
@@ -16284,9 +16284,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/missing-page',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(200);
@@ -16324,9 +16322,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/error-page',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(200);
@@ -16334,7 +16330,7 @@ describe('Suggestions Controller', () => {
       expect(body.status).to.equal('error');
       expect(body.statusCode).to.equal(503);
       expect(warnStub.getCall(0).args[0]).to.match(
-        new RegExp(`^\\[edge-live-preview\\] Failed to fetch URL siteId=${SITE_ID} opportunityId=${OPPORTUNITY_ID} url=https://www\\.lovesac\\.com/error-page status=503 elapsedMs=\\d+ x-tokowaka-request-id=${mockRequestId}$`),
+        new RegExp(`^\\[edge-live-preview\\] Failed to fetch URL siteId=${SITE_ID} opportunityId=${OPPORTUNITY_ID} url=https://example\\.com status=503 elapsedMs=\\d+ x-tokowaka-request-id=${mockRequestId}$`),
       );
     });
 
@@ -16365,9 +16361,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/error-page',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(200);
@@ -16375,7 +16369,7 @@ describe('Suggestions Controller', () => {
       expect(body.status).to.equal('error');
       expect(body.statusCode).to.equal(503);
       expect(warnStub.getCall(0).args[0]).to.match(
-        new RegExp(`^\\[edge-live-preview\\] Failed to fetch URL siteId=${SITE_ID} opportunityId=${OPPORTUNITY_ID} url=https://www\\.lovesac\\.com/error-page status=503 elapsedMs=\\d+ x-edgeoptimize-request-id=${mockRequestId}$`),
+        new RegExp(`^\\[edge-live-preview\\] Failed to fetch URL siteId=${SITE_ID} opportunityId=${OPPORTUNITY_ID} url=https://example\\.com status=503 elapsedMs=\\d+ x-edgeoptimize-request-id=${mockRequestId}$`),
       );
     });
 
@@ -16393,9 +16387,7 @@ describe('Suggestions Controller', () => {
           siteId: SITE_ID,
           opportunityId: OPPORTUNITY_ID,
         },
-        data: {
-          url: 'https://www.lovesac.com/sactionals',
-        },
+        data: { suggestionId: SUGGESTION_IDS[0] },
       });
 
       expect(response.status).to.equal(200);

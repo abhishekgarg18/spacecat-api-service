@@ -3899,13 +3899,13 @@ function SuggestionsController(ctx, sqs, env) {
       return badRequest('No data provided');
     }
 
-    const { url: requestedUrl, suggestionId } = context.data;
+    const { suggestionId } = context.data;
 
-    if (!suggestionId && !hasText(requestedUrl)) {
-      return badRequest('URL is required');
+    if (!hasText(suggestionId)) {
+      return badRequest('Suggestion ID required');
     }
 
-    if (suggestionId && !isValidUUID(suggestionId)) {
+    if (!isValidUUID(suggestionId)) {
       return badRequest('Suggestion ID required');
     }
 
@@ -3923,17 +3923,14 @@ function SuggestionsController(ctx, sqs, env) {
       return notFound('Opportunity not found');
     }
 
-    let url = requestedUrl;
-    if (suggestionId) {
-      const suggestion = await Suggestion.findById(suggestionId);
-      if (!suggestion || suggestion.getOpportunityId() !== opportunityId) {
-        return notFound('Suggestion not found');
-      }
+    const suggestion = await Suggestion.findById(suggestionId);
+    if (!suggestion || suggestion.getOpportunityId() !== opportunityId) {
+      return notFound('Suggestion not found');
+    }
 
-      url = getSuggestionUrl(suggestion.getData(), opportunity);
-      if (!hasText(url)) {
-        return badRequest('Suggestion URL is required');
-      }
+    const url = getSuggestionUrl(suggestion.getData(), opportunity);
+    if (!hasText(url)) {
+      return badRequest('Suggestion URL is required');
     }
 
     // Validate URL
