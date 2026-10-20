@@ -1,3 +1,10 @@
+# [1.874.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.873.0...v1.874.0) (2026-10-20)
+
+
+### Features
+
+* **serenity:** Semrush order and exact total for Sentiment Change (LLMO-8522) ([#231](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/231)) ([fca660e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fca660e8badd562d3f3f204dd585885ec4fc91a3)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.873.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.872.1...v1.873.0) (2026-10-20)
 
 
