@@ -1,3 +1,10 @@
+# [1.872.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.871.1...v1.872.0) (2026-10-20)
+
+
+### Features
+
+* exempt Preflight routes from FACS via facsExemptRoutes (SITES-54086) ([#200](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/200)) ([ee5268f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/ee5268fd1ec0323f562e5bf72cb3e45a3d328c50)), closes [Adobe-AEM-Sites/spacecat-shared#22](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/22) [Adobe-AEM-Sites/spacecat-shared#22](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/22) [Adobe-AEM-Sites/mysticat-architecture#77](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/77)
+
 ## [1.871.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.871.0...v1.871.1) (2026-10-20)
 
 
