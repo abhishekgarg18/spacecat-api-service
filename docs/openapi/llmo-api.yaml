@@ -1096,6 +1096,9 @@ llmo-config:
       This operation completely overwrites the existing configuration with the provided payload.
       The payload is validated against the LLMO configuration schema before being stored in S3.
       The configuration must include entities, brands, and competitors sections.
+      If the stored configuration fails schema validation, an authorized caller can repair it
+      by submitting a complete, schema-valid replacement. Partial or invalid replacement
+      payloads are rejected without changing storage. Normal configuration reads remain strict.
 
       Categories can optionally include URLs that can be either exact URLs or URL prefixes
       (ending with /*) to match against specific content areas.

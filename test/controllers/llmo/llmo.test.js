@@ -15,7 +15,8 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
 import { S3Client } from '@aws-sdk/client-s3';
-import { llmoConfig } from '@adobe-aem-sites/spacecat-shared-utils';
+import { llmoConfig, schemas } from '@adobe-aem-sites/spacecat-shared-utils';
+import { updateModifiedByDetails } from '../../../src/controllers/llmo/llmo-config-metadata.js';
 import { CDN_TYPES as LOG_SOURCES } from '../../../src/controllers/llmo/llmo-utils.js';
 import { handleLlmoRationale } from '../../../src/controllers/llmo/llmo-rationale.js';
 import {
@@ -243,6 +244,7 @@ describe('LlmoController', () => {
         tracingFetch: (...args) => tracingFetchStub(...args),
         llmoConfig: {
           defaultConfig: llmoConfig.defaultConfig,
+          llmoConfigPath: llmoConfig.llmoConfigPath,
           readConfig: (...args) => readConfigStub(...args),
           writeConfig: (...args) => writeConfigStub(...args),
         },
@@ -1867,6 +1869,293 @@ describe('LlmoController', () => {
         s3Client,
         { s3Bucket: TEST_BUCKET },
       );
+    });
+
+    describe('repairing invalid persisted configuration (LLMO-8533)', () => {
+      let storedConfig;
+      let originalConfig;
+      let replacement;
+      let storedVersion;
+
+      beforeEach(() => {
+        originalConfig = {
+          ...llmoConfig.defaultConfig(),
+          categories: {
+            [CATEGORY_ID]: {
+              name: 'Travel',
+              region: 'au',
+              updatedBy: 'original-author',
+              updatedAt: '2026-01-01T00:00:00.000Z',
+            },
+          },
+          aiTopics: {
+            [TOPIC_ID]: {
+              name: 'Travel questions',
+              category: CATEGORY_ID,
+              prompts: Array.from({ length: 100 }, (_, index) => ({
+                id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+                prompt: `Synthetic travel question ${index}`,
+                regions: [index < 50 ? 'us' : 'au'],
+                origin: 'ai',
+                source: 'config',
+                updatedBy: 'original-author',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+              })),
+            },
+          },
+          cdnBucketConfig: {
+            bucketName: 'synthetic-customer-logs',
+            cdnProvider: 'byocdn-cloudflare',
+            region: 'us-east-1',
+          },
+        };
+        storedConfig = structuredClone(originalConfig);
+        storedVersion = 'v0';
+        replacement = structuredClone(originalConfig);
+        replacement.aiTopics[TOPIC_ID].prompts = replacement.aiTopics[TOPIC_ID].prompts
+          .map((prompt) => ({ ...prompt, regions: ['au'] }));
+        mockContext.data = replacement;
+        readConfigStub.callsFake(llmoConfig.readConfig);
+        writeConfigStub.callsFake(llmoConfig.writeConfig);
+        updateModifiedByDetailsStub.callsFake(updateModifiedByDetails);
+        llmoConfigSchemaStub.safeParse.callsFake((config) => schemas.llmoConfig.safeParse(config));
+        s3Client.send.callsFake(async (command) => {
+          expect(command.input.Bucket).to.equal(TEST_BUCKET);
+          expect(command.input.Key).to.equal(llmoConfig.llmoConfigPath(TEST_SITE_ID));
+          if (command.constructor.name === 'GetObjectCommand') {
+            return {
+              Body: { transformToString: async () => JSON.stringify(storedConfig) },
+              VersionId: storedVersion,
+            };
+          }
+          expect(command.constructor.name).to.equal('PutObjectCommand');
+          storedConfig = JSON.parse(command.input.Body);
+          storedVersion = 'v1';
+          return { VersionId: storedVersion };
+        });
+      });
+
+      it('repairs exactly 50 prompt regions and permits a subsequent strict read', async () => {
+        const before = await controller.getLlmoConfig(mockContext);
+        expect(before.status).to.equal(400);
+        s3Client.send.resetHistory();
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(await result.json()).to.deep.equal({ version: 'v1' });
+        expect(storedConfig.categories).to.deep.equal(originalConfig.categories);
+        expect(storedConfig.cdnBucketConfig).to.deep.equal(originalConfig.cdnBucketConfig);
+        storedConfig.aiTopics[TOPIC_ID].prompts.forEach((prompt, index) => {
+          expect(prompt.regions).to.deep.equal(['au']);
+          expect(prompt.prompt).to.equal(originalConfig.aiTopics[TOPIC_ID].prompts[index].prompt);
+          if (index < 50) {
+            expect(prompt.updatedBy).to.equal('test-user-id');
+            expect(prompt.updatedAt).not.to.equal('2026-01-01T00:00:00.000Z');
+          } else {
+            expect(prompt).to.deep.equal(originalConfig.aiTopics[TOPIC_ID].prompts[index]);
+          }
+        });
+        expect(mockLog.info).to.have.been.calledWith(sinon.match('100 prompts (50 modified)'));
+        const readback = await controller.getLlmoConfig(mockContext);
+        expect(readback.status).to.equal(200);
+        expect((await readback.json()).config).to.deep.equal(storedConfig);
+      });
+
+      it('preserves the previous version in explicitly triggered audit jobs', async () => {
+        mockContext.pathInfo.headers = { 'x-trigger-audits': 'true' };
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(mockContext.sqs.sendMessage).to.have.been.calledWith(TEST_QUEUE_URL, {
+          type: 'llmo-customer-analysis',
+          siteId: TEST_SITE_ID,
+          auditContext: { configVersion: 'v1', previousConfigVersion: 'v0' },
+        });
+      });
+
+      [
+        ['object-valued prompts', () => { storedConfig.aiTopics[TOPIC_ID].prompts = {}; }],
+        ['string-valued prompts', () => { storedConfig.aiTopics[TOPIC_ID].prompts = 'invalid'; }],
+        ['object-valued aliases', () => { storedConfig.brands.aliases = {}; }],
+        ['object-valued competitors', () => { storedConfig.competitors.competitors = {}; }],
+      ].forEach(([description, corrupt]) => {
+        it(`repairs ${description} without losing usable metadata or the previous version`, async () => {
+          storedConfig = structuredClone(replacement);
+          corrupt();
+          expect(schemas.llmoConfig.safeParse(storedConfig).success).to.be.false;
+          mockContext.pathInfo.headers = { 'x-trigger-audits': 'true' };
+
+          const result = await controller.updateLlmoConfig(mockContext);
+
+          expect(result.status).to.equal(200);
+          expect(storedConfig.categories).to.deep.equal(replacement.categories);
+          expect(storedConfig.cdnBucketConfig).to.deep.equal(replacement.cdnBucketConfig);
+          expect(mockContext.sqs.sendMessage).to.have.been.calledWith(TEST_QUEUE_URL, {
+            type: 'llmo-customer-analysis',
+            siteId: TEST_SITE_ID,
+            auditContext: { configVersion: 'v1', previousConfigVersion: 'v0' },
+          });
+          const readback = await controller.getLlmoConfig(mockContext);
+          expect(readback.status).to.equal(200);
+          expect((await readback.json()).config).to.deep.equal(storedConfig);
+        });
+      });
+
+      it('ignores unusable prompt entries and retains metadata for the remaining prompts', async () => {
+        storedConfig = structuredClone(replacement);
+        storedConfig.aiTopics[TOPIC_ID].prompts.unshift(null, false, 42, 'invalid', []);
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(storedConfig.aiTopics[TOPIC_ID].prompts)
+          .to.deep.equal(replacement.aiTopics[TOPIC_ID].prompts);
+        expect((await controller.getLlmoConfig(mockContext)).status).to.equal(200);
+      });
+
+      it('does not restore invalid attribution metadata from the previous snapshot', async () => {
+        storedConfig = structuredClone(replacement);
+        storedConfig.categories[CATEGORY_ID].updatedBy = {};
+        storedConfig.aiTopics[TOPIC_ID].prompts[75].updatedAt = 42;
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(storedConfig.categories).to.deep.equal(replacement.categories);
+        expect(storedConfig.aiTopics[TOPIC_ID].prompts)
+          .to.deep.equal(replacement.aiTopics[TOPIC_ID].prompts);
+        expect((await controller.getLlmoConfig(mockContext)).status).to.equal(200);
+      });
+
+      it('removes invalid optional claims omitted from a complete replacement', async () => {
+        storedConfig = structuredClone(replacement);
+        storedConfig.claims = { brandContext: 'x'.repeat(4001) };
+        delete mockContext.data.claims;
+        expect(schemas.llmoConfig.safeParse(mockContext.data).success).to.be.true;
+        expect((await controller.getLlmoConfig(mockContext)).status).to.equal(400);
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(storedConfig).not.to.have.property('claims');
+        expect(storedConfig.categories).to.deep.equal(replacement.categories);
+        expect(storedConfig.aiTopics).to.deep.equal(replacement.aiTopics);
+        const readback = await controller.getLlmoConfig(mockContext);
+        expect(readback.status).to.equal(200);
+        expect((await readback.json()).config).not.to.have.property('claims');
+      });
+
+      it('still merges partial updates when the stored configuration is valid', async () => {
+        storedConfig = structuredClone(replacement);
+        storedConfig.claims = { brandContext: 'Existing context' };
+        mockContext.data = { brands: structuredClone(replacement.brands) };
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(storedConfig.claims).to.deep.equal({ brandContext: 'Existing context' });
+        expect(storedConfig.aiTopics).to.deep.equal(replacement.aiTopics);
+        expect(mockLog.warn).not.to.have.been.called;
+        expect((await controller.getLlmoConfig(mockContext)).status).to.equal(200);
+      });
+
+      it('requires a complete valid replacement rather than merging partial repairs', async () => {
+        mockContext.data = { aiTopics: replacement.aiTopics };
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.include('complete, valid replacement');
+        expect(writeConfigStub).not.to.have.been.called;
+        expect(s3Client.send).to.have.been.calledOnce;
+        expect(storedConfig).to.deep.equal(originalConfig);
+      });
+
+      it('rejects a replacement that retains invalid prompt regions without changing storage', async () => {
+        mockContext.data = originalConfig;
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect(writeConfigStub).not.to.have.been.called;
+        expect(storedConfig).to.deep.equal(originalConfig);
+        expect(mockContext.sqs.sendMessage).not.to.have.been.called;
+      });
+
+      it('does not bypass site authorization for an invalid stored configuration', async () => {
+        const deniedController = controllerWithAccessDenied(mockContext);
+
+        const result = await deniedController.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(403);
+        expect(s3Client.send).not.to.have.been.called;
+        expect(writeConfigStub).not.to.have.been.called;
+      });
+
+      it('does not turn storage failures into configuration-repair attempts', async () => {
+        s3Client.send.rejects(Object.assign(new Error('Access denied'), { name: 'AccessDenied' }));
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect(s3Client.send).to.have.been.calledOnce;
+        expect(writeConfigStub).not.to.have.been.called;
+      });
+
+      it('does not turn malformed JSON into a repair attempt', async () => {
+        s3Client.send.resolves({ Body: { transformToString: async () => '{invalid' } });
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect(s3Client.send).to.have.been.calledOnce;
+        expect(writeConfigStub).not.to.have.been.called;
+      });
+
+      it('fails without writing when the recovery read fails', async () => {
+        s3Client.send.onSecondCall().rejects(new Error('Recovery read failed'));
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.include('Recovery read failed');
+        expect(writeConfigStub).not.to.have.been.called;
+      });
+
+      it('fails without writing when the recovery object has no body', async () => {
+        s3Client.send.onSecondCall().resolves({ VersionId: 'v0' });
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.include('LLMO config body is empty');
+        expect(writeConfigStub).not.to.have.been.called;
+      });
+
+      it('fails without writing when the recovery object is not a configuration object', async () => {
+        s3Client.send.onSecondCall().resolves({
+          Body: { transformToString: async () => '[]' },
+        });
+
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(400);
+        expect((await result.json()).message).to.include('must be an object');
+        expect(writeConfigStub).not.to.have.been.called;
+      });
+
+      it('logs repair context without logging customer prompt text', async () => {
+        const result = await controller.updateLlmoConfig(mockContext);
+
+        expect(result.status).to.equal(200);
+        expect(mockLog.warn).to.have.been.calledWith(sinon.match(TEST_SITE_ID).and(sinon.match('v0')));
+        const messages = Object.values(mockLog).flatMap((stub) => (
+          stub.getCalls().flatMap((call) => call.args.map(String))
+        ));
+        expect(messages.some((message) => message.includes('Synthetic travel question'))).to.be.false;
+      });
     });
 
     it('should decompress and write gzip-compressed config to S3', async () => {

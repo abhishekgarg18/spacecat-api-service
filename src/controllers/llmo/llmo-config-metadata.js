@@ -99,6 +99,19 @@ const getDeterministicKey = (obj) => {
   return `{${parts.join(',')}}`;
 };
 
+const previousEntities = (value) => (Array.isArray(value)
+  ? value.filter((entity) => entity !== null && typeof entity === 'object' && !Array.isArray(entity))
+  : []);
+
+const preserveMetadata = (newEntity, oldEntity) => {
+  if (typeof oldEntity.updatedBy === 'string' && oldEntity.updatedBy) {
+    newEntity.updatedBy = oldEntity.updatedBy;
+  }
+  if (typeof oldEntity.updatedAt === 'string' && oldEntity.updatedAt) {
+    newEntity.updatedAt = oldEntity.updatedAt;
+  }
+};
+
 /**
  * Updates metadata for a single entity based on comparison with its old version.
  * @param {object} newEntity - The new entity object.
@@ -113,12 +126,7 @@ const updateEntityMetadata = (newEntity, oldEntity, userId, timestamp) => {
 
   if (oldEntity && deepEqual(cleanNew, cleanOld)) {
     // Content hasn't changed, preserve old metadata
-    if (oldEntity.updatedBy) {
-      newEntity.updatedBy = oldEntity.updatedBy;
-    }
-    if (oldEntity.updatedAt) {
-      newEntity.updatedAt = oldEntity.updatedAt;
-    }
+    preserveMetadata(newEntity, oldEntity);
     return false;
   }
   // Content changed or new, set new metadata
@@ -132,10 +140,12 @@ const updateEntityMetadata = (newEntity, oldEntity, userId, timestamp) => {
  * @param {object} updates - The new configuration updates.
  * @param {object} oldConfig - The previous configuration object.
  * @param {string} userId - The user ID performing the update.
+ * @param {object} [options] - Configuration update options.
+ * @param {boolean} [options.replace=false] - Use only updates for configuration content.
  * @returns {object} An object containing the new config and change statistics.
  */
-export const updateModifiedByDetails = (updates, oldConfig, userId) => {
-  const newConfig = structuredClone({
+export const updateModifiedByDetails = (updates, oldConfig, userId, { replace = false } = {}) => {
+  const newConfig = structuredClone(replace ? updates : {
     ...(oldConfig || {}),
     ...updates,
   });
@@ -143,8 +153,8 @@ export const updateModifiedByDetails = (updates, oldConfig, userId) => {
   const oldCategories = oldConfig?.categories || {};
   const oldTopics = oldConfig?.topics || {};
   const oldAiTopics = oldConfig?.aiTopics || {};
-  const oldBrandsAliases = oldConfig?.brands?.aliases || [];
-  const oldCompetitors = oldConfig?.competitors?.competitors || [];
+  const oldBrandsAliases = previousEntities(oldConfig?.brands?.aliases);
+  const oldCompetitors = previousEntities(oldConfig?.competitors?.competitors);
   const oldDeletedPrompts = oldConfig?.deleted?.prompts || {};
   const oldIgnoredPrompts = oldConfig?.ignored?.prompts || {};
   const oldClaims = oldConfig?.claims || {};
@@ -188,7 +198,7 @@ export const updateModifiedByDetails = (updates, oldConfig, userId) => {
         statsCounter.modified += 1;
       }
 
-      const oldPrompts = oldTopic?.prompts || [];
+      const oldPrompts = previousEntities(oldTopic?.prompts);
       if (topic.prompts) {
         stats.prompts.total += topic.prompts.length;
 
@@ -236,11 +246,8 @@ export const updateModifiedByDetails = (updates, oldConfig, userId) => {
           }
 
           if (match) {
-            if (match.updatedBy) {
-              prompt.updatedBy = match.updatedBy;
-            }
-            if (match.updatedAt) {
-              prompt.updatedAt = match.updatedAt;
+            if (updateEntityMetadata(prompt, match, userId, timestamp)) {
+              stats.prompts.modified += 1;
             }
           } else {
             // No match, it's new or modified
@@ -275,12 +282,7 @@ export const updateModifiedByDetails = (updates, oldConfig, userId) => {
 
       if (matchIndex !== -1) {
         const match = remainingOldAliases[matchIndex];
-        if (match.updatedBy) {
-          alias.updatedBy = match.updatedBy;
-        }
-        if (match.updatedAt) {
-          alias.updatedAt = match.updatedAt;
-        }
+        preserveMetadata(alias, match);
         remainingOldAliases.splice(matchIndex, 1);
       } else {
         alias.updatedBy = userId;
@@ -302,12 +304,7 @@ export const updateModifiedByDetails = (updates, oldConfig, userId) => {
 
       if (matchIndex !== -1) {
         const match = remainingOldCompetitors[matchIndex];
-        if (match.updatedBy) {
-          competitor.updatedBy = match.updatedBy;
-        }
-        if (match.updatedAt) {
-          competitor.updatedAt = match.updatedAt;
-        }
+        preserveMetadata(competitor, match);
         remainingOldCompetitors.splice(matchIndex, 1);
       } else {
         competitor.updatedBy = userId;
@@ -324,12 +321,7 @@ export const updateModifiedByDetails = (updates, oldConfig, userId) => {
       const oldPrompt = oldDeletedPrompts[id];
 
       if (oldPrompt) {
-        if (oldPrompt.updatedBy) {
-          prompt.updatedBy = oldPrompt.updatedBy;
-        }
-        if (oldPrompt.updatedAt) {
-          prompt.updatedAt = oldPrompt.updatedAt;
-        }
+        preserveMetadata(prompt, oldPrompt);
       } else {
         prompt.updatedBy = userId;
         prompt.updatedAt = timestamp;
@@ -345,12 +337,7 @@ export const updateModifiedByDetails = (updates, oldConfig, userId) => {
       const oldPrompt = oldIgnoredPrompts[id];
 
       if (oldPrompt) {
-        if (oldPrompt.updatedBy) {
-          prompt.updatedBy = oldPrompt.updatedBy;
-        }
-        if (oldPrompt.updatedAt) {
-          prompt.updatedAt = oldPrompt.updatedAt;
-        }
+        preserveMetadata(prompt, oldPrompt);
       } else {
         prompt.updatedBy = userId;
         prompt.updatedAt = timestamp;

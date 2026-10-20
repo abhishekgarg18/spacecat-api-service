@@ -179,6 +179,70 @@ describe('LLMO Config Metadata Utils', () => {
       expect(stats.claims.modified).to.equal(true);
     });
 
+    it('does not inherit omitted sections when attributing a complete replacement', () => {
+      const category = {
+        name: 'Category',
+        region: ['au'],
+        updatedBy: 'old-user',
+        updatedAt: '2023-01-01',
+      };
+      const oldConfig = {
+        categories: { [categoryId]: category },
+        claims: { brandContext: 'x'.repeat(4001) },
+        aiTopics: { broken: null },
+        cdnBucketConfig: { cdnProvider: 'old-provider' },
+      };
+      const updates = { categories: { [categoryId]: { name: 'Category', region: ['au'] } } };
+
+      const { newConfig, stats } = updateModifiedByDetails(
+        updates,
+        oldConfig,
+        userId,
+        { replace: true },
+      );
+
+      expect(newConfig).to.deep.equal({ categories: { [categoryId]: category } });
+      expect(stats.categories.modified).to.equal(0);
+      expect(stats.claims.modified).to.equal(true);
+      expect(updates.categories[categoryId]).not.to.have.property('updatedBy');
+      expect(oldConfig.claims.brandContext).to.have.length(4001);
+    });
+
+    it('preserves only usable prior metadata across attributed entity types', () => {
+      const oldMetadata = { updatedBy: 42, updatedAt: '2023-01-01' };
+      const updates = {
+        categories: { [categoryId]: { name: 'Category' } },
+        topics: { [topicId]: { prompts: [{ prompt: 'Question' }] } },
+        brands: { aliases: [{ aliases: ['Brand'] }] },
+        competitors: { competitors: [{ name: 'Competitor' }] },
+        deleted: { prompts: { deleted: { prompt: 'Deleted' } } },
+        ignored: { prompts: { ignored: { prompt: 'Ignored' } } },
+      };
+      const oldConfig = structuredClone(updates);
+      [
+        oldConfig.categories[categoryId],
+        oldConfig.topics[topicId].prompts[0],
+        oldConfig.brands.aliases[0],
+        oldConfig.competitors.competitors[0],
+        oldConfig.deleted.prompts.deleted,
+        oldConfig.ignored.prompts.ignored,
+      ].forEach((entity) => Object.assign(entity, oldMetadata));
+
+      const { newConfig } = updateModifiedByDetails(updates, oldConfig, userId, { replace: true });
+
+      [
+        newConfig.categories[categoryId],
+        newConfig.topics[topicId].prompts[0],
+        newConfig.brands.aliases[0],
+        newConfig.competitors.competitors[0],
+        newConfig.deleted.prompts.deleted,
+        newConfig.ignored.prompts.ignored,
+      ].forEach((entity) => {
+        expect(entity).not.to.have.property('updatedBy');
+        expect(entity.updatedAt).to.equal('2023-01-01');
+      });
+    });
+
     it('should update metadata for new category', () => {
       const inputConfig = {
         categories: {
@@ -368,6 +432,30 @@ describe('LLMO Config Metadata Utils', () => {
       expect(newConfig.aiTopics[topicId].prompts[0].updatedBy).to.equal(userId);
       expect(stats.aiTopics.modified).to.equal(0);
       expect(stats.prompts.modified).to.equal(1);
+    });
+
+    it('records a region repair on an existing prompt ID as a modification', () => {
+      const oldPrompt = {
+        id: '507f1f77-bcf8-6cd7-9436-3b7713d911e9',
+        prompt: 'Travel question',
+        regions: ['us'],
+        origin: 'ai',
+        updatedBy: 'old-user',
+        updatedAt: '2023-01-01',
+      };
+      const oldConfig = { aiTopics: { [topicId]: { prompts: [oldPrompt] } } };
+      const updates = {
+        aiTopics: {
+          [topicId]: { prompts: [{ ...oldPrompt, regions: ['au'] }] },
+        },
+      };
+
+      const { newConfig, stats } = updateModifiedByDetails(updates, oldConfig, userId);
+
+      expect(newConfig.aiTopics[topicId].prompts[0].updatedBy).to.equal(userId);
+      expect(newConfig.aiTopics[topicId].prompts[0].updatedAt).not.to.equal(oldPrompt.updatedAt);
+      expect(stats.prompts.modified).to.equal(1);
+      expect(oldPrompt.regions).to.deep.equal(['us']);
     });
 
     it('should update metadata for AI prompts', () => {

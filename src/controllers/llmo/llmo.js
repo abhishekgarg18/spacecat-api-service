@@ -11,6 +11,7 @@
  */
 
 import { gunzipSync } from 'zlib';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
 import {
   ok, created, badRequest, forbidden, createResponse, notFound, internalServerError,
   unauthorized,
@@ -557,12 +558,44 @@ function LlmoController(ctx) {
         return badRequest('LLMO config storage is not configured for this environment');
       }
 
-      const prevConfig = await readConfig(siteId, s3.s3Client, { s3Bucket: s3.s3Bucket });
+      let prevConfig;
+      let isRepair = false;
+      try {
+        prevConfig = await readConfig(siteId, s3.s3Client, { s3Bucket: s3.s3Bucket });
+      } catch (error) {
+        if (error.name !== 'LlmoConfigValidationError') {
+          throw error;
+        }
+        const replacement = llmoConfigSchema.safeParse(data);
+        if (!replacement.success) {
+          return createResponse({
+            message: 'Repairing an invalid stored LLMO config requires a complete, valid replacement',
+            details: replacement.error.issues,
+          }, 400);
+        }
+
+        // Only the authorized write path may use an invalid snapshot for change attribution.
+        const stored = await s3.s3Client.send(new GetObjectCommand({
+          Bucket: s3.s3Bucket || process.env.S3_BUCKET_NAME,
+          Key: llmo.llmoConfigPath(siteId),
+        }));
+        if (!stored.Body) {
+          throw new Error('LLMO config body is empty');
+        }
+        const config = JSON.parse(await stored.Body.transformToString());
+        if (!isObject(config)) {
+          throw new Error('Stored LLMO config must be an object');
+        }
+        prevConfig = { config, exists: true, version: stored.VersionId };
+        isRepair = true;
+        log.warn(`User ${userId} attempting repair of invalid LLMO config for siteId: ${siteId}, previous version: ${stored.VersionId}`);
+      }
 
       const { newConfig, stats } = updateModifiedByDetails(
         data,
         prevConfig?.exists ? prevConfig.config : null,
         userId,
+        { replace: isRepair },
       );
 
       // Validate the config, return 400 if validation fails

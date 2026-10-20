@@ -118,10 +118,11 @@ export async function createFacsSubjectToken({ sub, facsPermissions = [], trialE
  * onboarding endpoints, which gate every handler behind `AccessControlUtil.isLLMOAdministrator()`
  * (a raw JWT-claim check with no admin bypass — even the `admin` persona is denied without it).
  */
-export async function createLlmoAdminToken() {
+export async function createLlmoAdminToken({ trialEmail } = {}) {
   return signToken({
     sub: 'test-llmo-admin@example.com',
     email: 'test-llmo-admin@example.com',
+    ...(trialEmail && { trial_email: trialEmail }),
     is_admin: false,
     is_llmo_administrator: true,
     tenants: [{
