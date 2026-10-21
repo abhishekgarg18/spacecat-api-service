@@ -1,3 +1,10 @@
+## [1.876.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.876.0...v1.876.1) (2026-10-21)
+
+
+### Bug Fixes
+
+* **serenity:** route prompt CSV imports through async jobs ([#229](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/229)) ([241061c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/241061c6cb9854ea0b926b92e317b2cee88947e4)), closes [#33](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/33)
+
 # [1.876.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.875.1...v1.876.0) (2026-10-21)
 
 
