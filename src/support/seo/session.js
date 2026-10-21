@@ -33,6 +33,8 @@ import { ELEMENT_MAX_RESPONSE_BYTES, SEO_PRODUCT } from './constants.js';
  * @param {object} args.env
  * @param {string} args.imsToken - IMS user bearer token (exchanged from the promise token).
  * @param {string} args.workspaceId - never exposed in a response.
+ * @param {object} [args.log] - Request logger for structured upstream attempts.
+ * @param {object} [args.requestContext] - Verified caller and request attribution.
  * @param {number} [args.startedAt] - request arrival (epoch ms), the origin of the time budget.
  * @param {ReturnType<typeof createTimeBudget>} [args.budget] - the request's budget, when the
  *   caller already runs phases against it (the controller does); built from `startedAt` otherwise.
@@ -44,12 +46,18 @@ import { ELEMENT_MAX_RESPONSE_BYTES, SEO_PRODUCT } from './constants.js';
  * }}
  */
 export function createSeoSession({
-  env, imsToken, workspaceId, startedAt = Date.now(), budget = createTimeBudget({ startedAt }),
+  env, imsToken, workspaceId, log, requestContext = { source: 'serenity-seo' },
+  startedAt = Date.now(), budget = createTimeBudget({ startedAt }),
 }) {
   const { remainingMs, callBudgetMs } = budget;
 
   const transport = createElementsTransport({
-    env, imsToken, product: SEO_PRODUCT, maxRetries: 0,
+    env,
+    imsToken,
+    product: SEO_PRODUCT,
+    maxRetries: 0,
+    log,
+    requestContext,
   });
   const metadata = createSeoMetadataClient({
     env, imsToken, workspaceId, timeoutMs: callBudgetMs,

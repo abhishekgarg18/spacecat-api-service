@@ -20,6 +20,8 @@ import { cleanupHeaderValue } from '@adobe/helix-shared-utils';
 import { getBrandIdentity, brandOwnsPrimarySite } from '../support/brands-storage.js';
 import { createElementsTransport } from '../support/elements/elements-transport.js';
 import { ElementsTransportError } from '../support/elements/errors.js';
+import AdminRateLimitError from '../support/elements/admin-rate-limit-error.js';
+import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
 import { createElementsService } from '../support/elements/elements-service.js';
 import { fetchOwnedUrlsTraffic, mergeOwnedUrlsTraffic } from '../support/elements/owned-urls-traffic.js';
 import { parseAgentTypes } from './llmo/llmo-agent-types.js';
@@ -227,6 +229,15 @@ function configuredByteLimit(env, name, fallback) {
 
 function mapError(e, log, reqCtx, onMappedError) {
   const requestContext = reqCtx ?? {};
+  if (e instanceof AdminRateLimitError) {
+    const errorToken = 'semrushAdminRateLimited';
+    onMappedError?.({ status: 429, error: errorToken });
+    return createResponse(
+      { error: errorToken, message: 'Semrush admin-key capacity is temporarily unavailable' },
+      429,
+      { ...(e.retryAfter ? { 'Retry-After': e.retryAfter } : {}), 'Cache-Control': 'no-store' },
+    );
+  }
   if (e instanceof ErrorWithStatusCode) {
     const status = Number.isInteger(e.status) ? e.status : 400;
     const errorToken = hasText(e.code) ? e.code : errorTokenForStatus(status);
@@ -1488,7 +1499,13 @@ export default function ElementsController(context, log, env) {
     const isS2SConsumer = AccessControlUtil.isS2SConsumer(ctx);
     const imsToken = isS2SConsumer ? undefined : await resolveElementsImsToken(ctx);
     return createElementsService(
-      createElementsTransport({ env, imsToken, isS2SConsumer }),
+      createElementsTransport({
+        env,
+        imsToken,
+        isS2SConsumer,
+        log,
+        requestContext: elementsRequestLogContext(ctx, 'elements-controller'),
+      }),
       log,
     );
   }

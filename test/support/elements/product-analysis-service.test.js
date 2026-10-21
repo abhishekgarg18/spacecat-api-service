@@ -15,6 +15,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { createElementsService } from '../../../src/support/elements/elements-service.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
+import AdminRateLimitError from '../../../src/support/elements/admin-rate-limit-error.js';
 import { ProductAnalysisSelectionError } from '../../../src/support/elements/product-analysis-service.js';
 import {
   PRODUCT_ANALYSIS_FILTER_ELEMENTS as F, PRODUCT_ANALYSIS_TABLE_ELEMENTS as T,
@@ -491,6 +492,16 @@ describe('Product Analysis S06 Elements service', () => {
     expect(failed.status).to.equal(503);
     expect(log.error.called).to.equal(true);
   });
+  it('preserves admin throttling and Retry-After during catalog resolution', async () => {
+    const throttled = new AdminRateLimitError('60');
+    transport.fetchElement.rejects(throttled);
+    const error = await service.resolveProductAnalysisContext(workspaceId, projectId, {})
+      .catch((caught) => caught);
+    expect(error).to.equal(throttled);
+    expect(error.retryAfter).to.equal('60');
+    expect(calls(transport)).to.deep.equal([F.models]);
+    expect(log.error).not.to.have.been.called;
+  });
   it('returns ambiguous choices, rejects missing selections and duplicate resolved models', async () => {
     responses.set(F.models, {
       blocks: {
@@ -678,6 +689,22 @@ describe('Product Analysis S06 Elements service', () => {
     expect(catalogs.catalogs.brands).to.equal(null);
     transport.fetchElement.rejects(new Error('Programming bug'));
     await expect(service.getProductAnalysisDashboard(workspaceId, filters, { section: 'trend' })).to.be.rejectedWith('Programming bug');
+  });
+  [
+    ['getProductAnalysisDashboard', filters, { section: 'trend' }],
+    ['getProductAnalysisFilters', filters, { dimension: 'brands' }],
+    ['getProductAnalysisProductDetails', { ...filters, product: 'Sactional' }, { section: 'rankings' }],
+    ['getProductAnalysisPromptDetails', { ...filters, prompt: 'P' }, { section: 'rankings' }],
+  ].forEach(([method, context, query]) => {
+    it(`keeps admin throttling as a partial result in ${method}`, async () => {
+      transport.fetchElement.rejects(new AdminRateLimitError('60'));
+      const result = await service[method](workspaceId, context, query);
+      expect(result.partial).to.equal(true);
+      expect(result.errors).to.have.lengthOf(1);
+      expect(result.errors[0].code).to.equal('elementsUpstreamError');
+      expect(transport.fetchElement).to.have.been.calledOnce;
+      expect(log.error).to.have.been.called;
+    });
   });
   it('retains catalog search, sort direction and continuation context', async () => {
     responses.set(F.brands, { blocks: { value: Array.from({ length: 8 }, (_, i) => ({ value: `Brand ${i}` })) } });

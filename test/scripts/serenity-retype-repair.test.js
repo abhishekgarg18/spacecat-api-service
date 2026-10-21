@@ -14,7 +14,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import fs, {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync,
-  statSync, symlinkSync, writeFileSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -697,8 +697,15 @@ describe('Private repair journal', () => {
     ))) {
       rmSync(join(directory, name));
     }
-    rmSync(join(directory, 'link'), { force: true });
-    rmSync(join(directory, 'parent-link'), { force: true });
+    for (const name of ['link', 'parent-link']) {
+      try {
+        unlinkSync(join(directory, name));
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          throw error;
+        }
+      }
+    }
     rmSync(join(directory, 'first'), { recursive: true, force: true });
     rmSync(join(directory, 'second'), { recursive: true, force: true });
     rmSync(join(directory, '.git'), { recursive: true, force: true });
@@ -858,7 +865,7 @@ describe('Private repair journal', () => {
     mkdirSync(second, { mode: 0o700 });
     symlinkSync(first, link);
     journal = openJournal(join(link, 'state'));
-    rmSync(link);
+    unlinkSync(link);
     symlinkSync(second, link);
     journal.save({ version: 1 });
     expect(journal.load()).to.deep.equal({ version: 1 });

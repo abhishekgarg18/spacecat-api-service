@@ -15796,6 +15796,20 @@ SerenityBrandPresenceTopics:
               eager Data Insights table renders rows + drill-down from a single call.
             items: { $ref: '#/SerenityBrandPresenceTopicPromptRow' }
 
+SerenityBrandPresencePrompts:
+  type: object
+  required: [count, prompts]
+  properties:
+    count:
+      type: integer
+      minimum: 0
+      description: Number of prompt rows returned.
+    prompts:
+      type: array
+      items:
+        type: object
+        description: Elements prompt metadata, optionally enriched with userIntent.
+
 SerenityBrandPresenceTopicPrompts:
   type: object
   description: |

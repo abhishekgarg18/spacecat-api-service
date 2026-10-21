@@ -506,8 +506,9 @@ describe('SeoController', () => {
         block: 'movement', code: 'upstreamError', status: 500, message: 'The data source request failed',
       }]);
       expect(JSON.stringify(json)).to.not.include('99999999');
-      expect(log.error).to.have.been.calledOnce;
-      expect(log.error.firstCall.args[0]).to.match(/^SEO upstream error \{.*"block":"movement".*"status":500/);
+      expect(log.error).to.have.been.calledTwice;
+      expect(log.error.firstCall.args[0]).to.match(/^Semrush Elements request .*"event":"semrush_elements_request"/);
+      expect(log.error.secondCall.args[0]).to.match(/^SEO upstream error \{.*"block":"movement".*"status":500/);
     });
   });
 
@@ -721,13 +722,14 @@ describe('SeoController', () => {
       });
     });
 
-    it('logs an upstream failure that becomes the operation\'s own error exactly once', async () => {
+    it('logs one upstream attempt and one diagnostic for the operation error', async () => {
       upstream = createFakeUpstream({ elements: { [IDS.KEYWORD_RANKINGS_TABLE]: { status: 500, body: { message: 'boom' } } } });
       globalThis.fetch = upstream.fetch;
       const response = await call({ operation: 'keyword-rankings', query: DATES });
       expect(response.status).to.equal(502);
-      expect(log.error).to.have.been.calledOnce;
-      expect(log.error.firstCall.args[0]).to.match(/^SEO upstream error \{.*"block":"rows".*"status":500/);
+      expect(log.error).to.have.been.calledTwice;
+      expect(log.error.firstCall.args[0]).to.match(/^Semrush Elements request .*"event":"semrush_elements_request"/);
+      expect(log.error.secondCall.args[0]).to.match(/^SEO upstream error \{.*"block":"rows".*"status":500/);
     });
 
     it('logs the shape of an element response it does not know (keys and types, never values) with the failure', async () => {

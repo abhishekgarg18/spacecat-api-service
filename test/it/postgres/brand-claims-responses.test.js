@@ -11,8 +11,10 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { ctx } from './harness.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
+import adminCooldown, { createAdminCooldown } from '../../../src/support/elements/admin-cooldown.js';
 import { resetPostgres, seedBrandClaimsHeadFixture } from './seed.js';
 import {
   BRAND_1_ID, BRAND_CLAIMS_EMPTY_BRAND_ID, ORG_1_ID, ORG_3_ID, SERENITY_MOCK_WORKSPACE_ID,
@@ -31,15 +33,21 @@ function expectBodyless(response, status, count = null) {
 
 describe('Brand Claims response feed persistence boundaries', () => {
   let originalFetch;
+  let sandbox;
 
   beforeEach(async () => {
     originalFetch = globalThis.fetch;
+    sandbox = sinon.createSandbox();
+    const cooldown = createAdminCooldown();
+    sandbox.stub(adminCooldown, 'remainingMs').callsFake(cooldown.remainingMs);
+    sandbox.stub(adminCooldown, 'block').callsFake(cooldown.block);
     await resetPostgres();
     await seedBrandClaimsHeadFixture();
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    sandbox.restore();
   });
 
   it('admits S2S brand:read through the real wrappers and probes one matching execution', async () => {
@@ -55,6 +63,35 @@ describe('Brand Claims response feed persistence boundaries', () => {
       ),
     );
     expectBodyless(response, 200, '0');
+  });
+
+  ['60', undefined].forEach((retryAfter) => {
+    ['get', 'head'].forEach((method) => {
+      it(`preserves admin 429 with Retry-After=${retryAfter} through real ${method} wrappers`, async () => {
+        let intercepted = 0;
+        globalThis.fetch = async (input, init) => {
+          const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+          if (url.includes('/apis/v4-raw/external-api/') && url.includes('/elements/')) {
+            intercepted += 1;
+            return new Response(null, {
+              status: 429,
+              headers: retryAfter ? { 'Retry-After': retryAfter } : {},
+            });
+          }
+          return originalFetch(input, init);
+        };
+        const response = await ctx.httpClient.s2sSentimentRead[method](feedUrl(BRAND_1_ID));
+        expect(response.status).to.equal(429);
+        expect(response.headers.get('retry-after')).to.equal(retryAfter ?? null);
+        expect(response.headers.get('cache-control')).to.equal('no-store');
+        expect(intercepted).to.equal(1);
+        if (method === 'head') {
+          expectBodyless(response, 429);
+        } else {
+          expect(response.body.error).to.equal('semrushAdminRateLimited');
+        }
+      });
+    });
   });
 
   it('preserves the GET feed body and pagination', async () => {

@@ -109,6 +109,13 @@ async function readJsonBody(response) {
  * is 204 no-body).
  */
 const FIXTURES = {
+  listSerenityBrandPresencePrompts: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listPrompts',
+    serviceMethod: 'getPrompts',
+    handlerResult: { count: 0, prompts: [] },
+  },
   listSerenityPrompts: {
     expectedStatus: 200,
     controllerMethod: 'listPrompts',
@@ -1590,7 +1597,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       'model', 'platform', 'siteId', 'site_id',
     ]);
     expect(Object.keys(pathItem.get.responses).sort()).to.deep.equal([
-      '200', '400', '401', '403', '404', '500', '502', '503',
+      '200', '400', '401', '403', '404', '429', '500', '502', '503',
     ]);
   });
 
@@ -1612,7 +1619,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     });
   });
 
-  it('shares the response-feed slice without changing GET and HEAD contracts', () => {
+  it('shares the response-feed slice with explicit 429 and bodyless HEAD contracts', () => {
     const pathItem = spec.paths['/v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses'];
     expect(pathItem).to.exist;
     const common = pathItem.parameters;
@@ -1651,15 +1658,18 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     expect(head.responses['400'].headers).to.equal(undefined);
 
     expect(get.responses['200'].content['application/json'].schema).to.exist;
-    ['502', '503'].forEach((status) => {
+    ['429', '502', '503'].forEach((status) => {
       expect(get.responses[status].content['application/json'].schema).to.exist;
     });
     expect(Object.keys(get.responses).sort()).to.deep.equal([
-      '200', '400', '403', '404', '409', '500', '502', '503',
+      '200', '400', '403', '404', '409', '429', '500', '502', '503',
     ]);
     expect(Object.keys(head.responses).sort()).to.deep.equal([
-      '200', '400', '401', '403', '404', '409', '500', '502', '503',
+      '200', '400', '401', '403', '404', '409', '429', '500', '502', '503',
     ]);
+    expect(get.responses['429'].headers['Retry-After'].schema.type).to.equal('string');
+    expect(head.responses['429'].headers).to.deep.equal(get.responses['429'].headers);
+    expect(get.responses['429'].content['application/json'].examples.rateLimited).to.exist;
     Object.entries(head.responses).forEach(([status, response]) => {
       expect(response.description, status).to.be.a('string').and.not.empty;
       expect(response.content, status).to.equal(undefined);
@@ -1669,6 +1679,29 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
     });
     expect(head.responses['200'].headers['X-Response-Row-Count'].required).to.equal(true);
     expect(head.responses['200'].headers['Cache-Control'].schema.enum).to.deep.equal(['no-store']);
+  });
+
+  it('documents admin-key 429 on every standalone Elements operation', () => {
+    const partialDashboards = new Set([
+      'getSerenitySourceAnalysisDashboard', 'getSerenitySentimentAnalysisDashboard',
+    ]);
+    const applicable = Object.entries(spec.paths).filter(([path, item]) => (
+      path.includes('/serenity/')
+      && (path.includes('/brand-presence/')
+        || path.includes('/source-analysis/')
+        || path.includes('/sentiment-analysis/')
+        || path.includes('/product-analysis/'))
+      && item.get && !path.endsWith('/access')
+      && !partialDashboards.has(item.get.operationId)
+    ));
+    expect(applicable.length).to.equal(35);
+    applicable.forEach(([path, { get }]) => {
+      const response = get.responses['429'];
+      expect(response, path).to.exist;
+      expect(response.headers['Retry-After'].schema.type, path).to.equal('string');
+      expect(response.content['application/json'].examples.rateLimited.value.error, path)
+        .to.equal('semrushAdminRateLimited');
+    });
   });
 
   before(async () => {

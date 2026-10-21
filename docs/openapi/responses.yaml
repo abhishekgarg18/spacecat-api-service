@@ -153,6 +153,30 @@
   headers:
     X-Error:
       $ref: './headers.yaml#/xError'
+semrush-admin-rate-limited:
+  description: |
+    The S2S admin-key Semrush request was rate-limited, or this warm Lambda is
+    still in its execution-local cooldown. Honor Retry-After when present;
+    otherwise back off with jitter. This is not missing input. IMS bearer
+    callers retain their existing upstream-error behavior.
+  headers:
+    Retry-After:
+      $ref: './headers.yaml#/semrushAdminRetryAfter'
+  content:
+    application/json:
+      schema:
+        $ref: './schemas.yaml#/SerenityErrorResponse'
+      examples:
+        rateLimited:
+          $ref: './examples.yaml#/SemrushAdminRateLimited'
+semrush-admin-rate-limited-head:
+  description: |
+    The S2S admin-key Semrush request was rate-limited, or this warm Lambda is
+    still in its execution-local cooldown. No body or response count is returned.
+    Honor Retry-After when present; otherwise back off with jitter.
+  headers:
+    Retry-After:
+      $ref: './headers.yaml#/semrushAdminRetryAfter'
 '500':
   description: Internal server error.
   headers:

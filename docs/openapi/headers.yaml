@@ -4,6 +4,16 @@ xError:
     format: none
     type: string
 
+semrushAdminRetryAfter:
+  description: |
+    Optional valid upstream delay-seconds or HTTP-date, forwarded unchanged.
+    A local warm-Lambda cooldown returns its remaining delay in seconds.
+    If the upstream supplied no usable hint, the first 429 omits this header;
+    callers must use jittered backoff instead.
+  schema:
+    type: string
+  example: '60'
+
 location:
   description: The redirect location
   schema:

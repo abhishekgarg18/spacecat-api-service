@@ -29,6 +29,7 @@ import { cachedOk } from '../../support/cached-response.js';
 import { resolveBrandUuid } from '../../support/prompts-storage.js';
 import { resolveBrandWorkspace } from '../../support/serenity/workspace-resolver.js';
 import { createElementsTransport } from '../../support/elements/elements-transport.js';
+import { elementsRequestLogContext } from '../../support/elements/request-log-context.js';
 import { createElementsService } from '../../support/elements/elements-service.js';
 import { ALL_PLATFORMS } from '../../support/elements/constants.js';
 import { resolveSemrushImsToken } from '../../support/utils.js';
@@ -861,7 +862,13 @@ export function createUrlInspectorPromptsByUrlHandler(
             ? undefined
             : await resolveSemrushImsToken(ctx, ctx.log, 'url-inspector-prompts-by-url');
           const service = createElementsService(
-            createElementsTransport({ env: ctx.env, imsToken, isS2SConsumer }),
+            createElementsTransport({
+              env: ctx.env,
+              imsToken,
+              isS2SConsumer,
+              log: ctx.log,
+              requestContext: elementsRequestLogContext(ctx, 'url-inspector-prompts-by-url'),
+            }),
             ctx.log,
           );
           // Semrush and Mysticat use different model vocabularies (UI platform

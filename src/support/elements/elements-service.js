@@ -13,6 +13,7 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
+import AdminRateLimitError from './admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from './response-too-large-error.js';
 import { ElementsTimeoutError } from './timeout-error.js';
 import { createProductAnalysisService } from './product-analysis-service.js';
@@ -243,11 +244,11 @@ async function fetchUsableElement(transport, workspaceId, elementId, payload, op
  * is likewise reported as a failed block — a safe block failure with a sanitized message —
  * rather than passed through as a success; the raw resolved value is never included in the
  * error entry, only its stable response kind in the log. Source Analysis uses the same
- * malformed-response rule. Anything other than an {@link ElementsTransportError} (a
- * programmer error, e.g. a bad payload) is NOT swallowed here — it rethrows so it surfaces
+ * malformed-response rule. Transport errors and {@link AdminRateLimitError} become block
+ * failures; programmer errors (e.g. a bad payload) rethrow so they surface
  * as a real 500 rather than a silently-partial dashboard.
  *
- * A failed result also carries `error`: the original {@link ElementsTransportError}, or a
+ * A failed result also carries `error`: the original upstream error, or a
  * 502 one for a malformed response, so a single-block route can rethrow it unchanged.
  *
  * @param {string} workspaceId
@@ -257,7 +258,7 @@ async function fetchUsableElement(transport, workspaceId, elementId, payload, op
  * @returns {Promise<
  *   {success: true, value: object}
  *   |{success: false, status: number|null, message: string, logMessage: string,
- *     error: ElementsTransportError}
+ *     error: ElementsTransportError|AdminRateLimitError}
  * >}
  */
 async function fetchSentimentAnalysisBlock(
@@ -286,7 +287,7 @@ async function fetchSentimentAnalysisBlock(
     }
     return { success: true, value };
   } catch (e) {
-    if (e instanceof ElementsTransportError) {
+    if (e instanceof ElementsTransportError || e instanceof AdminRateLimitError) {
       return {
         success: false,
         status: e.status,
@@ -332,9 +333,9 @@ const SOURCE_ANALYSIS_PERFORMANCE_DIMENSION_BY_ELEMENT = Object.freeze({
  * and must report a per-block error for the ones that fail while still returning the ones
  * that succeeded (never a success-shaped empty fallback for a failed block). Resolved
  * malformed values follow the same safe partial-result path as Sentiment Analysis. Anything
- * other than an {@link ElementsTransportError} (a programmer error, e.g. a bad payload) is
- * NOT swallowed here — it rethrows so it surfaces as a real 500 rather than a
- * silently-partial dashboard.
+ * other than an {@link ElementsTransportError} or {@link AdminRateLimitError} (a programmer
+ * error, e.g. a bad payload) rethrows so it surfaces as a real 500 rather than a
+ * silently-partial dashboard. Admin throttling remains a per-block upstream failure.
  *
  * @param {string} workspaceId
  * @param {string} elementId
@@ -368,7 +369,7 @@ async function fetchSourceAnalysisBlock(
     }
     return { success: true, value };
   } catch (e) {
-    if (e instanceof ElementsTransportError) {
+    if (e instanceof ElementsTransportError || e instanceof AdminRateLimitError) {
       return {
         success: false,
         status: e.status,

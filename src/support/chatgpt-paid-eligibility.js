@@ -16,6 +16,7 @@ import { listBrandIdsForSite } from './brands-storage.js';
 import { buildPromptsPayload, transformPromptsResponse } from './elements/definitions/index.js';
 import { ELEMENT_IDS } from './elements/element-ids.js';
 import { createElementsTransport } from './elements/elements-transport.js';
+import { elementsRequestLogContext } from './elements/request-log-context.js';
 import { ElementsTransportError } from './elements/errors.js';
 import { isPayingLlmoSite } from './prompt-suggestion-schedules.js';
 import { resolveProjects } from './serenity/resolve-projects.js';
@@ -220,7 +221,17 @@ async function lookUpSemrushBrands(site, context, siteLabel) {
     projectEngine,
     // Server-side S2S credential, created only when a brand falls back to Elements.
     elements: () => {
-      elementsTransport ??= createElementsTransport({ env, isS2SConsumer: true, maxRetries: 0 });
+      elementsTransport ??= createElementsTransport({
+        env,
+        isS2SConsumer: true,
+        maxRetries: 0,
+        log: context.log,
+        requestContext: {
+          ...elementsRequestLogContext(context, 'chatgpt-paid-eligibility'),
+          spaceCatId: organizationId,
+          siteId: site.getId(),
+        },
+      });
       return elementsTransport;
     },
   };

@@ -195,11 +195,84 @@ exclusive maintenance through the scoped operator runbook above.
 OpenAPI sources are authoritative. Noncanonical `docs:build` hash-only churn in
 `docs/index.html` is excluded according to the repository's documented exception.
 
-## Architecture in one paragraph
+## Architecture
+
+User Elements calls forward the caller's IMS bearer token. S2S Elements calls
+instead use `SEMRUSH_ADMIN_ELEMENT_API_KEY` against the external-api gateway
+and forward rate limiting with an execution-local cooldown.
+
+The following describes the original, bearer-only integration before the S2S
+Elements path was added; its credential description is historical:
 
 api-service exposes the Serenity endpoint surface documented in OpenAPI and fronts the Adobe-hosted Semrush AIO API at `https://www.semrush.com`. Authentication is IMS-bearer-only: the client sends an `Authorization: Bearer <ims_user_token>`, api-service forwards that header verbatim to Semrush, and the Adobe gateway exchanges the IMS token for Semrush's internal credential server-side. There are no Semrush cookies, API keys, or service accounts in api-service — every outbound request carries the caller's IMS user token. The brand-to-project mapping lives in the `brand_to_semrush_projects` table in mysticat-data-service; the Semrush workspace per org is read from `organizations.semrush_workspace_id` (already in place since PR #2403).
 
 ## Environment configuration
+
+### Admin-key Elements backpressure
+
+Outbound Elements calls authenticated with `SEMRUSH_ADMIN_ELEMENT_API_KEY`
+forward 429 without transport retries. Valid Retry-After delta-seconds and
+HTTP-date hints are forwarded unchanged; missing or invalid hints are omitted.
+Vendor response bodies are not exposed. Claims HEAD responses remain bodyless.
+IMS bearer calls retain their existing retry behavior and bypass cooldowns.
+
+Standalone Elements routes expose the reusable `semrushAdminRateLimited` 429
+contract, not just the Brand Claims response feed. Source Analysis, Sentiment
+Analysis and Product Analysis retain their existing partial-result contracts:
+an independent failed block is null and reported in `errors`, while successful
+blocks survive. Product Analysis catalog resolution runs before the block reads;
+admin throttling there returns 429 with the optional Retry-After intact, never
+a misleading malformed-catalog 503. Existing best-effort enrichments and the
+URL Inspector DRS fallback remain best-effort.
+
+Each warm API Lambda environment stores a cooldown-expiry timestamp per admin
+key in the execution-local `deadlines` map in
+[`admin-cooldown.js`](../src/support/elements/admin-cooldown.js).
+During that interval it returns 429 locally with the remaining Retry-After
+seconds, without sending a vendor request. A 429 without a usable hint establishes
+a 30-second local cooldown; queued callers independently use exponential backoff.
+Concurrent 429s can extend but never shorten the local deadline. Cold starts,
+other Lambda environments and other services have independent state. This is
+reactive backpressure, not a global rate guarantee. There is no database,
+Terraform resource, activation flag, or application-defined requests/minute cap.
+
+Deploy audit-worker deferral before API service. No Vault configuration change
+is needed. This change does not add snapshots or change response page sizes.
+
+#### Client-attributed request logs
+
+Every outbound Elements attempt (success, upstream error, timeout or network
+failure) and every local cooldown rejection emits one JSON record prefixed
+`Semrush Elements request`, with `event=semrush_elements_request`.
+
+| Fields | Meaning |
+|---|---|
+| `clientId`, `consumerId`, `consumerName` | Verified S2S consumer identity, when available; never taken from claimed client-id headers. |
+| `source` | Internal call site: `elements-controller`, `url-inspector-prompts-by-url`, `chatgpt-paid-eligibility`, or `serenity-seo`. Direct transports use `direct-elements-transport`. |
+| `reportedSource`, `reportedTraceId` | Optional caller-supplied `x-spacecat-source` / `x-trace-id` hints. These are diagnostic claims, not authenticated identity or authorization. |
+| `requestId`, `traceId`, `lambdaFunction` | API invocation, available server trace and execution function. |
+| `route`, `requestMethod`, `spaceCatId`, `brandId`, `siteId` | Incoming route without query parameters and available tenant context. |
+| `authMode`, `elementId`, `endpoint`, `method`, `attempt` | Credential class (`admin_key` / `ims_bearer`), upstream operation and attempt number. |
+| `startedAt`, `durationMs`, `status`, `outcome`, `retryAfter` | Attempt timing, upstream status (null if no response), result and validated retry hint. |
+| `upstreamAttempted` | False for `local_cooldown`; true for actual outbound attempts. |
+
+Only bounded, allowlisted caller metadata is logged; credentials and recognizable
+secret patterns are scrubbed. Raw headers, payloads, query strings and vendor
+bodies are excluded. Existing endpoint/workspace redaction is preserved.
+Noisy rejected traffic must not be mistaken for real vendor load: filter
+`authMode=admin_key` and `upstreamAttempted=true` when counting Semrush attempts.
+Group by minute, `clientId`, `source`, `reportedSource` and `elementId` to identify
+spikes; compare `rate_limited` against `local_cooldown` outcomes.
+
+```spl
+"Semrush Elements request"
+| rex field=_raw "Semrush Elements request (?<semrush_json>\{.*\})"
+| spath input=semrush_json
+| search event=semrush_elements_request authMode=admin_key upstreamAttempted=true
+| fillnull value=unknown clientId source reportedSource
+| bin _time span=1m
+| stats count AS attempts count(eval(status=429)) AS throttled BY _time clientId source reportedSource
+```
 
 `SEMRUSH_PROJECTS_BASE_URL` is **required at runtime** — Lambda fails at first request if it is unset. The server-side intent classifier (serenity-docs#32) adds one optional override.
 

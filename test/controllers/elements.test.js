@@ -22,6 +22,7 @@ import { addDaysToDate } from '../../src/support/elements/week-utils.js';
 // check in checkAccess matches errors thrown by these tests — and so this file keeps a
 // single mock class (max-classes-per-file).
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -3711,6 +3712,26 @@ describe('ElementsController', () => {
       });
     });
 
+    ['61', undefined].forEach((retryAfter) => {
+      ['listResponseFeed', 'headResponseFeed'].forEach((method) => {
+        it(`${method} preserves admin 429 with Retry-After=${retryAfter}`, async () => {
+          serviceStub.getResponseFeed.rejects(new AdminRateLimitError(retryAfter));
+          const log = fakeLog();
+          const ctx = validContext({ log });
+          const res = await ElementsController(ctx, log, ENV)[method](ctx);
+          expect(res.status).to.equal(429);
+          expect(res.headers.get('retry-after')).to.equal(retryAfter ?? null);
+          expect(res.headers.get('cache-control')).to.equal('no-store');
+          expect(res.headers.get('x-response-row-count')).to.equal(null);
+          if (method === 'headResponseFeed') {
+            expect(await res.text()).to.equal('');
+          } else {
+            expect((await res.json()).error).to.equal('semrushAdminRateLimited');
+          }
+        });
+      });
+    });
+
     [429, 500, 504].forEach((upstreamStatus) => {
       it(`HEAD preserves failure semantics for upstream status ${upstreamStatus}`, async () => {
         serviceStub.getResponseFeed.rejects(
@@ -3742,10 +3763,12 @@ describe('ElementsController', () => {
       const res = await ElementsController(ctx, log, ENV).headResponseFeed(ctx);
       expect(res.status).to.equal(503);
       expect(await res.text()).to.equal('');
-      expect(createElementsTransportStub).to.have.been.calledWith({
+      expect(createElementsTransportStub).to.have.been.calledWithMatch({
         env: ENV,
         imsToken: undefined,
         isS2SConsumer: true,
+        log,
+        requestContext: sinon.match({ source: 'elements-controller' }),
       });
       expect(serviceStub.getResponseFeed).to.not.have.been.called;
       expect(log.error).to.have.been.called;

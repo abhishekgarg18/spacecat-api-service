@@ -25,6 +25,7 @@ import {
 import { parseSeoQuery } from '../support/seo/query.js';
 import { buildEnvelopeScope, resolveScope } from '../support/seo/scope-resolver.js';
 import { createSeoSession } from '../support/seo/session.js';
+import { elementsRequestLogContext } from '../support/elements/request-log-context.js';
 import { createTimeBudget, requestArrivalMs } from '../support/seo/time-budget.js';
 import { resolveSeoWorkspace } from '../support/seo/workspace-resolver.js';
 import { SEO_OPERATIONS } from '../support/seo/operations/index.js';
@@ -168,7 +169,12 @@ export default function SeoController(context, log, env) {
         () => resolveSemrushImsToken(ctx, log, 'seo'),
       );
       const session = createSeoSession({
-        env, imsToken, workspaceId: workspace.workspaceId, budget,
+        env,
+        imsToken,
+        workspaceId: workspace.workspaceId,
+        budget,
+        log,
+        requestContext: elementsRequestLogContext(ctx, 'serenity-seo'),
       });
       // A workspace the brand does not own (the org's, or an override) is shared with other
       // brands: only the projects of the brand's own domains are selectable.

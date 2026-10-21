@@ -197,8 +197,10 @@ x-errors: &errors
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+  '429':
+    $ref: './responses.yaml#/semrush-admin-rate-limited'
   '502':
-    description: Upstream transport or malformed-response failure. Independent block failures are reported in a partial 200. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
+    description: Upstream transport or malformed-response failure. Independent block failures, including admin-key throttling, are reported in a partial 200. Catalog-resolution admin throttling instead returns 429 with an optional Retry-After. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

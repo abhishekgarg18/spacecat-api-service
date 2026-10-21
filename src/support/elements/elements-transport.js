@@ -16,6 +16,9 @@ import { endpointOf } from '../url-utils.js';
 import { ElementsTransportError } from './errors.js';
 import { ElementsResponseTooLargeError } from './response-too-large-error.js';
 import { ElementsTimeoutError } from './timeout-error.js';
+import sharedAdminCooldown from './admin-cooldown.js';
+import AdminRateLimitError from './admin-rate-limit-error.js';
+import { safeRequestLogContext } from './request-log-context.js';
 
 const ELEMENTS_API_PATH = '/enterprise/pages/api/v3/workspaces';
 // S2S consumers hit a different Semrush gateway: same workspace/element path segments,
@@ -285,6 +288,16 @@ function upstreamRequestIdsOf(response) {
   return Object.keys(ids).length > 0 ? ids : undefined;
 }
 
+async function discardRateLimitBody(response, log, requestContext) {
+  try {
+    await response.body?.cancel?.();
+  } catch {
+    log.warn(`Semrush Elements cleanup ${JSON.stringify({
+      ...requestContext, event: 'semrush_elements_body_discard_error',
+    })}`);
+  }
+}
+
 /**
  * POSTs to the Elements API with bounded retry on HTTP 429.
  *
@@ -297,6 +310,7 @@ function upstreamRequestIdsOf(response) {
  *
  * Each attempt gets a FRESH `AbortController` + timeout timer (per-attempt, not a whole-loop
  * budget). The body is a JSON string, so it is safe to re-send unchanged across attempts.
+ * Admin-key calls return 429 immediately and keep only an execution-local cooldown.
  *
  * @param {string} url
  * @param {object} headers request headers (built by the caller - Bearer IMS token for
@@ -321,6 +335,10 @@ async function request(url, headers, body, {
   elementId = undefined,
   maxResponseBytes = undefined,
   redactWorkspaceInErrors = false,
+  adminKey = undefined,
+  cooldown = sharedAdminCooldown,
+  log = console,
+  requestContext = {},
 } = {}) {
   const jsonBody = JSON.stringify(body);
   // Floor at 0: a negative/zero maxRetries degrades to a single attempt (no retry).
@@ -328,6 +346,11 @@ async function request(url, headers, body, {
   const errorUrl = redactWorkspaceInErrors
     ? url.replace(/\/workspaces\/[^/]+/, '/workspaces/[redacted]')
     : url;
+  const logContext = redactWorkspaceInErrors
+    ? safeRequestLogContext(requestContext, [
+      workspaceId, requestContext.spaceCatId, requestContext.brandId, requestContext.siteId,
+    ])
+    : requestContext;
   const startedAt = Date.now();
   let attempt = 0;
   let response;
@@ -343,7 +366,42 @@ async function request(url, headers, body, {
     upstreamRequestIds: upstreamRequestIdsOf(response),
   });
 
+  const logAttempt = (attemptStartedAt, outcome, status, upstreamAttempted, retryAfter) => {
+    let level = 'info';
+    if (status === 429) {
+      level = 'warn';
+    } else if (outcome !== 'success') {
+      level = 'error';
+    }
+    log[level](`Semrush Elements request ${JSON.stringify({
+      ...logContext,
+      event: 'semrush_elements_request',
+      authMode: adminKey ? 'admin_key' : 'ims_bearer',
+      lambdaFunction: process.env.AWS_LAMBDA_FUNCTION_NAME,
+      method: 'POST',
+      endpoint: endpointOf(errorUrl),
+      elementId,
+      attempt: attempt + 1,
+      startedAt: new Date(attemptStartedAt).toISOString(),
+      durationMs: Date.now() - attemptStartedAt,
+      outcome,
+      status,
+      upstreamAttempted,
+      retryAfter,
+      upstreamRequestIds: upstreamRequestIdsOf(response),
+    })}`);
+  };
+
   for (; ; attempt += 1) {
+    const attemptStartedAt = Date.now();
+    if (adminKey) {
+      const remainingMs = cooldown.remainingMs(adminKey);
+      if (remainingMs > 0) {
+        const retryAfter = String(Math.ceil(remainingMs / 1000));
+        logAttempt(attemptStartedAt, 'local_cooldown', 429, false, retryAfter);
+        throw new AdminRateLimitError(retryAfter, 'local_cooldown');
+      }
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     response = undefined;
@@ -356,20 +414,46 @@ async function request(url, headers, body, {
         signal: controller.signal,
         body: jsonBody,
       });
+      if (response.status === 429 && adminKey) {
+        const parsedDelayMs = parseRetryAfterMs(response);
+        const delayMs = Number.isSafeInteger(Date.now() + parsedDelayMs)
+          && parsedDelayMs !== null ? parsedDelayMs : null;
+        const retryAfter = delayMs === null ? undefined : response.headers.get('retry-after');
+        cooldown.block(adminKey, Math.max(1000, delayMs ?? 30_000));
+        throw new AdminRateLimitError(retryAfter);
+      }
       // Keep the same abort budget active while consuming/decompressing the body. Fetch resolves
       // when response headers arrive, so clearing the timer before this read would leave a stalled
       // or slow body unbounded even though callers supplied timeoutMs.
       // eslint-disable-next-line no-await-in-loop
       parsed = await parseBody(response, maxResponseBytes, requestInfo);
     } catch (e) {
+      let outcome = 'request_error';
+      if (e instanceof AdminRateLimitError) {
+        outcome = 'rate_limited';
+      } else if (e?.name === 'AbortError') {
+        outcome = 'timeout';
+      }
+      logAttempt(
+        attemptStartedAt,
+        outcome,
+        response?.status ?? null,
+        true,
+        e instanceof AdminRateLimitError ? e.retryAfter : undefined,
+      );
       if (e?.name === 'AbortError') {
         throw new ElementsTimeoutError(timeoutMs, `Elements API POST ${errorUrl} timed out after ${timeoutMs}ms`, requestInfo());
       }
       throw e;
     } finally {
+      if (response?.status === 429 && adminKey) {
+        // eslint-disable-next-line no-await-in-loop
+        await discardRateLimitBody(response, log, logContext);
+      }
       clearTimeout(timer);
     }
 
+    logAttempt(attemptStartedAt, response.ok ? 'success' : 'upstream_error', response.status, true);
     if (response.ok) {
       return parsed;
     }
@@ -398,7 +482,8 @@ async function request(url, headers, body, {
  * API (`SEO_API_BASE_URL`), authenticated with `SEMRUSH_ADMIN_ELEMENT_API_KEY` via an
  * `Apikey` header, hitting a URL with no trailing `/data`, with the payload wrapped in
  * `{ render_data: payload }`. Same workspace/element path segments, same response shape,
- * same retry/timeout behaviour either way.
+ * same timeout behaviour either way. Admin-key calls forward 429s and keep a local cooldown;
+ * bearer-token calls retain the bounded retry loop.
  *
  * @param {object} args
  * @param {object} args.env - Environment (reads SEMRUSH_PROJECTS_BASE_URL / SEO_API_BASE_URL
@@ -434,8 +519,14 @@ export function createElementsTransport({
   product = DEFAULT_PRODUCT,
   maxRetries = DEFAULT_MAX_RETRIES,
   retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
+  log = console,
+  requestContext = {},
+  cooldown = sharedAdminCooldown,
 }) {
   const root = isS2SConsumer ? s2sBaseUrl(env) : baseUrl(env);
+  const logContext = safeRequestLogContext({ source: 'direct-elements-transport', ...requestContext }, [
+    env?.SEMRUSH_ADMIN_ELEMENT_API_KEY, imsToken,
+  ]);
 
   return {
     /**
@@ -473,6 +564,10 @@ export function createElementsTransport({
         elementId,
         maxResponseBytes: callOpts.maxResponseBytes,
         redactWorkspaceInErrors: callOpts.redactWorkspaceInErrors,
+        adminKey: isS2SConsumer ? env.SEMRUSH_ADMIN_ELEMENT_API_KEY : undefined,
+        cooldown,
+        log,
+        requestContext: logContext,
       });
     },
   };

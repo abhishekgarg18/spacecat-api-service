@@ -29,6 +29,8 @@ import {
   PRODUCT_ANALYSIS_WORKSPACE as workspaceId,
 } from '../support/elements/product-analysis-fixtures.js';
 import { parseProductAnalysisQuery } from '../../src/support/elements/product-analysis-query.js';
+import { createElementsTransport } from '../../src/support/elements/elements-transport.js';
+import { createAdminCooldown } from '../../src/support/elements/admin-cooldown.js';
 
 const spec = bundleOpenApi(new URL('../../docs/openapi/product-analysis-contract.yaml', import.meta.url).pathname);
 const ajv = new Ajv2020({ strict: false });
@@ -69,7 +71,9 @@ describe('ElementsController Product Analysis S06', function suite() {
       'prompt-details': 'getSerenityProductAnalysisPromptDetails',
     };
     const response = await controller[handlers[endpoint]](ctx);
-    return { status: response.status, body: JSON.parse(await response.text()) };
+    return {
+      status: response.status, body: JSON.parse(await response.text()), headers: response.headers,
+    };
   };
   beforeEach(async () => {
     sandbox = sinon.createSandbox();
@@ -111,9 +115,29 @@ describe('ElementsController Product Analysis S06', function suite() {
       '../../src/support/access-control-util.js': accessControlUtil,
       '../../src/support/utils.js': { resolveSemrushImsToken: token },
     })).default;
-    controller = ElementsController(ctx, ctx.log, { SEMRUSH_ADMIN_ELEMENT_API_KEY: 'test' });
+    controller = ElementsController(ctx, ctx.log, {
+      SEMRUSH_ADMIN_ELEMENT_API_KEY: 'test', SEO_API_BASE_URL: 'https://api.semrush.test',
+    });
   });
   afterEach(() => sandbox.restore());
+
+  ['filters', 'dashboard'].forEach((endpoint) => {
+    it(`forwards a real upstream 429 and Retry-After from ${endpoint} catalog resolution`, async () => {
+      const fetchStub = sandbox.stub(globalThis, 'fetch').resolves(new Response(null, {
+        status: 429, headers: { 'Retry-After': '60' },
+      }));
+      createTransport.callsFake((options) => createElementsTransport({
+        ...options, cooldown: createAdminCooldown(),
+      }));
+      const result = await read(endpoint, 'models=ChatGPT');
+      expect(result.status).to.equal(429);
+      expect(result.headers.get('retry-after')).to.equal('60');
+      expect(result.body.error).to.equal('semrushAdminRateLimited');
+      expect(fetchStub).to.have.been.calledOnce;
+      expect(String(fetchStub.firstCall.args[0])).to.include(`/elements/${F.models}`);
+      expect(ctx.log.error).not.to.have.been.called;
+    });
+  });
 
   const promptQueries = [
     ['prompt=P', ['sourcesDateRange', 'queryFanout', 'responses', 'visibilityWeek', 'rankings']],

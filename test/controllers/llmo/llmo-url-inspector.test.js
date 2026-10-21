@@ -15,6 +15,7 @@ import { expect, use } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import esmock from 'esmock';
+import AdminRateLimitError from '../../../src/support/elements/admin-rate-limit-error.js';
 import {
   createUrlInspectorStatsHandler,
   createUrlInspectorOwnedUrlsHandler,
@@ -2153,6 +2154,24 @@ describe('URL Inspector Handlers', () => {
       }));
       expect(context.log.warn).to.have.been.calledWith(
         sinon.match(/falling back to DRS.*Invalid or expired promise token.*\[status=401\]/i),
+      );
+    });
+
+    it('preserves the DRS fallback when Semrush returns admin throttling', async () => {
+      getUrlPromptsStub.rejects(new AdminRateLimitError('60'));
+      const { context, rpcStub } = createContext(
+        { brandId: BRAND_UUID },
+        { url: 'https://example.com/a' },
+      );
+      const handler = createUrlInspectorPromptsByUrlHandler(getOrgAndValidateAccess());
+      const response = await handler(context);
+      expect(response.status).to.equal(200);
+      expect(getUrlPromptsStub).to.have.been.calledOnce;
+      expect(rpcStub).to.have.been.calledWith('rpc_url_inspector_prompts_by_url', sinon.match({
+        p_url: 'https://example.com/a',
+      }));
+      expect(context.log.warn).to.have.been.calledWith(
+        sinon.match(/falling back to DRS.*rate-limited.*\[status=429\]/i),
       );
     });
 

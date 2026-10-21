@@ -2130,6 +2130,65 @@ v2-serenity-org-prompt-usage:
         description: Organization not found.
       '500': { $ref: './responses.yaml#/500' }
 
+v2-serenity-brand-presence-prompts:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization UUID.
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand UUID owned by this organization.
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    summary: Read the brand's Elements prompt inventory
+    description: |
+      Existing brand-scoped prompt healthcheck feed from the Prompts element,
+      not the editable Project Engine prompt catalog. An omitted project filter
+      selects the brand's sub-workspace. Optional intent enrichment remains best-effort.
+    operationId: listSerenityBrandPresencePrompts
+    security:
+      - session_token: []
+    parameters:
+      - name: model
+        in: query
+        description: Model or comma-separated models; all omits the model filter.
+        schema: { type: string }
+      - name: platform
+        in: query
+        description: Alias for model, which takes precedence.
+        schema: { type: string }
+      - name: projectId
+        in: query
+        description: Comma-separated Semrush project UUIDs owned by this brand.
+        schema: { type: string }
+      - name: tag
+        in: query
+        description: Comma-separated complete tag values combined with AND.
+        schema: { type: string }
+      - name: userIntent
+        in: query
+        description: Include best-effort user-intent enrichment.
+        schema: { type: boolean, default: false }
+    responses:
+      '200':
+        description: Prompt inventory and returned row count.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityBrandPresencePrompts' }
+      '400': { $ref: './responses.yaml#/400' }
+      '403': { $ref: './responses.yaml#/403' }
+      '404': { $ref: './responses.yaml#/404' }
+      '429': { $ref: './responses.yaml#/semrush-admin-rate-limited' }
+      '500': { $ref: './responses.yaml#/500' }
+      '502':
+        description: Upstream Elements request failed.
+      '503':
+        description: Required data-access or upstream configuration is unavailable.
+
 v2-serenity-url-inspector-filter-dimensions:
   parameters:
     - name: spaceCatId
@@ -2238,6 +2297,8 @@ v2-serenity-url-inspector-filter-dimensions:
           window. Prompt topics are not date-filtered. Defaults to today.
         schema: { type: string, format: date }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Filter dimensions retrieved.
         content:
@@ -2578,6 +2639,8 @@ v2-serenity-brand-presence-sentiment-overview:
           type: string
           enum: [prompts, mentions]
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Sentiment retrieved (legacy or enriched shape).
         content:
@@ -2729,6 +2792,8 @@ v2-serenity-brand-presence-responses:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
         description: More than one owned project maps to the requested market.
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '502':
         description: Upstream request or response validation failed. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
         content:
@@ -2792,6 +2857,8 @@ v2-serenity-brand-presence-responses:
         description: Organization, brand, active Serenity, sub-workspace, or owned market not found. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
       '409':
         description: Ambiguous market mapping or misconfigured sub-workspace.
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited-head'
       '502':
         description: Upstream request, timeout, or response validation failed. An upstream 404 is returned as 404 (`elementsNotFound`) instead.
       '503':
@@ -2900,6 +2967,8 @@ v2-serenity-brand-presence-subreddits:
         description: Page size (1..1000). Defaults to 50.
         schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Subreddit stats retrieved.
         content:
@@ -3025,6 +3094,8 @@ v2-serenity-brand-presence-reddit-threads:
         description: Page size (1..1000). Defaults to 50.
         schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Reddit thread stats retrieved.
         content:
@@ -3151,6 +3222,8 @@ v2-serenity-brand-presence-youtube-videos:
         description: Page size (1..1000). Defaults to 50.
         schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: YouTube video stats retrieved.
         content:
@@ -3257,6 +3330,8 @@ v2-serenity-brand-presence-topics:
         description: Snake_case alias for `projectId`.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Topic table retrieved.
         content:
@@ -3371,6 +3446,8 @@ v2-serenity-brand-presence-topic-prompts:
         description: Page size (1..1000). Defaults to 50.
         schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Topic prompts retrieved.
         content:
@@ -3451,6 +3528,8 @@ v2-serenity-brand-presence-weeks:
         description: Snake_case alias for `siteId`.
         schema: { type: string, format: uuid }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Available ISO weeks, newest first.
         content:
@@ -3638,6 +3717,8 @@ v2-serenity-brand-presence-stats:
         description: Snake_case alias for `showTrends`.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Brand Presence stats retrieved.
         content:
@@ -3813,6 +3894,8 @@ v2-serenity-url-inspector-stats:
         description: Alias for `categoryId`.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: URL Inspector stats retrieved.
         content:
@@ -3950,6 +4033,8 @@ v2-serenity-url-inspector-prompts-count:
         description: Alias for `categoryId`.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: URL Inspector prompts count retrieved.
         content:
@@ -4113,6 +4198,8 @@ v2-serenity-url-inspector-url-prompts:
         description: Alias for `categoryId`.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Prompts that cited the URL.
         content:
@@ -4327,6 +4414,8 @@ v2-serenity-url-inspector-owned-urls:
         description: Page size (1..1000). Defaults to 50.
         schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Owned URLs retrieved.
         content:
@@ -4492,6 +4581,8 @@ v2-serenity-url-inspector-cited-domains:
         description: Page size (1..1000). Defaults to 50.
         schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Cited domains retrieved.
         content:
@@ -4663,6 +4754,8 @@ v2-serenity-url-inspector-domain-urls:
         description: Page size (1..1000). Defaults to 50.
         schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Domain URLs retrieved.
         content:
@@ -4888,6 +4981,8 @@ v2-serenity-market-tracking-trends:
           items:
             type: string
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Market tracking trends retrieved (legacy or enriched shape).
         content:
@@ -5100,6 +5195,8 @@ v2-serenity-kpi-headlines:
       - *brandPresenceOriginParameter
       - *brandPresenceSourceParameter
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: KPI headlines retrieved (legacy or enriched cards).
         content:
@@ -5293,6 +5390,8 @@ v2-serenity-source-visibility-headline:
       - *brandPresenceOriginParameter
       - *brandPresenceSourceParameter
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Source Visibility headline retrieved (legacy or enriched card).
         content:
@@ -5455,6 +5554,8 @@ v2-serenity-total-responses:
         description: Snake_case alias for `siteId`.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Total Responses series retrieved.
         content:
@@ -5705,6 +5806,8 @@ v2-serenity-prompt-rankings:
         description: Alias for `categoryId`.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: One page of Prompt Rankings rows, with the pinned current and comparison windows.
         content:
@@ -5883,6 +5986,8 @@ v2-serenity-competitor-summary:
           uniqueness-index removal; this read-only endpoint does not enable them.
         schema: { type: string }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Competitor summary totals retrieved.
         content:
@@ -6103,6 +6208,8 @@ v2-serenity-source-analysis-filters:
         description: Snake_case alias for `projectId`.
         schema: { type: string, format: uuid }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: |
           Source Analysis filter dimensions retrieved, OR — when `projectId`
@@ -6172,6 +6279,8 @@ v2-serenity-source-analysis-dashboard:
         description: |
           Compact dashboard retrieved. Always 200 even when `partial` is true —
           check `partial`/`errors` for per-block failures rather than the HTTP status.
+          S2S admin-key throttling likewise leaves failed blocks null with status 429
+          in `errors`; successful blocks are retained.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SourceAnalysisDashboard' }
@@ -6223,6 +6332,8 @@ v2-serenity-source-analysis-citations:
         description: Row offset. Defaults to 0.
         schema: { type: integer, default: 0 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Citations page retrieved.
         content:
@@ -6283,6 +6394,8 @@ v2-serenity-source-analysis-performance:
         description: Row offset. Defaults to 0.
         schema: { type: integer, default: 0 }
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Performance page retrieved.
         content:
@@ -6521,6 +6634,8 @@ v2-serenity-sentiment-analysis-filters:
       - *sentimentAnalysisLimitParameter
       - *sentimentAnalysisOffsetParameter
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: |
           Sentiment Analysis filter dimensions retrieved, OR — when `projectId`
@@ -6592,6 +6707,8 @@ v2-serenity-sentiment-analysis-dashboard:
         description: |
           Compact dashboard retrieved. Always 200 even when `partial` is true —
           check `partial`/`errors` for per-block failures rather than the HTTP status.
+          S2S admin-key throttling likewise leaves failed blocks null with status 429
+          in `errors`; successful blocks are retained.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SentimentAnalysisDashboard' }
@@ -6658,6 +6775,8 @@ v2-serenity-sentiment-analysis-sentiment-changes:
       - *sentimentAnalysisLimitParameter
       - *sentimentAnalysisOffsetParameter
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Sentiment Change page retrieved.
         content:
@@ -6712,6 +6831,8 @@ v2-serenity-sentiment-analysis-product-sentiment:
       - *sentimentAnalysisLimitParameter
       - *sentimentAnalysisOffsetParameter
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Sentiments Over Product page retrieved.
         content:
@@ -6766,6 +6887,8 @@ v2-serenity-sentiment-analysis-tag-sentiment:
       - *sentimentAnalysisLimitParameter
       - *sentimentAnalysisOffsetParameter
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Sentiment by Tag page retrieved.
         content:
@@ -6821,6 +6944,8 @@ v2-serenity-sentiment-analysis-concepts:
       - *sentimentAnalysisLimitParameter
       - *sentimentAnalysisOffsetParameter
     responses:
+      '429':
+        $ref: './responses.yaml#/semrush-admin-rate-limited'
       '200':
         description: Concept Sentiment Explained page retrieved.
         content:

@@ -66,6 +66,21 @@ describe('seo session', () => {
     expect(timers.calledWith(sinon.match.func, 20000)).to.equal(true);
   });
 
+  it('attributes Elements attempts through the supplied request logger', async () => {
+    const upstream = createFakeUpstream();
+    globalThis.fetch = upstream.fetch;
+    const log = { info: sandbox.stub(), warn: sandbox.stub(), error: sandbox.stub() };
+    await session({
+      log, requestContext: { source: 'serenity-seo', requestId: 'seo-request', clientId: 'verified' },
+    }).elements.fetch(IDS.SOV_START_END, {});
+    expect(upstream.elementCalls()).to.have.lengthOf(1);
+    expect(log.info).to.have.been.calledOnce;
+    const attempt = JSON.parse(log.info.firstCall.args[0].split('Semrush Elements request ')[1]);
+    expect(attempt).to.include({
+      source: 'serenity-seo', requestId: 'seo-request', clientId: 'verified', upstreamAttempted: true,
+    });
+  });
+
   it('shrinks the call budget as the handler ages', async () => {
     globalThis.fetch = createFakeUpstream().fetch;
     const timers = sandbox.spy(globalThis, 'setTimeout');

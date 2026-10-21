@@ -21,6 +21,7 @@ import { ELEMENT_IDS } from '../../src/support/elements/element-ids.js';
 import { parseCommaSeparatedEnvList, getRawPromiseToken } from '../../src/support/utils.js';
 import { X_PROMISE_TOKEN_HEADER } from '../../src/utils/constants.js';
 import { ElementsTransportError } from '../../src/support/elements/errors.js';
+import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 
 use(chaiAsPromised);
@@ -168,9 +169,13 @@ describe('chatgpt-paid-eligibility', () => {
         SITE_ID,
         context.dataAccess.services.postgrestClient,
       )).to.be.true;
-      expect(createElementsTransport.calledOnceWith({
-        env: context.env, isS2SConsumer: true, maxRetries: 0,
-      })).to.be.true;
+      expect(createElementsTransport.calledOnceWith(sinon.match({
+        env: context.env,
+        isS2SConsumer: true,
+        maxRetries: 0,
+        log: context.log,
+        requestContext: sinon.match({ source: 'chatgpt-paid-eligibility' }),
+      }))).to.be.true;
       expect(transport.fetchElement.calledOnceWith(
         'ws-sub',
         ELEMENT_IDS.PROMPTS,
@@ -247,6 +252,14 @@ describe('chatgpt-paid-eligibility', () => {
     it('throws when the brand lookup itself fails', async () => {
       listBrandIdsForSite.rejects(new Error('db down'));
       await expect(evaluateChatgptPaidEligibility(site, context)).to.be.rejectedWith('db down');
+    });
+
+    it('keeps admin throttling as a failed eligibility lookup, not an untracked brand', async () => {
+      transport.fetchElement.rejects(new AdminRateLimitError('60'));
+      await expect(evaluateChatgptPaidEligibility(site, context)).to.be.rejectedWith(
+        `Semrush lookup failed for brand ${BRAND_A} (Elements: Semrush admin-key request rate-limited (429))`,
+      );
+      expect(transport.fetchElement).to.have.been.calledOnce;
     });
 
     it('reads the Serenity flag fail-closed and throws when it cannot be read', async () => {

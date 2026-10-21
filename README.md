@@ -65,6 +65,12 @@ concurrent revisions, replay, and atomic stale-batch rejection.
 
 ### Semrush proxy (`/serenity/*`)
 
+Admin-key Elements calls forward 429/Retry-After without in-process retries and
+keep a cooldown per warm Lambda environment. No database, infrastructure or flag
+is required; bearer-token retry behavior is unchanged. Requests and local
+cooldown rejections emit client-attributed structured logs:
+[operator guide](docs/serenity.md#admin-key-elements-backpressure).
+
 Server-side proxy in front of the Semrush AIO API. See [docs/serenity.md](docs/serenity.md)
 for the operator guide (auth flow, workspace resolution, error envelopes, smoke
 runbook).

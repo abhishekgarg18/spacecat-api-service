@@ -16,6 +16,7 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { createElementsService } from '../../../src/support/elements/elements-service.js';
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
+import AdminRateLimitError from '../../../src/support/elements/admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from '../../../src/support/elements/response-too-large-error.js';
 import { ElementsTimeoutError } from '../../../src/support/elements/timeout-error.js';
 import { ELEMENT_IDS } from '../../../src/support/elements/element-ids.js';
@@ -571,7 +572,31 @@ describe('createElementsService — Sentiment Analysis (LLMO-7837)', () => {
       expect(result.leaderboard).to.not.equal(null);
     });
 
-    it('rethrows a non-ElementsTransportError (programmer error) rather than treating it as a partial block', async () => {
+    it('keeps admin throttling local to the failed dashboard block', async () => {
+      stubAllElements();
+      transport.fetchElement
+        .withArgs(WORKSPACE_ID, ELEMENT_IDS.SENTIMENT_ANALYSIS_TAG_SENTIMENT, sinon.match.any)
+        .rejects(new AdminRateLimitError('60'));
+      const result = await service.getSentimentAnalysisDashboard(
+        WORKSPACE_ID,
+        BASE_FILTERS,
+        dashboardPages(),
+        30,
+      );
+      expect(result.partial).to.equal(true);
+      expect(result.errors).to.deep.equal([
+        { block: 'tagSentiment', status: 429, message: 'Upstream request failed' },
+      ]);
+      expect(result.tagSentiment).to.equal(null);
+      expect(result.metrics.positive).not.to.equal(null);
+      expect(transport.fetchElement).to.have.been.calledWith(
+        WORKSPACE_ID,
+        ELEMENT_IDS.SENTIMENT_ANALYSIS_TAG_SENTIMENT,
+        sinon.match.any,
+      );
+    });
+
+    it('rethrows a programmer error rather than treating it as a partial block', async () => {
       stubAllElements();
       transport.fetchElement
         .withArgs(WORKSPACE_ID, ELEMENT_IDS.SENTIMENT_ANALYSIS_MENTIONS, sinon.match.any)

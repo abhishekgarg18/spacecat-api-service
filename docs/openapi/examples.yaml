@@ -1,3 +1,9 @@
+SemrushAdminRateLimited:
+  summary: Admin-key Semrush throttling or a warm Lambda's local cooldown
+  value:
+    error: semrushAdminRateLimited
+    message: Semrush admin-key capacity is temporarily unavailable
+
 GeoExperimentSourceBaseline:
   description: Response to type=baseline&sources=all, with complete frozen attribution and combined BP; other sources were not configured.
   value:

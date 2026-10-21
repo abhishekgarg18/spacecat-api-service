@@ -266,6 +266,8 @@ paths:
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-access'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/weeks:
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-weeks'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/prompts:
+    $ref: './serenity-api.yaml#/v2-serenity-brand-presence-prompts'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/sentiment-overview:
     $ref: './serenity-api.yaml#/v2-serenity-brand-presence-sentiment-overview'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/brand-presence/responses:

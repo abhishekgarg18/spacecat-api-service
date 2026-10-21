@@ -18,6 +18,7 @@ import { createElementsTransport } from '../../../src/support/elements/elements-
 import { ElementsTransportError } from '../../../src/support/elements/errors.js';
 import { ElementsResponseTooLargeError } from '../../../src/support/elements/response-too-large-error.js';
 import { ElementsTimeoutError } from '../../../src/support/elements/timeout-error.js';
+import { createAdminCooldown } from '../../../src/support/elements/admin-cooldown.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -855,16 +856,17 @@ describe('createElementsTransport', () => {
       expect(result).to.deep.equal(successBody);
     });
 
-    it('still retries a 429 for S2S calls', async () => {
-      const successBody = { ok: true };
+    it('forwards a 429 without in-process retries for S2S calls', async () => {
       fetchStub.onCall(0).resolves(makeResponse(429, {}));
-      fetchStub.onCall(1).resolves(makeResponse(200, successBody));
       const transport = createElementsTransport({
-        env: S2S_ENV, isS2SConsumer: true, retryBaseDelayMs: 0,
+        env: S2S_ENV,
+        isS2SConsumer: true,
+        retryBaseDelayMs: 0,
+        cooldown: createAdminCooldown(),
       });
-      const result = await transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {});
-      expect(fetchStub.callCount).to.equal(2);
-      expect(result).to.deep.equal(successBody);
+      await expect(transport.fetchElement(WORKSPACE_ID, ELEMENT_ID, {}))
+        .to.be.rejectedWith('rate-limited');
+      expect(fetchStub.callCount).to.equal(1);
     });
   });
 });

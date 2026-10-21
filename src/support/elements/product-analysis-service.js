@@ -14,6 +14,7 @@
 
 import { ErrorWithStatusCode } from '../utils.js';
 import { ElementsTransportError } from './errors.js';
+import AdminRateLimitError from './admin-rate-limit-error.js';
 import { mapWithConcurrency } from './concurrency.js';
 import { logUpstreamError } from '../serenity/upstream-log.js';
 import {
@@ -214,7 +215,7 @@ export function createProductAnalysisService(transport, log) {
         throw new ErrorWithStatusCode(`The ${dimension} catalog source is incomplete`, 503);
       }
     } catch (error) {
-      if (error instanceof ErrorWithStatusCode) {
+      if (error instanceof ErrorWithStatusCode || error instanceof AdminRateLimitError) {
         throw error;
       }
       if (error instanceof ElementsTransportError) {
@@ -462,7 +463,7 @@ export function createProductAnalysisService(transport, log) {
             }
           }
         } catch (error) {
-          if (!(error instanceof ElementsTransportError)) {
+          if (!(error instanceof ElementsTransportError || error instanceof AdminRateLimitError)) {
             throw error;
           }
           logUpstreamError(log, 'Product Analysis detail block failed', error);
@@ -647,7 +648,7 @@ export function createProductAnalysisService(transport, log) {
             }
           }
         } catch (error) {
-          if (!(error instanceof ElementsTransportError)) {
+          if (!(error instanceof ElementsTransportError || error instanceof AdminRateLimitError)) {
             throw error;
           }
           logUpstreamError(log, 'Product Analysis prompt block failed', error);
@@ -745,7 +746,7 @@ export function createProductAnalysisService(transport, log) {
             });
           }
         } catch (error) {
-          if (!(error instanceof ElementsTransportError)) {
+          if (!(error instanceof ElementsTransportError || error instanceof AdminRateLimitError)) {
             throw error;
           }
           logUpstreamError(log, 'Product Analysis catalog block failed', error);
@@ -897,7 +898,7 @@ export function createProductAnalysisService(transport, log) {
             }
           }
         } catch (error) {
-          if (!(error instanceof ElementsTransportError)) {
+          if (!(error instanceof ElementsTransportError || error instanceof AdminRateLimitError)) {
             throw error;
           }
           logUpstreamError(log, 'Product Analysis dashboard block failed', error);
