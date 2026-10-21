@@ -1,3 +1,10 @@
+# [1.875.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.874.1...v1.875.0) (2026-10-21)
+
+
+### Features
+
+* **slack:** non-interactive onboard site --direct with excludeAudits ([#139](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/139)) ([623715a](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/623715abc941353c2832892295f021259fd8d1eb))
+
 ## [1.874.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.874.0...v1.874.1) (2026-10-20)
 
 
