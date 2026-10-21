@@ -1,3 +1,11 @@
+# [1.877.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.876.1...v1.877.0) (2026-10-21)
+
+
+### Features
+
+* **brands:** idempotent brand creation via Idempotency-Key (LLMO-8443) ([#224](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/224)) ([389ba79](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/389ba792e93e760bee548993b611b40987e916ef))
+* **serenity:** add guarded alias reconciliation planning ([#130](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/130)) ([9b76d8e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/9b76d8ecef0610730fab9c5707ad3c39afa4450e)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 ## [1.876.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.876.0...v1.876.1) (2026-10-21)
 
 
