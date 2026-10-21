@@ -1,3 +1,10 @@
+# [1.876.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.875.1...v1.876.0) (2026-10-21)
+
+
+### Features
+
+* **site-traffic:** trafficType (all|paid) on the by-url route (LLMO-8068) ([#230](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/230)) ([b0a270c](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b0a270c093b3a93f60142f47d63c32e034965cca)), closes [Adobe-AEM-Sites/mysticat-architecture#84](https://github.com/Adobe-AEM-Sites/mysticat-architecture/issues/84) [Adobe-AEM-Sites/mysticat-data-service#48](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/48) [Adobe-AEM-Sites/mysticat-data-service#48](https://github.com/Adobe-AEM-Sites/mysticat-data-service/issues/48) [Adobe-AEM-Sites/mysticat-projector-service#14](https://github.com/Adobe-AEM-Sites/mysticat-projector-service/issues/14) [adobe-rnd/llmo-data-retrieval-service#3516](https://github.com/adobe-rnd/llmo-data-retrieval-service/issues/3516) [#48](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/48) [#48](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/48) [data-service#48](https://github.com/data-service/issues/48) [#48](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/48)
+
 ## [1.875.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.875.0...v1.875.1) (2026-10-21)
 
 
