@@ -50,7 +50,11 @@ v2-serenity-prompts-import-reports:
   post:
     tags: [serenity]
     summary: Report a prompt CSV import outcome
+    deprecated: true
     description: |
+      Legacy UI compatibility endpoint. New UI versions must not report outcomes;
+      the API-owned prompt-import job and scheduled probe own terminal reporting.
+      Retain this endpoint through the approved older-UI compatibility window.
       Accepts a bounded, secret-free report for a Serenity CSV import attempt.
       The report is authorized against the addressed organization and brand.
       `started` and `succeeded` reports are log-only. Async `pending` reports are
@@ -216,7 +220,10 @@ v2-serenity-prompts:
       idempotency key, `async: true` also uses that legacy contract when enabled.
 
       Multipart requests upload one complete CSV in `file`, plus the selected
-      `geoTargetId` and `languageCode`, and require the same feature flag.
+      `geoTargetId` and `languageCode`. CSV imports always use the durable
+      prompt-import job path; `serenity_async_classification` does not gate CSV
+      imports. The feature flag continues to control idempotency-backed manual
+      JSON imports.
       Before acceptance, the API rejects files larger than 5 MiB, malformed CSV,
       missing `prompt`/`Prompt` or `category`/`Category` headers, files over
       3,000 prompt rows, and rows whose category, subcategory, and custom-tag
@@ -305,7 +312,7 @@ v2-serenity-prompts:
         description: |
           A prompt supplied more than 50 caller-owned tag ids
           (`tagLimitExceeded`), an idempotency key was reused for different
-          input, or whole-file CSV import is disabled for the organization.
+          input.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

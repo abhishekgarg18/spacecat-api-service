@@ -85,12 +85,16 @@ function detectProduct(method, path) {
 export function createHttpClient(baseUrl, tokens) {
   async function request(method, path, body, token, extraHeaders = {}, fetchOptions = {}) {
     const detected = detectProduct(method, path);
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
     const headers = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
       'x-product': detected || 'ASO',
       ...extraHeaders,
     };
+    if (isFormData) {
+      delete headers['Content-Type'];
+    }
 
     // Allow callers to omit default headers by setting them to undefined/null
     Object.keys(headers).forEach((key) => {
@@ -103,7 +107,7 @@ export function createHttpClient(baseUrl, tokens) {
       ...fetchOptions, method, headers,
     };
     if (body !== null && body !== undefined) {
-      options.body = JSON.stringify(body);
+      options.body = isFormData ? body : JSON.stringify(body);
     }
 
     const res = await fetch(`${baseUrl}${path}`, options);

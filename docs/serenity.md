@@ -604,7 +604,7 @@ name, and parent.
 | Method | Path | Purpose | OperationId |
 |---|---|---|---|
 | GET | `/serenity/prompts?geoTargetId=&languageCode=&page=&limit=&search=&tagIds=` | List prompts for one slice. geoTargetId and languageCode required. `tagFilterMode=faceted-v1` enables authoritative native id-based faceting; plain rows mark otherwise-compatible tags `unverified` because they do not load the complete taxonomy. | `listSerenityPrompts` |
-| POST | `/serenity/prompts` | JSON bulk create accepts 1–50 caller-owned upstream `tagIds`; over-limit returns 409 and name-based `tags` is rejected. With org-level `LLMO/serenity_async_classification` enabled, `Idempotency-Key` on JSON (including `async: true`) or multipart `file` CSV (`geoTargetId`, `languageCode`) durably accepts a `promptImport` job and returns 202. JSON `async: true` with no key, or with the flag off, retains its legacy `classifyPrompts` job contract. | `createSerenityPrompts` |
+| POST | `/serenity/prompts` | JSON bulk create accepts 1–50 caller-owned upstream `tagIds`; over-limit returns 409 and name-based `tags` is rejected. Multipart `file` CSV (`geoTargetId`, `languageCode`) always durably accepts a `promptImport` job and returns 202, independent of `serenity_async_classification`. For JSON, that org-level flag controls idempotency-backed durable acceptance; `async: true` with no key, or with the flag off, retains its legacy `classifyPrompts` job contract. | `createSerenityPrompts` |
 | PATCH | `/serenity/prompts/:semrushPromptId` | Update a prompt; body carries slice + text + a non-empty `tagIds`. A `tags` (name-based) key is rejected with 400. | `updateSerenityPrompt` |
 | POST | `/serenity/prompts/bulk-delete` | Delete prompts; body is `{ prompts: [{semrushPromptId, geoTargetId, languageCode}], reason?, note? }`. The optional removal `reason` (`inaccurate`, `off_focus`, `redundant`, `expired`, `other`) and free-text `note` (truncated at 500 chars) are recorded best-effort as one private product-feedback record (S3, ABV learning-data bucket, under `product_feedback/prompt_library/`), only for prompts this request actually removed. | `bulkDeleteSerenityPrompts` |
 | POST | `/serenity/prompts/finalize` | Start or confirm async AIO publish for up to 50 authorized slices. With `Idempotency-Key`, reserve each project durably, start it once, and confirm that attempt on replays for 24 hours; older `done` evidence never confirms newer writes. Unkeyed calls retain legacy start-on-each-call behavior. | `finalizeSerenityPrompts` |
@@ -661,13 +661,20 @@ uncertainty instead of inferring success. This costs at most four small records
 for a single-project request (request, acceptance, observed attempt, terminal).
 
 **Durable prompt-import rollout:** `LLMO/serenity_async_classification` is an
-organization-level flag. When disabled, JSON remains synchronous (except the
-legacy `async: true` mode) and whole-file CSV returns `409 featureDisabled`.
-Disabling the flag stops *new* durable acceptance; already accepted jobs run
-to a terminal state. A flagged organization needs `SERENITY_MARKET_JOBS_QUEUE_URL`
+organization-level flag for idempotency-backed manual JSON requests; it does
+not gate whole-file CSV imports. CSV imports for all intended organizations
+use the durable `promptImport` job path. For JSON, disabling the flag stops
+*new* idempotency-backed durable acceptance but leaves legacy synchronous and
+`async: true` behavior unchanged; already accepted jobs run to a terminal state.
+Every organization accepting CSV imports needs `SERENITY_MARKET_JOBS_QUEUE_URL`
 configured to the lease-aware worker queue with SQS visibility strictly above
 the 930-second job lease and 900-second Lambda timeout. Missing configuration
-rejects acceptance with 503 rather than silently using the shared queue.
+rejects acceptance with 503 rather than silently using the shared queue. To
+reject new CSV uploads, unset `SERENITY_MARKET_JOBS_QUEUE_URL` in api-service
+configuration; `acceptPromptImport` then rejects acceptance with HTTP `503`. This
+is a broad producer stop, not CSV-specific: it also prevents new durable JSON
+imports and market-generation jobs from being enqueued. It does not cancel jobs
+already accepted.
 Transient pre-write import work is retried once inside the worker while the
 accepted deadline permits; redelivery after the required >930-second SQS
 visibility is too late for the 15-minute customer window.

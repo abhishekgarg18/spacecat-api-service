@@ -313,6 +313,22 @@ export default function serenityTests(
       expect(res.body.error).to.equal('invalidRequest');
     });
 
+    it('routes multipart CSV imports to durable acceptance when async classification is off', async () => {
+      const form = new FormData();
+      form.set('file', new Blob(['prompt,category\nWhat is Adobe?,Brand'], { type: 'text/csv' }), 'prompts.csv');
+      form.set('geoTargetId', '2840');
+      form.set('languageCode', 'en');
+
+      // ORG_1 has no serenity_async_classification row in the IT feature-flag seed.
+      // Missing the required promise token must fail after the CSV route is selected,
+      // rather than returning the old featureDisabled 409 before async validation.
+      const res = await getHttpClient().admin.post(`${base}/prompts`, form);
+
+      expect(res.status).to.equal(400);
+      expect(res.body.error).to.equal('invalidRequest');
+      expect(res.body.message).to.match(/requires a promise token/i);
+    });
+
     // LLMO-8182: a view-only org member could bulk-write prompts, because the prompt
     // mutations proved org MEMBERSHIP (`hasAccess`) and never write AUTHORITY. The `user`
     // persona is exactly that caller — a member of ORG_1 with no `is_admin`, no

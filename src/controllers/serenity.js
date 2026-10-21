@@ -1042,20 +1042,17 @@ function SerenityController(context, log, env) {
       const durableImportRequested = isCsvImport || hasText(idempotencyKey);
       let durableImportEnabled = false;
       if (durableImportRequested) {
-        durableImportEnabled = await readFeatureFlag({
-          organizationId: ctx.params.spaceCatId,
-          product: 'LLMO',
-          flagName: SERENITY_ASYNC_CLASSIFICATION_FLAG,
-          postgrestClient: ctx.dataAccess?.services?.postgrestClient,
-        }) === true;
-        if (isCsvImport && !durableImportEnabled) {
-          return createResponse(
-            {
-              error: 'featureDisabled',
-              message: 'Whole-file prompt CSV import is not enabled for this organization',
-            },
-            409,
-          );
+        // CSV imports always use the durable job model. The organization flag
+        // continues to control idempotency-backed manual JSON imports, not CSV.
+        if (isCsvImport) {
+          durableImportEnabled = true;
+        } else {
+          durableImportEnabled = await readFeatureFlag({
+            organizationId: ctx.params.spaceCatId,
+            product: 'LLMO',
+            flagName: SERENITY_ASYNC_CLASSIFICATION_FLAG,
+            postgrestClient: ctx.dataAccess?.services?.postgrestClient,
+          }) === true;
         }
       }
       if ((durableImportRequested && durableImportEnabled) || asyncRequested) {

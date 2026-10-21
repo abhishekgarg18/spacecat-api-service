@@ -5572,12 +5572,13 @@ describe('SerenityController', () => {
         });
       });
 
-      it('rejects whole-file CSV import when durable prompt import is disabled', async () => {
+      it('accepts whole-file CSV imports durably without the flag or an idempotency key', async () => {
         readFeatureFlagStub.resolves(false);
         const controller = SerenityController({ env: {} }, fakeLog(), {});
 
         const response = await controller.createPrompts(fakeContext({
-          headers: { 'Idempotency-Key': 'csv-disabled' },
+          promiseToken: 'promise-token',
+          promiseAudience: 'semrush',
           multipartFormData: {
             file: 'prompt,category\nWhat is Adobe?,Brand',
             geoTargetId: '2840',
@@ -5585,12 +5586,23 @@ describe('SerenityController', () => {
           },
         }));
 
-        expect(response.status).to.equal(409);
-        expect(await readBody(response)).to.deep.equal({
-          error: 'featureDisabled',
-          message: 'Whole-file prompt CSV import is not enabled for this organization',
+        expect(response.status).to.equal(202);
+        expect(await readBody(response)).to.deep.include({
+          jobId: 'job-abc',
+          jobType: 'promptImport',
+          status: 'IN_PROGRESS',
         });
-        expect(createAndEnqueueJobStub).to.not.have.been.called;
+        expect(readFeatureFlagStub).not.to.have.been.called;
+        expect(createAndEnqueueJobStub).to.have.been.calledOnce;
+        const [enqueueArgs] = createAndEnqueueJobStub.firstCall.args;
+        expect(enqueueArgs.idempotencyKey).to.equal(undefined);
+        expect(enqueueArgs.input).to.deep.equal({
+          kind: 'csv',
+          csv: 'prompt,category\nWhat is Adobe?,Brand',
+          geoTargetId: 2840,
+          languageCode: 'en',
+        });
+        expect(handlers.handleCreatePrompts).not.to.have.been.called;
       });
 
       it('rejects malformed CSV before accepting durable work', async () => {
