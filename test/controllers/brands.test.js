@@ -10929,6 +10929,7 @@ describe('Brands Controller', () => {
       // support/utils.js#resolveSemrushImsToken runs (its own decode/exchange
       // logic is covered directly in test/support/utils.test.js).
       resolveSemrushImsToken,
+      enqueueAliasReconciliationPlan,
     }) {
       // Only override getBrandById when a test supplies one; otherwise leave the
       // real export in place (partial esmock keeps the rest of the module real).
@@ -10958,6 +10959,11 @@ describe('Brands Controller', () => {
       };
       if (resolveSemrushImsToken) {
         overrides['../../src/support/utils.js'] = { resolveSemrushImsToken };
+      }
+      if (enqueueAliasReconciliationPlan) {
+        overrides['../../src/support/serenity/handlers/alias-reconciliation-plan-job.js'] = {
+          enqueueAliasReconciliationPlan,
+        };
       }
       const Mocked = await esmock('../../src/controllers/brands.js', overrides);
       return Mocked.default(context, loggerStub, mockEnv);
@@ -12186,6 +12192,327 @@ describe('Brands Controller', () => {
       );
       const body = await response.json();
       expect(body.brandAliases).to.deep.equal(updated.brandAliases);
+    });
+
+    describe('guarded alias reconciliation planning (LLMO-8228)', () => {
+      let updateBrandStub;
+      let enqueue;
+      let createTransport;
+      let aliasesSync;
+      let urlsSync;
+      let competitorsSync;
+      let updated;
+      let controller;
+      let createAsyncJob;
+      let sendMessage;
+      let PlanningBrandsController;
+      let oldAliases;
+
+      before(async () => {
+        ({ default: PlanningBrandsController } = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/brands-storage.js': {
+            updateBrand: (...args) => updateBrandStub(...args),
+            getBrandCompetitors: async () => [],
+            getBrandAliases: async () => oldAliases,
+            getBrandById: async () => ({ ...updated, status: 'active', baseSiteId: SITE_ID }),
+          },
+          '../../src/support/data-access.js': {
+            createWriterPostgrestClient: (ctx) => ctx.dataAccess.services.postgrestClient,
+          },
+          '../../src/support/prompts-storage.js': { resolveBrandUuid: async () => BRAND_UUID },
+          '../../src/support/serenity/rest-transport.js': {
+            createSerenityTransport: (...args) => createTransport(...args),
+          },
+          '../../src/support/serenity/brand-urls.js': {
+            syncBrandUrlsAcrossMarkets: (...args) => urlsSync(...args),
+          },
+          '../../src/support/serenity/competitor-benchmarks.js': {
+            syncCompetitorBenchmarksAcrossMarkets: (...args) => competitorsSync(...args),
+          },
+          '../../src/support/serenity/brand-aliases.js': {
+            syncBrandAliasesAcrossMarkets: (...args) => aliasesSync(...args),
+          },
+          '../../src/support/serenity/serenity-active.js': {
+            isSerenityActiveForBrand: async () => true,
+            isSerenityUiActiveForOrg: async () => false,
+          },
+          '../../src/support/utils.js': { resolveSemrushImsToken: async () => 'ims' },
+          '../../src/support/serenity/handlers/alias-reconciliation-plan-job.js': {
+            enqueueAliasReconciliationPlan: (...args) => enqueue(...args),
+          },
+        }));
+      });
+
+      beforeEach(() => {
+        oldAliases = [];
+        updated = {
+          id: BRAND_UUID,
+          name: 'Acme',
+          semrushSubWorkspaceId: SITE_ID,
+          brandAliases: [{ name: 'Acme Finance', regions: [] }],
+        };
+        updateBrandStub = sandbox.stub().resolves(updated);
+        enqueue = sandbox.stub().resolves({ getId: () => SITE_ID });
+        createTransport = sandbox.stub().returns({
+          listProjects: sandbox.stub().resolves({ items: [] }),
+        });
+        aliasesSync = sandbox.stub().resolves({});
+        urlsSync = sandbox.stub().resolves({});
+        competitorsSync = sandbox.stub().resolves({});
+        createAsyncJob = sandbox.stub().resolves({
+          getId: () => SITE_ID, remove: sandbox.stub().resolves(),
+        });
+        sendMessage = sandbox.stub().resolves();
+        controller = PlanningBrandsController(context, loggerStub, mockEnv);
+      });
+
+      function planningContext(data = { brandAliases: updated.brandAliases }, enabled = 'true') {
+        return {
+          ...context,
+          env: {
+            SERENITY_ALIAS_RECONCILIATION_PLAN_ENABLED: enabled,
+            SERENITY_JOB_RUNNER_QUEUE_URL: 'queue',
+            SERENITY_MARKET_JOBS_QUEUE_URL: 'market-queue',
+          },
+          pathInfo: {
+            headers: { 'x-promise-token': 'dedicated-token', 'x-promise-audience': 'semrush' },
+          },
+          params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+          data,
+          dataAccess: mockDataAccess,
+          attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+        };
+      }
+
+      it('accepts a durable plan after saving, without inline inventory or upstream writes', async () => {
+        const response = await controller.updateBrandForOrg(planningContext());
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.include({
+          semrushSyncPending: true,
+          semrushReconciliationJobId: SITE_ID,
+          semrushReconciliationMode: 'plan-only',
+        });
+        expect(enqueue.firstCall.args[1]).to.include({
+          orgId: ORGANIZATION_ID, brandId: BRAND_UUID,
+        });
+        expect(enqueue.firstCall.args[1].brand).to.include(updated);
+        sinon.assert.callOrder(updateBrandStub, enqueue);
+        sinon.assert.notCalled(createTransport);
+        sinon.assert.notCalled(aliasesSync);
+      });
+
+      ['urls', 'socialAccounts', 'earnedContent', 'competitors'].forEach((field) => {
+        it(`rejects changed aliases combined with ${field} before any write or upstream call`, async () => {
+          const response = await controller.updateBrandForOrg(planningContext({
+            brandAliases: updated.brandAliases, [field]: [],
+          }));
+          expect(response.status).to.equal(400);
+          sinon.assert.notCalled(updateBrandStub);
+          sinon.assert.notCalled(enqueue);
+          sinon.assert.notCalled(createTransport);
+          sinon.assert.notCalled(aliasesSync);
+          sinon.assert.notCalled(urlsSync);
+          sinon.assert.notCalled(competitorsSync);
+        });
+      });
+
+      [
+        [{ name: 'Acme Finance', regions: [] }],
+        ['Acme Finance'],
+        ['Acme Finance', 'Acme Finance'],
+        null,
+      ].forEach((brandAliases) => {
+        it(`does not enqueue unchanged effective aliases (${JSON.stringify(brandAliases)})`, async () => {
+          oldAliases = updated.brandAliases;
+          const response = await controller.updateBrandForOrg(planningContext({ brandAliases }));
+          expect(response.status).to.equal(200);
+          sinon.assert.calledOnce(updateBrandStub);
+          sinon.assert.notCalled(enqueue);
+        });
+      });
+
+      it('preserves URL synchronization when a full-object round-trip includes unchanged aliases', async () => {
+        oldAliases = updated.brandAliases;
+        const response = await controller.updateBrandForOrg(planningContext({
+          brandAliases: updated.brandAliases, urls: [],
+        }));
+        expect(response.status).to.equal(200);
+        sinon.assert.notCalled(enqueue);
+        sinon.assert.calledOnce(urlsSync);
+      });
+
+      it('compares normalized alias and region ordering without requesting another plan', async () => {
+        oldAliases = [
+          { name: 'Acme Finance', regions: ['us', 'de'] },
+          { name: 'Acme Loans', regions: [] },
+        ];
+        const response = await controller.updateBrandForOrg(planningContext({
+          brandAliases: [
+            { name: 'Acme Loans' },
+            { name: 'Acme Finance', regions: ['de', 'us', 'us'] },
+          ],
+        }));
+        expect(response.status).to.equal(200);
+        sinon.assert.notCalled(enqueue);
+      });
+
+      it('reports enqueue failure truthfully after the brand was saved', async () => {
+        enqueue.rejects(new Error('Queue unavailable'));
+        const response = await controller.updateBrandForOrg(planningContext());
+        expect(response.status).to.equal(503);
+        expect(await response.json()).to.deep.equal({
+          error: 'reconciliationNotAccepted',
+          message: 'Brand saved, but reconciliation planning was not accepted',
+          brandSaved: true,
+          brandId: BRAND_UUID,
+          semrushSyncPending: true,
+        });
+        sinon.assert.calledOnce(updateBrandStub);
+        sinon.assert.notCalled(aliasesSync);
+        sinon.assert.notCalled(createTransport);
+      });
+
+      it('rejects an untyped promise token before saving the brand', async () => {
+        const ctx = planningContext();
+        delete ctx.pathInfo.headers['x-promise-audience'];
+        const response = await controller.updateBrandForOrg(ctx);
+        expect(response.status).to.equal(400);
+        sinon.assert.notCalled(updateBrandStub);
+        sinon.assert.notCalled(enqueue);
+      });
+
+      it('identifies the saved brand with the same resolved UUID used by the job', async () => {
+        enqueue.rejects(new Error('Queue unavailable'));
+        const ctx = planningContext();
+        ctx.params.brandId = BRAND_UUID.toUpperCase();
+        const response = await controller.updateBrandForOrg(ctx);
+        expect(response.status).to.equal(503);
+        expect((await response.json()).brandId).to.equal(BRAND_UUID);
+        expect(enqueue.firstCall.args[1].brandId).to.equal(BRAND_UUID);
+      });
+
+      it('rejects missing queue configuration before saving the brand', async () => {
+        const ctx = planningContext();
+        delete ctx.env.SERENITY_MARKET_JOBS_QUEUE_URL;
+        const response = await controller.updateBrandForOrg(ctx);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).not.to.have.property('brandSaved');
+        sinon.assert.notCalled(updateBrandStub);
+      });
+
+      it('rejects missing emitter configuration before saving or enqueueing', async () => {
+        const ctx = planningContext();
+        ctx.pathInfo.headers = { authorization: 'Bearer test-ims' };
+        ctx.env.IMS_HOST = 'ims.test';
+        ctx.env.IMS_PROMISE_SEMRUSH_EMITTER_CLIENT_ID = 'emitter';
+        ctx.env.IMS_PROMISE_SEMRUSH_EMITTER_DEFINITION_ID = 'definition';
+        const response = await controller.updateBrandForOrg(ctx);
+        expect(response.status).to.equal(503);
+        expect(await response.json()).not.to.have.property('brandSaved');
+        sinon.assert.notCalled(updateBrandStub);
+        sinon.assert.notCalled(enqueue);
+        sinon.assert.notCalled(createAsyncJob);
+        sinon.assert.notCalled(sendMessage);
+      });
+
+      it('rejects inactive provisioned alias edits before missing-queue preflight', async () => {
+        const read = sandbox.stub().resolves(updated);
+        const scopedController = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          getBrandById: read,
+          isSerenityActiveForBrand: sandbox.stub().resolves(false),
+          enqueueAliasReconciliationPlan: enqueue,
+          createSerenityTransport: createTransport,
+        });
+        const ctx = planningContext();
+        delete ctx.env.SERENITY_MARKET_JOBS_QUEUE_URL;
+        const response = await scopedController.updateBrandForOrg(ctx);
+        expect(response.status).to.equal(403);
+        sinon.assert.calledOnce(read);
+        sinon.assert.notCalled(updateBrandStub);
+        sinon.assert.notCalled(enqueue);
+        sinon.assert.notCalled(createTransport);
+      });
+
+      it('reads an inactive flat brand only once across rollout and planning preflight', async () => {
+        const flat = { ...updated, semrushSubWorkspaceId: null };
+        const read = sandbox.stub().resolves(flat);
+        updateBrandStub.resolves(flat);
+        const scopedController = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          getBrandById: read,
+          isSerenityActiveForBrand: sandbox.stub().resolves(false),
+          enqueueAliasReconciliationPlan: enqueue,
+          createSerenityTransport: createTransport,
+        });
+        const response = await scopedController.updateBrandForOrg(planningContext());
+        expect(response.status).to.equal(200);
+        sinon.assert.calledOnce(read);
+        sinon.assert.notCalled(enqueue);
+        sinon.assert.notCalled(createTransport);
+      });
+
+      [undefined, 'false', 'TRUE'].forEach((enabled) => {
+        it(`preserves synchronous alias behavior when the gate is ${String(enabled)}`, async () => {
+          const ctx = planningContext();
+          ctx.env.SERENITY_ALIAS_RECONCILIATION_PLAN_ENABLED = enabled;
+          const response = await controller.updateBrandForOrg(ctx);
+          expect(response.status).to.equal(200);
+          sinon.assert.notCalled(enqueue);
+          sinon.assert.calledOnce(aliasesSync);
+        });
+      });
+
+      it('does not enqueue flat-mode brands', async () => {
+        updateBrandStub.resolves({ ...updated, semrushSubWorkspaceId: null });
+        const response = await controller.updateBrandForOrg(planningContext());
+        expect(response.status).to.equal(200);
+        sinon.assert.notCalled(enqueue);
+      });
+
+      it('rejects a combined primary-site switch before saving or upstream mutation', async () => {
+        const response = await controller.updateBrandForOrg(planningContext({
+          brandAliases: updated.brandAliases, baseSiteId: BRAND_UUID,
+        }));
+        expect(response.status).to.equal(400);
+        sinon.assert.notCalled(updateBrandStub);
+        sinon.assert.notCalled(enqueue);
+        sinon.assert.notCalled(createTransport);
+      });
+
+      it('wires saved-brand acceptance to the real durable runner and a secret-free SQS message', async () => {
+        const { enqueueAliasReconciliationPlan } = await import(
+          '../../src/support/serenity/handlers/alias-reconciliation-plan-job.js'
+        );
+        const wiredController = await buildUpdateController({
+          updateBrand: updateBrandStub,
+          enqueueAliasReconciliationPlan,
+          createSerenityTransport: createTransport,
+        });
+        const ctx = planningContext();
+        ctx.env.SERENITY_JOB_RUNNER_QUEUE_URL = 'queue';
+        ctx.pathInfo = {
+          headers: { 'x-promise-token': 'dedicated-token', 'x-promise-audience': 'semrush' },
+        };
+        ctx.dataAccess = { ...mockDataAccess, AsyncJob: { create: createAsyncJob } };
+        ctx.sqs = { sendMessage };
+        const response = await wiredController.updateBrandForOrg(ctx);
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.include({ semrushReconciliationJobId: SITE_ID });
+        expect(createAsyncJob.firstCall.args[0].metadata).to.include({
+          orgId: ORGANIZATION_ID,
+          brandId: BRAND_UUID,
+          mode: 'plan-only',
+          workspaceId: SITE_ID,
+          jobType: 'serenity-alias-reconciliation-plan',
+          promisePair: 'SEMRUSH',
+        });
+        expect(sendMessage.firstCall.args).to.deep.equal([
+          'market-queue', { jobId: SITE_ID, type: 'serenity-alias-reconciliation-plan' },
+        ]);
+        sinon.assert.callOrder(updateBrandStub, createAsyncJob, sendMessage);
+        sinon.assert.notCalled(createTransport);
+      });
     });
 
     it('surfaces semrushRejectedAliases on the response when Semrush refuses some aliases', async () => {

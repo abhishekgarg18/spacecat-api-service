@@ -100,6 +100,8 @@ export const MAX_PROMPT_TEXT_LENGTH = 10_000;
  *   sort?: string,
  *   order?: string,
  *   maxPages?: number,
+ *   strictInventory?: boolean,
+ *   beforePage?: () => void,
  * }} PromptListOptions
  */
 
@@ -601,6 +603,12 @@ export function assertPromptTagLimit(tagIds) {
   }
 }
 
+function incompletePromptCorpus() {
+  const error = new ErrorWithStatusCode('Unable to read the complete prompt cohort', 503);
+  error.code = ERROR_CODES.PROMPT_CORPUS_INCOMPLETE;
+  return error;
+}
+
 /**
  * @param {SerenityTransport} transport
  * @param {string} semrushWorkspaceId
@@ -617,12 +625,15 @@ export async function listAllProjectPrompts(
   log,
 ) {
   const {
-    tagIds = [], search, sort, order, maxPages = 100,
+    tagIds = [], search, sort, order, maxPages = 100, strictInventory = false, beforePage,
   } = options ?? {};
   const items = [];
+  const seen = new Set();
+  let expectedTotal;
   const limit = 200;
   let page = 1;
   while (page <= maxPages) {
+    beforePage?.();
     // eslint-disable-next-line no-await-in-loop
     const response = await transport.listPromptsByTags(semrushWorkspaceId, projectId, {
       tag_ids: tagIds,
@@ -632,6 +643,22 @@ export async function listAllProjectPrompts(
       ...(sort ? { sort, order } : {}),
     });
     const batch = Array.isArray(response?.items) ? response.items : [];
+    if (strictInventory) {
+      if (!Array.isArray(response?.items) || response.page !== page
+        || !Number.isSafeInteger(response.total) || response.total < 0
+        || (expectedTotal !== undefined && response.total !== expectedTotal)
+        || batch.length > limit || items.length + batch.length > response.total
+        || (batch.length === 0 && items.length < response.total)) {
+        throw incompletePromptCorpus();
+      }
+      expectedTotal = response.total;
+      for (const prompt of batch) {
+        if (typeof prompt?.id !== 'string' || !prompt.id || seen.has(prompt.id)) {
+          throw incompletePromptCorpus();
+        }
+        seen.add(prompt.id);
+      }
+    }
     items.push(...batch);
     log?.debug?.('listAllProjectPrompts: faceted prompt page read', {
       semrushWorkspaceId,
@@ -641,7 +668,7 @@ export async function listAllProjectPrompts(
       pagePromptsRead: batch.length,
       upstreamPromptsScanned: items.length,
     });
-    if (batch.length < limit) {
+    if (strictInventory ? items.length === expectedTotal : batch.length < limit) {
       log?.info?.('listAllProjectPrompts: faceted prompt corpus read', {
         semrushWorkspaceId,
         projectId,
@@ -660,9 +687,7 @@ export async function listAllProjectPrompts(
     pageSize: limit,
     upstreamPromptsScanned: items.length,
   });
-  const error = new ErrorWithStatusCode('Unable to read the complete prompt cohort', 503);
-  error.code = ERROR_CODES.PROMPT_CORPUS_INCOMPLETE;
-  throw error;
+  throw incompletePromptCorpus();
 }
 
 /**

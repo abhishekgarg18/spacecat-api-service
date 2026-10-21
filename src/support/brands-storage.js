@@ -1363,6 +1363,16 @@ async function syncEarnedSources(brandId, organizationId, earnedContent, postgre
   return mapEarnedContentToV2(canonicalRows);
 }
 
+export function normalizeBrandAliases(brandAliases) {
+  const seen = new Set();
+  return (brandAliases || [])
+    .map((a) => ({
+      name: typeof a === 'string' ? a : a?.name,
+      regions: sanitizeRegions(a?.regions),
+    }))
+    .filter((a) => hasText(a.name) && !seen.has(a.name) && seen.add(a.name));
+}
+
 /**
  * Syncs aliases for a brand to the brand_aliases table.
  *
@@ -1373,13 +1383,8 @@ async function syncAliases(brandId, organizationId, brandAliases, postgrestClien
   if (brandAliases === undefined || brandAliases === null) {
     return undefined;
   }
-  const seen = new Set();
-  const canonicalRows = (brandAliases || [])
-    .map((a) => ({
-      alias: typeof a === 'string' ? a : a?.name,
-      regions: sanitizeRegions(a?.regions),
-    }))
-    .filter((a) => hasText(a.alias) && !seen.has(a.alias) && seen.add(a.alias));
+  const canonicalRows = normalizeBrandAliases(brandAliases)
+    .map(({ name, regions }) => ({ alias: name, regions }));
   const rows = canonicalRows.map((a) => ({
     ...a,
     organization_id: organizationId,

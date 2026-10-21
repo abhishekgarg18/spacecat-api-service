@@ -39,6 +39,162 @@ and verifies Project Engine preservation before Elements membership. Use this
 entry point rather than the fleet-oriented `serenity-retype-backfill.mjs` when
 prompt metadata and all non-type tags must remain unchanged.
 
+## Guarded alias reconciliation planning (LLMO-8228)
+
+`SERENITY_ALIAS_RECONCILIATION_PLAN_ENABLED` is environment-wide and **default off**;
+only the literal `true` enables it. Keep it off until deployment owners verify
+`SERENITY_MARKET_JOBS_QUEUE_URL`, the Semrush promise emitter/consumer provisioning,
+and complete pagination envelopes in an authorized nonproduction environment.
+There is no shared-queue fallback: verify the dedicated queue's
+`visibility 960s > lease 930s > worker 900s` ordering and lease-aware DLQ recovery
+before enablement. A read-only planner still holds the worker lease.
+Server-minted credentials require IMS authentication and the configured
+`IMS_PROMISE_SEMRUSH_EMITTER_*` pair. A forwarded `x-promise-token` must declare
+`x-promise-audience: semrush`. Invalid prerequisites reject the PATCH before saving.
+Pure preflight checks local header/auth/config prerequisites, not remote acceptance
+of the IMS bearer or emitter credentials. The later token mint can still reject
+credentials after the save. That produces the same truthful saved-brand 503 as a
+dispatch failure, without a job ID; it is not a guarantee that blind retry helps.
+Correct caller authentication or have the owner repair emitter credentials before
+reloading the brand and requesting a fresh plan.
+
+For an eligible PATCH that changes effective aliases on a sub-workspace brand, HTTP 200 means
+the brand was saved and a durable **read-only** job was accepted, not synchronized.
+The response includes `semrushSyncPending: true`, `semrushReconciliationJobId`,
+and `semrushReconciliationMode: plan-only`. Poll the brand's
+`GET .../serenity/prompts/jobs/{jobId}` route. Complete inventory produces
+`status: FAILED`, `result.stage: BLOCKED`, `blockedBy: LLMO-8273`, and
+`published: false`: the upstream draft-preservation/fencing/publication contract
+still prevents all reconciliation writes. This expected outcome is informational,
+not an operational error. Counts never include prompt text or credentials.
+Public `error.code` values are lowerCamel tokens from `ERROR_CODES`, including
+`reconciliationBlocked`, `reconciliationScanFailed`, `retryJob` and `needsReauth`.
+Existing uppercase `RECONCILIATION_*`, `RETRY_JOB` and `NEEDS_REAUTH` codes remain
+private worker/storage/log identities; no stored-row migration is required.
+Before enablement, the observability owner must exclude only alias-plan
+`RECONCILIATION_BLOCKED` outcomes from actionable failed-job counters/alerts,
+while verifying that STALE, scope, scan, deadline and persistence failures remain
+visible. Informational logging alone does not change external status-based alerts;
+no live alert configuration is modified by this change.
+
+The scheduled `StuckInProgressJobs` probe currently filters only
+`serenity-generate-semrush-market` jobs, not alias plans. A polling projection
+does not settle the durable row and is not stuck-job alert coverage. Before
+enabling alias planning, the observability/on-call owner must provide and test
+alias-specific durable IN_PROGRESS monitoring with a threshold strictly above
+the 45-minute accepted lifetime plus 60-second grace (above 46 minutes), including
+legacy rows and corrupt timing metadata. Do not assume the existing probe
+provides that coverage; no deployed probe or metric threshold changes here.
+
+Record named accountable owners and per-environment evidence in the release
+record before enablement. The deployment/release owner verifies
+`visibility 960s > lease 930s > worker 900s`, actual SQS visibility, configured
+lease TTL, Lambda timeout/runtime hook and lease-aware DLQ recovery. The
+observability/on-call owner verifies alias stuck-job monitoring, an actual alert
+test, and the narrow `RECONCILIATION_BLOCKED` exclusion while other failures
+remain actionable. Both owners and the human reviewer must sign off; missing
+ownership or evidence keeps the producer gate off. These are deployment
+preconditions, not runtime SQS-configuration checks.
+
+The local canonical taxonomy is the closed `type` dimension in
+`src/support/serenity/prompt-tags.js`: exactly one root with distinct `branded`
+and `non-branded` children. Missing, ambiguous or additional values fail closed
+as `RECONCILIATION_INVALID_TAXONOMY`; the planner must not create or repair tags.
+This local contract is not evidence that every live project conforms. Include
+taxonomy conformance in the authorized nonproduction inventory check.
+Each project's type-tag IDs are project-local: never share one project's
+taxonomy with another project in the workspace. Reads are fresh, strict and
+cacheless; the scope/classification revision is rechecked after every project.
+These checks and durable progress saves have linear per-project cost. Record
+project-count/latency evidence before enablement rather than weakening scope
+checks or assuming the runtime cap demonstrates acceptable scale.
+Classification uses all configured aliases independently of market, so the
+planner requires valid project/workspace identity, not a recognized geo target.
+An absent optional prompt `tags` field means no current tags; malformed present
+values still fail closed.
+
+An actual alias change combined with URL, social-account, earned-content or
+competitor fields is rejected with HTTP 400 before persistence or upstream
+effects. Save these edits and actual primary-site switches separately. An
+unchanged alias round-trip does not enqueue a plan or suppress ordinary
+URL/competitor synchronization. Alias comparison uses the storage normalization
+contract, not field presence; null/undefined collection values remain no-ops.
+An actual post-save acceptance failure returns HTTP 503
+`reconciliationNotAccepted`, `brandSaved: true`, and the canonical `brandId`,
+without claiming a job ID. Reload the saved brand before retrying.
+Scope, stale classification and incomplete inventory failures are terminal.
+Positively identified transient failures retain the job/token for SQS redelivery.
+Private, version-1 result checkpoints hold a cursor into the sorted project-ID
+inventory, bound by a digest to the organization, brand, workspace, classification
+revision and complete project-ID inventory. The cursor must agree with validated
+aggregate counts. Checkpoints remain constant-size; public polling omits them.
+Each redelivery revalidates scope/revision and enumerates the complete project
+inventory before resuming. Corrupt/unsupported checkpoints or changed project
+membership fail closed without resetting progress. Older partial results without
+a checkpoint cannot safely resume; zero-count legacy initialization can.
+Completed projects are not reread or double-counted; an interrupted project starts
+again from page 1. A failed checkpoint save restores the last acknowledged result
+before the runner's retry save. An ambiguous database response can cause a harmless
+read-only rescan, not a write or double-count. This is per-project, not per-page,
+resumability: a single project must still fit one attempt. Completed prompt
+inventories are observations from their successful attempts, not a vendor-provided
+point-in-time snapshot; this contract cannot authorize future repair writes.
+Each planner attempt has its own fixed 14-minute work cap and a 60-second
+settlement reserve. The accepted job has a 45-minute total lifetime, including
+queue wait and retries; no fixed number of deliveries is guaranteed. Work also
+stops 60 seconds before the accepted deadline and, when
+`getRemainingTimeInMillis` is available, the Lambda deadline. Without that runtime
+hook only the fixed/accepted bounds apply; verify runtime wiring before enablement.
+Reaching the attempt/runtime work limit yields retryably while the accepted
+lifetime still permits work; it does not reset or extend that lifetime.
+Exhausting the accepted lifetime is terminal and incomplete, not BLOCKED.
+
+After the total deadline plus a 60-second shutdown grace, an otherwise IN_PROGRESS
+job polls as FAILED with `reconciliationDeadlineExceeded` and any partial plan's
+stage becomes FAILED. This is a read-only polling projection, not a durable reaper:
+the row can remain IN_PROGRESS after exhausted delivery. A late worker also
+honors the accepted deadline. Legacy plans lacking private `deadlineAt` use their
+immutable creation time plus 45 minutes, without a metadata backfill. Stored
+terminal outcomes remain authoritative.
+For an otherwise IN_PROGRESS owned plan, explicit invalid `deadlineAt` (including
+null) or a legacy row without a parseable creation time polls HTTP 200 with
+FAILED / `reconciliationInvalidScope`; any valid partial result has FAILED
+stage. Metadata is not exposed and the row is not written. Missing deadline
+metadata alone means legacy, not corruption. After acquiring the lease, the
+runner rejects expired or corrupt plans before exchanging the promise token;
+terminal persistence scrubs credentials before best-effort invalidation.
+If that terminal save fails, the durable lease remains held until its 930-second
+TTL expires; a late plan can therefore take roughly 15 minutes before a redelivery
+can settle it. Polling can still project FAILED without settling the stored row.
+Malformed stored result shapes or inconsistent counts also poll HTTP 200 with
+FAILED, null result and `reconciliationScanFailed`, not an endless HTTP 500.
+This projection logs a sanitized warning with `reason: invalidResult`; it neither
+coerces corrupt counts into success nor changes durable status or credentials.
+
+Before automatic repair writes upstream, LLMO-8273 needs a separate approved
+runner deadline/lifecycle contract and durable, lease-fenced settlement/recovery
+design covering token ownership, ambiguous saves, duplicate deliveries and
+upstream write safety. Read-time projection is not a durable sweep and must not
+be used as proof that abandoned write jobs were settled. No sweep or automatic
+repair is implemented by this read-only slice.
+An expired plan that is never delivered again retains its stored promise token
+until the token's TTL expires. LLMO-8273 must decide whether the durable sweep
+revokes those tokens; the read-only polling route does not revoke them.
+
+An unchanged alias PATCH is not a fresh-plan retry operation. After a terminal
+failure or failed dispatch, reload the current brand and repair the reported
+prerequisite; this slice adds no terminal-job retry endpoint. Do not make dummy
+alias edits to trigger a job. Only a real subsequent alias change accepts a new
+plan; transient redelivery remains the existing job's retry mechanism. Do not increase
+inventory limits or relax completeness checks to force a successful outcome.
+For rollback, disable the producer gate and revert the guarded change if needed;
+accepted jobs remain read-only. Disabling the gate restores legacy edits but does
+not repair prior pending edits. A write repair requires verified clean drafts and
+exclusive maintenance through the scoped operator runbook above.
+
+OpenAPI sources are authoritative. Noncanonical `docs:build` hash-only churn in
+`docs/index.html` is excluded according to the repository's documented exception.
+
 ## Architecture in one paragraph
 
 api-service exposes the Serenity endpoint surface documented in OpenAPI and fronts the Adobe-hosted Semrush AIO API at `https://www.semrush.com`. Authentication is IMS-bearer-only: the client sends an `Authorization: Bearer <ims_user_token>`, api-service forwards that header verbatim to Semrush, and the Adobe gateway exchanges the IMS token for Semrush's internal credential server-side. There are no Semrush cookies, API keys, or service accounts in api-service — every outbound request carries the caller's IMS user token. The brand-to-project mapping lives in the `brand_to_semrush_projects` table in mysticat-data-service; the Semrush workspace per org is read from `organizations.semrush_workspace_id` (already in place since PR #2403).

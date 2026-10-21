@@ -25,6 +25,38 @@
  * Format: snake_case (v3 / PostgreSQL / PostgREST)
  */
 export const SERENITY_CLASSIFY_JOB_ID = 'eeee3333-3333-4333-a333-333333333333';
+export const SERENITY_ALIAS_PLAN_JOB_ID = 'eeee6666-6666-4666-a666-666666666666';
+
+export const aliasReconciliationPlanJobs = [{
+  id: SERENITY_ALIAS_PLAN_JOB_ID,
+  status: 'FAILED',
+  metadata: {
+    jobType: 'serenity-alias-reconciliation-plan',
+    mode: 'plan-only',
+    promisePair: 'SEMRUSH',
+    orgId: '11111111-1111-4111-b111-111111111111',
+    brandId: 'ab111111-1111-4111-b111-111111111111',
+    workspaceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
+    promiseToken: { promise_token: 'do-not-leak-plan-token' },
+  },
+  result: {
+    mode: 'plan-only',
+    stage: 'BLOCKED',
+    blockedBy: 'LLMO-8273',
+    published: false,
+    projectCount: 1,
+    plannedProjectCount: 1,
+    scannedPromptCount: 2,
+    changedPromptCount: 1,
+    unchangedPromptCount: 1,
+    customerText: 'do-not-leak-prompt-text',
+  },
+  error: {
+    code: 'RECONCILIATION_BLOCKED',
+    message: 'do-not-leak-internal-error',
+    retryable: false,
+  },
+}];
 
 // An IN_PROGRESS, lease-free classifyPrompts job used by the anti-replay lease
 // CAS integration test (test/it/shared/tests/lease-cas.js). It carries NO `lease`

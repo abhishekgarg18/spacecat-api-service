@@ -20,6 +20,9 @@ import { SerenityTransportError } from '../../src/support/serenity/rest-transpor
 import {
   classifyPromptsHandler as realClassifyPromptsHandler,
 } from '../../src/support/serenity/handlers/classify-prompts-job.js';
+import {
+  ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS,
+} from '../../src/support/serenity/handlers/alias-reconciliation-plan-job.js';
 
 use(chaiAsPromised);
 use(sinonChai);
@@ -40,6 +43,7 @@ function makeJob(
   };
   return {
     getId: () => 'job-123',
+    getCreatedAt: () => new Date().toISOString(),
     getMetadata: () => metadata,
     setMetadata: (m) => { metadata = m; },
     setStatus: (s) => { status = s; },
@@ -62,13 +66,14 @@ describe('serenity-prompt-classification worker entry', () => {
   let isPromptImportJob;
   let NeedsReauthError;
   let retryableJobError;
-  let persistPromptImportTerminal;
+  let persistTerminalWithoutCredentials;
   let safeErrorLogFields;
   let run;
 
   let classifyPromptsHandlerStub;
   let bulkTagsHandlerStub;
   let semrushMarketGenerationHandlerStub;
+  let aliasReconciliationPlanHandlerStub;
   let claimJobLeaseStub;
   let clearJobLeaseStub;
   let deleteStoredCsvStub;
@@ -83,6 +88,7 @@ describe('serenity-prompt-classification worker entry', () => {
     bulkTagsHandlerStub = sandbox.stub().resolves({ outcome: 'SUCCEEDED' });
     semrushMarketGenerationHandlerStub = sandbox.stub()
       .resolves({ promptCount: 3, published: true });
+    aliasReconciliationPlanHandlerStub = sandbox.stub();
     claimJobLeaseStub = sandbox.stub().resolves(true);
     clearJobLeaseStub = sandbox.stub();
     deleteStoredCsvStub = sandbox.stub().resolves();
@@ -94,7 +100,7 @@ describe('serenity-prompt-classification worker entry', () => {
       isPromptImportJob,
       isRetryableJobError,
       retryableJobError,
-      persistPromptImportTerminal,
+      persistTerminalWithoutCredentials,
       safeErrorLogFields,
     } = await import('../../src/support/serenity/async-job-runner.js'));
 
@@ -105,7 +111,7 @@ describe('serenity-prompt-classification worker entry', () => {
         invalidateJobPromiseToken: invalidateStub,
         isRetryableJobError,
         NeedsReauthError,
-        persistPromptImportTerminal,
+        persistTerminalWithoutCredentials,
         safeErrorLogFields,
       },
       '../../src/support/serenity/job-lease.js': {
@@ -128,6 +134,9 @@ describe('serenity-prompt-classification worker entry', () => {
         bulkTagsHandler: bulkTagsHandlerStub,
         BULK_TAGS_JOB_TYPE: 'serenity-bulk-tags',
       },
+      '../../src/support/serenity/handlers/alias-reconciliation-plan-job.js': {
+        aliasReconciliationPlanHandler: aliasReconciliationPlanHandlerStub,
+      },
       '../../src/support/serenity/handlers/semrush-market-generation-job.js': {
         semrushMarketGenerationHandler: semrushMarketGenerationHandlerStub,
         SEMRUSH_MARKET_GENERATION_JOB_TYPE: 'serenity-generate-semrush-market',
@@ -145,6 +154,128 @@ describe('serenity-prompt-classification worker entry', () => {
       dataAccess: { AsyncJob: { findById: sandbox.stub().resolves(job) } },
     };
   }
+
+  it('leases planning work, preserves blocked progress, fails explicitly and cleans up the token', async () => {
+    const job = makeJob('IN_PROGRESS', 'serenity-alias-reconciliation-plan');
+    exchangeAndPersistStub.resolves({ access_token: 'ims' });
+    const error = Object.assign(new Error('Draft safety contract required'), {
+      code: 'RECONCILIATION_BLOCKED',
+    });
+    aliasReconciliationPlanHandlerStub.callsFake(async () => {
+      job.setResult({ stage: 'BLOCKED', blockedBy: 'LLMO-8273', published: false });
+      throw error;
+    });
+    const ctx = makeContext(job);
+    await run({ jobId: job.getId(), type: 'serenity-alias-reconciliation-plan' }, ctx);
+    expect(job.getStatus()).to.equal('FAILED');
+    sinon.assert.notCalled(ctx.log.error);
+    expect(job.getError().code).to.equal('RECONCILIATION_BLOCKED');
+    expect(job.getResult()).to.deep.equal({
+      stage: 'BLOCKED', blockedBy: 'LLMO-8273', published: false,
+    });
+    sinon.assert.callOrder(
+      claimJobLeaseStub,
+      exchangeAndPersistStub,
+      aliasReconciliationPlanHandlerStub,
+      invalidateStub,
+    );
+    await run({ jobId: job.getId(), type: 'serenity-alias-reconciliation-plan' }, ctx);
+    sinon.assert.calledOnce(aliasReconciliationPlanHandlerStub);
+  });
+
+  it('does not exchange or run a duplicate planning delivery without its lease', async () => {
+    claimJobLeaseStub.resolves(false);
+    const job = makeJob('IN_PROGRESS', 'serenity-alias-reconciliation-plan');
+    await run({ jobId: job.getId(), type: 'serenity-alias-reconciliation-plan' }, makeContext(job));
+    sinon.assert.notCalled(exchangeAndPersistStub);
+    sinon.assert.notCalled(aliasReconciliationPlanHandlerStub);
+  });
+
+  [
+    { deadlineAt: new Date(0).toISOString(), code: 'RECONCILIATION_DEADLINE_EXCEEDED' },
+    { deadlineAt: null, code: 'RECONCILIATION_INVALID_SCOPE' },
+    { createdAt: 'invalid', code: 'RECONCILIATION_INVALID_SCOPE' },
+  ].forEach(({ deadlineAt, createdAt, code }) => {
+    it(`settles late or corrupt planning delivery before token exchange (${code}, ${createdAt ?? deadlineAt})`, async () => {
+      const job = makeJob('IN_PROGRESS', 'serenity-alias-reconciliation-plan');
+      if (createdAt) {
+        job.getCreatedAt = () => createdAt;
+      } else {
+        job.setMetadata({ ...job.getMetadata(), deadlineAt });
+      }
+      job.setResult({ stage: 'PLANNING', published: false });
+      const context = makeContext(job);
+      await run({ jobId: job.getId(), type: 'serenity-alias-reconciliation-plan' }, context);
+      expect(job.getStatus()).to.equal('FAILED');
+      expect(job.getError()).to.include({ code, retryable: false });
+      expect(job.getResult()).to.include({ stage: 'FAILED', published: false });
+      expect(job.getMetadata()).not.to.have.property('promiseToken');
+      expect(job.getEndedAt()).to.be.a('string');
+      sinon.assert.notCalled(exchangeAndPersistStub);
+      sinon.assert.notCalled(aliasReconciliationPlanHandlerStub);
+      sinon.assert.calledOnce(clearJobLeaseStub);
+      sinon.assert.callOrder(claimJobLeaseStub, job.save, invalidateStub);
+      expect(invalidateStub.firstCall.args[2]).to.deep.include({
+        promiseToken: { promise_token: 'ptok' },
+      });
+    });
+  });
+
+  [-1, 0].forEach((offset) => {
+    it(`honors the alias start-reserve boundary at offset ${offset}ms`, async () => {
+      const deadline = Date.parse('2026-10-19T12:00:00.000Z');
+      sandbox.useFakeTimers({
+        now: deadline - ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS + offset,
+        toFake: ['Date'],
+      });
+      const job = makeJob('IN_PROGRESS', 'serenity-alias-reconciliation-plan');
+      job.setMetadata({ ...job.getMetadata(), deadlineAt: new Date(deadline).toISOString() });
+      exchangeAndPersistStub.resolves('access-token');
+      aliasReconciliationPlanHandlerStub.resolves({ stage: 'BLOCKED', published: false });
+
+      await run({ jobId: job.getId() }, makeContext(job));
+
+      sinon.assert.calledOnce(claimJobLeaseStub);
+      if (offset < 0) {
+        sinon.assert.callOrder(
+          claimJobLeaseStub,
+          exchangeAndPersistStub,
+          aliasReconciliationPlanHandlerStub,
+        );
+        expect(job.getStatus()).to.equal('COMPLETED');
+      } else {
+        expect(job.getStatus()).to.equal('FAILED');
+        expect(job.getError().code).to.equal('RECONCILIATION_DEADLINE_EXCEEDED');
+        sinon.assert.notCalled(exchangeAndPersistStub);
+        sinon.assert.notCalled(aliasReconciliationPlanHandlerStub);
+        sinon.assert.callOrder(claimJobLeaseStub, job.save, invalidateStub);
+      }
+    });
+  });
+
+  it('retains the token when a late alias delivery cannot persist failure', async () => {
+    const job = makeJob('IN_PROGRESS', 'serenity-alias-reconciliation-plan');
+    job.setMetadata({ ...job.getMetadata(), deadlineAt: new Date(0).toISOString() });
+    job.save.rejects(new Error('terminal save unavailable'));
+    await expect(run({ jobId: job.getId() }, makeContext(job)))
+      .to.be.rejectedWith('terminal save unavailable');
+    sinon.assert.notCalled(exchangeAndPersistStub);
+    sinon.assert.notCalled(aliasReconciliationPlanHandlerStub);
+    sinon.assert.notCalled(invalidateStub);
+    expect(job.getMetadata().promiseToken).to.deep.equal({ promise_token: 'ptok' });
+    expect(job.getEndedAt()).to.equal(undefined);
+  });
+
+  it('does not settle an expired alias plan without winning its lease', async () => {
+    const job = makeJob('IN_PROGRESS', 'serenity-alias-reconciliation-plan');
+    job.setMetadata({ ...job.getMetadata(), deadlineAt: new Date(0).toISOString() });
+    claimJobLeaseStub.resolves(false);
+    await run({ jobId: job.getId() }, makeContext(job));
+    expect(job.getStatus()).to.equal('IN_PROGRESS');
+    sinon.assert.notCalled(job.save);
+    sinon.assert.notCalled(invalidateStub);
+    sinon.assert.notCalled(exchangeAndPersistStub);
+  });
 
   it('drops the message when the job cannot be found', async () => {
     const context = makeContext(null);

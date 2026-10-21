@@ -15,6 +15,7 @@ import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { ProjectEngineApiError } from '@adobe-aem-sites/spacecat-shared-project-engine-client';
+import { isRetryableFailure, unwrapTransportCause } from '../../../src/support/serenity/errors.js';
 
 import {
   createSerenityTransport,
@@ -1483,6 +1484,39 @@ describe('Semrush REST transport', () => {
         clock.restore();
       }
     });
+
+    [false, true].forEach((preAborted) => {
+      it(`retains terminal work cancellation instead of a retryable 504 (${preAborted})`, async () => {
+        const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const work = new AbortController();
+        const reason = Object.assign(new Error('planning deadline'), {
+          code: 'RECONCILIATION_DEADLINE_EXCEEDED',
+        });
+        fetchStub.callsFake((_input, init) => new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          });
+        }));
+        if (preAborted) {
+          work.abort(reason);
+        }
+        const transport = createSerenityTransport({
+          env: TEST_ENV, imsToken: IMS, signal: work.signal,
+        });
+        const pending = transport.listProjectTags(WORKSPACE_ID, PROJECT_ID).catch((e) => e);
+        await clock.tickAsync(0);
+        if (!preAborted) {
+          sinon.assert.calledOnce(fetchStub);
+          work.abort(reason);
+        }
+        await clock.tickAsync(100_000);
+        const error = await pending;
+        expect(unwrapTransportCause(error)).to.equal(reason);
+        expect(isRetryableFailure(error)).to.equal(false);
+        expect(clock.countTimers()).to.equal(0);
+        expect(fetchStub.callCount).to.equal(preAborted ? 0 : 1);
+      });
+    });
   });
 
   describe('updateProjectTag', () => {
@@ -1715,6 +1749,17 @@ describe('Semrush REST transport', () => {
   });
 
   describe('listProjects', () => {
+    it('passes explicit project inventory pagination without changing the default view', async () => {
+      fetchStub.resolves(fetchOk({ items: [], page: 2, total: 1 }));
+      const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });
+      await transport.listProjects(WORKSPACE_ID, { page: 2, limit: 200 });
+      const call = await callOf(fetchStub);
+      const url = new URL(call.url);
+      expect(url.searchParams.get('type')).to.equal('ai');
+      expect(url.searchParams.get('page')).to.equal('2');
+      expect(url.searchParams.get('limit')).to.equal('200');
+    });
+
     it('GETs the v1 default-view project list for a workspace', async () => {
       fetchStub.resolves(fetchOk({ items: [{ id: PROJECT_ID, publish_status: 'live' }] }));
       const transport = createSerenityTransport({ env: TEST_ENV, imsToken: IMS });

@@ -15,7 +15,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { createDataAccess } from '@adobe-aem-sites/spacecat-shared-data-access';
 import { acceptPromptImport } from '../../../src/support/serenity/prompt-import.js';
-import { persistPromptImportTerminal } from '../../../src/support/serenity/async-job-runner.js';
+import { persistTerminalWithoutCredentials } from '../../../src/support/serenity/async-job-runner.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
 import { BRAND_1_ID, ORG_1_ID } from '../shared/seed-ids.js';
 import { resetPostgres } from './seed.js';
@@ -170,14 +170,14 @@ describe('Serenity prompt-import PostgreSQL idempotency', () => {
     job.setError({ code: 'JOB_FAILED', message: 'Upstream failed' });
 
     const originalEndedAt = job.getEndedAt();
-    await expect(persistPromptImportTerminal(job, async () => {
+    await expect(persistTerminalWithoutCredentials(job, async () => {
       throw new Error('terminal save failed');
     })).to.be.rejectedWith('terminal save failed');
     expect(job.getEndedAt()).to.equal(originalEndedAt);
     expect(job.getMetadata().promiseToken).to.deep.equal(PROMISE_TOKEN);
     expect(job.getMetadata().promisePair).to.equal(PROMISE_PAIR);
 
-    const tokenSource = await persistPromptImportTerminal(job, () => job.save());
+    const tokenSource = await persistTerminalWithoutCredentials(job, () => job.save());
 
     const rows = await selectRows(
       dataAccess.services.postgrestClient,

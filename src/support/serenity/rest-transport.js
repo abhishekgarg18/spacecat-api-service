@@ -256,16 +256,23 @@ export function usersBaseUrl(env) {
  * applies rather than being misreported as a Semrush timeout.
  *
  * @param {number} timeoutMs
+ * @param {AbortSignal} [workSignal]
  * @returns {typeof globalThis.fetch} a drop-in fetch, as both typed clients expect.
  */
-function createTimeoutFetch(timeoutMs) {
+function createTimeoutFetch(timeoutMs, workSignal) {
   return async function timeoutFetch(input, init) {
+    workSignal?.throwIfAborted();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const callerSignal = input instanceof Request ? input.signal : init?.signal;
-    const signal = callerSignal
-      ? AbortSignal.any([callerSignal, controller.signal])
-      : controller.signal;
+    const signals = [controller.signal];
+    if (callerSignal) {
+      signals.push(callerSignal);
+    }
+    if (workSignal) {
+      signals.push(workSignal);
+    }
+    const signal = AbortSignal.any(signals);
     if (input instanceof Request && !input.headers.has('Accept')) {
       input.headers.set('Accept', 'application/json');
     }
@@ -438,8 +445,9 @@ async function requestAioPublish(root, authToken, timedFetch, method, workspaceI
  *   for the User Manager gateway, SEMRUSH_USERS_BASE_URL — falling back to the
  *   projects host when the latter is unset).
  * @param {string} args.imsToken - IMS user bearer token (without 'Bearer ' prefix).
+ * @param {AbortSignal} [args.signal] - Optional traversal-wide cancellation.
  */
-export function createSerenityTransport({ env, imsToken }) {
+export function createSerenityTransport({ env, imsToken, signal: workSignal }) {
   const root = baseUrl(env);
   // User Manager has its OWN origin (SEMRUSH_USERS_BASE_URL), falling back to
   // `root` when unset — see usersBaseUrl(). Lets the sub-workspace lifecycle
@@ -474,7 +482,7 @@ export function createSerenityTransport({ env, imsToken }) {
   const projectEngineOptions = {
     baseUrl: root,
     authToken,
-    fetch: createTimeoutFetch(DEFAULT_TIMEOUT_MS),
+    fetch: createTimeoutFetch(DEFAULT_TIMEOUT_MS, workSignal),
   };
 
   // Shared Project Engine FACADE (ADR-0001); builds its own typed client over
@@ -492,7 +500,7 @@ export function createSerenityTransport({ env, imsToken }) {
   const projectsRaw = createSerenityProjectEngineApiClient(projectEngineOptions);
 
   // Endpoint-specific handling; no generic retry because POST 429 is a project/prompt limit.
-  const aioPublishFetch = createTimeoutFetch(DEFAULT_TIMEOUT_MS);
+  const aioPublishFetch = createTimeoutFetch(DEFAULT_TIMEOUT_MS, workSignal);
 
   // Typed User Manager client over the sub-workspace lifecycle gateway (same
   // retry/timeout contract as above); appends '/enterprise/users/api'. Uses
@@ -501,7 +509,7 @@ export function createSerenityTransport({ env, imsToken }) {
   const users = createSerenityUserManagerApiClient({
     baseUrl: usersRoot,
     authToken,
-    fetch: createTimeoutFetch(DEFAULT_TIMEOUT_MS),
+    fetch: createTimeoutFetch(DEFAULT_TIMEOUT_MS, workSignal),
   });
 
   return {
@@ -1286,10 +1294,20 @@ export function createSerenityTransport({ env, imsToken }) {
      * live-view shape with `brand_names: null` for drafts).
      *
      * @param {string} workspaceId
+     * @param {{page?: number, limit?: number}} [options]
      */
-    async listProjects(workspaceId) {
+    async listProjects(workspaceId, options = {}) {
       return projects.listProjects(
-        { params: { path: { id: workspaceId }, query: { type: 'ai' } } },
+        {
+          params: {
+            path: { id: workspaceId },
+            query: {
+              type: 'ai',
+              ...(options.page !== undefined ? { page: options.page } : {}),
+              ...(options.limit !== undefined ? { limit: options.limit } : {}),
+            },
+          },
+        },
       );
     },
 

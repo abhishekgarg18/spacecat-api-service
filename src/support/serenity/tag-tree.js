@@ -1080,8 +1080,8 @@ export async function loadTagTreeSnapshot(
  * @param {boolean} [options.cacheResult=true]
  * @param {string} [options.rootName]
  * @param {boolean} [options.strict=false] - see {@link loadTagTreeSnapshot}.
- *   Tag search is the only caller that passes `strict: true`; every other
- *   (mutation/filter) caller keeps the prior tolerant, serial behavior.
+ *   Read-only tag search and alias reconciliation planning pass `strict: true`;
+ *   legacy mutation/filter callers keep the tolerant, serial behavior.
  * @param {object} [options.budgets] - optional traversal budget overrides
  *   (`maxParents`/`maxNodes`/`maxDurationMs`/`concurrency`/
  *   `maxPagesPerParent`). Tag search supplies runtime environment values via

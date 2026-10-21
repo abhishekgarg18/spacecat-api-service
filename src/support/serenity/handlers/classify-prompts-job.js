@@ -994,7 +994,7 @@ async function runPromptImport(context, transport, metadata) {
  *
  * @param {object} dataAccess - `context.dataAccess`.
  * @param {string} brandId - SpaceCat brand uuid.
- * @returns {Promise<(text: string, geoTargetId: number) => string>}
+ * @returns {Promise<(text: string, geoTargetId?: number) => string>}
  */
 export async function buildPromptTypeClassifier(dataAccess, brandId) {
   const brand = await dataAccess.Brand.findById(brandId);

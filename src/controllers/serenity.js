@@ -138,6 +138,15 @@ import {
 } from '../support/serenity/serenity-active.js';
 import { MAX_TOPICS_ON_CREATE } from '../support/serenity/brand-provisioning.js';
 import { resolveDefaultModelIds } from '../support/serenity/default-models.js';
+import {
+  ALIAS_RECONCILIATION_PLAN_JOB_TYPE,
+  ALIAS_RECONCILIATION_PLAN_PUBLIC_JOB_TYPE,
+  ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS,
+  aliasReconciliationPlanDeadline,
+  ReconciliationPlanError,
+  publicReconciliationPlanResult,
+  publicReconciliationPlanError,
+} from '../support/serenity/handlers/alias-reconciliation-plan-job.js';
 import { brandNeedles, classifyBrandedTag } from '../support/serenity/branded-classifier.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import AccessControlUtil from '../support/access-control-util.js';
@@ -2350,7 +2359,8 @@ function SerenityController(context, log, env) {
    * Returns a STABLE, secret-free contract — exactly `{ jobId, jobType, status,
    * result, error }`, camelCase, which the polling UI is built against. `status`
    * mirrors the AsyncJob state (IN_PROGRESS | COMPLETED | FAILED), except an
-   * overdue prompt import is reported as FAILED after a 60-second shutdown grace.
+   * overdue prompt import or alias plan is reported as FAILED after a 60-second
+   * shutdown grace. This polling projection does not mutate the durable job.
    * Durable prompt-import `result` arrays are paged with counts and a cursor while
    * other job results preserve their existing response shapes. The job's metadata
    * (including the promise token and other internals) is NEVER returned.
@@ -2386,9 +2396,19 @@ function SerenityController(context, log, env) {
         return notFound(`Job not found: ${jobId}`);
       }
       const metadata = job.getMetadata?.() ?? {};
-      /** @type {'classifyPrompts' | 'promptImport' | 'bulkTags' | 'tagImpact'} */
+      if (metadata.jobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE
+        && (metadata.orgId !== ctx.params.spaceCatId || metadata.workspaceId !== auth.workspaceId
+          || auth.mode !== 'subworkspace')) {
+        return notFound(`Job not found: ${jobId}`);
+      }
+      /**
+       * @type {'classifyPrompts' | 'promptImport' | 'bulkTags' | 'tagImpact'
+       *   | 'aliasReconciliationPlan'}
+       */
       let publicJobType = 'classifyPrompts';
-      if (metadata.mode === 'promptImport') {
+      if (metadata.jobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE) {
+        publicJobType = ALIAS_RECONCILIATION_PLAN_PUBLIC_JOB_TYPE;
+      } else if (metadata.mode === 'promptImport') {
         publicJobType = 'promptImport';
       } else if (metadata.jobType === BULK_TAGS_JOB_TYPE) {
         publicJobType = BULK_TAGS_PUBLIC_JOB_TYPE;
@@ -2400,9 +2420,25 @@ function SerenityController(context, log, env) {
         ? query.failureLimit
         : undefined;
       const storedStatus = job.getStatus();
-      const deadlineAtMs = typeof metadata.deadlineAt === 'string'
-        ? Date.parse(metadata.deadlineAt)
+      const isAliasPlan = publicJobType === ALIAS_RECONCILIATION_PLAN_PUBLIC_JOB_TYPE;
+      let deadlineAtMs = publicJobType === 'promptImport'
+        ? Date.parse(typeof metadata.deadlineAt === 'string' ? metadata.deadlineAt : '')
         : Number.NaN;
+      let aliasDeadlineInvalid = false;
+      if (isAliasPlan && storedStatus === 'IN_PROGRESS') {
+        try {
+          deadlineAtMs = aliasReconciliationPlanDeadline(job);
+        } catch (error) {
+          if (!(error instanceof ReconciliationPlanError)
+            || error.code !== 'RECONCILIATION_INVALID_SCOPE') {
+            throw error;
+          }
+          aliasDeadlineInvalid = true;
+          log.warn('serenity getPromptsJobStatus: alias plan has invalid timing metadata', {
+            jobId, reason: 'invalidTiming',
+          });
+        }
+      }
       // Give an in-flight Lambda one full shutdown window to persist its terminal
       // result before treating an abandoned prompt import as terminal for polling.
       const importDeadlineExpired = publicJobType === 'promptImport'
@@ -2415,10 +2451,37 @@ function SerenityController(context, log, env) {
           deadlineAt: new Date(deadlineAtMs).toISOString(),
         });
       }
-      const status = importDeadlineExpired ? 'FAILED' : storedStatus;
+      const aliasDeadlineExpired = isAliasPlan && storedStatus === 'IN_PROGRESS'
+        && !aliasDeadlineInvalid
+        && Date.now() > deadlineAtMs + ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS;
+      if (aliasDeadlineExpired) {
+        log.info('serenity getPromptsJobStatus: alias plan exceeded deadline grace', {
+          jobId,
+          deadlineAt: new Date(deadlineAtMs).toISOString(),
+        });
+      }
+      const aliasTimingFailed = aliasDeadlineInvalid || aliasDeadlineExpired;
       const rawResult = storedStatus === 'COMPLETED' ? job.getResult?.() ?? null : null;
       let result = rawResult;
-      if (rawResult && publicJobType === 'promptImport') {
+      let aliasResultInvalid = false;
+      if (publicJobType === ALIAS_RECONCILIATION_PLAN_PUBLIC_JOB_TYPE) {
+        try {
+          result = publicReconciliationPlanResult(job.getResult?.() ?? null);
+        } catch (error) {
+          if (!(error instanceof ReconciliationPlanError)
+            || error.code !== 'RECONCILIATION_SCAN_FAILED') {
+            throw error;
+          }
+          aliasResultInvalid = true;
+          result = null;
+          log.warn('serenity getPromptsJobStatus: alias plan has invalid stored result', {
+            jobId, reason: 'invalidResult',
+          });
+        }
+        if (aliasTimingFailed && result) {
+          result = { ...result, stage: 'FAILED' };
+        }
+      } else if (rawResult && publicJobType === 'promptImport') {
         result = pagePromptImportResult(
           rawResult,
           typeof query.resultCursor === 'string' ? query.resultCursor : undefined,
@@ -2431,15 +2494,24 @@ function SerenityController(context, log, env) {
           failureLimit,
         );
       }
+      const status = importDeadlineExpired || aliasTimingFailed || aliasResultInvalid
+        ? 'FAILED' : storedStatus;
       let error = null;
-      if (importDeadlineExpired) {
+      if (aliasDeadlineInvalid) {
+        error = publicReconciliationPlanError({ code: 'RECONCILIATION_INVALID_SCOPE' });
+      } else if (aliasDeadlineExpired) {
+        error = publicReconciliationPlanError({ code: 'RECONCILIATION_DEADLINE_EXCEEDED' });
+      } else if (aliasResultInvalid) {
+        error = publicReconciliationPlanError({ code: 'RECONCILIATION_SCAN_FAILED' });
+      } else if (importDeadlineExpired) {
         error = {
           code: ERROR_CODES.JOB_FAILED,
           message: 'The background job failed',
           retryable: true,
         };
       } else if (status === 'FAILED') {
-        error = publicJobError(job.getError?.());
+        error = publicJobType === ALIAS_RECONCILIATION_PLAN_PUBLIC_JOB_TYPE
+          ? publicReconciliationPlanError(job.getError?.()) : publicJobError(job.getError?.());
       }
       return createResponse(
         {

@@ -59,6 +59,14 @@ export const PROMISE_PAIR_SEMRUSH = ImsPromiseClient?.PROMISE_PAIR?.SEMRUSH ?? '
 
 export const NEEDS_REAUTH_ERROR_CODE = 'NEEDS_REAUTH';
 
+/** Validate the SDK's emitter configuration without minting or exchanging a token.
+ * @param {object} context
+ * @param {string} pair
+ */
+export function validatePromiseEmitter(context, pair) {
+  ImsPromiseClient.createFrom(context, ImsPromiseClient.CLIENT_TYPE.EMITTER, { pair });
+}
+
 /**
  * The persisted promise-token contract (Gap 2): every token carried on a job
  * record is the typed `{ promise_token, ... }` object `getIMSPromiseToken`
@@ -143,7 +151,7 @@ export function safeErrorLogFields(error) {
 }
 
 /**
- * Durably persists terminal prompt-import evidence without delegated credentials.
+ * Durably persists terminal job evidence without delegated credentials.
  * A failed save restores metadata and ended_at in memory, while the caller's
  * FAILED status and error remain set; the database row is unchanged for recovery.
  *
@@ -151,7 +159,7 @@ export function safeErrorLogFields(error) {
  * @param {() => Promise<void>} save terminal persistence operation
  * @returns {Promise<{ promiseToken: object | undefined, promisePair: string | undefined }>}
  */
-export async function persistPromptImportTerminal(job, save) {
+export async function persistTerminalWithoutCredentials(job, save) {
   const originalMetadata = job.getMetadata?.() ?? {};
   const originalEndedAt = job.getEndedAt?.();
   const { promiseToken, promisePair } = originalMetadata;
@@ -332,7 +340,7 @@ export async function createAndEnqueueJob(
       let tokenSource;
       try {
         if (isPromptImport) {
-          tokenSource = await persistPromptImportTerminal(job, () => job.save());
+          tokenSource = await persistTerminalWithoutCredentials(job, () => job.save());
         } else {
           await job.save();
         }

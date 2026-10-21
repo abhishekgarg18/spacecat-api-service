@@ -88,7 +88,7 @@ import { sentimentGuidelines } from './seed-data/sentiment-guidelines.js';
 import { auditUrls } from './seed-data/audit-urls.js';
 import { trialUsers } from './seed-data/trial-users.js';
 import { trialUserActivities } from './seed-data/trial-user-activities.js';
-import { asyncJobs } from './seed-data/async-jobs.js';
+import { asyncJobs, aliasReconciliationPlanJobs } from './seed-data/async-jobs.js';
 import { oaeValidations } from './seed-data/oae-validations.js';
 import { consumers } from './seed-data/consumers.js';
 import { plgOnboardings } from './seed-data/plg-onboardings.js';
@@ -146,6 +146,10 @@ async function insertRows(table, rows, { asWriter = false, batch = false } = {})
       throw new Error(`Failed to seed ${table}: ${res.status} ${text}`);
     }
   }
+}
+
+export async function seedAliasReconciliationPlanFixture() {
+  await insertRows('async_jobs', aliasReconciliationPlanJobs, { asWriter: true });
 }
 
 /**

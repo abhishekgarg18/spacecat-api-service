@@ -35,6 +35,78 @@ export function isSemrushTransportError(e) {
 }
 
 /**
+ * Upstream rate limiting (`429`) — retryable with backoff rather than the generic 502.
+ * @param {unknown} e
+ * @returns {boolean}
+ */
+export function isRateLimited(e) {
+  return isSemrushTransportError(e) && e.status === 429;
+}
+
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
+  'ENOTFOUND', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+const TRANSIENT_NETWORK_ERROR_NAMES = new Set(['AbortError', 'TimeoutError']);
+
+/** @typedef {{ code?: unknown, name?: unknown, cause?: unknown,
+ *   $metadata?: { httpStatusCode?: number } }} RetryCandidate */
+
+/** @param {unknown} error @returns {boolean} */
+function isTransientNetworkError(error) {
+  let current = error;
+  const seen = new Set();
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    if (seen.has(current)) {
+      return false;
+    }
+    seen.add(current);
+    const candidate = /** @type {RetryCandidate} */ (current);
+    if (isRateLimited(current)) {
+      return true;
+    }
+    if (isSemrushTransportError(current)) {
+      const { status } = current;
+      if (typeof status === 'number' && Number.isInteger(status) && status >= 500) {
+        return true;
+      }
+    }
+    const awsStatus = candidate.$metadata?.httpStatusCode;
+    if (typeof awsStatus === 'number' && Number.isInteger(awsStatus)
+      && (awsStatus === 429 || awsStatus >= 500)) {
+      return true;
+    }
+    const code = typeof candidate.code === 'string' ? candidate.code : '';
+    const name = typeof candidate.name === 'string' ? candidate.name : '';
+    if (TRANSIENT_NETWORK_ERROR_CODES.has(code) || TRANSIENT_NETWORK_ERROR_NAMES.has(name)) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
+}
+
+/**
+ * Only typed upstream 5xx/rate limits, AWS 5xx/429 and known network failures qualify.
+ * Plain TypeError/RangeError and arbitrary application errors deliberately do not match.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isRetryableFailure(error) {
+  if (isRateLimited(error)) {
+    return true;
+  }
+  if (isSemrushTransportError(error)) {
+    const { status } = error;
+    return typeof status === 'number' && Number.isInteger(status)
+      ? status >= 500
+      : isTransientNetworkError(error);
+  }
+  return isTransientNetworkError(error);
+}
+
+/**
  * Unwraps a network/timeout/auth Project Engine failure to the original error it wraps, for the
  * error→HTTP mapping layer ONLY (the controllers' `mapError` / `createErrorResponse`).
  *
@@ -136,15 +208,6 @@ export function isPublishConflict(e) {
 }
 
 /**
- * Upstream rate limiting (`429`) — retryable with backoff rather than the generic 502.
- * @param {unknown} e
- * @returns {boolean}
- */
-export function isRateLimited(e) {
-  return isSemrushTransportError(e) && e.status === 429;
-}
-
-/**
  * Frozen catalog of error-token strings handlers attach to
  * `ErrorWithStatusCode.code` so the controller's `mapError` emits them
  * verbatim in the response envelope (instead of the generic
@@ -164,6 +227,15 @@ export const ERROR_CODES = Object.freeze({
   PROMPT_NOT_FOUND: 'promptNotFound',
   SERENITY_UPSTREAM_ERROR: 'serenityUpstreamError',
   JOB_FAILED: 'jobFailed',
+  RECONCILIATION_BLOCKED: 'reconciliationBlocked',
+  RECONCILIATION_PLAN_STALE: 'reconciliationPlanStale',
+  RECONCILIATION_INVALID_SCOPE: 'reconciliationInvalidScope',
+  RECONCILIATION_INVALID_TAXONOMY: 'reconciliationInvalidTaxonomy',
+  RECONCILIATION_SCAN_FAILED: 'reconciliationScanFailed',
+  RECONCILIATION_JOB_FAILED: 'reconciliationJobFailed',
+  RECONCILIATION_DEADLINE_EXCEEDED: 'reconciliationDeadlineExceeded',
+  RETRY_JOB: 'retryJob',
+  NEEDS_REAUTH: 'needsReauth',
   MARKET_NOT_FOUND: 'marketNotFound',
   INVALID_TAG_FILTER: 'invalidTagFilter',
   TAG_FILTER_TOO_LARGE: 'tagFilterTooLarge',

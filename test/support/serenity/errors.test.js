@@ -23,6 +23,7 @@ import {
   isPublishConflict,
   isPublishQuotaExceeded,
   isRateLimited,
+  isRetryableFailure,
   toQuotaExceededError,
   isSemrushTransportError,
   unwrapTransportCause,
@@ -37,6 +38,52 @@ use(sinonChai);
 const peErr = (status, body) => new ProjectEngineApiError(status, 'POST', body);
 
 describe('serenity error classification', () => {
+  describe('shared retry classifier', () => {
+    [
+      [429, true], [500, true], [503, true], [599, true],
+      [400, false], [401, false], [403, false], [404, false],
+      ['500', false], [undefined, false], [Number.NaN, false], [500.5, false],
+    ].forEach(([status, expected]) => {
+      it(`classifies typed and AWS status ${String(status)} without coercion`, () => {
+        expect(isRetryableFailure(new SerenityTransportError(status, 'upstream'))).to.equal(expected);
+        expect(isRetryableFailure(peErr(status, null))).to.equal(expected);
+        expect(isRetryableFailure({ $metadata: { httpStatusCode: status } })).to.equal(expected);
+      });
+    });
+
+    [0, 1, 3, 4].forEach((depth) => {
+      it(`bounds cause traversal at four objects (cause depth ${depth})`, () => {
+        let error = Object.assign(new Error('network'), { code: 'ECONNRESET' });
+        for (let i = 0; i < depth; i += 1) {
+          error = new Error('wrapper', { cause: error });
+        }
+        expect(isRetryableFailure(error)).to.equal(depth < 4);
+      });
+    });
+
+    it('terminates cyclic causes without hiding a recognized transient in the cycle', () => {
+      const outer = new Error('outer');
+      const inner = new Error('inner', { cause: outer });
+      outer.cause = inner;
+      expect(isRetryableFailure(outer)).to.equal(false);
+      inner.code = 'ETIMEDOUT';
+      expect(isRetryableFailure(outer)).to.equal(true);
+    });
+
+    it('rejects plain application errors and recognizes only narrow network names/codes', () => {
+      for (const error of [new Error('plain'), new TypeError('plain'), new RangeError('plain'), null]) {
+        expect(isRetryableFailure(error)).to.equal(false);
+      }
+      expect(isRetryableFailure(Object.assign(new Error('network'), { name: 'TimeoutError' })))
+        .to.equal(true);
+      const cause = Object.assign(new Error('network'), { code: 'ECONNRESET' });
+      expect(isRetryableFailure(new ProjectEngineApiError(undefined, 'GET', null, { cause })))
+        .to.equal(true);
+      expect(isRetryableFailure(new ProjectEngineApiError(401, 'GET', null, { cause })))
+        .to.equal(false);
+    });
+  });
+
   // LLMO-6386: a failing Semrush call now surfaces as ONE of two typed errors — Project Engine
   // ops throw ProjectEngineApiError directly (adaptPE retired), User Manager / brand-topics ops
   // still throw SerenityTransportError. Every classifier must recognise both and reject everything

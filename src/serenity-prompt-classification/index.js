@@ -28,7 +28,7 @@ import {
   isPromptImportJob,
   isRetryableJobError,
   NeedsReauthError,
-  persistPromptImportTerminal,
+  persistTerminalWithoutCredentials,
   safeErrorLogFields,
 } from '../support/serenity/async-job-runner.js';
 import {
@@ -50,6 +50,11 @@ import {
 } from '../support/serenity/handlers/classify-prompts-job.js';
 import { deleteStoredCsv } from '../support/serenity/prompt-import.js';
 import {
+  ALIAS_RECONCILIATION_PLAN_JOB_TYPE, aliasReconciliationPlanHandler,
+  ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS, aliasReconciliationPlanDeadline,
+  ReconciliationPlanError,
+} from '../support/serenity/handlers/alias-reconciliation-plan-job.js';
+import {
   bulkTagsHandler,
   BULK_TAGS_JOB_TYPE,
 } from '../support/serenity/handlers/bulk-tags-job.js';
@@ -58,8 +63,7 @@ import {
   SEMRUSH_MARKET_GENERATION_JOB_TYPE,
 } from '../support/serenity/handlers/semrush-market-generation-job.js';
 import {
-  isRateLimited,
-  isSemrushTransportError,
+  isRetryableFailure,
 } from '../support/serenity/errors.js';
 
 // `wrap`'s runtime default export and `imsClientWrapper`'s runtime named export
@@ -132,6 +136,7 @@ export const vaultOpts = {
  *   accessToken: any) => Promise<object>>}
  */
 const HANDLERS = {
+  [ALIAS_RECONCILIATION_PLAN_JOB_TYPE]: aliasReconciliationPlanHandler,
   [CLASSIFY_PROMPTS_JOB_TYPE]: classifyPromptsHandler,
   [BULK_TAGS_JOB_TYPE]: bulkTagsHandler,
   [SEMRUSH_MARKET_GENERATION_JOB_TYPE]: semrushMarketGenerationHandler,
@@ -145,6 +150,7 @@ const HANDLERS = {
  * error) fails closed and is redelivered rather than processed unguarded.
  */
 const LEASE_REQUIRED_JOB_TYPES = new Set([
+  ALIAS_RECONCILIATION_PLAN_JOB_TYPE,
   SEMRUSH_MARKET_GENERATION_JOB_TYPE,
 ]);
 
@@ -176,86 +182,6 @@ async function cleanupStoredPromptImportCsv(context, metadata, jobId) {
  * exchange. (The runner still invalidates the token on terminal state.)
  */
 const DEFERRED_EXCHANGE_JOB_TYPES = new Set([SEMRUSH_MARKET_GENERATION_JOB_TYPE]);
-
-const TRANSIENT_NETWORK_ERROR_CODES = new Set([
-  'EAI_AGAIN',
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ENOTFOUND',
-  'EPIPE',
-  'ETIMEDOUT',
-  'UND_ERR_BODY_TIMEOUT',
-  'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_HEADERS_TIMEOUT',
-  'UND_ERR_SOCKET',
-]);
-const TRANSIENT_NETWORK_ERROR_NAMES = new Set(['AbortError', 'TimeoutError']);
-
-/** @typedef {{ code?: unknown, name?: unknown, cause?: unknown,
- *   $metadata?: { httpStatusCode?: number } }} RetryCandidate */
-
-/**
- * Recognises only explicit network/timeout signals, including a fetch TypeError
- * whose cause carries the actual socket code. Plain TypeError/RangeError and
- * arbitrary application errors deliberately do not match.
- *
- * @param {unknown} error
- * @returns {boolean}
- */
-function isTransientNetworkError(error) {
-  let current = error;
-  const seen = new Set();
-  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
-    if (seen.has(current)) {
-      return false;
-    }
-    seen.add(current);
-    const candidate = /** @type {RetryCandidate} */ (current);
-    if (isRateLimited(current)) {
-      return true;
-    }
-    if (isSemrushTransportError(current)) {
-      const { status } = current;
-      if (typeof status === 'number' && Number.isInteger(status) && status >= 500) {
-        return true;
-      }
-    }
-    const awsStatus = candidate.$metadata?.httpStatusCode;
-    if (typeof awsStatus === 'number' && Number.isInteger(awsStatus)
-      && (awsStatus === 429 || awsStatus >= 500)) {
-      return true;
-    }
-    const code = typeof candidate.code === 'string' ? candidate.code : '';
-    const name = typeof candidate.name === 'string' ? candidate.name : '';
-    if (TRANSIENT_NETWORK_ERROR_CODES.has(code) || TRANSIENT_NETWORK_ERROR_NAMES.has(name)) {
-      return true;
-    }
-    current = candidate.cause;
-  }
-  return false;
-}
-
-/**
- * Public retryability is intentionally narrower than "not a 4xx": only typed
- * upstream 5xx/rate-limit failures, AWS 5xx/429, and known network failures qualify.
- *
- * @param {unknown} error
- * @returns {boolean}
- */
-function isRetryableFailure(error) {
-  if (isRateLimited(error)) {
-    return true;
-  }
-  if (isSemrushTransportError(error)) {
-    const { status } = error;
-    return typeof status === 'number' && Number.isInteger(status)
-      ? status >= 500
-      : isTransientNetworkError(error);
-  }
-  return isTransientNetworkError(error);
-}
 
 /** A PostgREST status of 0 is a fetch failure; 429/5xx are transient responses. */
 function isRetryableLeaseClaim(error) {
@@ -448,7 +374,7 @@ async function notifyPromptImportTerminal(context, job) {
 async function persistFailedPromptImport(context, job, jobId) {
   let tokenSource;
   try {
-    tokenSource = await persistPromptImportTerminal(job, () => job.save());
+    tokenSource = await persistTerminalWithoutCredentials(job, () => job.save());
   } catch (error) {
     context.log.error('[serenity-job-runner] Prompt import failure save failed; token retained', {
       jobId,
@@ -602,6 +528,39 @@ export async function run(message, context) {
     return ok();
   }
 
+  if (storedJobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE) {
+    let timingError = null;
+    try {
+      const deadline = aliasReconciliationPlanDeadline(job)
+        - ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS;
+      if (Date.now() >= deadline) {
+        timingError = new ReconciliationPlanError('RECONCILIATION_DEADLINE_EXCEEDED');
+      }
+    } catch (error) {
+      if (!(error instanceof ReconciliationPlanError)
+        || error.code !== 'RECONCILIATION_INVALID_SCOPE') {
+        throw error;
+      }
+      timingError = error;
+    }
+    if (timingError) {
+      log.error(`[serenity-job-runner] Alias plan ${jobId} cannot start: ${timingError.code}`);
+      job.setStatus('FAILED');
+      job.setError({
+        code: timingError.code, message: timingError.message, retryable: false,
+      });
+      const partialResult = job.getResult?.();
+      if (partialResult) {
+        job.setResult({ ...partialResult, stage: 'FAILED' });
+      }
+      clearJobLease(job);
+      // Reuse the credential-free terminal save so failure preserves the token for recovery.
+      const tokenSource = await persistTerminalWithoutCredentials(job, () => job.save());
+      await invalidateJobPromiseToken(context, job, tokenSource);
+      return ok();
+    }
+  }
+
   // Token exchange: default "exchange first" (every exchange resets the promise
   // token's TTL). Deferred for job types that must exchange AFTER a downstream
   // call (e.g. the DRS generation invoke) — those handlers exchange themselves.
@@ -693,7 +652,12 @@ export async function run(message, context) {
       }
       throw error;
     }
-    log.error(`[serenity-job-runner] Job ${jobId} failed: ${error.message}`);
+    if (storedJobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE
+      && error.code === 'RECONCILIATION_BLOCKED') {
+      log.info(`[serenity-job-runner] Job ${jobId} planning blocked by the draft-safety contract`);
+    } else {
+      log.error(`[serenity-job-runner] Job ${jobId} failed: ${error.message}`);
+    }
     job.setStatus('FAILED');
     job.setError({
       code: error.code ?? 'JOB_FAILED',
@@ -707,7 +671,7 @@ export async function run(message, context) {
   clearJobLease(job);
   if (isPromptImport) {
     const tokenSource = handlerCompleted
-      ? await persistPromptImportTerminal(
+      ? await persistTerminalWithoutCredentials(
         job,
         () => saveCompletedPromptImportWithinDeadline(context, job, metadata, jobId, result ?? {}),
       )

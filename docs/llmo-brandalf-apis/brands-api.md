@@ -433,6 +433,26 @@ except read-only `baseUrl`.
 
 **Response:** Updated brand object (`200`), or `404` if not found.
 
+When the default-off alias-planning gate is enabled for a Serenity sub-workspace
+brand, an effective alias change has these additional outcomes:
+
+- `200` includes `semrushSyncPending: true`, `semrushReconciliationJobId` and
+  `semrushReconciliationMode: "plan-only"`. The brand is saved; the job only plans
+  reconciliation and never writes or publishes vendor content.
+- `400` rejects an alias change combined with URL, social-account, earned-content
+  or competitor fields, or an actual primary-site switch, before saving. Save
+  those edits separately. Unchanged aliases do not enqueue a new plan or suppress
+  ordinary synchronization.
+- `503` after a saved-brand enqueue failure returns
+  `{ error: "reconciliationNotAccepted", message, brandSaved: true, brandId, semrushSyncPending: true }`.
+  This is not the generic `code`/`x-error` error envelope: reload the saved brand
+  before retrying rather than assuming the write failed. Request/configuration
+  preflight failures are rejected before saving and do not report `brandSaved`.
+
+See [guarded alias reconciliation planning](../serenity.md#guarded-alias-reconciliation-planning-llmo-8228)
+for polling, blocked outcomes, recovery and enablement prerequisites. An unchanged
+alias PATCH is not a fresh-plan retry operation.
+
 ---
 
 ## PUT /v2/orgs/:spaceCatId/brands/:brandId/prompt-preferences

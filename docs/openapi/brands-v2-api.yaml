@@ -404,6 +404,20 @@ v2-brand-for-org:
             feature flag on, that same failure is reported as 401/403/502 instead.
           - `semrushRejectedAliases` listing per-market aliases Semrush refused during
             an otherwise successful re-sync.
+          - With `SERENITY_ALIAS_RECONCILIATION_PLAN_ENABLED=true` (default off),
+            alias-containing edits return `semrushReconciliationJobId`,
+            `semrushReconciliationMode: plan-only`, and `semrushSyncPending: true`.
+            Poll the existing Serenity prompt-job status endpoint. This is read-only
+            published-inventory planning, not automatic reconciliation: URL,
+            competitor and alias synchronization remains pending; no retagging or
+            publication occurs. Planning terminates FAILED with stage BLOCKED and
+            dependency LLMO-8273. Submit a primary-site switch separately.
+            Existing pre-save validation is unchanged: mixed competitor edits may
+            still read upstream projects. This preparatory slice does not establish
+            the full edit's 15-second acceptance guarantee.
+            Delegation is bound to the Semrush promise pair. A forwarded
+            `x-promise-token` requires `x-promise-audience: semrush`; otherwise
+            the runner mints from a verified IMS user context.
         content:
           application/json:
             schema:
@@ -413,6 +427,12 @@ v2-brand-for-org:
                 $ref: './examples.yaml#/V2BrandUpdateBrandContextResponse'
       '400':
         $ref: './responses.yaml#/400'
+        description: |
+          Invalid request. Guarded alias planning also rejects malformed promise
+          header values, a forwarded promise token without the Semrush audience,
+          missing IMS Authorization when server minting is required, and a
+          primary-site switch combined with alias planning. These guarded
+          prerequisite failures are rejected before the brand is saved.
       '401':
         description: |
           Upstream authorization failed. The org carries the `LLMO/serenity_ui`
@@ -532,7 +552,28 @@ v2-brand-for-org:
           (timeout, network, upstream error). The brand row may already be committed;
           the Semrush side does not reflect the edit.
       '503':
-        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+        description: |
+          PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required), or
+          guarded reconciliation planning was not accepted after the brand was saved.
+          The latter returns `error: reconciliationNotAccepted`, `brandSaved: true`,
+          `brandId`, and `semrushSyncPending: true`; no job ID is claimed.
+          Reload the saved brand before retrying. Save-to-dispatch is not transactional.
+          Pure preflight does not verify remote credential acceptance. A post-save
+          token mint rejection uses this same saved-brand error; correct caller
+          authentication or emitter credentials before requesting a fresh plan.
+          A 503 is not a guarantee that retrying unchanged credentials will help.
+          Missing planning configuration is rejected before saving and does not
+          include `brandSaved: true`.
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: './schemas.yaml#/BrandReconciliationNotAccepted'
+                - type: object
+                  required: [message]
+                  properties:
+                    message:
+                      type: string
   delete:
     tags:
       - brands

@@ -49,7 +49,7 @@ describe('async-job-runner', () => {
   let createAndEnqueueJob;
   let exchangeAndPersistPromiseToken;
   let invalidateJobPromiseToken;
-  let persistPromptImportTerminal;
+  let persistTerminalWithoutCredentials;
   let assertTypedPromiseToken;
   let safeErrorLogFields;
   let PROMISE_PAIR_SEMRUSH;
@@ -70,7 +70,7 @@ describe('async-job-runner', () => {
       createAndEnqueueJob,
       exchangeAndPersistPromiseToken,
       invalidateJobPromiseToken,
-      persistPromptImportTerminal,
+      persistTerminalWithoutCredentials,
       safeErrorLogFields,
       assertTypedPromiseToken,
       PROMISE_PAIR_SEMRUSH,
@@ -123,7 +123,7 @@ describe('async-job-runner', () => {
     });
   });
 
-  describe('persistPromptImportTerminal', () => {
+  describe('persistTerminalWithoutCredentials', () => {
     it('saves credential-free terminal metadata and ended_at before returning the token source', async () => {
       const job = makeJob({
         promiseToken: { promise_token: 'ptok' },
@@ -135,7 +135,7 @@ describe('async-job-runner', () => {
         expect(Date.parse(job.getEndedAt())).to.be.within(Date.now() - 5000, Date.now());
       });
 
-      const tokenSource = await persistPromptImportTerminal(job, save);
+      const tokenSource = await persistTerminalWithoutCredentials(job, save);
 
       expect(tokenSource).to.deep.equal({
         promiseToken: { promise_token: 'ptok' },
@@ -151,7 +151,7 @@ describe('async-job-runner', () => {
       });
       job.setEndedAt('2026-09-29T00:00:00.000Z');
 
-      await expect(persistPromptImportTerminal(
+      await expect(persistTerminalWithoutCredentials(
         job,
         sandbox.stub().rejects(new Error('database unavailable')),
       )).to.be.rejectedWith('database unavailable');
@@ -171,7 +171,7 @@ describe('async-job-runner', () => {
       job.setEndedAt.onSecondCall().callsFake(originalSetEndedAt);
       const save = sandbox.stub().resolves();
 
-      await expect(persistPromptImportTerminal(job, save))
+      await expect(persistTerminalWithoutCredentials(job, save))
         .to.be.rejectedWith('invalid timestamp');
 
       expect(job.getMetadata()).to.deep.equal({

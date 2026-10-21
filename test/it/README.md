@@ -18,7 +18,8 @@ test/it/
 │   ├── postgrest-jwt.js          # PostgREST writer JWT for mutations
 │   ├── helpers/
 │   │   └── assertions.js         # Reusable assertion helpers
-│   └── tests/                    # Shared test suites (18 files)
+│   └── tests/                    # Shared test suites (partial listing)
+│       ├── alias-reconciliation-plan.js
 │       ├── sites.js
 │       ├── organizations.js
 │       ├── audits.js
@@ -61,7 +62,7 @@ test/it/
     │   ├── trial-users.js
     │   ├── trial-user-activities.js
     │   └── async-jobs.js
-    └── *.test.js                  # Wiring files (16 files)
+    └── *.test.js                  # PostgreSQL wiring files
 ```
 
 ## What's Tested
@@ -92,11 +93,13 @@ test/it/
 | Custom Views | `custom-views.js` | All eight `/v2/orgs/:spaceCatId/custom-views` routes: opaque JSON in MinIO, ownership, full PUT visibility changes, shared reads, personal favorites, revisions, atomic batches, replay and RO-admin flag gating | 6 |
 | Analytics | `analytics.js` | Existing brand-scoped analytics metadata/query routes, independent of Custom Views storage | 1 |
 | Prompt removal feedback | `prompt-removal-feedback.js` | POST /v2/orgs/:id/brands/:id/prompts/delete with `reason` / `note` | ~4 |
+| Alias reconciliation planning | `alias-reconciliation-plan.js` | Guarded brand PATCH acceptance/preflight/dispatch failures; scoped, secret-free, corrupt and overdue accepted/legacy polling; terminal precedence; gate-off compatibility | 13 |
 | Serenity SEO (organic search) | `serenity-seo.js` | GET /v2/orgs/:id/brands/:id/serenity/seo/:operation: org and brand scoping (403 `orgAccessDenied`, also for an unknown operation name; 404 `brandNotFound`), typed states (`seoNotAvailable`, `unknownOperation`, 400), the project boundary (the brand's own projects only on a shared workspace, including `portfolio` snapshot and trend), and Users API failures (401 -> 403 `seoAccessDenied`, a rejected fetch -> 502 `upstreamError`). The Semrush Users API and the `portfolio` Dashboard elements are stubbed at the fetch seam. FACS `llmo/can_view` is NOT enforced here: the seeded orgs are in `FACS_EXCEPTION_INTERNAL_ORGS` | ~16 |
 | Opportunity view | `opportunity-view.js`, `opportunity-view-agentic.js` | GET /sites/:siteId/opportunity-views/:opportunityId (narrative families; agentic errors with its server-side selectors) | ~44 |
 | FACS-enforced list reads | `facs-list-reads.js` | The opportunity-, suggestion- and fix-derived reads FACS narrows by opportunity type (`/sites/:siteId/opportunities`, `.../by-status`, `.../top-paid`, `.../fixes`, `.../deployed-opportunities`, `.../edge-deployed-urls`, `POST .../opportunities\|suggestions/by-urls\|by-topics\|by-claims`) and the prerender view's edge-deployment overlay, under enforced FACS | ~26 |
 
-The table lists shared test factories; PostgreSQL-only contract suites live in
+The table is illustrative, not the full test inventory; the runner reports the
+executed total. PostgreSQL-only contract suites live in
 `postgres/`, including `site-brand-discovery.test.js`. That suite exercises
 `GET /v2/orgs/:spaceCatId/sites/:siteId/{brand,brands}` through the real middleware
 and database, with zero/one/two primary owners, FACS visibility and S2S discovery.

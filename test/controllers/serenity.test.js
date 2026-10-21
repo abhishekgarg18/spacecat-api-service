@@ -5734,10 +5734,14 @@ describe('SerenityController', () => {
         jobType = undefined,
         mode = undefined,
         deadlineAt = undefined,
+        orgId = undefined,
+        workspaceId = undefined,
+        createdAt = new Date().toISOString(),
       } = {}) {
         return {
           getId: () => id,
           getStatus: () => status,
+          getCreatedAt: () => createdAt,
           getResult: () => result,
           getError: () => error,
           getMetadata: () => ({
@@ -5746,6 +5750,8 @@ describe('SerenityController', () => {
             ...(jobType ? { jobType } : {}),
             ...(mode ? { mode } : {}),
             ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+            ...(orgId !== undefined ? { orgId } : {}),
+            ...(workspaceId !== undefined ? { workspaceId } : {}),
           }),
         };
       }
@@ -5755,6 +5761,275 @@ describe('SerenityController', () => {
         ctx.dataAccess.AsyncJob = { findById: sinon.stub().resolves(job) };
         return ctx;
       }
+
+      it('exposes secret-free planning progress for running and blocked jobs', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+        });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        for (const status of ['IN_PROGRESS', 'FAILED']) {
+          const result = {
+            mode: 'plan-only',
+            stage: status === 'FAILED' ? 'BLOCKED' : 'PLANNING',
+            published: false,
+            projectCount: 1,
+            plannedProjectCount: status === 'FAILED' ? 1 : 0,
+            scannedPromptCount: 0,
+            changedPromptCount: 0,
+            unchangedPromptCount: 0,
+            promptText: 'private customer text',
+            promiseToken: 'secret',
+          };
+          // eslint-disable-next-line no-await-in-loop
+          const response = await controller.getPromptsJobStatus(ctxWithJob(makeAsyncJob({
+            status,
+            result,
+            orgId: ORG,
+            workspaceId: WORKSPACE,
+            jobType: 'serenity-alias-reconciliation-plan',
+            error: { code: 'RECONCILIATION_BLOCKED', message: 'secret upstream details' },
+          })));
+          expect(response.status).to.equal(200);
+          // eslint-disable-next-line no-await-in-loop
+          const body = await readBody(response);
+          expect(body.jobType).to.equal('aliasReconciliationPlan');
+          expect(body.result).to.include({ blockedBy: 'LLMO-8273', published: false });
+          expect(body.result).not.to.have.property('promptText');
+          expect(JSON.stringify(body)).not.to.include('secret');
+          if (status === 'FAILED') {
+            expect(body.error.code).to.equal('reconciliationBlocked');
+            expect(body.error.retryable).to.equal(false);
+          }
+        }
+      });
+
+      ['IN_PROGRESS', 'FAILED', 'COMPLETED'].forEach((status) => {
+        [false, 0, [], { stage: 'BLOCKED', promiseToken: 'private-result' }].forEach((result) => {
+          it(`projects corrupt alias results as a sanitized failure (${status}, ${JSON.stringify(result)})`, async () => {
+            resolveBrandWorkspaceStub.resolves({
+              mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+            });
+            const log = fakeLog();
+            const controller = SerenityController({ env: {} }, log, {});
+            const job = makeAsyncJob({
+              status,
+              result,
+              orgId: ORG,
+              workspaceId: WORKSPACE,
+              jobType: 'serenity-alias-reconciliation-plan',
+              error: { code: 'RECONCILIATION_BLOCKED', message: 'private-error' },
+            });
+            job.save = sinon.stub();
+            const response = await controller.getPromptsJobStatus(ctxWithJob(job));
+            expect(response.status).to.equal(200);
+            const body = await readBody(response);
+            expect(body).to.include({ status: 'FAILED', result: null });
+            expect(body.error).to.include({ code: 'reconciliationScanFailed', retryable: false });
+            expect(JSON.stringify(body)).not.to.include('private');
+            expect(job.getStatus()).to.equal(status);
+            sinon.assert.notCalled(job.save);
+            sinon.assert.calledWith(
+              log.warn,
+              'serenity getPromptsJobStatus: alias plan has invalid stored result',
+              { jobId: job.getId(), reason: 'invalidResult' },
+            );
+            expect(JSON.stringify(log.warn.args)).not.to.include('private');
+          });
+        });
+      });
+
+      it('hides planning jobs belonging to another organization or old workspace', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+        });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        for (const scope of [
+          { orgId: 'other', workspaceId: WORKSPACE },
+          { orgId: ORG, workspaceId: 'old' },
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          const response = await controller.getPromptsJobStatus(ctxWithJob(makeAsyncJob({
+            status: 'IN_PROGRESS', jobType: 'serenity-alias-reconciliation-plan', ...scope,
+          })));
+          expect(response.status).to.equal(404);
+        }
+      });
+
+      [-1, 0, 1].forEach((offset) => {
+        it(`reports alias planning expiry only after the full grace (${offset}ms)`, async () => {
+          const clock = sinon.useFakeTimers({
+            now: Date.parse('2026-10-09T12:46:00.000Z') + offset,
+            toFake: ['Date'],
+          });
+          try {
+            resolveBrandWorkspaceStub.resolves({
+              mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+            });
+            const controller = SerenityController({ env: {} }, fakeLog(), {});
+            const job = makeAsyncJob({
+              status: 'IN_PROGRESS',
+              jobType: 'serenity-alias-reconciliation-plan',
+              orgId: ORG,
+              workspaceId: WORKSPACE,
+              deadlineAt: '2026-10-09T12:45:00.000Z',
+              result: {
+                mode: 'plan-only',
+                stage: 'PLANNING',
+                published: false,
+                projectCount: 1,
+                plannedProjectCount: 0,
+                scannedPromptCount: 0,
+                changedPromptCount: 0,
+                unchangedPromptCount: 0,
+                promiseToken: 'private',
+              },
+            });
+            const response = await controller.getPromptsJobStatus(ctxWithJob(job));
+            const body = await readBody(response);
+            expect(response.status).to.equal(200);
+            expect(body.status).to.equal(offset > 0 ? 'FAILED' : 'IN_PROGRESS');
+            expect(body.result.stage).to.equal(offset > 0 ? 'FAILED' : 'PLANNING');
+            expect(body.error).to.deep.equal(offset > 0 ? {
+              code: 'reconciliationDeadlineExceeded',
+              message: 'Planning stopped before the runtime persistence reserve',
+              retryable: false,
+            } : null);
+            expect(JSON.stringify(body)).not.to.include('private');
+            expect(job.getStatus()).to.equal('IN_PROGRESS');
+          } finally {
+            clock.restore();
+          }
+        });
+      });
+
+      [
+        { deadlineAt: null },
+        { deadlineAt: 123 },
+        { deadlineAt: 'invalid' },
+        { createdAt: 'invalid' },
+      ].forEach((timing) => {
+        it(`reports corrupt alias timing as failed scope (${JSON.stringify(timing)})`, async () => {
+          resolveBrandWorkspaceStub.resolves({
+            mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+          });
+          const log = fakeLog();
+          const controller = SerenityController({ env: {} }, log, {});
+          const job = makeAsyncJob({
+            status: 'IN_PROGRESS',
+            jobType: 'serenity-alias-reconciliation-plan',
+            orgId: ORG,
+            workspaceId: WORKSPACE,
+            ...timing,
+            result: {
+              mode: 'plan-only',
+              stage: 'PLANNING',
+              published: false,
+              promiseToken: 'private',
+              projectCount: 0,
+              plannedProjectCount: 0,
+              scannedPromptCount: 0,
+              changedPromptCount: 0,
+              unchangedPromptCount: 0,
+            },
+          });
+          const response = await controller.getPromptsJobStatus(ctxWithJob(job));
+          const body = await readBody(response);
+          expect(response.status).to.equal(200);
+          expect(body.status).to.equal('FAILED');
+          expect(body.error).to.include({ code: 'reconciliationInvalidScope', retryable: false });
+          expect(body.result.stage).to.equal('FAILED');
+          expect(JSON.stringify(body)).not.to.include('private');
+          expect(job.getStatus()).to.equal('IN_PROGRESS');
+          sinon.assert.notCalled(log.error);
+          sinon.assert.calledWith(
+            log.warn,
+            'serenity getPromptsJobStatus: alias plan has invalid timing metadata',
+            { jobId: job.getId(), reason: 'invalidTiming' },
+          );
+        });
+      });
+
+      ['2000-01-01T00:00:00.000Z', null].forEach((deadlineAt) => {
+        it(`preserves stored blocked alias outcome despite timing (${deadlineAt})`, async () => {
+          resolveBrandWorkspaceStub.resolves({
+            mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+          });
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const job = makeAsyncJob({
+            status: 'FAILED',
+            jobType: 'serenity-alias-reconciliation-plan',
+            orgId: ORG,
+            workspaceId: WORKSPACE,
+            deadlineAt,
+            result: {
+              mode: 'plan-only',
+              stage: 'BLOCKED',
+              published: false,
+              projectCount: 0,
+              plannedProjectCount: 0,
+              scannedPromptCount: 0,
+              changedPromptCount: 0,
+              unchangedPromptCount: 0,
+            },
+            error: { code: 'RECONCILIATION_BLOCKED' },
+          });
+          const response = await controller.getPromptsJobStatus(ctxWithJob(job));
+          const body = await readBody(response);
+          expect(response.status).to.equal(200);
+          expect(body.status).to.equal('FAILED');
+          expect(body.result.stage).to.equal('BLOCKED');
+          expect(body.error).to.include({ code: 'reconciliationBlocked', retryable: false });
+        });
+      });
+
+      [-1, 0].forEach((offset) => {
+        it(`keeps a legacy alias job in progress within deadline grace (${offset}ms)`, async () => {
+          const clock = sinon.useFakeTimers({
+            now: Date.parse('2026-10-09T12:46:00.000Z') + offset, toFake: ['Date'],
+          });
+          try {
+            resolveBrandWorkspaceStub.resolves({
+              mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+            });
+            const controller = SerenityController({ env: {} }, fakeLog(), {});
+            const job = makeAsyncJob({
+              status: 'IN_PROGRESS',
+              jobType: 'serenity-alias-reconciliation-plan',
+              orgId: ORG,
+              workspaceId: WORKSPACE,
+              createdAt: '2026-10-09T12:00:00.000Z',
+            });
+            const response = await controller.getPromptsJobStatus(ctxWithJob(job));
+            const body = await readBody(response);
+            expect(response.status).to.equal(200);
+            expect(body.status).to.equal('IN_PROGRESS');
+            expect(body.error).to.equal(null);
+          } finally {
+            clock.restore();
+          }
+        });
+      });
+
+      it('expires legacy alias jobs from immutable creation time without a backfill', async () => {
+        resolveBrandWorkspaceStub.resolves({
+          mode: 'subworkspace', workspaceId: WORKSPACE, parentWorkspaceId: 'parent',
+        });
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const job = makeAsyncJob({
+          status: 'IN_PROGRESS',
+          jobType: 'serenity-alias-reconciliation-plan',
+          orgId: ORG,
+          workspaceId: WORKSPACE,
+          createdAt: new Date(Date.now() - 46 * 60_000 - 1).toISOString(),
+        });
+        const response = await controller.getPromptsJobStatus(ctxWithJob(job));
+        const body = await readBody(response);
+        expect(response.status).to.equal(200);
+        expect(body.status).to.equal('FAILED');
+        expect(body.result).to.equal(null);
+        expect(body.error).to.include({ code: 'reconciliationDeadlineExceeded', retryable: false });
+        expect(job.getStatus()).to.equal('IN_PROGRESS');
+      });
 
       it('returns 200 with the stable {jobId,status,result,error} contract for a COMPLETED job', async () => {
         const controller = SerenityController({ env: {} }, fakeLog(), {});
@@ -5908,12 +6183,12 @@ describe('SerenityController', () => {
           const handler = sinon.spy(classifyPromptsHandler);
           const invalidate = sinon.stub().resolves();
           const claim = sinon.stub().resolves(true);
-          const { persistPromptImportTerminal } = await import('../../src/support/serenity/async-job-runner.js');
+          const { persistTerminalWithoutCredentials } = await import('../../src/support/serenity/async-job-runner.js');
           const { run } = await esmock('../../src/serenity-prompt-classification/index.js', {
             '../../src/support/serenity/async-job-runner.js': {
               exchangeAndPersistPromiseToken: sinon.stub(),
               invalidateJobPromiseToken: invalidate,
-              persistPromptImportTerminal,
+              persistTerminalWithoutCredentials,
             },
             '../../src/support/serenity/job-lease.js': {
               claimJobLease: claim, clearJobLease: sinon.stub(), newLeaseToken: () => 'lease-token',

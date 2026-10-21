@@ -8886,8 +8886,18 @@ V2BrandUpdateResponse:
             Semrush). The edit is persisted; Semrush will be reconciled via
             `--reconcile` migration once the underlying issue is resolved.
             Returned only for organizations still inside the Semrush migration
-            window. An org carrying the `LLMO/serenity_ui` feature flag gets the
-            upstream failure reported instead (401/403/502), never this field.
+            window for legacy synchronization. An org carrying the `LLMO/serenity_ui`
+            flag gets the legacy upstream failure reported instead (401/403/502).
+            Also returned for accepted guarded reconciliation plans: synchronization
+            remains pending and the plan is not authorization to mutate or publish.
+        semrushReconciliationJobId:
+          type: string
+          format: uuid
+          description: Durable read-only alias reconciliation plan job; poll Serenity prompt-job status.
+        semrushReconciliationMode:
+          type: string
+          enum: [plan-only]
+          description: No automatic synchronization, retagging or publication is performed.
         publishPending:
           type: boolean
           description: >-
@@ -13894,13 +13904,16 @@ SerenityPromptsJobStatus:
       format: uuid
     jobType:
       type: string
-      enum: [classifyPrompts, promptImport, bulkTags, tagImpact]
+      enum: [classifyPrompts, promptImport, bulkTags, tagImpact, aliasReconciliationPlan]
     status:
       type: string
       enum: [IN_PROGRESS, COMPLETED, FAILED]
     result:
       description: >
-        Job result once COMPLETED, null otherwise. For promptImport only,
+        Job result once COMPLETED, null otherwise, except aliasReconciliationPlan
+        exposes allowlisted progress during IN_PROGRESS and FAILED. Its BLOCKED
+        stage is terminal FAILED, not reconciliation success; LLMO-8273 is required
+        before any draft-safe mutation/publication can be implemented. For promptImport only,
         created/updated/skipped/failed arrays are paged and resultPage carries
         total counts and a continuation cursor. Other job result shapes remain
         unchanged.
@@ -13908,6 +13921,7 @@ SerenityPromptsJobStatus:
         - { $ref: '#/SerenityCreatePromptsResponse' }
         - { $ref: '#/SerenityBulkTagsResult' }
         - { $ref: '#/SerenityTagImpact' }
+        - { $ref: '#/SerenityAliasReconciliationPlanResult' }
         - { type: 'null' }
     error:
       description: |
@@ -13921,10 +13935,52 @@ SerenityPromptsJobStatus:
           properties:
             code:
               type: string
-              enum: [invalidRequest, promptNotFound, serenityUpstreamError, tagLimitExceeded, incompatibleTagTaxonomy, promptCorpusIncomplete, jobFailed]
+              enum: [invalidRequest, promptNotFound, serenityUpstreamError, tagLimitExceeded, incompatibleTagTaxonomy, promptCorpusIncomplete, jobFailed, reconciliationBlocked, reconciliationPlanStale, reconciliationInvalidScope, reconciliationInvalidTaxonomy, reconciliationScanFailed, reconciliationJobFailed, reconciliationDeadlineExceeded, retryJob, needsReauth]
             message: { type: string }
             retryable: { type: boolean }
         - { type: 'null' }
+
+BrandReconciliationNotAccepted:
+  type: object
+  additionalProperties: false
+  required: [error, message, brandSaved, brandId, semrushSyncPending]
+  description: |
+    The brand was saved but durable planning acceptance failed. Reload the saved
+    brand before recovery; there is no accepted reconciliation job ID.
+    An unchanged alias PATCH is not a fresh-plan retry operation.
+  properties:
+    error: { type: string, enum: [reconciliationNotAccepted] }
+    message:
+      type: string
+      enum: ['Brand saved, but reconciliation planning was not accepted']
+    brandSaved: { type: boolean, enum: [true] }
+    brandId: { type: string, format: uuid }
+    semrushSyncPending: { type: boolean, enum: [true] }
+
+SerenityAliasReconciliationPlanResult:
+  type: object
+  additionalProperties: false
+  required: [mode, stage, blockedBy, published, projectCount, plannedProjectCount, scannedPromptCount, changedPromptCount, unchangedPromptCount]
+  description: |
+    Read-only counts from the published prompt inventory, never a draft snapshot or
+    a write-ready replacement body. Counts are incomplete until stage BLOCKED;
+    STALE/FAILED counts describe only projects checked before failure. The worker
+    performs no upstream writes even when all classifications are already correct.
+    A transient retry retains IN_PROGRESS and acknowledged partial counts.
+    Expired or invalid timing projects FAILED without mutating the stored row;
+    any returned partial result then has stage FAILED. An unchanged alias PATCH
+    is not a fresh-plan retry operation. See the guarded alias reconciliation
+    planning section of docs/serenity.md for timing, recovery and rollout rules.
+  properties:
+    mode: { type: string, enum: [plan-only] }
+    stage: { type: string, enum: [PLANNING, BLOCKED, STALE, FAILED] }
+    blockedBy: { type: string, enum: [LLMO-8273] }
+    published: { type: boolean, enum: [false] }
+    projectCount: { type: integer, minimum: 0 }
+    plannedProjectCount: { type: integer, minimum: 0 }
+    scannedPromptCount: { type: integer, minimum: 0 }
+    changedPromptCount: { type: integer, minimum: 0 }
+    unchangedPromptCount: { type: integer, minimum: 0 }
 
 SerenityMarketGenerationJobStatus:
   type: object

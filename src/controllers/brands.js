@@ -96,6 +96,7 @@ import {
   getBrandCompetitors,
   getBrandCompetitorRecoveryState,
   getBrandAliases,
+  normalizeBrandAliases,
   readSerenityFlagScopes,
   setBrandPromptPreferences,
   prefillBrandContext,
@@ -132,6 +133,11 @@ import { logUpstreamError } from '../support/serenity/upstream-log.js';
 import { buildBrandMarketsResponse } from '../support/serenity/brand-markets.js';
 import { syncBrandUrlsAcrossMarkets } from '../support/serenity/brand-urls.js';
 import { syncBrandAliasesAcrossMarkets, collectAliasNames } from '../support/serenity/brand-aliases.js';
+import {
+  enqueueAliasReconciliationPlan, isAliasReconciliationPlanEnabled,
+  validateAliasReconciliationPlan, brandClassificationRevision,
+} from '../support/serenity/handlers/alias-reconciliation-plan-job.js';
+import { safeErrorLogFields } from '../support/serenity/async-job-runner.js';
 import { resolveProjects } from '../support/serenity/resolve-projects.js';
 import {
   isSerenityActiveForBrand,
@@ -3143,18 +3149,33 @@ function BrandsController(ctx, log, env) {
       // this gate gave all of them the same answer.
       //
       // A brand that was never migrated (no sub-workspace) edits the same fields
-      // as plain backend data and is unaffected; the brand read only happens on
-      // the inactive path, so the common active path pays nothing extra.
-      const touchesSemrushSync = updates.urls !== undefined
+      // as plain backend data and is unaffected. Only the inactive or gated
+      // planning path needs this read; both guards share the same snapshot.
+      const urlsTouched = updates.urls !== undefined
         || updates.socialAccounts !== undefined
-        || updates.earnedContent !== undefined
-        || competitorsTouched
-        || aliasesTouched;
-      if (touchesSemrushSync
-        && !await isSerenityActiveForBrand(context, spaceCatId, brandUuid, log)) {
+        || updates.earnedContent !== undefined;
+      const touchesSemrushSync = urlsTouched || competitorsTouched || aliasesTouched;
+      const aliasPlanningEnabled = aliasesTouched && updates.brandAliases !== null
+        && isAliasReconciliationPlanEnabled(context)
+        && brandClassificationRevision({
+          name: '', brandAliases: normalizeBrandAliases(oldAliases),
+        }) !== brandClassificationRevision({
+          name: '', brandAliases: normalizeBrandAliases(updates.brandAliases),
+        });
+      const serenityInactive = touchesSemrushSync
+        && !await isSerenityActiveForBrand(context, spaceCatId, brandUuid, log);
+      if (serenityInactive || aliasPlanningEnabled) {
         const current = await getBrandById(spaceCatId, brandUuid, postgrestClient);
         if (hasText(current?.semrushSubWorkspaceId)) {
-          return forbidden('Serenity is not active for this brand');
+          if (serenityInactive) {
+            return forbidden('Serenity is not active for this brand');
+          }
+          if (aliasPlanningEnabled) {
+            if (urlsTouched || competitorsTouched) {
+              return badRequest('Save URL, social, earned-content and competitor edits separately from alias reconciliation planning');
+            }
+            validateAliasReconciliationPlan(context);
+          }
         }
       }
 
@@ -3358,6 +3379,10 @@ function BrandsController(ctx, log, env) {
         // Only act on an actual change; re-submitting the same site is a no-op that
         // falls through to the normal update below.
         if (current && updates.baseSiteId !== oldSiteId) {
+          if (aliasPlanningEnabled
+            && hasText(current.semrushSubWorkspaceId)) {
+            return badRequest('Save a primary-site switch separately from alias reconciliation planning');
+          }
           repointRequested = true;
           // Resolve the target by id ALONE — do NOT filter by org here. A missing or
           // cross-org target must fall through to updateBrand, whose anchor guard raises
@@ -3505,9 +3530,6 @@ function BrandsController(ctx, log, env) {
       // brands. For an org on the Serenity UI (see resolveSurfaceSemrushErrors) the
       // failure is reported instead — that org's users are provisioned in Semrush, so
       // a failure is a real fault rather than expected migration noise.
-      const urlsTouched = updates.urls !== undefined
-        || updates.socialAccounts !== undefined
-        || updates.earnedContent !== undefined;
       // Aliases Semrush silently refused on this re-sync (own-brand or competitor
       // benchmarks), surfaced on the response so the UI can warn the operator.
       const rejectedAliases = [];
@@ -3521,6 +3543,33 @@ function BrandsController(ctx, log, env) {
       // state that cannot be reached.
       if ((urlsTouched || competitorsTouched || aliasesTouched)
         && hasText(updated.semrushSubWorkspaceId)) {
+        if (aliasPlanningEnabled) {
+          try {
+            const job = await enqueueAliasReconciliationPlan(
+              { ...context, log },
+              { orgId: spaceCatId, brandId: brandUuid, brand: updated },
+            );
+            return ok({
+              ...updated,
+              semrushSyncPending: true,
+              semrushReconciliationJobId: job.getId(),
+              semrushReconciliationMode: 'plan-only',
+              ...(sitePublishPending ? { publishPending: true } : {}),
+            });
+          } catch (enqueueError) {
+            log.error('serenity: alias reconciliation plan not accepted after brand save', {
+              brandId: brandUuid,
+              ...safeErrorLogFields(enqueueError),
+            });
+            return createResponse({
+              error: 'reconciliationNotAccepted',
+              message: 'Brand saved, but reconciliation planning was not accepted',
+              brandSaved: true,
+              brandId: brandUuid,
+              semrushSyncPending: true,
+            }, 503);
+          }
+        }
         try {
           // Forward only an IMS user token upstream (matches the create path +
           // the rest of /serenity/*): PATCH /brands is organization:write and thus
