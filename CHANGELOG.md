@@ -1,3 +1,10 @@
+## [1.875.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.875.0...v1.875.1) (2026-10-21)
+
+
+### Bug Fixes
+
+* **serenity:** confirm keyed finalize operations without republishing ([#237](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/237)) ([82614c3](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/82614c37eaf1d40794a15d0f8d4e477b9371e39d))
+
 # [1.875.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.874.1...v1.875.0) (2026-10-21)
 
 
