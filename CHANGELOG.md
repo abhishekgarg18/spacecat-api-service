@@ -1,3 +1,10 @@
+## [1.877.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.877.0...v1.877.1) (2026-10-21)
+
+
+### Bug Fixes
+
+* forward Semrush admin throttling with client attribution ([#251](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/251)) ([38e40fb](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/38e40fb36fa1ced545ecf96b462b7c0a0c23599b))
+
 # [1.877.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.876.1...v1.877.0) (2026-10-21)
 
 
