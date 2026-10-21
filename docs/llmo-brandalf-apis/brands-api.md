@@ -409,7 +409,9 @@ valid promotion and re-save behavior is not changed by this slice.
 | `brandAliases` | no | Array of strings or `{ name: string, regions?: string[] }` objects |
 | `competitors` | no | Array of strings or `{ name: string, url?: string, regions?: string[] }` objects |
 
-**Response:** Created/updated brand object (`200`).
+**Idempotent retries (`Idempotency-Key`).** Send an optional `Idempotency-Key` header (trimmed, at most 256 characters; longer returns `400`; blank is treated as absent) so a retry of a create whose response was lost does not create a second brand or Semrush sub-workspace. The key is scoped to the organization. A retry whose first attempt already created the brand returns that brand with `201` and the response header `Idempotent-Replayed: true`; nothing is provisioned again, and the brand's own fields and child collections are re-applied from the request, so a first attempt that failed midway is repaired rather than replayed as-is. A replay is resolved before brand-name resolution. Its body omits `promptGeneration` (a replay does not report any generation job the original create started) and `publishPending` (transient provisioning output that is not persisted). Reusing a key with a different brand `name` returns `409` (`error: idempotencyKeyReused`). A key whose brand has since been deleted is ignored and never resurrects it. The key only takes effect on the Semrush create paths; for a flat-mode organization a retry relies on name resolution alone. Concurrent requests with the same key before the brand exists are not coalesced. Without the header behaviour is unchanged.
+
+**Response:** Created/updated brand object (`201`, including an `Idempotency-Key` replay).
 
 ---
 

@@ -3417,25 +3417,40 @@ describe('brands-storage', () => {
       expect(client.capturedCalls.delete).to.deep.equal([]);
     });
 
-    for (const constraint of ['brands_pkey', 'brands_semrush_sub_workspace_id_key']) {
-      it(`does not misreport ${constraint} as a provisioning name collision`, async () => {
-        const client = createCapturingClient({
-          brands: [
-            { data: null, error: null },
-            { data: null, error: { code: '23505', message: `duplicate key ${constraint}` } },
-          ],
-        });
-        await expect(upsertBrand({
-          organizationId: ORG_ID,
-          brand: { name: 'TestBrand', status: 'pending' },
-          forceBrandId: constraint === 'brands_pkey' ? BRAND_ID : null,
-          semrushSubWorkspaceId: 'workspace',
-          postgrestClient: client,
-        })).to.be.rejectedWith(`Failed to upsert brand: duplicate key ${constraint}`);
-        expect(client.capturedCalls.upsert).to.deep.equal([]);
-        expect(client.capturedCalls.delete).to.deep.equal([]);
+    it('maps a concurrent duplicate brands_pkey insert to a 409, not a provisioning name collision', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: null, error: { code: '23505', message: 'duplicate key brands_pkey' } },
+        ],
       });
-    }
+      await expect(upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'TestBrand', status: 'pending' },
+        forceBrandId: BRAND_ID,
+        semrushSubWorkspaceId: 'workspace',
+        postgrestClient: client,
+      })).to.be.rejected.and.eventually.include({ status: 409, code: 'brand_id_conflict' });
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
+
+    it('does not misreport brands_semrush_sub_workspace_id_key as a provisioning name collision', async () => {
+      const client = createCapturingClient({
+        brands: [
+          { data: null, error: null },
+          { data: null, error: { code: '23505', message: 'duplicate key brands_semrush_sub_workspace_id_key' } },
+        ],
+      });
+      await expect(upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'TestBrand', status: 'pending' },
+        semrushSubWorkspaceId: 'workspace',
+        postgrestClient: client,
+      })).to.be.rejectedWith('Failed to upsert brand: duplicate key brands_semrush_sub_workspace_id_key');
+      expect(client.capturedCalls.upsert).to.deep.equal([]);
+      expect(client.capturedCalls.delete).to.deep.equal([]);
+    });
 
     it('fails closed on an ordinary name collision hidden by the replica', async () => {
       const client = createCapturingClient({

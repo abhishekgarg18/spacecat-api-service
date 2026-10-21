@@ -105,6 +105,11 @@ import {
 } from '../support/brands-storage.js';
 import { createBrandSiteAmbiguityResponse } from '../support/brand-site-ambiguity.js';
 import {
+  IDEMPOTENCY_KEY_MAX_LENGTH,
+  deriveIdempotentBrandId,
+  readIdempotencyKey,
+} from '../support/brand-idempotency.js';
+import {
   FACS_GROUP_LIMIT_EXCEEDED_CODE,
   listViewableResourceIds,
   resolveSubjectGroupIds,
@@ -2627,6 +2632,51 @@ function BrandsController(ctx, log, env) {
       const { postgrestClient } = context.dataAccess.services;
       const updatedBy = context.attributes?.authInfo?.profile?.email || 'system';
 
+      // Idempotent create (LLMO-8443). Opt-in by header: with no (or a blank) key every
+      // step below is exactly the pre-existing behaviour. The key addresses a brand by
+      // (org, key) and composes with main's (org, brand name) resolution:
+      //   1. key replay FIRST — a retry of a create that already landed returns that brand
+      //      and never re-enters provisioning. This MUST stay ahead of the name lookup.
+      //   2. assertPrimarySiteAvailable below — name-based resolution, unchanged.
+      //   3. one id assignment where provisioning picks the row id; a name match always
+      //      wins over the derived id (name uniqueness is the business invariant).
+      const idempotencyKey = readIdempotencyKey(context);
+      if (idempotencyKey !== null && idempotencyKey.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
+        return badRequest(`Idempotency-Key must not exceed ${IDEMPOTENCY_KEY_MAX_LENGTH} characters`);
+      }
+      let idempotentBrandId = idempotencyKey === null
+        ? null : deriveIdempotentBrandId(spaceCatId, idempotencyKey);
+      let idempotentReplay = false;
+      if (idempotentBrandId) {
+        // Scoped to this org (and the derived id already embeds it), so a key can never
+        // address another organization's brand.
+        const replay = await getBrandById(spaceCatId, idempotentBrandId, postgrestClient);
+        if (replay && ['active', 'pending'].includes(replay.status)) {
+          log.info('brands: idempotent create replay - re-applying the create to the existing brand', {
+            spaceCatId, brandId: replay.id,
+          });
+          if (replay.name !== brandData.name) {
+            const message = 'Idempotency-Key was reused with a different brand request';
+            return createResponse({
+              error: 'idempotencyKeyReused',
+              message,
+            }, 409, { [HEADER_ERROR]: cleanupHeaderValue(message) });
+          }
+          // Not an early return: the first attempt inserts the brand row and THEN syncs its
+          // child collections (no transaction), so a create that failed midway leaves a row
+          // with missing children. The replay continues through the normal write path, which
+          // resolves this brand by name, skips provisioning when it is already bound and
+          // re-syncs the children, exactly like a key-less retry.
+          idempotentReplay = true;
+        } else if (replay) {
+          // The key was spent on a brand that has since been deleted. Never resurrect it
+          // (and never hand a tombstone's data back): drop the key's identity and let the
+          // request run as a plain, key-less create, so the derived id is not forced onto a
+          // row whose primary key is already taken.
+          idempotentBrandId = null;
+        }
+      }
+
       if (brandData.competitors !== undefined) {
         brandData.competitors = await prepareBrandCompetitors({
           competitors: brandData.competitors,
@@ -2726,9 +2776,12 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         log,
       });
-      // Match the writer's non-null binding class, including legacy blank pointers.
-      const alreadyProvisioned = existing?.status === 'active'
-        && existing.semrush_sub_workspace_id != null;
+      // Match the writer's non-null binding class, including legacy blank pointers. On an
+      // idempotent replay the lifecycle status is irrelevant: a bound sub-workspace means
+      // provisioning already ran, so a brand stored `pending` for want of an anchor site must
+      // not be provisioned a second time.
+      const alreadyProvisioned = existing?.semrush_sub_workspace_id != null
+        && (existing.status === 'active' || idempotentReplay);
       const deferProvisioning = resolveBrandUpsertStatus(existing, brandData.status) === 'pending';
       let skipReason = null;
       if (alreadyProvisioned) {
@@ -2768,7 +2821,7 @@ function BrandsController(ctx, log, env) {
             socialAccounts: brandData.socialAccounts,
             earnedContent: brandData.earnedContent,
           };
-          provisionedBrandId = existing?.id || randomUUID();
+          provisionedBrandId = existing?.id || idempotentBrandId || randomUUID();
           const provisioned = await provisionBrandSubworkspace(context, {
             spaceCatId,
             brandId: provisionedBrandId,
@@ -2834,7 +2887,7 @@ function BrandsController(ctx, log, env) {
           // no project is provisioned. Markets are added afterwards from the Markets
           // tab. The brand is anchored by its primary site (baseSiteId, persisted by
           // upsertBrand below) AND by its Semrush sub-workspace.
-          provisionedBrandId = existing?.id || randomUUID();
+          provisionedBrandId = existing?.id || idempotentBrandId || randomUUID();
           const bare = await provisionBrandSubworkspaceBare(context, {
             spaceCatId,
             brandId: provisionedBrandId,
@@ -2948,6 +3001,7 @@ function BrandsController(ctx, log, env) {
           ...(brandPromptGeneration ? { promptGeneration: brandPromptGeneration } : {}),
         },
         201,
+        idempotentReplay ? { 'idempotent-replayed': 'true' } : undefined,
       );
     } catch (error) {
       if (error?.code === 'brand_status_demotion_not_allowed') {

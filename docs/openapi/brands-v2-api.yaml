@@ -167,12 +167,49 @@ v2-brands-for-org:
       replace transactional database enforcement. The existing uniqueness index
       continues to reject a second binding until the coordinated migration.
 
+      **Idempotent retries (`Idempotency-Key`).** Send an optional `Idempotency-Key`
+      header so a retry of a create whose response was lost does not create a second
+      brand or Semrush sub-workspace. The key is scoped to the organization: the same
+      key in another organization addresses a different brand. A retry whose first
+      attempt already created the brand returns that brand with `201` and the response
+      header `Idempotent-Replayed: true`; nothing is provisioned again, and the brand's own
+      fields and child collections are re-applied from the request, so a first attempt that
+      failed midway is repaired rather than replayed as-is. A replay
+      is resolved FIRST, before brand-name resolution: a replay with the same name returns the
+      key's brand even if a different brand now also holds that name. The body omits `promptGeneration`, because a replay does not report any generation job the
+      original create started, and `publishPending`, which is transient
+      provisioning output that is not persisted and so cannot be reproduced. A key reused with a
+      different brand `name` than the one it created returns `409`
+      (`error: idempotencyKeyReused`) instead of the first brand. Only when the key has no live brand does name
+      resolution apply, unchanged: an existing non-deleted brand with the requested name is
+      the one resolved (no duplicate, no `409`), and a new brand otherwise takes the key's
+      derived id. A key whose brand has since been deleted is ignored and never resurrects it.
+      The derived id is only assigned on the Semrush create paths (a picked `semrushMarket` or
+      the bare Semrush create); for an organization in flat mode the key finds nothing to
+      replay and a retry relies on name resolution alone. A blank or whitespace-only header is
+      treated as absent; keys are trimmed and limited to 256 characters (longer returns
+      `400`). Without the header behaviour is unchanged. Requests that run concurrently with
+      the first attempt (before the brand exists) are not coalesced: the loser can already
+      have created its own Semrush sub-workspace before it collides on the brand id.
+
       **Note:** The current implementation always returns 201 regardless of
       create vs update. Per HTTP semantics, upsert-update should return 200.
     operationId: createBrandForOrgV2
     security:
       - session_token: []
       - api_key: []
+    parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: |
+          Client-generated key (maximum 256 characters, trimmed; blank is ignored)
+          identifying one create attempt. Generate a fresh key per user action and
+          reuse it only to retry that same action.
+        schema:
+          type: string
+          maxLength: 256
+          example: 'b0a3f6c2-6f43-4d6e-9d57-6a1f3c9e2d11'
     requestBody:
       required: true
       content:
@@ -181,7 +218,17 @@ v2-brands-for-org:
             $ref: './schemas.yaml#/V2BrandInput'
     responses:
       '201':
-        description: Brand created (or updated via upsert)
+        description: |
+          Brand created (or updated via upsert). When an `Idempotency-Key` replay finds
+          the brand the original attempt created, that brand is re-applied and returned (without
+          `promptGeneration` or `publishPending`) with the response header `Idempotent-Replayed: true`.
+        headers:
+          Idempotent-Replayed:
+            description: Present with value `true` only when the response is an `Idempotency-Key` replay.
+            schema:
+              type: string
+              enum:
+                - 'true'
         content:
           application/json:
             schema:
@@ -201,6 +248,8 @@ v2-brands-for-org:
         description: |
           Conflict. One of (disambiguated by the `code` field in the response body,
           where present):
+          - The `Idempotency-Key` was already used to create a brand with a different
+            `name` (`error: idempotencyKeyReused`). Use a fresh key for a different create.
           - Shared-site rollout is disabled for the organization
             (`code: shared_sites_not_enabled`).
           - A by-name upsert matched an existing **active** brand and the supplied

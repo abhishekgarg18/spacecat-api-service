@@ -2885,6 +2885,13 @@ export async function upsertBrand({
       err.code = provisioned ? 'brand_name_conflict' : 'brand_stale_write';
       throw err;
     }
+    if (error.code === '23505' && error.message?.includes('brands_pkey')) {
+      // A concurrent request already inserted this client-minted id: a conflict, not a 500.
+      const err = new Error('A brand with this id already exists - reload the current brand before retrying.');
+      err.status = 409;
+      err.code = 'brand_id_conflict';
+      throw err;
+    }
     rethrowCheckViolation(error, `Failed to upsert brand: ${error.message}`);
   }
   if (!upserted) {

@@ -1096,6 +1096,57 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
     });
   });
 
+  // ORG_1 is serenity-active (seed-data/feature-flags.js), so a non-pending create is a
+  // Semrush create: provisioning picks the row id, and that is where the key's derived id
+  // is applied. A flat-mode org would leave the key inert, and a pending create defers
+  // provisioning, so neither can show a replay. No baseSiteId: the unanchored brand is
+  // stored pending, which a replay accepts, and no primary site is occupied.
+  describe('Brands v2 idempotent create via Idempotency-Key (LLMO-8443)', () => {
+    before(async () => {
+      await resetData();
+      clearSerenityFlagCache();
+    });
+
+    it('replays the first brand for the same key, never replays a deleted one, and 409s on a different name', async () => {
+      const http = getHttpClient();
+      const path = `/v2/orgs/${ORG_1_ID}/brands`;
+      const NAME = 'Idempotent Create IT';
+      const headers = { 'Idempotency-Key': 'it-create-attempt-1' };
+      const countByName = async (name) => {
+        const list = await http.admin.get(path);
+        expect(list.status).to.equal(200);
+        return list.body.brands.filter((b) => b.name === name).length;
+      };
+
+      const first = await http.admin.post(path, { name: NAME }, headers);
+      expect(first.status).to.equal(201);
+      expect(first.headers.get('idempotent-replayed')).to.equal(null);
+      const brandId = first.body.id;
+
+      const replay = await http.admin.post(path, { name: NAME }, headers);
+      expect(replay.status).to.equal(201);
+      expect(replay.headers.get('idempotent-replayed')).to.equal('true');
+      expect(replay.body.id).to.equal(brandId);
+      expect(await countByName(NAME)).to.equal(1);
+
+      const reused = await http.admin.post(path, { name: 'Another Name' }, headers);
+      expect(reused.status).to.equal(409);
+      expect(reused.body.error).to.equal('idempotencyKeyReused');
+      expect(await countByName('Another Name')).to.equal(0);
+
+      const deleted = await http.admin.delete(`${path}/${brandId}`);
+      expect(deleted.status).to.equal(204);
+
+      // The key's brand is gone: it is never resurrected, and the request runs as a
+      // plain create that gets a fresh id.
+      const again = await http.admin.post(path, { name: NAME }, headers);
+      expect(again.status).to.equal(201);
+      expect(again.headers.get('idempotent-replayed')).to.equal(null);
+      expect(again.body.id).to.not.equal(brandId);
+      expect(await countByName(NAME)).to.equal(1);
+    });
+  });
+
   describe('Brands v2 primary-site re-point (serenity-docs#349)', () => {
     // Per-test reset: test 1 moves BRAND_1 off SITE_1, which test 2 relies on
     // still being BRAND_1's active primary.

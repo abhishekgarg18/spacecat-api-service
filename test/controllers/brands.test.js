@@ -24,6 +24,7 @@ import sinon, { stub } from 'sinon';
 import esmock from 'esmock';
 
 import BrandsController from '../../src/controllers/brands.js';
+import { deriveIdempotentBrandId } from '../../src/support/brand-idempotency.js';
 import { BRAND_SITE_AMBIGUOUS_MESSAGE, updateBrand as persistBrand } from '../../src/support/brands-storage.js';
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
 import { toPublishPendingError } from '../../src/support/serenity/errors.js';
@@ -9258,6 +9259,314 @@ describe('Brands Controller', () => {
         expect(client.from.withArgs('brands')).to.have.been.calledOnce;
         expect(provision).to.not.have.been.called;
         expect(bare).to.not.have.been.called;
+      });
+
+      describe('idempotent create (Idempotency-Key, LLMO-8443)', () => {
+        const KEY = 'create-brand-attempt-1';
+        const OTHER_ORG = '11111111-2222-4333-8444-555555555555';
+        const EXISTING_ID = 'e0000000-0000-4000-8000-000000000001';
+        const SITES = [
+          ['market site', { ...semrushData, name: 'Idem Brand' }, 'provision'],
+          ['bare site', { name: 'Idem Brand' }, 'bare'],
+        ];
+
+        // Answers brand lookups by id (replay) and by name (assertPrimarySiteAvailable)
+        // separately, honouring the organization filter like PostgREST would.
+        function idemClient({
+          byId = {}, byName = null, idError = null, flagError = null,
+        } = {}) {
+          const lookups = { id: [], name: [] };
+          const client = {
+            lookups,
+            from: sinon.stub().callsFake((table) => {
+              const filters = {};
+              const chain = {
+                select: sinon.stub().returnsThis(),
+                neq: sinon.stub().returnsThis(),
+                eq: sinon.stub().callsFake((col, val) => {
+                  filters[col] = val;
+                  return chain;
+                }),
+                maybeSingle: sinon.stub().callsFake(async () => {
+                  if (table !== 'brands') {
+                    return { data: null, error: null };
+                  }
+                  if (filters.id !== undefined) {
+                    lookups.id.push({ ...filters });
+                    const row = byId[filters.id];
+                    return {
+                      data: row && row.organization_id === filters.organization_id ? row : null,
+                      error: idError,
+                    };
+                  }
+                  lookups.name.push({ ...filters });
+                  return { data: byName, error: null };
+                }),
+                then: (resolve) => resolve({ data: [], count: 0, error: table === 'brands' ? null : flagError }),
+              };
+              return chain;
+            }),
+          };
+          return client;
+        }
+
+        const row = (overrides) => ({
+          id: EXISTING_ID,
+          organization_id: ORGANIZATION_ID,
+          name: 'Idem Brand',
+          status: 'active',
+          origin: 'human',
+          ...overrides,
+        });
+
+        async function create({
+          client, data, headers, orgId = ORGANIZATION_ID,
+        }) {
+          const provision = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1', projectId: null });
+          const bare = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' });
+          const upsert = sinon.stub().resolves({ id: 'persisted', name: 'Idem Brand' });
+          const controller = await buildController({
+            provisionBrandSubworkspace: provision,
+            provisionBrandSubworkspaceBare: bare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: orgId },
+            data,
+            pathInfo: { headers: headers || {} },
+            dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
+          });
+          return {
+            response, provision, bare, upsert,
+          };
+        }
+
+        SITES.forEach(([label, data, which]) => {
+          describe(`${label}`, () => {
+            const provisioned = (r) => (which === 'provision' ? r.provision : r.bare);
+
+            it('without a key mints a random id and never looks a brand up by id', async () => {
+              const client = idemClient();
+              const r = await create({ client, data });
+              expect(r.response.status).to.equal(201);
+              const { brandId } = provisioned(r).firstCall.args[1];
+              expect(brandId).to.match(/^[0-9a-f-]{36}$/);
+              expect(brandId).to.not.equal(deriveIdempotentBrandId(ORGANIZATION_ID, KEY));
+              expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(brandId);
+              expect(client.lookups.id).to.have.length(0);
+            });
+
+            it('with a key and no name match provisions under the derived id', async () => {
+              const client = idemClient();
+              const r = await create({ client, data, headers: { 'Idempotency-Key': KEY } });
+              const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+              expect(r.response.status).to.equal(201);
+              expect(provisioned(r).firstCall.args[1].brandId).to.equal(derived);
+              expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(derived);
+              expect(client.lookups.id).to.deep.equal([
+                { organization_id: ORGANIZATION_ID, id: derived },
+              ]);
+            });
+
+            it('with a key AND a different-id name match resolves to the existing id (no duplicate, no 409)', async () => {
+              const client = idemClient({
+                byName: {
+                  id: EXISTING_ID, site_id: null, status: 'pending', semrush_sub_workspace_id: null,
+                },
+              });
+              const r = await create({ client, data, headers: { 'Idempotency-Key': KEY } });
+              expect(r.response.status).to.equal(201);
+              expect(provisioned(r).calledOnce).to.equal(true);
+              expect(provisioned(r).firstCall.args[1].brandId).to.equal(EXISTING_ID);
+              expect(r.upsert.calledOnce).to.equal(true);
+              expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(EXISTING_ID);
+            });
+
+            it('re-applies the create to an already-created brand: no re-provisioning, children re-synced', async () => {
+              const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+              const client = idemClient({
+                byId: { [derived]: row({ id: derived, name: data.name }) },
+                byName: {
+                  id: derived, status: 'active', semrush_sub_workspace_id: 'ws-1', name: data.name,
+                },
+              });
+              const r = await create({ client, data, headers: { 'idempotency-key': KEY } });
+              expect(r.response.status).to.equal(201);
+              expect(r.response.headers.get('idempotent-replayed')).to.equal('true');
+              expect(r.provision).to.not.have.been.called;
+              expect(r.bare).to.not.have.been.called;
+              expect(r.upsert).to.have.been.calledOnce;
+            });
+
+            it('a keyed retry after a failed first write re-runs the write instead of replaying a partial brand', async () => {
+              const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+              const client = idemClient({
+                byId: { [derived]: row({ id: derived, name: data.name, status: 'pending' }) },
+                byName: {
+                  id: derived, status: 'pending', semrush_sub_workspace_id: null, name: data.name,
+                },
+              });
+              const r = await create({ client, data, headers: { 'idempotency-key': KEY } });
+              expect(r.response.headers.get('idempotent-replayed')).to.equal('true');
+              expect(r.upsert).to.have.been.calledOnce;
+              expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(derived);
+            });
+
+            it('a keyed retry of a brand stored pending (no anchor site) with a bound sub-workspace does not provision again', async () => {
+              const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+              const client = idemClient({
+                byId: { [derived]: row({ id: derived, name: data.name, status: 'pending' }) },
+                byName: {
+                  id: derived,
+                  status: 'pending',
+                  semrush_sub_workspace_id: 'ws-bound',
+                  name: data.name,
+                },
+              });
+              const r = await create({ client, data, headers: { 'idempotency-key': KEY } });
+              expect(r.response.status).to.equal(201);
+              expect(r.response.headers.get('idempotent-replayed')).to.equal('true');
+              expect(r.provision).to.not.have.been.called;
+              expect(r.bare).to.not.have.been.called;
+              expect(r.upsert).to.have.been.calledOnce;
+              const args = r.upsert.firstCall.args[0];
+              expect(args).to.not.have.property('forceBrandId');
+              expect(args).to.not.have.property('semrushSubWorkspaceId');
+            });
+          });
+        });
+
+        it('answers 409 when the key is reused with a different brand name', async () => {
+          const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+          const client = idemClient({ byId: { [derived]: row({ id: derived, name: 'First Brand' }) } });
+          const r = await create({
+            client, data: { name: 'Second Brand' }, headers: { 'Idempotency-Key': KEY },
+          });
+          expect(r.response.status).to.equal(409);
+          expect(r.response.headers.get('idempotent-replayed')).to.equal(null);
+          const body = await r.response.json();
+          expect(body.error).to.equal('idempotencyKeyReused');
+          expect(JSON.stringify(body)).to.not.include('First Brand');
+          expect(r.bare).to.not.have.been.called;
+          expect(r.upsert).to.not.have.been.called;
+        });
+
+        ['deleted', 'ignored'].forEach((status) => {
+          it(`never replays or resurrects a ${status} brand: the key is dropped and a plain create runs`, async () => {
+            const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+            const client = idemClient({
+              byId: { [derived]: row({ id: derived, status, name: 'Gone Brand' }) },
+            });
+            const r = await create({
+              client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': KEY },
+            });
+            expect(r.response.status).to.equal(201);
+            expect(r.response.headers.get('idempotent-replayed')).to.equal(null);
+            expect((await r.response.json()).name).to.equal('Idem Brand');
+            const { brandId } = r.bare.firstCall.args[1];
+            expect(brandId).to.not.equal(derived);
+            expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(brandId);
+          });
+        });
+
+        it('a deleted tombstone does not stop a same-name match from winning', async () => {
+          const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+          const client = idemClient({
+            byId: { [derived]: row({ id: derived, status: 'deleted' }) },
+            byName: {
+              id: EXISTING_ID, site_id: null, status: 'pending', semrush_sub_workspace_id: null,
+            },
+          });
+          const r = await create({
+            client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': KEY },
+          });
+          expect(r.bare.firstCall.args[1].brandId).to.equal(EXISTING_ID);
+        });
+
+        it('isolates keys per organization', async () => {
+          // The same key derives a different id per org, and the lookup is org-scoped, so
+          // another org's brand cannot be addressed or replayed.
+          const otherOrgId = deriveIdempotentBrandId(OTHER_ORG, KEY);
+          const ownId = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+          expect(otherOrgId).to.not.equal(ownId);
+          const client = idemClient({
+            byId: {
+              [otherOrgId]: row({ id: otherOrgId, organization_id: OTHER_ORG, name: 'Secret' }),
+              // Even a row that sits exactly at this org's derived id but belongs to another
+              // org is invisible to the org-scoped lookup.
+              [ownId]: row({ id: ownId, organization_id: OTHER_ORG, name: 'Secret' }),
+            },
+          });
+          const r = await create({
+            client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': KEY },
+          });
+          expect(r.response.status).to.equal(201);
+          expect(JSON.stringify(await r.response.json())).to.not.include('Secret');
+          expect(client.lookups.id[0].organization_id).to.equal(ORGANIZATION_ID);
+          expect(r.bare).to.have.been.calledOnce;
+        });
+
+        ['', '   '].forEach((blank) => {
+          it(`treats a blank key (${JSON.stringify(blank)}) as no key`, async () => {
+            const client = idemClient();
+            const r = await create({
+              client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': blank },
+            });
+            expect(r.response.status).to.equal(201);
+            expect(client.lookups.id).to.have.length(0);
+            const { brandId } = r.bare.firstCall.args[1];
+            expect(brandId).to.not.equal(deriveIdempotentBrandId(ORGANIZATION_ID, blank));
+          });
+        });
+
+        it('trims the key, so padded and bare keys address the same brand', async () => {
+          const client = idemClient();
+          const r = await create({
+            client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': `  ${KEY}  ` },
+          });
+          expect(r.bare.firstCall.args[1].brandId)
+            .to.equal(deriveIdempotentBrandId(ORGANIZATION_ID, KEY));
+        });
+
+        it('accepts a 256-character key and rejects a 257-character key before any work', async () => {
+          const ok = await create({
+            client: idemClient(), data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': 'k'.repeat(256) },
+          });
+          expect(ok.response.status).to.equal(201);
+
+          const client = idemClient();
+          const r = await create({
+            client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': 'k'.repeat(257) },
+          });
+          expect(r.response.status).to.equal(400);
+          expect((await r.response.json()).message).to.equal('Idempotency-Key must not exceed 256 characters');
+          expect(client.lookups.id).to.have.length(0);
+          expect(r.bare).to.not.have.been.called;
+          expect(r.upsert).to.not.have.been.called;
+        });
+
+        it('fails closed when the replay lookup errors (no create is attempted)', async () => {
+          const client = idemClient({ idError: { message: 'db down' } });
+          const r = await create({
+            client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': KEY },
+          });
+          expect(r.response.status).to.be.at.least(500);
+          expect(r.bare).to.not.have.been.called;
+          expect(r.upsert).to.not.have.been.called;
+        });
+
+        it('does not force the derived id onto a deferred (pending) create', async () => {
+          const client = idemClient();
+          const r = await create({
+            client,
+            data: { name: 'Idem Brand', status: 'pending' },
+            headers: { 'Idempotency-Key': KEY },
+          });
+          expect(r.response.status).to.equal(201);
+          expect(r.bare).to.not.have.been.called;
+          expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(null);
+        });
       });
 
       it('provisions the sub-workspace then creates the brand bound to it (201)', async () => {
