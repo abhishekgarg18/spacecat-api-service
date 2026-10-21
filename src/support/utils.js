@@ -1948,6 +1948,9 @@ export async function queueDeliveryConfigWriter(
  * @param {Object} context - Lambda context containing dataAccess, log, etc.
  * @param {Object} additionalParams - Additional parameters
  * @param {string} additionalParams.tier - Entitlement tier
+ * @param {string[]} [additionalParams.excludeAudits] - Profile audits to skip for this run:
+ *   neither enabled, disabled nor triggered. Used when an opportunity is served by another
+ *   engine (e.g. Mystique v2) so the v1 audit doesn't produce duplicate suggestions.
  * @param {boolean} [additionalParams.forceTierUpdate] - When true, allows the onboard
  *   command to promote a protected tier to the requested one. By default a PLG org's
  *   tier/entitlement/enrollment and audit config are fully preserved, and a PRE_ONBOARD org's
@@ -2416,7 +2419,13 @@ export const onboardSingleSite = async (
       );
     }
 
-    const auditTypes = Object.keys(profile.audits);
+    const excludedAudits = new Set(additionalParams.excludeAudits || []);
+    const auditTypes = Object.keys(profile.audits)
+      .filter((auditType) => !excludedAudits.has(auditType));
+    if (excludedAudits.size > 0) {
+      reportLine.excludedAudits = [...excludedAudits].join(', ');
+      await say(`:no_entry_sign: Excluded audits for this run: ${reportLine.excludedAudits}`);
+    }
 
     // Determine scheduledRun early so we only enable audits in config for paid/scheduled profiles
     const scheduledRun = additionalParams.scheduledRun !== undefined

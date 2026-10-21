@@ -32,6 +32,33 @@ The workflow consists of several components:
 - `profile` (optional): Profile name for configuration (defaults to 'demo')
 - `workflowWaitTime` (optional): Custom wait time in seconds for the workflow
 
+### Direct (non-interactive) onboarding
+
+`onboard site {site} [...]` normally posts a "Start Onboarding" button that opens a modal. Adding
+`--direct` skips the button and the modal and onboards immediately with the values given inline as
+`key=value` pairs. It runs the same `onboardSingleSite` as the modal submit, so callers that already
+know every value (e.g. Mystique posting on behalf of an operator) need no human click.
+
+```bash
+@spacecat onboard site https://www.example.com --direct imsOrgId=ABCDEF1234567890ABCDEF12@AdobeOrg profile=demo tier=FREE_TRIAL deliveryType=aem_cs authoringType=cs previewUrl=https://author-p12345-e67890.adobeaemcloud.com excludeAudits=alt-text,canonical requestedBy=user@example.com
+```
+
+| Key | Meaning |
+|---|---|
+| `imsOrgId` | IMS org; defaults to `DEMO_IMS_ORG` |
+| `profile` | profile from `static/onboard/profiles.json`; defaults to `demo` |
+| `tier` | entitlement tier; defaults to `FREE_TRIAL` |
+| `deliveryType` | `auto`, `aem_edge`, `aem_cs`, `aem_ams`, `other` |
+| `authoringType` | `documentauthoring`, `cs`, `cs/crosswalk`, `ams`; required with `previewUrl` |
+| `previewUrl` | AEM author/preview URL; sets `deliveryConfig` like the modal |
+| `waitTime` | workflow wait time in seconds (0–3600) |
+| `scheduledRun`, `force`, `forceTierUpdate` | `true` / `false`, same as the modal options |
+| `projectId`, `language`, `region` | same as the modal |
+| `excludeAudits` | comma-separated profile audits to skip for this run (not enabled, disabled or triggered), e.g. opportunities served by Mystique |
+| `requestedBy` | free text echoed in the Slack messages to attribute the request |
+
+Unknown keys, duplicate keys and invalid values are rejected before anything is written.
+
 ### Supported Profiles
 
 The system supports multiple profiles defined in `static/onboard/profiles.json`:

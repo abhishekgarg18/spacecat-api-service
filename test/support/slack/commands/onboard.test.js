@@ -898,4 +898,26 @@ describe('OnboardCommand', () => {
   afterEach(() => {
     sinon.restore();
   });
+
+  describe('Direct Onboarding', () => {
+    it('runs the direct onboarding instead of posting the modal button', async () => {
+      const runDirectOnboardStub = sinon.stub().resolves({ siteId: 'site-abc' });
+      const DirectOnboardCommand = await esmock(
+        '../../../../src/support/slack/commands/onboard.js',
+        {
+          '../../../../src/support/slack/commands/onboard-direct.js': {
+            isDirectOnboard: (args) => args.includes('--direct'),
+            runDirectOnboard: runDirectOnboardStub,
+          },
+        },
+      );
+      const args = ['https://example.com', '--direct', 'profile=demo'];
+
+      await DirectOnboardCommand(context).handleExecution(args, slackContext);
+
+      expect(runDirectOnboardStub).to.have.been.calledOnceWith(args, slackContext, context);
+      expect(slackContext.say).not.to.have.been.called;
+      esmock.purge(DirectOnboardCommand);
+    });
+  });
 });

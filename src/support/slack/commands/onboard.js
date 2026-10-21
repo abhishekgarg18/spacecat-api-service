@@ -28,6 +28,7 @@ import {
 import { onboardSingleSite as sharedOnboardSingleSite } from '../../utils.js';
 import { triggerBrandProfileAgent } from '../../brand-profile-trigger.js';
 import BaseCommand from './base.js';
+import { isDirectOnboard, runDirectOnboard } from './onboard-direct.js';
 
 import { createObjectCsvStringifier } from '../../../utils/slack/csvHelper.cjs';
 
@@ -62,6 +63,10 @@ function OnboardCommand(context) {
 
 *Batch Processing:* Upload a CSV file with ${PHRASES[1]} using the format:
 \`Site URL, IMS Org ID, [Reserved], Delivery Type, Authoring Type, Tier\`
+
+*Direct (non-interactive):* skip the modal by passing every value inline:
+\`${PHRASES[0]} {site} --direct imsOrgId=… profile=demo tier=FREE_TRIAL deliveryType=aem_cs authoringType=cs previewUrl=… excludeAudits=alt-text,canonical requestedBy=…\`
+Other keys: projectId, language, region, waitTime, scheduledRun, force, forceTierUpdate.
 `,
   });
 
@@ -265,6 +270,8 @@ function OnboardCommand(context) {
             await say(`:warning: Failed to upload the report to Slack: ${error.message}`);
           }
         });
+      } else if (isDirectOnboard(args)) {
+        await runDirectOnboard(args, slackContext, context);
       } else {
         // Handle backwards compatibility with command line arguments
         const [site, imsOrgId, profile, workflowWaitTime, tier, projectId, language, region] = args;
