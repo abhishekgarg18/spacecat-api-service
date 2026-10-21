@@ -607,7 +607,7 @@ name, and parent.
 | POST | `/serenity/prompts` | JSON bulk create accepts 1–50 caller-owned upstream `tagIds`; over-limit returns 409 and name-based `tags` is rejected. With org-level `LLMO/serenity_async_classification` enabled, `Idempotency-Key` on JSON (including `async: true`) or multipart `file` CSV (`geoTargetId`, `languageCode`) durably accepts a `promptImport` job and returns 202. JSON `async: true` with no key, or with the flag off, retains its legacy `classifyPrompts` job contract. | `createSerenityPrompts` |
 | PATCH | `/serenity/prompts/:semrushPromptId` | Update a prompt; body carries slice + text + a non-empty `tagIds`. A `tags` (name-based) key is rejected with 400. | `updateSerenityPrompt` |
 | POST | `/serenity/prompts/bulk-delete` | Delete prompts; body is `{ prompts: [{semrushPromptId, geoTargetId, languageCode}], reason?, note? }`. The optional removal `reason` (`inaccurate`, `off_focus`, `redundant`, `expired`, `other`) and free-text `note` (truncated at 500 chars) are recorded best-effort as one private product-feedback record (S3, ABV learning-data bucket, under `product_feedback/prompt_library/`), only for prompts this request actually removed. | `bulkDeleteSerenityPrompts` |
-| POST | `/serenity/prompts/finalize` | Submit async AIO publish for up to 50 caller-supplied (geoTargetId, languageCode) slices, resolved through the same org/brand/workspace authorization as prompt creation, then bounded-confirm via the dedicated publish-status endpoint. `done` is published; `running` or an in-flight conflict is pending; `failed`/`timed_out` or a repeatedly paused project fails that attempt. Recovery surface for deferred CSV-import batches left unpublished. | `finalizeSerenityPrompts` |
+| POST | `/serenity/prompts/finalize` | Start or confirm async AIO publish for up to 50 authorized slices. With `Idempotency-Key`, reserve each project durably, start it once, and confirm that attempt on replays for 24 hours; older `done` evidence never confirms newer writes. Unkeyed calls retain legacy start-on-each-call behavior. | `finalizeSerenityPrompts` |
 | POST | `/serenity/prompts/bulk-tags` | Validate mutation ids and enqueue an assign/remove set operation without scanning prompts synchronously. The request supplies exactly one cohort selector: a faceted `filter`, or 1–200 explicit `promptIds`. Filter mode freezes the normalized filter; id mode stores the ids and reports missing prompts as `promptNotFound`. The worker force-refreshes taxonomy and resolves the worker-time cohort under the 20,000-prompt ceiling; per-item over-limit sets fail loudly. Optional `Idempotency-Key` includes the cohort selector in the canonical request and replays it for 24 hours. Publish runs only after an update or an explicitly marked prior failed-publish recovery. | `bulkTagSerenityPrompts` |
 | GET | `/serenity/prompts/jobs/:jobId` | Poll `classifyPrompts`, `promptImport`, and bulk jobs. `COMPLETED` is terminal processing, not necessarily business success: inspect `result.outcome` and `publishResults`. Prompt-import row arrays are paged with `resultCursor`/`resultLimit` (up to 100 per array); `resultPage.counts` and `nextCursor` expose totals and continuation. Bulk-tag failures use separate `failureCursor`/`failureLimit`. | `getSerenityPromptsJobStatus` |
 | GET | `/serenity/markets` | List markets configured for the brand (incl. live `status`) | `listSerenityMarkets` |
@@ -622,6 +622,43 @@ name, and parent.
 | PUT | `/serenity/models` | Replace the AI-model set for one slice (publishes after change) | `updateSerenityModels` |
 | POST | `/serenity/activate` | Ordinary pending approval ensures only a sub-workspace. Slack-created pending brands may opt into `completeOnboarding` to provision explicit markets before activation; active brands support body-driven reactivation | `activateSerenityBrand` |
 | POST | `/serenity/deactivate` | Deactivate: decommission the sub-workspace + disconnect the brand back to flat mode | `deactivateSerenityBrand` |
+
+**Keyed finalize recovery:** deploy the durable keyed-finalize API before a UI relies
+on `Idempotency-Key` to turn retries into status-only confirmation. Keep one key for
+the publication operation, including inline-to-background recovery, and mint a new
+key for a new write. The claim is scoped to the authorized organization, caller,
+brand and workspace, and binds normalized slice pairs; changing slices returns
+409 `idempotencyConflict`. Invalid slices or an unresolved caller identity are
+rejected before reservation. Equivalent pair representations and ordering replay
+the same operation. An expired unique slot awaiting cleanup returns 503
+`finalizeOperationUnavailable`; retry the same key later rather than rotating it.
+Each project's pre-start status is saved before POST, and an observed fresh
+attempt identity is retained for subsequent reads. `running` remains pending;
+`done` confirms publication; `failed`/`timed_out` and definitive publish 4xx
+rejections are terminal for that key. Quota failure retains the legacy
+`publishQuotaExhausted` code and error log. A project-specific baseline, storage,
+or cleanup error is contained in that project's outcome; sibling work is awaited
+and its per-slice response is retained.
+No caller credentials or prompt text are persisted. The normal idempotency-key
+expiry cleanup reaps these records after 24 hours; automatic UI recovery must stay
+within that window (the edit tracker stops after 15 minutes).
+
+A conflicting start was definitively rejected and may be retried once the other
+publish settles. A lost start response, process death after reservation, or failed
+acceptance checkpoint cannot prove whether a publish started: keep it pending
+instead of starting another one. Such cases require explicit support recovery;
+never automatically rotate the operation key to work around uncertainty. When the
+upstream latest-attempt-only status cannot prove freshness, or changes after the
+attempt identity was observed, confirmation also stays pending rather than
+claiming success for an unrelated publish.
+
+Attempt pins and terminal confirmations are separately, uniquely reserved evidence
+records. Concurrent replays cannot overwrite a completed result or replace the
+first observed attempt with stale status. The strict attempt pin deliberately
+keeps an operation pending if the vendor's latest-only status moves to an
+unrelated attempt before this one can be confirmed; support must resolve that
+uncertainty instead of inferring success. This costs at most four small records
+for a single-project request (request, acceptance, observed attempt, terminal).
 
 **Durable prompt-import rollout:** `LLMO/serenity_async_classification` is an
 organization-level flag. When disabled, JSON remains synchronous (except the

@@ -5198,6 +5198,44 @@ describe('SerenityController', () => {
       expect(handlers.handleFinalizePrompts.firstCall.args[2]).to.equal(BRAND);
       expect(handlers.handleFinalizePrompts.firstCall.args[3]).to.equal(WORKSPACE);
       expect(handlers.handleFinalizePromptsSubworkspace).not.to.have.been.called;
+      expect(handlers.handleFinalizePrompts.firstCall.lastArg.finalizeProject).to.equal(undefined);
+    });
+
+    it('wires the durable finalize operation only when a key is provided', async () => {
+      const sandbox = sinon.createSandbox();
+      try {
+        handlers.handleFinalizePrompts.resolves({ slices: [] });
+        const ctx = fakeContext({
+          headers: { 'Idempotency-Key': 'edit-publication-1' },
+          data: { slices: [{ geoTargetId: 2840, languageCode: 'en' }] },
+        });
+        ctx.attributes.authInfo.getProfile = () => ({ user_id: 'caller-a' });
+        const create = sandbox.stub().callsFake(async ({ response, expiresAt }) => ({
+          getResponse: () => response,
+          getExpiresAt: () => expiresAt,
+        }));
+        ctx.dataAccess.IdempotencyKey = {
+          findActiveKey: sandbox.stub().resolves(null), create,
+        };
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const response = await controller.finalizePrompts(ctx);
+        expect(response.status).to.equal(200);
+        expect(create).to.have.been.calledOnce;
+        expect(create.firstCall.args[0]).to.include({ organizationId: ORG, status: 'processing' });
+        expect(handlers.handleFinalizePrompts.firstCall.lastArg.finalizeProject).to.be.a('function');
+      } finally {
+        sandbox.restore();
+      }
+    });
+
+    it('rejects an invalid finalize key before delegating to the publisher', async () => {
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.finalizePrompts(fakeContext({
+        headers: { 'idempotency-key': ' '.repeat(2) },
+        data: { slices: [{ geoTargetId: 2840, languageCode: 'en' }] },
+      }));
+      expect(response.status).to.equal(400);
+      expect(handlers.handleFinalizePrompts).not.to.have.been.called;
     });
 
     it('passes ai origin to synchronous creates from a service principal', async () => {

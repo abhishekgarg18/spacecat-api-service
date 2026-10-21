@@ -698,6 +698,23 @@ export async function findDeliveryType(url) {
   return detectAEMVersion(await resp.text());
 }
 
+/** Recognize a PostgreSQL uniqueness error through wrapped data-access causes.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isUniqueViolation(error) {
+  const seen = new Set();
+  let current = error;
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    if ('code' in current && current.code === '23505') {
+      return true;
+    }
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return false;
+}
+
 /**
  * Error class with a status code property. An optional machine-readable `code`
  * may be assigned by callers after construction (e.g. serenity handlers tag

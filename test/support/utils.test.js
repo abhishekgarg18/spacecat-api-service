@@ -41,6 +41,7 @@ import {
   getImsUserTokenStrict,
   getRawPromiseToken,
   resolveCallerImsUserId,
+  isUniqueViolation,
   sendGlobalImportRunMessage,
   triggerGlobalImportRun,
   triggerGeoExperimentImpactMeasurement,
@@ -51,6 +52,25 @@ use(chaiAsPromised);
 use(sinonChai);
 
 describe('utils', () => {
+  describe('isUniqueViolation', () => {
+    it('recognizes direct and wrapped PostgreSQL uniqueness errors', () => {
+      expect(isUniqueViolation({ code: '23505' })).to.equal(true);
+      expect(isUniqueViolation({ cause: { cause: { code: '23505' } } })).to.equal(true);
+    });
+
+    it('rejects other errors and non-object causes', () => {
+      expect(isUniqueViolation(new Error('database unavailable'))).to.equal(false);
+      expect(isUniqueViolation({ code: '42P01', cause: 'not an error object' })).to.equal(false);
+      expect(isUniqueViolation(null)).to.equal(false);
+    });
+
+    it('terminates safely on cyclic error causes', () => {
+      const error = new Error('cyclic');
+      error.cause = error;
+      expect(isUniqueViolation(error)).to.equal(false);
+    });
+  });
+
   describe('deriveProjectName', () => {
     it('should derive a project name from a url with path', () => {
       const baseURL = 'https://example.com/de';

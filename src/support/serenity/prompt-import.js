@@ -14,7 +14,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { parse } from 'csv';
-import { ErrorWithStatusCode } from '../utils.js';
+import { ErrorWithStatusCode, isUniqueViolation } from '../utils.js';
 import { createAndEnqueueJob } from './async-job-runner.js';
 import { MAX_PROMPT_TAG_IDS } from './handlers/markets.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from './job-types.js';
@@ -48,17 +48,6 @@ function missingPromptImportQueueError() {
   const error = codedError('Prompt import is temporarily unavailable', 503);
   error.code = 'configurationError';
   return error;
-}
-
-function isUniqueViolation(error) {
-  let current = error;
-  while (current) {
-    if (current.code === '23505') {
-      return true;
-    }
-    current = current.cause;
-  }
-  return false;
 }
 
 function idempotencyStorageKey(key) {

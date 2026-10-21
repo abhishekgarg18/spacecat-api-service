@@ -356,6 +356,21 @@ v2-serenity-prompts-finalize:
       publish-start conflict is pending so callers can retry after an in-flight
       operation settles.
 
+      With `Idempotency-Key`, each authorized project is started at most once
+      during a 24-hour operation window. Replays confirm the accepted attempt
+      using its saved pre-start baseline and observed attempt identity; they do
+      not start another publish or mistake an older `done` for completion.
+      A definitively rejected 409 start can be retried after the conflicting
+      publish settles. An interrupted start or failed acceptance checkpoint
+      remains pending rather than risking a duplicate publish. Use a new key
+      only for a genuinely new publication operation, not a status retry.
+      Unkeyed callers retain the legacy start-on-each-call behavior.
+      Keyed requests require a resolved caller identity and valid slices before
+      reserving a key. Slice order, duplicate pairs, numeric strings and object
+      property order do not change the canonical request. Definitive publish
+      4xx rejections (except timeout, rate limiting and the conflict case above)
+      are terminal failures, not indefinitely pending acceptance.
+
       The project for each slice is resolved through the same org/brand/workspace
       authorization used by prompt creation. The body carries only
       (geoTargetId, languageCode), never a caller-supplied project or workspace id.
@@ -366,6 +381,11 @@ v2-serenity-prompts-finalize:
     security:
       - session_token: []
     parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: Stable per publication operation; retain the same key across confirmation retries.
+        schema: { type: string, minLength: 1, maxLength: 256 }
       - name: serenityImportOperation
         in: query
         required: false
@@ -392,7 +412,14 @@ v2-serenity-prompts-finalize:
           organizations), or carry the legacy `is_llmo_administrator` claim.
       '404':
         description: Organization or brand not found, or serenity is not active for the organization.
+      '409':
+        description: Idempotency conflict (`idempotencyConflict`) — the same key was reused with different normalized slices.
       '500': { $ref: './responses.yaml#/500' }
+      '503':
+        description: >-
+          Operation storage unavailable, including an expired unique slot still
+          awaiting normal cleanup (`finalizeOperationUnavailable`). Retry the
+          same key later; do not mint a new key to bypass uncertainty.
 
 v2-serenity-prompt-by-id:
   parameters:

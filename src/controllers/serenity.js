@@ -102,6 +102,7 @@ import {
   handleFinalizePrompts,
   handleFinalizePromptsSubworkspace,
 } from '../support/serenity/handlers/prompts-finalize.js';
+import { createFinalizeOperation } from '../support/serenity/handlers/prompts-finalize-operation.js';
 import { getOrgPromptUsage as handleGetOrgPromptUsage } from '../support/serenity/handlers/prompt-usage.js';
 import {
   handleCreateTag,
@@ -1313,12 +1314,29 @@ function SerenityController(context, log, env) {
       }
       const imsToken = await resolveSemrushImsToken(ctx);
       const transport = buildTransport(ctx, imsToken);
+      const idempotencyKey = headerValue(ctx?.pathInfo?.headers, 'idempotency-key');
+      let finalizeProject;
+      if (idempotencyKey !== undefined) {
+        const { brandUuid, workspaceId } = auth;
+        if (!brandUuid || !workspaceId) {
+          throw new ErrorWithStatusCode('Finalize authorization scope unavailable', 503);
+        }
+        finalizeProject = await createFinalizeOperation(ctx, {
+          orgId: ctx.params.spaceCatId,
+          brandId: brandUuid,
+          workspaceId,
+          callerId: resolveCallerId(ctx),
+          idempotencyKey,
+          slices: ctx.data?.slices,
+        });
+      }
       const result = auth.mode === 'subworkspace'
         ? await handleFinalizePromptsSubworkspace(
           transport,
           /** @type {string} */ (auth.workspaceId),
           ctx.data || {},
           log,
+          { finalizeProject },
         )
         : await handleFinalizePrompts(
           transport,
@@ -1327,6 +1345,7 @@ function SerenityController(context, log, env) {
           /** @type {string} */ (auth.workspaceId),
           ctx.data || {},
           log,
+          { finalizeProject },
         );
       return createResponse(result, 200);
     } catch (e) {

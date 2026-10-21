@@ -1450,6 +1450,25 @@ export default function serenityTests(
       expect(again.body.slices[0].outcome).to.not.equal('failed');
     });
 
+    // Route/auth/body binding; the dedicated PostgreSQL idempotency suite also
+    // verifies project evidence rows and the exact upstream publish call count.
+    it('keyed finalize replays through real operation storage and rejects changed slices', async () => {
+      const created = await createUsMarket();
+      expect(created.status).to.equal(201);
+      await waitForPublishedMarket(getHttpClient().admin, base, created);
+      const headers = { 'Idempotency-Key': 'it-finalize-operation-317' };
+      const body = { slices: [{ geoTargetId: US_GEO, languageCode: 'en' }] };
+      const first = await getHttpClient().admin.post(`${base}/prompts/finalize`, body, headers);
+      expect(first.status, JSON.stringify(first.body)).to.equal(200);
+      const second = await getHttpClient().admin.post(`${base}/prompts/finalize`, body, headers);
+      expect(second.status, JSON.stringify(second.body)).to.equal(200);
+      expect(second.body.slices[0]).to.include({ geoTargetId: US_GEO, languageCode: 'en' });
+      const conflict = await getHttpClient().admin.post(`${base}/prompts/finalize`, {
+        slices: [{ geoTargetId: 2826, languageCode: 'en' }],
+      }, headers);
+      expect(conflict.status).to.equal(409);
+    });
+
     // In-place edit (serenity-docs#63, gate G1): PATCH edits the prompt via the
     // upstream rename + batch tag write, so the id survives the edit — the
     // response echoes it unchanged, the listing carries the new text under the

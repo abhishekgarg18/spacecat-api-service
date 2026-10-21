@@ -102,6 +102,24 @@ function assertSlices(rawSlices) {
   return rawSlices;
 }
 
+/** Validate keyed request slices before reserving a key, then canonicalize pairs.
+ * @param {unknown} rawSlices
+ * @returns {Array<{geoTargetId: number, languageCode: string}>}
+ */
+export function normalizeFinalizeSlices(rawSlices) {
+  const normalized = assertSlices(rawSlices).map((raw) => {
+    const slice = normalizeSlice(raw);
+    if (!slice) {
+      throw new ErrorWithStatusCode('geoTargetId and languageCode are required', 400);
+    }
+    return slice;
+  });
+  const pairs = new Map(normalized.map((slice) => [
+    sliceKey(slice.geoTargetId, slice.languageCode), slice,
+  ]));
+  return [...pairs.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, slice]) => slice);
+}
+
 /**
  * @param {{outcome: string, status: (string|null)}} confirm
  */
@@ -274,10 +292,20 @@ async function resolveAndFinalizeSlices(
   /** @type {Map<string, object>} */
   const resultByProjectId = new Map();
   await mapLimit(projectIds, BULK_CREATE_CONCURRENCY, async (projectId) => {
-    resultByProjectId.set(
-      projectId,
-      await finalizeProjectPublish(transport, semrushWorkspaceId, projectId, { ...options, log }),
-    );
+    const finalize = options.finalizeProject ?? finalizeProjectPublish;
+    try {
+      resultByProjectId.set(
+        projectId,
+        await finalize(transport, semrushWorkspaceId, projectId, { ...options, log }),
+      );
+    } catch (error) {
+      // Storage/transport failure for one project must not abort Promise.all and
+      // strand sibling publishers before their acceptance checkpoints finish.
+      log?.warn?.('finalizeProjectPublish: project recovery incomplete', {
+        projectId, status: error?.status,
+      });
+      resultByProjectId.set(projectId, { outcome: FINALIZE_OUTCOME.PENDING, publishStatus: null });
+    }
   });
 
   return resolved.map((r) => {

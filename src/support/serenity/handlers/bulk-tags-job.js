@@ -13,7 +13,7 @@
 // @ts-check
 
 import { createHash } from 'node:crypto';
-import { ErrorWithStatusCode } from '../../utils.js';
+import { ErrorWithStatusCode, isUniqueViolation } from '../../utils.js';
 import { createSerenityTransport } from '../rest-transport.js';
 import { ERROR_CODES, isUpstreamGone } from '../errors.js';
 import { resolveProject } from '../subworkspace-projects.js';
@@ -178,17 +178,6 @@ function acceptedJobResponse(job, replayed) {
       ...(['SUCCEEDED', 'PARTIAL_FAILURE'].includes(outcome) ? { outcome } : {}),
     },
   };
-}
-
-function isUniqueViolation(error) {
-  let current = error;
-  while (current) {
-    if (current.code === '23505') {
-      return true;
-    }
-    current = current.cause;
-  }
-  return false;
 }
 
 function assertSameIdempotentRequest(entry, hash) {
