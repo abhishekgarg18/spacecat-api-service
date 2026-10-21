@@ -53,10 +53,15 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
     it('returns empty rows and zero coverage for a site with no data', async () => {
       const res = await getHttpClient().admin.get(path(SITE_1_ID), LLMO);
       expect(res.status).to.equal(200);
+      // TODO(data-service#48): once the pinned image ships the total_* coverage
+      // columns, totals become { pageviews: 0, entries: 0, bounces: 0 } here.
+      // Until then the handler reports null rather than a misleading zero.
       expect(res.body).to.deep.equal({
         startDate: '2099-01-01',
         endDate: '2099-01-31',
+        trafficType: 'all',
         coverage: { daysWithData: 0, firstDate: null, lastDate: null },
+        totals: { pageviews: null, entries: null, bounces: null },
         rows: [],
       });
     });
@@ -122,6 +127,84 @@ export default function siteTrafficTests(getHttpClient, resetData, seedSiteTraff
       );
       expect(res.status).to.equal(200);
       expect(res.body.rows.map((r) => r.urlPath)).to.deep.equal(['/a']);
+    });
+
+    it('returns 400 for an invalid trafficType', async () => {
+      const res = await getHttpClient().admin.get(
+        path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&trafficType=organic'),
+        LLMO,
+      );
+      expect(res.status).to.equal(400);
+    });
+
+    it('returns 400 for an invalid traffic_type alias', async () => {
+      const res = await getHttpClient().admin.get(
+        path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&traffic_type=organic'),
+        LLMO,
+      );
+      expect(res.status).to.equal(400);
+    });
+
+    // TODO(data-service#48): these need p_traffic_type on the read RPCs, the
+    // traffic_type column and the total_* coverage columns. No released
+    // mysticat-data-service image has them yet; un-skip when the pin in
+    // test/it/postgres/docker-compose.yml moves to the release that does.
+    describe('trafficType and totals (pending data-service#48)', () => {
+      const seedBothCuts = () => seedSiteTraffic([
+        {
+          siteId: SITE_1_ID, date: '2099-01-10', urlPath: '/a', pageviews: 10, entries: 8, bounces: 2,
+        },
+        {
+          siteId: SITE_1_ID, date: '2099-01-11', urlPath: '/b', pageviews: 30, entries: 4, bounces: 1,
+        },
+        {
+          siteId: SITE_1_ID, date: '2099-01-10', urlPath: '/a', pageviews: 3, entries: 2, bounces: 1, trafficType: 'paid',
+        },
+      ]);
+
+      it.skip('serves only paid rows, coverage and totals for trafficType=paid', async () => {
+        seedBothCuts();
+        const res = await getHttpClient().admin.get(
+          path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&trafficType=paid'),
+          LLMO,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.trafficType).to.equal('paid');
+        expect(res.body.rows.map((r) => [r.urlPath, r.pageviews])).to.deep.equal([['/a', 3]]);
+        expect(res.body.coverage).to.deep.equal({
+          daysWithData: 1, firstDate: '2099-01-10', lastDate: '2099-01-10',
+        });
+        expect(res.body.totals).to.deep.equal({ pageviews: 3, entries: 2, bounces: 1 });
+      });
+
+      it.skip('accepts the traffic_type alias', async () => {
+        seedBothCuts();
+        const res = await getHttpClient().admin.get(
+          path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&traffic_type=paid'),
+          LLMO,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.trafficType).to.equal('paid');
+        expect(res.body.rows.map((r) => r.urlPath)).to.deep.equal(['/a']);
+      });
+
+      it.skip('returns uncapped site totals for the all cut, beyond pageSize', async () => {
+        seedBothCuts();
+        const res = await getHttpClient().admin.get(
+          path(SITE_1_ID, 'startDate=2099-01-01&endDate=2099-01-31&pageSize=1'),
+          LLMO,
+        );
+        expect(res.status).to.equal(200);
+        expect(res.body.trafficType).to.equal('all');
+        expect(res.body.rows).to.have.length(1);
+        expect(res.body.totals).to.deep.equal({ pageviews: 40, entries: 12, bounces: 3 });
+      });
+
+      it.skip('reports zero totals for a site with no data', async () => {
+        const res = await getHttpClient().admin.get(path(SITE_1_ID), LLMO);
+        expect(res.status).to.equal(200);
+        expect(res.body.totals).to.deep.equal({ pageviews: 0, entries: 0, bounces: 0 });
+      });
     });
 
     it('returns 400 without an x-product header', async () => {

@@ -6488,9 +6488,14 @@ site-traffic-by-url:
       Queries `rpc_site_traffic_by_url` and `rpc_site_traffic_coverage` against
       `site_traffic_adobe_analytics`.
 
-      Unlike the `referral-traffic` endpoints, these rows cover **all** traffic
-      to the site, not only traffic that arrived via an LLM citation. Use this
-      as the denominator for referral share.
+      Unlike the `referral-traffic` endpoints, these rows are not limited to
+      traffic that arrived via an LLM citation. The table holds two cuts,
+      selected with `trafficType`: `all` (every hit, the default; the
+      denominator for referral share) and `paid` (only hits whose Adobe
+      Analytics marketing channel is in the site's paid list; read by the Paid
+      Traffic Report). Rows and coverage always describe the same cut, and the
+      response echoes it as `trafficType` so callers can refuse rows of the
+      wrong cut.
 
       Rows are aggregated per `(host, urlPath)` over the date window and ranked
       by pageviews.
@@ -6541,6 +6546,14 @@ site-traffic-by-url:
         in: query
         description: 'Returns the top N rows by page views (default 100, max 1000). There is no offset or paging cursor — a larger `pageSize` is the only way to see further down the ranking. Aliases: page_size, limit'
         schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+      - name: trafficType
+        in: query
+        description: 'Traffic cut: `all` (default) or `paid`. Any other value returns `400`; there is no fallback, because serving all traffic to a paid caller would mislabel the numbers. A blank value counts as not set. If both `trafficType` and `traffic_type` are sent, the first non-blank one is used, and the request returns `400` when both are non-blank and differ. Alias: traffic_type'
+        schema: { type: string, enum: [all, paid], default: all }
+      - name: traffic_type
+        in: query
+        description: Snake_case alias for `trafficType`.
+        schema: { type: string, enum: [all, paid] }
     responses:
       '200':
         description: Site-wide per-URL performance rows
@@ -6551,7 +6564,8 @@ site-traffic-by-url:
       '400':
         description: |
           Invalid request: missing or unsupported `x-product` header (must be `ASO` or `LLMO`),
-          only one of `startDate`/`endDate` supplied, or a span wider than 62 days.
+          only one of `startDate`/`endDate` supplied, a span wider than 62 days, or a
+          `trafficType` other than `all` or `paid`.
         headers:
           X-Error:
             $ref: './headers.yaml#/xError'

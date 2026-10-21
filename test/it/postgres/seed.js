@@ -259,10 +259,12 @@ export function seedSiteTraffic(rows = []) {
   const statements = [
     'DELETE FROM site_traffic_adobe_analytics;',
     "CREATE TABLE IF NOT EXISTS site_traffic_adobe_analytics_itseed PARTITION OF site_traffic_adobe_analytics FOR VALUES FROM ('2099-01-01') TO ('2099-02-01');",
+    // traffic_type is only written when a row sets it, so seeding plain rows
+    // still works on an image that predates the column (data-service#48).
     ...rows.map((r) => 'INSERT INTO site_traffic_adobe_analytics '
-      + '(site_id, traffic_date, host, url_path, pageviews, entries, bounces, visitors) '
+      + `(site_id, traffic_date, host, url_path, pageviews, entries, bounces, visitors${r.trafficType ? ', traffic_type' : ''}) `
       + `VALUES ('${r.siteId}', '${r.date}', '${r.host ?? ''}', '${r.urlPath}', `
-      + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0}, ${r.visitors ?? 0});`),
+      + `${r.pageviews}, ${r.entries ?? 0}, ${r.bounces ?? 0}, ${r.visitors ?? 0}${r.trafficType ? `, '${r.trafficType}'` : ''});`),
   ];
   execSync(
     `docker exec ${POSTGRES_CONTAINER} psql -U postgres -d ${POSTGRES_DB} -v ON_ERROR_STOP=1 -c "${statements.join(' ')}"`,

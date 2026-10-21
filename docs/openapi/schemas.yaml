@@ -16950,8 +16950,15 @@ SiteTrafficByUrl:
       type: string
       format: date
       example: '2026-01-28'
+    trafficType:
+      type: string
+      enum: [all, paid]
+      description: The traffic cut `rows` and `coverage` describe (echoes the request, or `all`)
+      example: paid
     coverage:
       $ref: '#/SiteTrafficCoverage'
+    totals:
+      $ref: '#/SiteTrafficTotals'
     rows:
       type: array
       items:
@@ -16960,8 +16967,39 @@ SiteTrafficByUrl:
   required:
     - startDate
     - endDate
+    - trafficType
     - coverage
+    - totals
     - rows
+
+SiteTrafficTotals:
+  type: object
+  description: |
+    Site totals for the cut over the window, summed over every page (not
+    capped like `rows`), so a site with more pages than the page size still
+    gets true site-level figures. `entries` is the site's visit count (each
+    visit has one entry page) and `bounces / entries` is the site bounce rate.
+    Page-level visits are not summed: a visit counts once on every page it
+    touches. All zero when the window has no data. A total is `null` when
+    the data service does not report it yet (a deployment that predates site
+    totals), so it is never confused with a real zero.
+  properties:
+    pageviews:
+      type: [integer, 'null']
+      minimum: 0
+      example: 4335
+    entries:
+      type: [integer, 'null']
+      minimum: 0
+      example: 2810
+    bounces:
+      type: [integer, 'null']
+      minimum: 0
+      example: 1090
+  required:
+    - pageviews
+    - entries
+    - bounces
 
 SiteTrafficCoverage:
   type: object

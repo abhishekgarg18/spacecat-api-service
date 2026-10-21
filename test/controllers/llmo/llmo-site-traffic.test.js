@@ -529,13 +529,72 @@ describe('llmo-site-traffic by-url', () => {
     });
   });
 
-  it('reports zero coverage and null dates when the site has no data', async () => {
-    const client = makeRpcClient();
+  it('returns uncapped site totals from the coverage RPC', async () => {
+    const client = makeRpcClient(
+      { data: [rpcRow()], error: null },
+      {
+        data: [{
+          days_with_data: 7,
+          first_date: '2026-01-01',
+          last_date: '2026-01-07',
+          // PostgREST serialises BIGINT sums as strings for large values.
+          total_pageviews: '4335',
+          total_entries: 2810,
+          total_bounces: 1090,
+        }],
+        error: null,
+      },
+    );
+    const context = makeContext({ client });
+
+    const body = await (await handler(context)).json();
+
+    expect(body.totals).to.deep.equal({ pageviews: 4335, entries: 2810, bounces: 1090 });
+  });
+
+  it('reports zero coverage, zero totals and null dates when the site has no data', async () => {
+    const client = makeRpcClient({ data: [], error: null }, {
+      data: [{
+        days_with_data: 0,
+        first_date: null,
+        last_date: null,
+        total_pageviews: 0,
+        total_entries: 0,
+        total_bounces: 0,
+      }],
+      error: null,
+    });
     const context = makeContext({ client });
 
     const body = await (await handler(context)).json();
 
     expect(body.coverage).to.deep.equal({ daysWithData: 0, firstDate: null, lastDate: null });
+    expect(body.totals).to.deep.equal({ pageviews: 0, entries: 0, bounces: 0 });
+    expect(context.log.warn).to.not.have.been.called;
+  });
+
+  it('returns null totals and warns when the coverage RPC predates the total_* columns', async () => {
+    // NO_COVERAGE has no total_* keys, like a data service before data-service#48.
+    const client = makeRpcClient({ data: [rpcRow()], error: null });
+    const context = makeContext({ client });
+
+    const body = await (await handler(context)).json();
+
+    expect(body.totals).to.deep.equal({ pageviews: null, entries: null, bounces: null });
+    expect(context.log.warn).to.have.been.calledWithMatch(/total_\* columns/);
+  });
+
+  it('returns null only for the missing total, keeping the others', async () => {
+    const client = makeRpcClient({ data: [], error: null }, {
+      data: [{ days_with_data: 1, total_pageviews: '5', total_entries: null }],
+      error: null,
+    });
+    const context = makeContext({ client });
+
+    const body = await (await handler(context)).json();
+
+    expect(body.totals).to.deep.equal({ pageviews: 5, entries: 0, bounces: null });
+    expect(context.log.warn).to.have.been.called;
   });
 
   it('falls back to zero coverage if the coverage RPC returns no row', async () => {
@@ -545,6 +604,7 @@ describe('llmo-site-traffic by-url', () => {
     const body = await (await handler(context)).json();
 
     expect(body.coverage).to.deep.equal({ daysWithData: 0, firstDate: null, lastDate: null });
+    expect(body.totals).to.deep.equal({ pageviews: 0, entries: 0, bounces: 0 });
   });
 
   // -------------------------------------------------------------------------
@@ -604,5 +664,171 @@ describe('llmo-site-traffic by-url', () => {
 
     expect(response.status).to.equal(500);
     expect(context.log.error).to.have.been.calledWithMatch(/coverage/);
+  });
+  // -------------------------------------------------------------------------
+  // trafficType (design doc decision 11.12): all | paid
+  // -------------------------------------------------------------------------
+
+  it('omits p_traffic_type and echoes all when the caller does not ask for a type', async () => {
+    const client = makeRpcClient();
+    const context = makeContext({ client });
+
+    const response = await handler(context);
+    const body = await response.json();
+
+    expect(response.status).to.equal(200);
+    expect(body.trafficType).to.equal('all');
+    // Not sent at all, so a data service without the parameter still works.
+    expect(client.rpc.firstCall.args[1]).to.not.have.property('p_traffic_type');
+    expect(client.rpc.secondCall.args[1]).to.not.have.property('p_traffic_type');
+  });
+
+  it('passes trafficType=paid to both RPCs and echoes it', async () => {
+    const client = makeRpcClient();
+    const context = makeContext({ client, data: { trafficType: 'paid' } });
+
+    const response = await handler(context);
+    const body = await response.json();
+
+    expect(response.status).to.equal(200);
+    expect(body.trafficType).to.equal('paid');
+    // One shared parameter object: rows and coverage can never mix types.
+    expect(client.rpc.firstCall.args[1].p_traffic_type).to.equal('paid');
+    expect(client.rpc.secondCall.args[1].p_traffic_type).to.equal('paid');
+  });
+
+  it('sends an explicit all rather than dropping it', async () => {
+    const client = makeRpcClient();
+    const context = makeContext({ client, data: { trafficType: 'all' } });
+
+    const response = await handler(context);
+
+    expect(response.status).to.equal(200);
+    expect(client.rpc.firstCall.args[1].p_traffic_type).to.equal('all');
+    expect(client.rpc).to.have.been.calledWithMatch('rpc_site_traffic_coverage', { p_traffic_type: 'all' });
+  });
+
+  it('accepts snake_case traffic_type and normalises case and whitespace', async () => {
+    const client = makeRpcClient();
+    const context = makeContext({ client, data: { traffic_type: ' PAID ' } });
+
+    const response = await handler(context);
+    const body = await response.json();
+
+    expect(response.status).to.equal(200);
+    expect(body.trafficType).to.equal('paid');
+    expect(client.rpc.firstCall.args[1].p_traffic_type).to.equal('paid');
+  });
+
+  it('treats an empty trafficType as not given', async () => {
+    const client = makeRpcClient();
+    const context = makeContext({ client, data: { trafficType: '' } });
+
+    const response = await handler(context);
+    const body = await response.json();
+
+    expect(response.status).to.equal(200);
+    expect(body.trafficType).to.equal('all');
+    expect(client.rpc.firstCall.args[1]).to.not.have.property('p_traffic_type');
+  });
+
+  it('returns 400 for an unknown trafficType before reaching Postgres', async () => {
+    // No silent fallback: a paid caller served all-traffic rows would label
+    // every number wrong. owned/earned are the PTR's RUM vocabulary, not this
+    // table's.
+    const values = ['organic', 'owned', 'earned', 'paid,all'];
+    const results = await Promise.all(values.map(async (value) => {
+      const client = makeRpcClient();
+      const response = await handler(makeContext({ client, data: { trafficType: value } }));
+      return { client, response, body: await response.json() };
+    }));
+
+    for (const { client, response, body } of results) {
+      expect(response.status).to.equal(400);
+      expect(body.message).to.equal('trafficType must be one of: all, paid');
+      expect(client.rpc).to.not.have.been.called;
+    }
+  });
+
+  it('returns 400 for an unknown snake_case traffic_type too', async () => {
+    const client = makeRpcClient();
+    const context = makeContext({ client, data: { traffic_type: 'organic' } });
+
+    const response = await handler(context);
+
+    expect(response.status).to.equal(400);
+    expect(context.log.info).to.have.been.calledWithMatch(/rejected \(organic\)/);
+    expect(client.rpc).to.not.have.been.called;
+  });
+
+  it('logs a bounded, sanitized trafficType value', async () => {
+    const context = makeContext({ data: { trafficType: `${'x'.repeat(40)}<script>` } });
+
+    await handler(context);
+
+    const logged = context.log.info.firstCall.args[0];
+    expect(logged).to.not.include('<script>');
+    expect(logged).to.include('x'.repeat(32));
+  });
+
+  it('treats a whitespace-only trafficType as not given, like an empty one', async () => {
+    const client = makeRpcClient();
+    const response = await handler(makeContext({ client, data: { trafficType: '   ' } }));
+    const body = await response.json();
+
+    expect(response.status).to.equal(200);
+    expect(body.trafficType).to.equal('all');
+    expect(client.rpc.firstCall.args[1]).to.not.have.property('p_traffic_type');
+  });
+
+  it('falls through a blank trafficType to a non-blank traffic_type', async () => {
+    const client = makeRpcClient();
+    const response = await handler(makeContext({ client, data: { trafficType: '', traffic_type: 'paid' } }));
+    const body = await response.json();
+
+    expect(response.status).to.equal(200);
+    expect(body.trafficType).to.equal('paid');
+    expect(client.rpc.firstCall.args[1].p_traffic_type).to.equal('paid');
+    expect(client.rpc.secondCall.args[1].p_traffic_type).to.equal('paid');
+  });
+
+  it('accepts trafficType and traffic_type when they agree (case-insensitively)', async () => {
+    const client = makeRpcClient();
+    const response = await handler(makeContext({ client, data: { trafficType: 'Paid', traffic_type: 'paid' } }));
+
+    expect(response.status).to.equal(200);
+    expect((await response.json()).trafficType).to.equal('paid');
+  });
+
+  it('returns 400 when trafficType and traffic_type disagree', async () => {
+    const client = makeRpcClient();
+    const response = await handler(makeContext({ client, data: { trafficType: 'all', traffic_type: 'paid' } }));
+    const body = await response.json();
+
+    expect(response.status).to.equal(400);
+    expect(body.message).to.equal('trafficType and traffic_type disagree; send only one');
+    expect(client.rpc).to.not.have.been.called;
+  });
+
+  it('returns 400 for a repeated trafficType query parameter (array input)', async () => {
+    const client = makeRpcClient();
+    const response = await handler(makeContext({ client, data: { trafficType: ['all', 'paid'] } }));
+    const body = await response.json();
+
+    expect(response.status).to.equal(400);
+    expect(body.message).to.equal('trafficType must be one of: all, paid');
+    expect(client.rpc).to.not.have.been.called;
+  });
+
+  it('returns 400 for an invalid trafficType before the x-product and access checks', async () => {
+    const hasAccess = sandbox.spy(AccessControlUtil.prototype, 'hasAccess');
+    // No x-product header either: the trafficType error must win.
+    const context = makeContext({ headers: {}, data: { trafficType: 'organic' } });
+    const response = await handler(context);
+
+    expect(response.status).to.equal(400);
+    expect((await response.json()).message).to.equal('trafficType must be one of: all, paid');
+    expect(context.dataAccess.Site.findById).to.not.have.been.called;
+    expect(hasAccess).to.not.have.been.called;
   });
 });

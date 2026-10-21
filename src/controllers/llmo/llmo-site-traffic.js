@@ -13,8 +13,10 @@
 /**
  * Site-wide traffic endpoints.
  *
- * Reads `site_traffic_adobe_analytics` — Adobe Analytics page metrics for ALL
- * traffic on a site, unfiltered by referrer.
+ * Reads `site_traffic_adobe_analytics` — Adobe Analytics page metrics per URL,
+ * unfiltered by referrer, in two cuts: `all` (every hit) and `paid` (only hits
+ * whose AA marketing channel is in the site's paid list; read by the Paid
+ * Traffic Report). The caller picks one with `trafficType`.
  *
  * Deliberately NOT part of `llmo-referral-traffic.js`, for one reason that is
  * easy to miss: every referral handler runs through `getSiteAndValidateAccess`,
@@ -54,6 +56,11 @@ const MAX_LIMIT = 1000;
 // from understating the totals.
 const DEFAULT_WINDOW_DAYS = 28;
 
+// The two cuts the table holds. Deliberately not the PTR's RUM vocabulary
+// (owned|earned|paid): AA rows are never classified as owned or earned.
+const TRAFFIC_TYPES = ['all', 'paid'];
+const DEFAULT_TRAFFIC_TYPE = 'all';
+
 // `validateEntitlement` (access-control-util) throws these types when the caller
 // is simply not entitled. Everything else out of `hasAccess` is infrastructure.
 function isEntitlementDenial(error) {
@@ -80,6 +87,36 @@ function sanitizeForLog(value) {
   return value == null ? 'missing' : String(value).slice(0, 32).replace(/[^\w-]/g, '?');
 }
 
+/**
+ * `undefined` when the caller did not ask for a type; the validated value
+ * otherwise. Unlike pageSize there is no fallback: a paid caller silently served
+ * all-traffic rows would label every number wrong.
+ */
+function normalizeTrafficType(raw) {
+  return raw == null ? '' : String(raw).trim().toLowerCase();
+}
+
+/**
+ * Reads `trafficType` and its `traffic_type` alias. A blank value counts as
+ * not set, so the first non-blank one wins; when both are non-blank and
+ * disagree the request is ambiguous and is rejected rather than guessed.
+ */
+function parseTrafficType(camel, snake) {
+  const a = normalizeTrafficType(camel);
+  const b = normalizeTrafficType(snake);
+  if (a && b && a !== b) {
+    return { error: 'trafficType and traffic_type disagree; send only one' };
+  }
+  const value = a || b;
+  if (!value) {
+    return { value: undefined };
+  }
+  if (!TRAFFIC_TYPES.includes(value)) {
+    return { error: `trafficType must be one of: ${TRAFFIC_TYPES.join(', ')}` };
+  }
+  return { value };
+}
+
 function parseLimit(raw) {
   if (raw == null) {
     return DEFAULT_LIMIT;
@@ -97,6 +134,19 @@ function parseLimit(raw) {
  */
 function toNumber(value) {
   return value != null ? Number(value) : null;
+}
+
+/**
+ * A coverage row from a current data service always carries the total_*
+ * columns (0 for an empty window). A missing column means an older data
+ * service, so report null rather than a misleading zero. With no row at all
+ * the window has no data, so zero is right.
+ */
+function readTotal(row, column) {
+  if (!(column in row)) {
+    return Object.keys(row).length === 0 ? 0 : null;
+  }
+  return toNumber(row[column]) ?? 0;
 }
 
 /**
@@ -120,6 +170,13 @@ export function createSiteTrafficByUrlHandler() {
     if (rangeError) {
       log.info(`Site traffic by-url rejected (date range guardrail): ${rangeError}`);
       return badRequest(rangeError);
+    }
+
+    const q = context.data || {};
+    const trafficType = parseTrafficType(q.trafficType, q.traffic_type);
+    if (trafficType.error) {
+      log.info(`Site traffic by-url rejected (${sanitizeForLog(q.trafficType ?? q.traffic_type)}): ${trafficType.error}`);
+      return badRequest(trafficType.error);
     }
 
     const product = context.pathInfo?.headers?.[X_PRODUCT_HEADER];
@@ -155,16 +212,20 @@ export function createSiteTrafficByUrlHandler() {
       return forbidden(`Access denied: a valid ${product} entitlement for this site is required to view site traffic data`);
     }
 
-    const q = context.data || {};
     const defaults = defaultDateRange();
     const startDate = q.startDate || q.start_date || defaults.startDate;
     const endDate = q.endDate || q.end_date || defaults.endDate;
     const limit = parseLimit(q.pageSize ?? q.page_size ?? q.limit);
 
+    // One object for both RPCs, so rows and coverage can never mix types.
+    // p_traffic_type is sent only when the caller set it: the RPC defaults to
+    // 'all', so callers that omit it keep working against a data service that
+    // predates the parameter.
     const rpcParams = {
       p_site_id: siteId,
       p_start_date: startDate,
       p_end_date: endDate,
+      ...(trafficType.value ? { p_traffic_type: trafficType.value } : {}),
     };
     // Both read the same partitions for the same window, so run them together.
     // by_url sums days away; coverage is the only way a caller can tell that a
@@ -197,10 +258,23 @@ export function createSiteTrafficByUrlHandler() {
     const rows = data ?? [];
     // The RPC always returns exactly one row; fall back to "no data" defensively.
     const coverageRow = coverageResult.data?.[0] ?? {};
+    // Totals are null, not 0, when the coverage RPC predates the total_*
+    // columns: a zero next to real rows would read as a valid "no data" result.
+    const totals = {
+      pageviews: readTotal(coverageRow, 'total_pageviews'),
+      entries: readTotal(coverageRow, 'total_entries'),
+      bounces: readTotal(coverageRow, 'total_bounces'),
+    };
+    if (coverageResult.data?.[0] && Object.values(totals).includes(null)) {
+      log.warn(`Site traffic coverage RPC returned no total_* columns for site ${siteId}; totals are null (data service predates them)`);
+    }
 
     return ok({
       startDate,
       endDate,
+      // Echoed so a caller can refuse rows of the wrong cut (e.g. an older
+      // route that ignores the parameter and returns all traffic).
+      trafficType: trafficType.value ?? DEFAULT_TRAFFIC_TYPE,
       // Per site, not per row: a quiet page legitimately has no row on some
       // days, but one import writes every page of the site for a day.
       coverage: {
@@ -208,6 +282,12 @@ export function createSiteTrafficByUrlHandler() {
         firstDate: coverageRow.first_date ?? null,
         lastDate: coverageRow.last_date ?? null,
       },
+      // Site totals over every page of this cut, from the coverage RPC: `rows`
+      // stops at the page limit, so summing rows would understate a big site.
+      // Entries are the site's visits (one entry page per visit) and
+      // bounces / entries is the site bounce rate. Page visits are not summed
+      // because a visit counts once on every page it touches.
+      totals,
       rows: rows.map((row) => ({
         host: row.host ?? '',
         urlPath: row.url_path,
