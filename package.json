@@ -106,7 +106,7 @@
     "@adobe-aem-sites/spacecat-shared-tier-client": "1.7.1",
     "@adobe-aem-sites/spacecat-shared-tokowaka-client": "1.25.4",
     "@adobe-aem-sites/spacecat-shared-user-manager-client": "1.5.1",
-    "@adobe-aem-sites/spacecat-shared-utils": "1.128.1",
+    "@adobe-aem-sites/spacecat-shared-utils": "1.128.2",
     "@adobe-aem-sites/spacecat-shared-vault-secrets": "1.4.2",
     "@adobe/fetch": "4.3.1",
     "@adobe/helix-shared-body-data": "2.2.7",
