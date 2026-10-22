@@ -37,6 +37,14 @@ function expectIsoTimestamp(value, label = 'timestamp') {
     .to.equal(false);
 }
 
+function sameMillisecondDifferentTimestamp(value) {
+  const match = value.match(/^(.*?)(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/);
+  expect(match, 'updatedAt should include a supported timezone').to.not.equal(null);
+  const fraction = (match[2] ?? '').padEnd(6, '0').slice(0, 6);
+  const lastDigit = fraction[5] === '9' ? '8' : '9';
+  return `${match[1]}.${fraction.slice(0, 5)}${lastDigit}${match[3]}`;
+}
+
 // State-layer access mappings are created fresh by these tests (the controller
 // does not validate resource existence), so no pre-seeded rows are required.
 // Literal UUIDs below identify the ReBAC resources being granted.
@@ -83,8 +91,8 @@ function expectMappingDto(m) {
  * Shared StateAccessMappings endpoint tests.
  *
  * Exercises the full PostgREST round-trip for the hybrid-model state layer:
- * create / list / patch (including empty-to-remove-access) / history, plus
- * validation and the active-duplicate → upsert (overwrite) semantics.
+ * create / list / patch (including updatedAt preconditions and empty-to-remove-
+ * access) / history, plus validation and create-only duplicate semantics.
  *
  * Persona split: **writes** (POST / PATCH / DELETE) use `facsManager` — a
  * non-admin, org-wide FACS `can_manage_users` holder. Internal admins may
@@ -119,7 +127,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
     describe('best-effort brand-user notification', () => {
       before(() => resetData());
 
-      it('persists fresh grants, retries, and changed POST upserts without email configuration', async () => {
+      it('persists fresh grants, rejects duplicate POSTs, and applies PATCH changes without email configuration', async () => {
         const http = getHttpClient();
         const payload = {
           subjectType: 'user',
@@ -141,13 +149,25 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
 
         const retried = await http.facsManager.post(BASE, payload);
-        expect(retried.status).to.equal(200);
+        expect(retried.status).to.equal(409);
         expect(retried.body.id).to.equal(created.body.id);
-        expect(retried.body.grantedCapabilities).to.have.members(LLMO_CAPS);
 
-        const updated = await http.facsManager.post(BASE, {
+        const changedPost = await http.facsManager.post(BASE, {
           ...payload,
           grantedCapabilities: ['llmo/can_deploy'],
+        });
+        expect(changedPost.status).to.equal(409);
+        expect(changedPost.body.id).to.equal(created.body.id);
+        const unchanged = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${MANAGED_BRAND_ID}&subjectType=user&subjectId=${encodeURIComponent(USER_SUBJECT)}`,
+        );
+        expect(unchanged.status).to.equal(200);
+        expect(unchanged.body.items).to.have.lengthOf(1);
+        expect(unchanged.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+
+        const updated = await http.facsManager.patch(`${BASE}/${created.body.id}`, {
+          grantedCapabilities: ['llmo/can_deploy'],
+          updatedAt: unchanged.body.items[0].updatedAt,
         });
         expect(updated.status).to.equal(200);
         expect(updated.body.id).to.equal(created.body.id);
@@ -293,6 +313,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
       before(() => resetData());
 
       let created;
+      let updatedAtBeforeDelete;
 
       it('POST creates a user-scoped binding (201)', async () => {
         const http = getHttpClient();
@@ -325,6 +346,8 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(res.body.items).to.be.an('array').with.lengthOf(1);
         expect(res.body.items[0].id).to.equal(created.id);
         expect(res.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
+        expectIsoTimestamp(res.body.items[0].updatedAt, 'updatedAt');
+        created = { ...created, updatedAt: res.body.items[0].updatedAt };
         expect(res.body).to.have.property('cursor');
       });
 
@@ -338,32 +361,50 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(res.body.items[0].id).to.equal(created.id);
       });
 
-      it('POST a duplicate active binding upserts: overwrites capabilities (200)', async () => {
+      it('POST rejects a duplicate active binding without overwriting capabilities (409)', async () => {
         const http = getHttpClient();
         const res = await http.facsManager.post(BASE, {
           subjectType: 'user',
           subjectId: USER_SUBJECT,
           resourceType: 'brand',
           resourceId: BRAND_RESOURCE_ID,
-          // A distinct set from the original create (LLMO_CAPS). The upsert
-          // replaces the stored capabilities on the SAME row (same id); the
-          // baseline can_view is auto-injected.
+          // A distinct set from the original create; POST must not replace it.
           grantedCapabilities: ['llmo/can_configure'],
         });
-        expect(res.status).to.equal(200);
+        expect(res.status).to.equal(409);
         expect(res.body.id).to.equal(created.id);
-        expect(res.body.grantedCapabilities)
-          .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+        expect(res.body.message).to.contain('already grants capabilities');
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID}&subjectType=user&subjectId=${encodeURIComponent(USER_SUBJECT)}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS);
       });
 
       it('PATCH replaces the granted capabilities (200)', async () => {
         const http = getHttpClient();
         const res = await http.facsManager.patch(`${BASE}/${created.id}`, {
           grantedCapabilities: LLMO_CAPS_UPDATED,
+          updatedAt: created.updatedAt,
         });
         expect(res.status).to.equal(200);
         expect(res.body.id).to.equal(created.id);
         expect(res.body.grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
+        created = res.body;
+      });
+
+      it('PATCH rejects a timestamp that differs only below millisecond precision (412)', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.patch(`${BASE}/${created.id}`, {
+          grantedCapabilities: LLMO_CAPS,
+          updatedAt: sameMillisecondDifferentTimestamp(created.updatedAt),
+        });
+        expect(res.status).to.equal(412);
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
       });
 
       it('GET reflects the patched capabilities', async () => {
@@ -391,6 +432,7 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         expect(listed.status).to.equal(200);
         expect(listed.body.items[0].grantedCapabilities).to.have.members(LLMO_CAPS_UPDATED);
         expect(listed.body.items[0].grantedCapabilities).to.have.lengthOf(3);
+        created = { ...created, updatedAt: listed.body.items[0].updatedAt };
       });
 
       it('PATCH with an empty array is rejected (400) — emptying is done via DELETE', async () => {
@@ -403,11 +445,31 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
 
       it('DELETE empties the granted capabilities (binding stays active, grants nothing)', async () => {
         const http = getHttpClient();
+        const current = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID}`,
+        );
+        expect(current.status).to.equal(200);
+        updatedAtBeforeDelete = current.body.items[0].updatedAt;
+        expectIsoTimestamp(updatedAtBeforeDelete, 'updatedAt before DELETE');
         const res = await http.facsManager.delete(`${BASE}/${created.id}`);
         expect(res.status).to.equal(200);
         expect(res.body.id).to.equal(created.id);
         expect(res.body.grantedCapabilities).to.be.an('array').with.lengthOf(0);
         expect(res.body.revokedAt).to.equal(null);
+      });
+
+      it('PATCH rejects the pre-DELETE updatedAt token (412)', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.patch(`${BASE}/${created.id}`, {
+          grantedCapabilities: LLMO_CAPS_UPDATED,
+          updatedAt: updatedAtBeforeDelete,
+        });
+        expect(res.status).to.equal(412);
+        const listed = await http.admin.get(
+          `${BASE}?resourceType=brand&resourceId=${BRAND_RESOURCE_ID}`,
+        );
+        expect(listed.status).to.equal(200);
+        expect(listed.body.items[0].grantedCapabilities).to.deep.equal([]);
       });
 
       it('GET (active) still returns the emptied binding with no capabilities', async () => {
@@ -430,6 +492,23 @@ export default function stateAccessMappingsTests(getHttpClient, resetData) {
         const row = res.body.items.find((m) => m.id === created.id);
         expect(row, 'binding present in history').to.be.an('object');
         expect(row.revokedAt).to.equal(null);
+      });
+
+      it('POST refills an emptied active binding (200)', async () => {
+        const http = getHttpClient();
+        const res = await http.facsManager.post(BASE, {
+          subjectType: 'user',
+          subjectId: USER_SUBJECT,
+          resourceType: 'brand',
+          resourceId: BRAND_RESOURCE_ID,
+          grantedCapabilities: ['llmo/can_configure'],
+        });
+        expect(res.status).to.equal(200);
+        expect(res.body.id).to.equal(created.id);
+        expect(res.body.grantedCapabilities).to.have.members([
+          'llmo/can_view',
+          'llmo/can_configure',
+        ]);
       });
     });
 

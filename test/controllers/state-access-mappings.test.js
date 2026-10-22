@@ -815,7 +815,7 @@ describe('StateAccessMappingsController', () => {
       });
     });
 
-    it('does not email when a duplicate POST preserves the existing capability set', async () => {
+    it('returns 409 without emailing when a duplicate POST has existing capabilities', async () => {
       supportStubs.createFacsAccessMappings.resolves({
         created: [], skipped: [{ reason: 'duplicate' }],
       });
@@ -824,46 +824,37 @@ describe('StateAccessMappingsController', () => {
       const { Controller } = await loadController(supportStubs, notificationStubs);
       const res = await Controller(ctx).createMapping(ctx);
 
-      expect(res.status).to.equal(200);
+      expect(res.status).to.equal(409);
       expect(notificationStubs.sendEmail.called).to.equal(false);
       expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+      expect(supportStubs.updateFacsAccessMappingCapabilities.called).to.equal(false);
     });
 
-    [
-      { title: 'adds a capability', previous: ['llmo/can_view'], requested: ['llmo/can_deploy'] },
-      { title: 'swaps capabilities', previous: ['llmo/can_view', 'llmo/can_configure'], requested: ['llmo/can_deploy'] },
-      { title: 'removes a capability', previous: ['llmo/can_view', 'llmo/can_deploy'], requested: ['llmo/can_view'] },
-    ].forEach(({ title, previous, requested }) => {
-      it(`emails the persisted capabilities when a duplicate POST ${title}`, async () => {
-        ctx.data.grantedCapabilities = requested;
-        row.granted_capabilities = requested.includes('llmo/can_deploy')
-          ? ['llmo/can_view', 'llmo/can_deploy'] : ['llmo/can_view'];
-        supportStubs.createFacsAccessMappings.resolves({
-          created: [], skipped: [{ reason: 'duplicate' }],
-        });
-        supportStubs.listFacsAccessMappings = sandbox.stub().resolves([
-          makeRow({ granted_capabilities: previous }),
-        ]);
-        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
-        const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
-        const res = await Controller(ctx).createMapping(ctx);
+    it('emails after refilling a duplicate whose capability set is empty', async () => {
+      const updated = makeRow({ granted_capabilities: ['llmo/can_view', 'llmo/can_deploy'] });
+      ctx.data.grantedCapabilities = ['llmo/can_deploy'];
+      supportStubs.createFacsAccessMappings.resolves({
+        created: [], skipped: [{ reason: 'duplicate' }],
+      });
+      supportStubs.listFacsAccessMappings = sandbox.stub().resolves([
+        makeRow({ granted_capabilities: [] }),
+      ]);
+      supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(updated);
+      const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
+      const res = await Controller(ctx).createMapping(ctx);
 
-        expect(res.status).to.equal(200);
-        expect((await res.json()).grantedCapabilities).to.deep.equal(row.granted_capabilities);
-        expect(ctx.imsClient.getImsAdminOrganizations.calledBefore(
-          supportStubs.updateFacsAccessMappingCapabilities,
-        )).to.equal(true);
-        expect(stubs.insertFacsAccessMappingAuditEvent.calledBefore(
-          notificationStubs.sendEmail,
-        )).to.equal(true);
-        expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
-        expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
-          can_view: true,
-          can_deploy: requested.includes('llmo/can_deploy'),
-          can_configure: false,
-          can_onboard: false,
-          can_manage_users: false,
-        });
+      expect(res.status).to.equal(200);
+      expect((await res.json()).grantedCapabilities).to.deep.equal(updated.granted_capabilities);
+      expect(stubs.insertFacsAccessMappingAuditEvent.calledBefore(
+        notificationStubs.sendEmail,
+      )).to.equal(true);
+      expect(notificationStubs.sendEmail.calledOnce).to.equal(true);
+      expect(notificationStubs.sendEmail.firstCall.args[1].templateData).to.include({
+        can_view: true,
+        can_deploy: true,
+        can_configure: false,
+        can_onboard: false,
+        can_manage_users: false,
       });
     });
 
@@ -873,7 +864,9 @@ describe('StateAccessMappingsController', () => {
       supportStubs.createFacsAccessMappings.resolves({
         created: [], skipped: [{ reason: 'duplicate' }],
       });
-      supportStubs.listFacsAccessMappings = sandbox.stub().resolves([makeRow()]);
+      supportStubs.listFacsAccessMappings = sandbox.stub().resolves([
+        makeRow({ granted_capabilities: [] }),
+      ]);
       supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
       notificationStubs.sendEmail.rejects(new Error('delivery unavailable'));
       const { Controller } = await loadController(supportStubs, notificationStubs);
@@ -996,8 +989,35 @@ describe('StateAccessMappingsController', () => {
       { title: 'reordered capabilities', requested: ['llmo/can_configure', 'llmo/can_view'] },
       { title: 'duplicate capabilities', requested: ['llmo/can_configure', 'llmo/can_configure', 'llmo/can_view'] },
       { title: 'an omitted baseline View', requested: ['llmo/can_configure'] },
-    ].forEach(({ title, requested }) => ['POST', 'PATCH'].forEach((method) => {
-      it(`does not notify on ${method} with ${title} when the saved set is unchanged`, async () => {
+    ].forEach(({ title, requested }) => {
+      it(`does not notify on POST with ${title}; active duplicates return 409 without a write`, async () => {
+        ctx.data.grantedCapabilities = requested;
+        const existing = makeRow({
+          granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+        });
+        supportStubs.createFacsAccessMappings.resolves({
+          created: [], skipped: [{ reason: 'duplicate' }],
+        });
+        supportStubs.listFacsAccessMappings = sandbox.stub().resolves([existing]);
+        supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub();
+        const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
+        const res = await Controller(ctx).createMapping(ctx);
+
+        expect(res.status).to.equal(409);
+        expect((await res.json()).message).to.contain('already grants capabilities');
+        expect(supportStubs.createFacsAccessMappings.calledOnce).to.equal(true);
+        expect(supportStubs.updateFacsAccessMappingCapabilities.called).to.equal(false);
+        expect(stubs.insertFacsAccessMappingAuditEvent.called).to.equal(false);
+        expect(existing.granted_capabilities)
+          .to.deep.equal(['llmo/can_view', 'llmo/can_configure']);
+        expect(ctx.imsClient.getImsAdminOrganizations.calledOnce).to.equal(true);
+        expect(ctx.dataAccess.Organization.findByImsOrgId.called).to.equal(false);
+        expect(notificationStubs.getBrandIdentity.called).to.equal(false);
+        expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
+        expect(notificationStubs.sendEmail.called).to.equal(false);
+      });
+
+      it(`does not notify on PATCH with ${title} when the saved set is unchanged`, async () => {
         ctx.params = { id: VALID_UUID_MAPPING };
         ctx.data.grantedCapabilities = requested;
         const existing = makeRow({
@@ -1005,14 +1025,9 @@ describe('StateAccessMappingsController', () => {
         });
         row.granted_capabilities = ['llmo/can_configure', 'llmo/can_view'];
         supportStubs.getFacsAccessMappingById = sandbox.stub().resolves(existing);
-        supportStubs.createFacsAccessMappings.resolves({
-          created: [], skipped: [{ reason: 'duplicate' }],
-        });
-        supportStubs.listFacsAccessMappings = sandbox.stub().resolves([existing]);
         supportStubs.updateFacsAccessMappingCapabilities = sandbox.stub().resolves(row);
         const { Controller, stubs } = await loadController(supportStubs, notificationStubs);
-        const handler = method === 'POST' ? 'createMapping' : 'patchMapping';
-        const res = await Controller(ctx)[handler](ctx);
+        const res = await Controller(ctx).patchMapping(ctx);
 
         expect(res.status).to.equal(200);
         expect((await res.json()).grantedCapabilities)
@@ -1028,7 +1043,7 @@ describe('StateAccessMappingsController', () => {
         expect(ctx.imsClient.getImsAdminProfile.called).to.equal(false);
         expect(notificationStubs.sendEmail.called).to.equal(false);
       });
-    }));
+    });
 
     it('notifies when PATCH removes a capability from the saved set', async () => {
       ctx.params = { id: VALID_UUID_MAPPING };
@@ -2386,8 +2401,34 @@ describe('StateAccessMappingsController', () => {
       expect(ctx.log.warn.called).to.be.true;
     });
 
-    it('upserts on active duplicate: overwrites capabilities and returns 200', async () => {
+    it('returns 409 without changing an active duplicate that still grants capabilities', async () => {
       const existing = makeRow({ id: 'pre-existing-id' });
+      const updateStub = sinon.stub().resolves(existing);
+      const { Controller } = await loadController({
+        createFacsAccessMappings: sinon.stub().resolves({
+          created: [],
+          skipped: [{ subject: { type: 'user', id: 'someone@AdobeID' }, reason: 'duplicate' }],
+        }),
+        listFacsAccessMappings: sinon.stub().resolves([existing]),
+        updateFacsAccessMappingCapabilities: updateStub,
+      });
+      const ctx = makeContext({
+        body: { ...validBody, grantedCapabilities: ['llmo/can_configure'] },
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+      expect(res.status).to.equal(409);
+      const body = await res.json();
+      expect(body.message).to.contain('already grants capabilities');
+      expect(body.id).to.equal('pre-existing-id');
+      expect(updateStub.called).to.be.false;
+      expect(existing.granted_capabilities).to.deep.equal(['llmo/can_view']);
+    });
+
+    it('refills an active duplicate whose capability set is empty', async () => {
+      const existing = makeRow({
+        id: 'pre-existing-id',
+        granted_capabilities: [],
+      });
       const updated = makeRow({
         id: 'pre-existing-id',
         granted_capabilities: ['llmo/can_configure', 'llmo/can_view'],
@@ -2406,17 +2447,41 @@ describe('StateAccessMappingsController', () => {
       });
       const res = await Controller(ctx).createMapping(ctx);
       expect(res.status).to.equal(200);
-      const body = await res.json();
-      expect(body.id).to.equal('pre-existing-id');
-      // The existing row is updated by id with the request's capability set
-      // (plus the auto-injected can_view baseline).
-      expect(updateStub.calledOnce).to.be.true;
-      expect(updateStub.firstCall.args[1].id).to.equal('pre-existing-id');
-      expect(updateStub.firstCall.args[1].grantedCapabilities)
+      expect((await res.json()).grantedCapabilities)
         .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+      expect(updateStub.calledOnce).to.be.true;
     });
 
-    it('re-looks-up the duplicate scoped by the composite qualifier on upsert (ASO)', async () => {
+    it('refills an active duplicate whose capability set is null', async () => {
+      const existing = makeRow({
+        id: 'pre-existing-id',
+        granted_capabilities: null,
+      });
+      const updated = makeRow({
+        id: 'pre-existing-id',
+        granted_capabilities: ['llmo/can_configure', 'llmo/can_view'],
+      });
+      const updateStub = sinon.stub().resolves(updated);
+      const { Controller } = await loadController({
+        createFacsAccessMappings: sinon.stub().resolves({
+          created: [],
+          skipped: [{ subject: { type: 'user', id: 'someone@AdobeID' }, reason: 'duplicate' }],
+        }),
+        listFacsAccessMappings: sinon.stub().resolves([existing]),
+        updateFacsAccessMappingCapabilities: updateStub,
+      });
+      const ctx = makeContext({
+        body: { ...validBody, grantedCapabilities: ['llmo/can_configure'] },
+      });
+      const res = await Controller(ctx).createMapping(ctx);
+
+      expect(res.status).to.equal(200);
+      expect((await res.json()).grantedCapabilities)
+        .to.have.members(['llmo/can_configure', 'llmo/can_view']);
+      expect(updateStub.calledOnce).to.be.true;
+    });
+
+    it('re-looks-up the duplicate scoped by the composite qualifier (ASO)', async () => {
       const existing = makeRow({
         id: 'pre-existing-id',
         product: 'ASO',
@@ -2438,17 +2503,17 @@ describe('StateAccessMappingsController', () => {
         body: asoBody({ compositeKeyType1: 'opportunity', compositeKeyValue1: 'security' }),
       });
       const res = await Controller(ctx).createMapping(ctx);
-      expect(res.status).to.equal(200);
-      // The conflict re-lookup MUST be scoped by the qualifier, else the upsert
-      // could overwrite a different-qualifier binding for the same subject+resource.
+      expect(res.status).to.equal(409);
+      // The conflict re-lookup MUST be scoped by the qualifier, else the POST
+      // could conflict with a different-qualifier binding for the same subject+resource.
       expect(listStub.calledOnce).to.be.true;
       expect(listStub.firstCall.args[1]).to.include({
         compositeKeyType1: 'opportunity', compositeKeyValue1: 'security',
       });
     });
 
-    it('audits an update_capabilities (allow) event on upsert', async () => {
-      const existing = makeRow({ id: 'pre-existing-id' });
+    it('audits an update_capabilities event when refilling an empty row', async () => {
+      const existing = makeRow({ id: 'pre-existing-id', granted_capabilities: [] });
       const { Controller, stubs } = await loadController({
         createFacsAccessMappings: sinon.stub().resolves({
           created: [],
@@ -2488,8 +2553,8 @@ describe('StateAccessMappingsController', () => {
       expect(updateStub.called).to.be.false;
     });
 
-    it('returns 409 when the row is revoked between conflict and update', async () => {
-      const existing = makeRow({ id: 'pre-existing-id' });
+    it('returns 409 when the row is revoked between conflict and refill', async () => {
+      const existing = makeRow({ id: 'pre-existing-id', granted_capabilities: [] });
       const { Controller } = await loadController({
         createFacsAccessMappings: sinon.stub().resolves({
           created: [],
@@ -2855,6 +2920,87 @@ describe('StateAccessMappingsController', () => {
       const ctx = makeContext({ pathParams: { id: VALID_UUID_MAPPING }, body: null });
       const res = await Controller(ctx).patchMapping(ctx);
       expect(res.status).to.equal(400);
+    });
+
+    it('returns 400 when updatedAt is not a non-empty string', async () => {
+      const { Controller, stubs } = await loadController();
+      const ctx = makeContext({
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: { grantedCapabilities: ['llmo/can_view'], updatedAt: null },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(400);
+      expect(stubs.getFacsAccessMappingById.called).to.be.false;
+    });
+
+    it('returns 412 when updatedAt differs by one microsecond and writes nothing', async () => {
+      const existing = makeRow({ updated_at: '2026-01-01T00:00:00.123456Z' });
+      const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(existing),
+        updateFacsAccessMappingCapabilities: sinon.stub().resolves(makeRow()),
+      });
+      const ctx = makeContext({
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: {
+          grantedCapabilities: ['llmo/can_view'],
+          updatedAt: '2026-01-01T00:00:00.123455Z',
+        },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(412);
+      expect((await res.json()).message).to.contain('fetch it again');
+      expect(ctx.imsClient.getImsAdminOrganizations.calledOnce).to.be.true;
+      expect(stubs.updateFacsAccessMappingCapabilities.called).to.be.false;
+      expect(stubs.insertFacsAccessMappingAuditEvent.called).to.be.false;
+    });
+
+    it('checks membership authorization before rejecting a stale updatedAt token', async () => {
+      const existing = makeRow({ updated_at: '2026-01-01T00:00:00.123456Z' });
+      const updateStub = sinon.stub();
+      const { Controller, stubs } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(existing),
+        updateFacsAccessMappingCapabilities: updateStub,
+      });
+      const ctx = makeContext({
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: {
+          grantedCapabilities: ['llmo/can_view'],
+          updatedAt: '2026-01-01T00:00:00.123455Z',
+        },
+      });
+      ctx.imsClient.getImsAdminOrganizations.resolves([]);
+
+      const res = await Controller(ctx).patchMapping(ctx);
+
+      expect(res.status).to.equal(403);
+      expect(ctx.imsClient.getImsAdminOrganizations.calledOnce).to.be.true;
+      expect(updateStub.called).to.be.false;
+      expect(stubs.insertFacsAccessMappingAuditEvent.called).to.be.false;
+    });
+
+    it('accepts an exact updatedAt string without losing microsecond precision', async () => {
+      const currentUpdatedAt = '2026-01-01T00:00:00.123456Z';
+      const updated = makeRow({
+        updated_at: currentUpdatedAt,
+        granted_capabilities: ['llmo/can_view', 'llmo/can_configure'],
+      });
+      const updateStub = sinon.stub().resolves(updated);
+      const { Controller } = await loadController({
+        getFacsAccessMappingById: sinon.stub().resolves(
+          makeRow({ updated_at: currentUpdatedAt }),
+        ),
+        updateFacsAccessMappingCapabilities: updateStub,
+      });
+      const ctx = makeContext({
+        pathParams: { id: VALID_UUID_MAPPING },
+        body: {
+          grantedCapabilities: ['llmo/can_configure'],
+          updatedAt: currentUpdatedAt,
+        },
+      });
+      const res = await Controller(ctx).patchMapping(ctx);
+      expect(res.status).to.equal(200);
+      expect(updateStub.calledOnce).to.be.true;
     });
 
     it('returns 400 on invalid grantedCapabilities', async () => {

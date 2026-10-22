@@ -17385,6 +17385,9 @@ StateAccessMapping:
         `system` when never edited since creation.
       example: system
     updatedAt:
+      description: |
+        Exact timestamp string returned by the API. When used as the PATCH
+        precondition, echo this value verbatim without parsing or reformatting.
       oneOf:
         - { $ref: '#/DateTime' }
         - type: 'null'
@@ -17449,6 +17452,12 @@ StateAccessMappingPatchRequest:
       type: array
       minItems: 1
       items: { $ref: '#/StateGrantedCapability' }
+    updatedAt:
+      type: string
+      example: '2026-01-01T00:00:00.123456+00:00'
+      description: |
+        Optional opaque precondition string. Echo the exact `updatedAt` value
+        returned by GET; do not parse or reformat it, including fractional seconds.
 
 StateAccessMappingsListResponse:
   type: object
@@ -17468,7 +17477,7 @@ StateAccessMappingConflictResponse:
     message: { type: string, example: Active access mapping already exists for this subject and resource }
     id:
       type: [string, 'null']
-      description: ID of the existing active row when known.
+      description: ID of the existing active row when known; null when a duplicate race prevents locating it.
 
 ProductCapabilitiesResponse:
   type: object

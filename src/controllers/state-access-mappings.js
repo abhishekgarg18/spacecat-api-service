@@ -960,13 +960,12 @@ function StateAccessMappingsController(context) {
    * Persists ONE subject↔resource binding and returns the HTTP response —
    * shared by `createMapping` (customer manager flow) and `adminCreateMapping`
    * (admin backend flow). The caller owns ALL authorization + validation before
-   * calling this; here we only insert (or, on an active duplicate,
-   * upsert-overwrite), emit the audit event, and optionally notify the user.
+   * calling this; here we insert, handle active duplicates according to the
+   * caller's policy, emit the audit event, and optionally notify the user.
    *
-   * Upsert semantics: an active duplicate (same subject + resource + org +
-   * product) has its `granted_capabilities` overwritten with `capabilitiesToStore`
-   * and returns `200`; a fresh insert returns `201`. A rare revoke race between
-   * the insert conflict and the overwrite surfaces as `409`.
+   * Customer POST only refills an active duplicate when its capability set is
+   * empty; otherwise it returns `409` without changing the row. Admin backend
+   * provisioning retains its explicit overwrite behavior.
    *
    * @param {object} ctx
    * @param {object} args
@@ -979,6 +978,8 @@ function StateAccessMappingsController(context) {
    * @param {string[]} args.capabilitiesToStore  Validated, deduped, can_view-baselined.
    * @param {string|null} args.createdBy         Actor recorded as created_by / updated_by.
    * @param {boolean} [args.notifyOnWrite=false] Notify a new or changed LLMO brand-user grant.
+   * @param {boolean} [args.allowExistingCapabilitiesUpdate=false] Allow admin
+   * upsert of non-empty duplicates.
    * @returns {Promise<Response>}
    */
   async function persistMappingBinding(ctx, {
@@ -993,6 +994,7 @@ function StateAccessMappingsController(context) {
     compositeKeyType1,
     compositeKeyValue1,
     notifyOnWrite = false,
+    allowExistingCapabilitiesUpdate = false,
   }) {
     // Site-level capabilities enforce site-wide regardless of the qualifier, so
     // they may only be stored on the dedicated (scope,'site') row — reject an
@@ -1021,10 +1023,9 @@ function StateAccessMappingsController(context) {
         compositeKeyValue1,
       });
       if (result.created.length === 0 && result.skipped.length > 0) {
-        // Active duplicate already exists — upsert semantics: overwrite the
-        // existing binding's capabilities with the request's set rather than
-        // rejecting the call. Look the row up by its natural key, then replace
-        // its capabilities via the same capability-edit RPC PATCH uses.
+        // Resolve the active duplicate by its natural key. Customer POST may
+        // refill an empty row; admin provisioning may also overwrite a non-empty
+        // row. All other active duplicates return 409 unchanged.
         const existing = await listFacsAccessMappings(postgrestClient, {
           imsOrgId,
           product,
@@ -1033,7 +1034,7 @@ function StateAccessMappingsController(context) {
           resourceType,
           resourceId,
           // The active-row unique key now includes the qualifier, so the conflict
-          // re-lookup must match it too — otherwise the upsert could overwrite a
+          // re-lookup must match it too — otherwise the request could act on a
           // different-qualifier binding for the same subject+resource.
           compositeKeyType1,
           compositeKeyValue1,
@@ -1047,6 +1048,17 @@ function StateAccessMappingsController(context) {
             {
               message: 'Active access mapping already exists for this subject and resource',
               id: null,
+            },
+            409,
+          );
+        }
+        const existingRow = existing[0];
+        if (!allowExistingCapabilitiesUpdate
+          && (existingRow.granted_capabilities ?? []).length > 0) {
+          return createResponse(
+            {
+              message: 'Active access mapping already grants capabilities for this subject and resource',
+              id: conflictId,
             },
             409,
           );
@@ -1382,8 +1394,8 @@ function StateAccessMappingsController(context) {
    *
    * Body: { imsOrgId, product, subjectType, subjectId, resourceType, resourceId,
    *         grantedCapabilities }. Capabilities are validated against the
-   *         product's catalog; the upsert + `can_view`-baseline semantics match
-   *         `createMapping`. An admin caller is trusted to grant any catalog
+   *         product's catalog; admin provisioning retains its established
+   *         upsert + `can_view`-baseline semantics. An admin caller is trusted to grant any catalog
    *         capability (including `can_manage_users`), so there is no
    *         `requireFacsManageToGrant` gate here.
    */
@@ -1509,6 +1521,7 @@ function StateAccessMappingsController(context) {
       createdBy: resolveCallerUserIdent(ctx),
       compositeKeyType1: composite.compositeKeyType1,
       compositeKeyValue1: composite.compositeKeyValue1,
+      allowExistingCapabilitiesUpdate: true,
     });
   }
 
@@ -1538,6 +1551,10 @@ function StateAccessMappingsController(context) {
     if (!data || typeof data !== 'object') {
       return badRequest('request body is required');
     }
+    const hasUpdatedAt = Object.prototype.hasOwnProperty.call(data, 'updatedAt');
+    if (hasUpdatedAt && (typeof data.updatedAt !== 'string' || !hasText(data.updatedAt))) {
+      return badRequest('updatedAt must be a non-empty timestamp string');
+    }
     const { grantedCapabilities } = data;
     // PATCH requires a non-empty capability set: removing access is done via
     // DELETE (which empties the set), not by PATCHing an empty array.
@@ -1564,7 +1581,8 @@ function StateAccessMappingsController(context) {
       //  - recipient membership verification for LLMO brand-user updates.
       // LLMO requires the existing mapping for pre-write membership verification
       // and comparison of the previous and persisted capability sets.
-      const needsExisting = product === 'LLMO' || productHasCompositeSlots(product)
+      const needsExisting = hasUpdatedAt
+        || product === 'LLMO' || productHasCompositeSlots(product)
         || !authority.orgWide
         || requestHasManageCap;
       let existing;
@@ -1609,6 +1627,15 @@ function StateAccessMappingsController(context) {
         if (denied) {
           return denied;
         }
+      }
+      // Check the token after authorization and membership verification, as
+      // close as possible to the write. This compares the exact DB timestamp
+      // string from the row read above; the RPC does not provide atomic versioning.
+      if (hasUpdatedAt && data.updatedAt !== existing.updated_at) {
+        return createResponse(
+          { message: 'Access mapping has changed; fetch it again before updating' },
+          412,
+        );
       }
       // The table grants no UPDATE to any REST role (mutation is RPC-only by
       // design); capability edits go through the SECURITY DEFINER RPC, which

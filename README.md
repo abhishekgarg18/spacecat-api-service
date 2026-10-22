@@ -115,11 +115,12 @@ Authorization, pre-write membership verification, persistence, auditing, and not
 trigger decisions remain in the state-access-mappings controller.
 
 `POST /state/access-mappings` sends a Post Office email after a fresh LLMO
-user-to-brand binding is persisted (`201`). Duplicate POST updates and
-`PATCH /state/access-mappings/:id` also send the same email after persistence
-(`200`), but only when the saved
-capability set changed. Reordering, duplicates, or omitting the automatically
-added View capability do not trigger another email when the saved set is unchanged.
+user-to-brand binding is persisted (`201`). An active duplicate with capabilities
+returns `409` unchanged; POST can refill an empty active row (`200`). Refills and
+`PATCH /state/access-mappings/:id` send the same email after persistence (`200`),
+but only when the saved capability set changed. Reordering, duplicates, or
+omitting the automatically added View capability do not trigger another email
+when the saved set is unchanged.
 Admin provisioning does not send this notification.
 This grants brand access, not IMS organization membership.
 
@@ -157,7 +158,7 @@ Absent membership evidence or unsupported responses return `403`; failed
 or timed-out membership lookups return `502`. Membership verification has its
 own five-second deadline, including IMS service-token acquisition. These
 failures are logged and prevent the write,
-even when email configuration is absent. Duplicate POST updates use the same
+even when email configuration is absent. POST refills of empty rows use the same
 pre-write check. Org-subject/ASO bindings and admin provisioning are unchanged.
 
 Template data includes `recipient_name`, `actor_name`, `brand_name`,
@@ -177,12 +178,18 @@ plus email sending and its email-service token acquisition. This deadline is
 independent of the pre-write membership deadline.
 Missing email configuration, failed post-save lookups, failed delivery, or a notification
 timeout are logged without failing the persisted grant. On timeout the endpoint
-still returns `201` for a fresh POST or `200` for an upsert or PATCH. In-flight
+still returns `201` for a fresh POST or `200` for an empty-row refill or PATCH. In-flight
 lookups or sends are not cancelled; lookups completing after the deadline do not
 start an email send. An already-started send may finish later, but completion
 after the response is not guaranteed in Lambda. There is no
-automatic delivery retry; retrying POST with an unchanged saved capability set
-does not resend. No local HTML asset is loaded.
+automatic delivery retry; retrying POST for a non-empty active mapping returns
+`409` without sending another email. No local HTML asset is loaded.
+
+PATCH `updatedAt` is compared as an opaque timestamp string against the row read
+by the handler; echo the GET value verbatim, including fractional seconds. This
+read-time check rejects tokens already stale at that read, but is not atomic with
+the subsequent write and does not serialize simultaneous writers. Atomic version
+checks in the data-service RPC are outside this change.
 
 ## Development
 

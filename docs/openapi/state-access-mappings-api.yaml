@@ -60,7 +60,7 @@ state-access-mappings:
   post:
     tags:
       - state-access-mappings
-    summary: Create (upsert) a state-layer access mapping
+    summary: Create a state-layer access mapping
     description: |
       Inserts one `facs_access_mappings` binding row. Capability is
       validated against the product's capability catalog. For `subjectType:
@@ -68,11 +68,14 @@ state-access-mappings:
       `subjectType: group`, `subjectId` is an IMS group ident as decimal digits
       (`^[1-9][0-9]{0,18}$`, for example `945801205`) and is never `@`-suffixed.
 
-      **Upsert semantics:** when an active binding already exists for the same
-      subject + resource, its `grantedCapabilities` are **overwritten** with the
-      request's set (the given capabilities *replace* the stored ones — this is
-      not a merge) and the endpoint returns `200` with the updated mapping. A
-      brand-new binding returns `201`.
+      **Create-only semantics:** when an active binding already exists for the
+      same subject, resource, and qualifier and still grants one or more
+      capabilities, the endpoint returns `409` and leaves the row unchanged.
+      An active row with an empty `grantedCapabilities` set can be refilled and
+      returns `200`; a brand-new binding returns `201`. Use `PATCH` to replace
+      capabilities on a non-empty binding.
+      Duplicate resolution reads the row before updating it and is not an
+      atomic conditional write; simultaneous writers are not serialized.
 
       `grantedCapabilities` must be non-empty (a `400` is returned otherwise — to
       remove all access, use `DELETE` on the created row). The product's
@@ -89,21 +92,21 @@ state-access-mappings:
       origin without credentials, a path, query, or fragment; a trailing slash is
       allowed. Invalid configuration is logged and skips email without failing the
       saved grant. Include all intended capabilities in the
-      initial POST for a complete role description. Duplicate POST updates and
-      PATCH also send this notification when the persisted capability set changes.
+      initial POST for a complete role description. POST refills of empty rows
+      and PATCH also send this notification when the persisted capability set changes.
       Set comparison ignores order and duplicates; an unchanged saved set,
       including when baseline View is omitted from the request, does not resend.
       Org-subject/ASO bindings and admin provisioning do not send it.
       Delivery is best-effort: configuration, post-save lookup, or delivery
-      failures are logged without changing the successful `201` or upsert `200` response.
+      failures are logged without changing the successful `201` or refill `200` response.
       The whole post-save notification is awaited for at most five seconds,
       including organization, brand, recipient-profile lookups, and email sending.
-      A timeout is logged and still returns `201` or upsert `200`. In-flight work
+      A timeout is logged and still returns `201` or refill `200`. In-flight work
       is not cancelled, but late lookups do not start an email send. A send already
       in progress may finish later; completion after the response is not
       guaranteed in Lambda. Failed or timed-out delivery is not
       automatically retried.
-      Before any LLMO user-to-brand write (including duplicate POST updates),
+      Before any LLMO user-to-brand write (including POST refills),
       the recipient ID must pass canonical IMS ID validation and IMS must
       confirm their association with the granting organization through the
       service-token organization lookup. Invalid IDs return `400`, unconfirmed
@@ -132,21 +135,63 @@ state-access-mappings:
         application/json:
           schema:
             $ref: './schemas.yaml#/StateAccessMappingCreateRequest'
+          example:
+            subjectType: user
+            subjectId: someone@AdobeID
+            resourceType: brand
+            resourceId: '11111111-2222-4333-9444-555555555555'
+            grantedCapabilities: [llmo/can_configure]
     responses:
       '200':
         description: >-
-          An active mapping already existed for this subject and resource; its
-          granted capabilities were overwritten with the request's set (upsert).
+          An active mapping existed for this subject, resource, and qualifier
+          with no granted capabilities; the same row was refilled.
         content:
           application/json:
             schema:
               $ref: './schemas.yaml#/StateAccessMapping'
+            example:
+              id: aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee
+              subjectType: user
+              subjectId: someone@AdobeID
+              resourceType: brand
+              resourceId: '11111111-2222-4333-9444-555555555555'
+              compositeKeyType1: all
+              compositeKeyValue1: all
+              imsOrgId: ABC123@AdobeOrg
+              product: LLMO
+              grantedCapabilities: [llmo/can_view, llmo/can_configure]
+              createdBy: admin@AdobeID
+              createdAt: '2026-01-01T00:00:00Z'
+              updatedBy: admin@AdobeID
+              updatedAt: '2026-01-01T00:00:00.123456+00:00'
+              revokedAt: null
+              revokedBy: null
+              revokeReason: null
       '201':
         description: Mapping created.
         content:
           application/json:
             schema:
               $ref: './schemas.yaml#/StateAccessMapping'
+            example:
+              id: aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee
+              subjectType: user
+              subjectId: someone@AdobeID
+              resourceType: brand
+              resourceId: '11111111-2222-4333-9444-555555555555'
+              compositeKeyType1: all
+              compositeKeyValue1: all
+              imsOrgId: ABC123@AdobeOrg
+              product: LLMO
+              grantedCapabilities: [llmo/can_view, llmo/can_configure]
+              createdBy: admin@AdobeID
+              createdAt: '2026-01-01T00:00:00Z'
+              updatedBy: system
+              updatedAt: '2026-01-01T00:00:00.123456+00:00'
+              revokedAt: null
+              revokedBy: null
+              revokeReason: null
       '400':
         $ref: './responses.yaml#/400'
       '401':
@@ -155,12 +200,28 @@ state-access-mappings:
         $ref: './responses.yaml#/403'
       '409':
         description: >-
-          Rare race: an active mapping existed at insert time but was revoked
-          before its capabilities could be overwritten. Safe to retry.
+          An active mapping already grants capabilities for this subject,
+          resource, and qualifier, or a duplicate insert/refill race prevented
+          the write (for example, the row was revoked before it could be read or
+          updated). The active mapping ID is included when the row can be
+          identified; it may be null for a race. No capabilities were changed by
+          this request. For a race, re-read current state and retry POST if no
+          active mapping remains.
         content:
           application/json:
             schema:
               $ref: './schemas.yaml#/StateAccessMappingConflictResponse'
+            examples:
+              activeMapping:
+                summary: Active mapping still grants capabilities
+                value:
+                  message: Active access mapping already grants capabilities for this subject and resource
+                  id: aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee
+              duplicateRace:
+                summary: Mapping changed before it could be located or refilled
+                value:
+                  message: Active access mapping already exists for this subject and resource
+                  id: null
       '500':
         $ref: './responses.yaml#/500'
       '502':
@@ -237,6 +298,13 @@ state-access-mapping-by-id:
       row does not exist, has been revoked, or belongs to a different
       org / product.
 
+      `updatedAt` is optional. When supplied, echo the exact opaque timestamp
+      string returned by GET, including all fractional-second digits; do not
+      parse or reformat it. A token that differs from the row read by PATCH
+      returns `412` without writing. This read-time comparison is not atomic
+      with the subsequent RPC and does not serialize simultaneous writers.
+      Omitting `updatedAt` preserves the existing unconditional PATCH behavior.
+
       For LLMO user-to-brand mappings, IMS must confirm the recipient's membership
       in the granting organization before capabilities are replaced, including
       permission reductions and unchanged sets. A non-canonical recipient ID on
@@ -273,6 +341,9 @@ state-access-mapping-by-id:
         application/json:
           schema:
             $ref: './schemas.yaml#/StateAccessMappingPatchRequest'
+          example:
+            grantedCapabilities: [llmo/can_view, llmo/can_configure]
+            updatedAt: '2026-01-01T00:00:00.123456+00:00'
     responses:
       '200':
         description: Updated mapping.
@@ -280,6 +351,24 @@ state-access-mapping-by-id:
           application/json:
             schema:
               $ref: './schemas.yaml#/StateAccessMapping'
+            example:
+              id: aaaaaaaa-bbbb-4ccc-9ddd-eeeeeeeeeeee
+              subjectType: user
+              subjectId: someone@AdobeID
+              resourceType: brand
+              resourceId: '11111111-2222-4333-9444-555555555555'
+              compositeKeyType1: all
+              compositeKeyValue1: all
+              imsOrgId: ABC123@AdobeOrg
+              product: LLMO
+              grantedCapabilities: [llmo/can_view, llmo/can_configure]
+              createdBy: admin@AdobeID
+              createdAt: '2026-01-01T00:00:00Z'
+              updatedBy: admin@AdobeID
+              updatedAt: '2026-01-01T00:00:00.654321+00:00'
+              revokedAt: null
+              revokedBy: null
+              revokeReason: null
       '400':
         $ref: './responses.yaml#/400'
       '401':
@@ -296,6 +385,21 @@ state-access-mapping-by-id:
           application/json:
             schema:
               $ref: './schemas.yaml#/StateAccessMappingConflictResponse'
+      '412':
+        description: >-
+          The supplied updatedAt does not exactly match the current row.
+          No capabilities were persisted.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                  example: Access mapping has changed; fetch it again before updating
+            example:
+              message: Access mapping has changed; fetch it again before updating
       '500':
         $ref: './responses.yaml#/500'
       '502':
