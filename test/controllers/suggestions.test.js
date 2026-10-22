@@ -15806,6 +15806,35 @@ describe('Suggestions Controller', () => {
       expect(inProgressSuggestion.statusCode).to.equal(200);
     });
 
+    it('should preview multimedia-video suggestions with the real Tokowaka mapper', async function () {
+      headingsOpportunity.getType.returns('multimedia-video');
+      tokowakaSuggestions[0].getType = () => 'multimedia-video';
+      tokowakaSuggestions[0].getData = () => ({
+        url: 'https://example.com/page1',
+        patchValue: '<video src="https://example.com/a.mp4"></video>',
+        format: 'html',
+        transformRules: { action: 'appendChild', selector: 'main' },
+      });
+
+      const response = await suggestionsController.previewSuggestions({
+        ...context,
+        params: { siteId: SITE_ID, opportunityId: OPPORTUNITY_ID },
+        data: { suggestionIds: [SUGGESTION_IDS[0]] },
+      });
+
+      expect(response.status).to.equal(207);
+      const body = await response.json();
+      expect(body.metadata).to.deep.equal({ total: 1, success: 1, failed: 0 });
+      expect(body.suggestions[0].statusCode).to.equal(200);
+      expect(body.html.optimizedHtml).to.be.a('string').and.not.empty;
+
+      const putCall = s3ClientSendStub.getCalls()
+        .find((call) => call.args[0].constructor.name === 'PutObjectCommand');
+      const { patches } = JSON.parse(putCall.args[0].input.Body);
+      expect(patches).to.have.length(1);
+      expect(patches[0]).to.include({ op: 'appendChild', selector: 'main', valueFormat: 'hast' });
+    });
+
     it('should validate preview config structure uses preview path', async function () {
       const response = await suggestionsController.previewSuggestions({
         ...context,
