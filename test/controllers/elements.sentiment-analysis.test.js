@@ -199,16 +199,16 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
           mentions: { value: 100 },
         },
         sentimentChanges: {
-          rows: [], offset: 0, limit: 5, hasMore: false,
+          rows: [], offset: 0, limit: 10, hasMore: false,
         },
         productSentiment: {
-          rows: [], offset: 0, limit: 5, hasMore: false,
+          rows: [], offset: 0, limit: 10, hasMore: false,
         },
         tagSentiment: {
-          rows: [], offset: 0, limit: 5, hasMore: false,
+          rows: [], offset: 0, limit: 10, hasMore: false,
         },
         concepts: {
-          rows: [], offset: 0, limit: 5, hasMore: false,
+          rows: [], offset: 0, limit: 10, hasMore: false,
         },
         leaderboard: { rows: [], limit: 25 },
         overTime: { granularity: 'day', points: [] },
@@ -426,15 +426,15 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
       expect(body.metrics.mentions).to.deep.equal({ value: 100 });
     });
 
-    it('defaults every table page to the dashboard limit of 5', async () => {
+    it('defaults every table page to the dashboard limit of 10', async () => {
       const ctx = dashboardCtx();
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
       await ctrl.getSentimentAnalysisDashboard(ctx);
       const [, , pages] = serviceStub.getSentimentAnalysisDashboard.firstCall.args;
-      expect(pages.sentimentChanges.limit).to.equal(5);
-      expect(pages.productSentiment.limit).to.equal(5);
-      expect(pages.tagSentiment.limit).to.equal(5);
-      expect(pages.concepts.limit).to.equal(5);
+      expect(pages.sentimentChanges.limit).to.equal(10);
+      expect(pages.productSentiment.limit).to.equal(10);
+      expect(pages.tagSentiment.limit).to.equal(10);
+      expect(pages.concepts.limit).to.equal(10);
     });
 
     it('applies the server-owned default sort per table (no caller sortBy on the dashboard)', async () => {
@@ -476,7 +476,7 @@ describe('ElementsController — Sentiment Analysis (LLMO-7837)', () => {
         },
         sentimentChanges: null,
         productSentiment: {
-          rows: [], offset: 0, limit: 5, hasMore: false,
+          rows: [], offset: 0, limit: 10, hasMore: false,
         },
         tagSentiment: null,
         concepts: null,

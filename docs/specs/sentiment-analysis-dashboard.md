@@ -5,10 +5,10 @@
 | **Status** | Decided |
 | **Author** | Char |
 | **Created** | 2026-09-24 |
-| **Updated** | 2026-10-19 |
+| **Updated** | 2026-10-21 |
 | **Decided** | 2026-09-24 |
 | **Approvers** | API and ABV MCP owners |
-| **Jira** | LLMO-7837, LLMO-8522, LLMO-8524, LLMO-8526 |
+| **Jira** | LLMO-7837, LLMO-8522, LLMO-8524, LLMO-8526, LLMO-8528 |
 
 ## Summary
 
@@ -179,15 +179,15 @@ Week buckets start on Sunday.
 The dashboard returns:
 
 - positive, neutral, negative, and total mention metrics;
-- five Sentiment Change rows, in the Semrush page order with an exact `total`
+- ten Sentiment Change rows, in the Semrush page order with an exact `total`
   (see "Sentiment Change order and total");
-- five product rows;
-- five tag rows;
+- ten product rows;
+- ten tag rows;
 - the complete bounded brand leaderboard, one row per brand, sorted by `total`
   descending and then `brand` ascending (the Semrush chart order; Semrush returns
   three rows per brand sorted by segment value, so SpaceCat sets the order, LLMO-8526);
 - bounded Sentiment Over Time points with actual ISO dates;
-- five concept explanation rows;
+- ten concept explanation rows;
 - page metadata for every table;
 - `partial` and safe block errors.
 
@@ -452,3 +452,4 @@ None.
 | 2026-10-19 | Char | Sentiment Change pages return the evaluated `window` from Semrush `closest_start_date`/`closest_end_date` (LLMO-8524) |
 | 2026-10-19 | Char | Default-sorted Sentiment Change uses the Semrush page order with an exact `total`, a 1,000-row cap enforced through a 1 MiB byte limit, and a server-paging fallback (LLMO-8522) |
 | 2026-10-19 | Char | Renamed from `LLMO-7837-sentiment-analysis-dashboard.md`: the spec covers several tickets, so its name no longer carries one |
+| 2026-10-21 | Char | Dashboard tables (Sentiment Change, Sentiments Over Product, Sentiment by Tag, Concepts) return ten rows, matching the Semrush page (LLMO-8528) |

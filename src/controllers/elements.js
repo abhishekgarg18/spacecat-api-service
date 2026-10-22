@@ -1268,7 +1268,7 @@ function sourceAnalysisScope(projectId, markets, filters) {
 const SENTIMENT_ANALYSIS_MAX_PAGE_SIZE = 100;
 const SENTIMENT_ANALYSIS_DEFAULT_PAGE_SIZE = 25;
 const SENTIMENT_ANALYSIS_DEFAULT_FILTER_PAGE_SIZE = 25;
-const SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT = 5;
+const SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT = 10;
 const SENTIMENT_ANALYSIS_WINDOW_DAYS = 30;
 // "Each explicit span is at most five years" (LLMO-7837 spec) — 5 x 365 + 1 leap day.
 const SENTIMENT_ANALYSIS_MAX_RANGE_DAYS = 1826;
@@ -4338,7 +4338,7 @@ export default function ElementsController(context, log, env) {
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/sentiment-analysis/dashboard
    * Compact initial load: all ten Sentiment Analysis data elements fetched with bounded
-   * concurrency, each table capped at SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT (5) rows,
+   * concurrency, each table capped at SENTIMENT_ANALYSIS_DASHBOARD_TABLE_LIMIT (10) rows,
    * the leaderboard sorted by total descending and capped at its own fixed 25-row upper
    * bound (Semrush returns 10 brands), and Sentiment Over Time aggregated to
    * day/week/month buckets (see elements-service.js's

@@ -205,6 +205,43 @@ export default function sentimentAnalysisIntegrationTests(
       expect(concepts.body.rows[0].concept).to.equal('quality');
     });
 
+    it('pages every dashboard table to ten rows, like the Semrush page (LLMO-8528)', async () => {
+      // Sentiment Change is fetched whole and trimmed in SpaceCat, so twelve upstream rows
+      // prove that rows 6-10 reach the client and that the total still counts all twelve.
+      const changeRows = Array.from({ length: 12 }, (_, i) => ({
+        brand_name: 'Test Brand',
+        concept: `concept-${String(i + 1).padStart(2, '0')}`,
+        prompt: `Prompt ${i + 1}`,
+        model: 'ChatGPT',
+        sentiment_start: 'neutral',
+        sentiment_end: 'positive',
+        sentiment_change: 'new positive',
+        product: 'Widget',
+        value: 1,
+      }));
+      elementResponses.set(ELEMENT_IDS.SENTIMENT_ANALYSIS_SENTIMENT_CHANGE, {
+        blocks: { data: changeRows },
+      });
+
+      const dashboard = await getHttpClient().s2sSentimentRead.get(`${base}/dashboard`);
+      expect(dashboard.status).to.equal(200);
+      for (const table of ['sentimentChanges', 'productSentiment', 'tagSentiment', 'concepts']) {
+        expect(dashboard.body[table].limit, table).to.equal(10);
+      }
+      expect(dashboard.body.sentimentChanges.rows.map((r) => r.concept))
+        .to.deep.equal(changeRows.slice(0, 10).map((r) => r.concept));
+      expect(dashboard.body.sentimentChanges).to.include({ total: 12, hasMore: true });
+      for (const elementId of [
+        ELEMENT_IDS.SENTIMENT_ANALYSIS_PRODUCT_SENTIMENT,
+        ELEMENT_IDS.SENTIMENT_ANALYSIS_TAG_SENTIMENT,
+        ELEMENT_IDS.SENTIMENT_ANALYSIS_CONCEPTS,
+      ]) {
+        const request = elementRequests.find((r) => r.elementId === elementId);
+        expect(request, elementId).to.exist;
+        expect(request.body.pagination.limit, elementId).to.equal(10);
+      }
+    });
+
     it('returns the Sentiment Change window on both routes (LLMO-8524)', async () => {
       const expectedWindow = { startDate: '2026-08-30', endDate: '2026-09-28' };
       const changes = await getHttpClient().s2sSentimentRead.get(`${base}/sentiment-changes`);

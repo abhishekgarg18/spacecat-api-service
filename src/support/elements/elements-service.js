@@ -2247,7 +2247,7 @@ export function createElementsService(transport, log) {
      * @param {import('./definitions/sentiment-analysis.js').SentimentAnalysisFilters} filters
      * @param {object} pages - Per-table pagination:
      *   `{ sentimentChanges, productSentiment, tagSentiment, concepts }` (each bounded to
-     *   the dashboard's 5-row table limit by the caller).
+     *   the dashboard's 10-row table limit by the caller).
      * @param {number} spanDays - Inclusive primary-window day span, for the Sentiment Over
      *   Time element's day/week/month bucketing (see `normalizeSentimentAnalysisOverTime`).
      * @returns {Promise<object>}

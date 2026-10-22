@@ -6906,7 +6906,7 @@ v2-serenity-sentiment-analysis-dashboard:
       Sentiments Over Product, Neutral/Negative/Positive Sentiment, Sentiment
       by Tag, the Brand Sentiment Leaderboard, Sentiment Over Time, Mentions by
       sentiment, and Concept Sentiment Explained) with bounded concurrency,
-      each table capped at 5 rows, the leaderboard sorted by total mentions
+      each table capped at 10 rows, the leaderboard sorted by total mentions
       descending (then brand ascending) and capped at its own fixed 25-row
       upper bound (Semrush returns 10 brands), and Sentiment Over Time
       aggregated to day/week/month buckets (Semrush ignores the requested
