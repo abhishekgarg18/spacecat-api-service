@@ -151,6 +151,8 @@ export default function promptStrategyFeedbackTests(getHttpClient, resetData) {
         brandId: BRAND_1_ID,
       });
       expect(record.abv_id).to.match(/^abv_[a-f0-9]{12}$/);
+      // The writer is identifiable by design (id, and email when resolvable).
+      expect(record.submitter.userId).to.be.a('string').and.to.not.equal('');
     });
 
     it('stores a dismissal with neither reason nor note', async () => {

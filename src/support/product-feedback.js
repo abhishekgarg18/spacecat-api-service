@@ -110,21 +110,36 @@ export async function storeProductFeedback(context, site, options) {
     log.error(`${logName} feedback caller identity is unavailable for org ${organizationId}`);
     return internalServerError(unavailableMessage);
   }
-  // Whether the writer is an internal (Adobe) user, derived BEFORE the id is
-  // hashed. This is an analytics label, never a trust signal. The IMS profile's
-  // `email` field can carry the user-id alias (`<id>@AdobeID`), so resolve the
-  // real address in the repo's usual order (trial_email, preferred_username,
-  // then email); an alias-only profile simply never matches the domain. Only
-  // the boolean is stored — never the email or domain — and it stays false when
-  // no address resolves (S2S callers, opaque profiles); internal is never
-  // guessed. The demo/beta orgs our own testing writes from are
-  // indistinguishable by name or tier, so the writer's identity is the only
-  // reliable signal.
+  // The writer's identity. Management sign-off (Tobi, via Sinem, 2026-10-21):
+  // feedback records must identify the writer so we can follow up directly —
+  // this deliberately reverses the earlier pseudonymity-only design. The stored
+  // email comes from `trial_email` / `preferred_username` only (as
+  // user-details.js does). The IMS `email` field can carry the user-id alias
+  // (`<id>@AdobeID`, Enterprise `<hex>@<org>.e`); ignoring that field is what
+  // keeps an alias out of `submitter.email`. The shape check below is only a
+  // sanity check on the two fields we do read, and it would also accept an alias
+  // shaped like an address if one ever appeared there.
   const profile = context?.attributes?.authInfo?.getProfile?.() ?? {};
-  const resolvedEmail = [profile.trial_email, profile.preferred_username, profile.email]
-    .find((value) => hasText(value));
-  const internal = typeof resolvedEmail === 'string'
-    && resolvedEmail.toLowerCase().endsWith('@adobe.com');
+  const trimmed = (value) => (typeof value === 'string' ? value.trim() : '');
+  const resolvedEmail = [profile.trial_email, profile.preferred_username]
+    .map(trimmed)
+    .find((value) => value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value));
+  // Internal = Adobe-domain writer (analytics label, never a trust signal). It
+  // keeps the repo's usual resolution order including `email` (as brand-claims.js
+  // does): an alias can never end in @adobe.com, and nothing from `email` is
+  // stored. The demo/beta orgs our own testing writes from are indistinguishable
+  // by name or tier, so the writer's identity is the only reliable signal.
+  const internalAddress = [profile.trial_email, profile.preferred_username, profile.email]
+    .map(trimmed)
+    .find((value) => value);
+  const internal = typeof internalAddress === 'string'
+    && internalAddress.toLowerCase().endsWith('@adobe.com');
+  // rawUserId is guaranteed present (the check above returned 500 otherwise),
+  // so userId always lands; email only when it resolves.
+  const submitter = {
+    userId: String(rawUserId),
+    ...(resolvedEmail ? { email: resolvedEmail } : {}),
+  };
 
   const {
     detailMarkdown: cleanNote,
@@ -148,6 +163,10 @@ export async function storeProductFeedback(context, site, options) {
     timestamp,
     ...(cleanNote ? { note: cleanNote } : {}),
     abv_id: `abv_${createHmac('sha256', hashSalt).update(rawUserId).digest('hex').slice(0, 12)}`,
+    // Identifiable writer (management decision, 2026-10-21): the IMS user id
+    // and, when resolvable, the email. abv_id stays for continuity with old
+    // records and existing readers.
+    submitter,
     organizationId,
     customerName: organization.getName(),
     imsOrgId: organization.getImsOrgId() ?? null,
@@ -158,6 +177,9 @@ export async function storeProductFeedback(context, site, options) {
     ...(tierDetail ? { tierDetail } : {}),
     internal,
   };
+  // The full record (including submitter) lives in both the marker and the
+  // record object, so any retention/erasure work must cover both. A marker
+  // replay from before the submitter change stores its own older shape.
   const markerKey = `${prefix}/idempotency/${eventId}.json`;
   let recordToStore = record;
   const encryption = env.AWS_ENDPOINT_URL_S3

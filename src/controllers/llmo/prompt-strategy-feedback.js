@@ -25,7 +25,7 @@ import { checkBodySize } from '../../utils/validations.js';
 // Prompt Strategy recommendation dismissals ("Not useful" card on the Prompt
 // Strategy page). One private, append-only JSON record per dismissed card in
 // the ABV learning-data S3 bucket, via the shared storeProductFeedback helper
-// (server-derived tenant and tier, hashed user id, redaction, idempotent on
+// (server-derived tenant and tier, writer identity, redaction, idempotent on
 // eventId). This is an event mirror only: the SR/GSC sheets stay the source of
 // truth for hiding the card, so this record carries no operational dismissal
 // state. Nothing here is published.
@@ -93,7 +93,8 @@ const normalizeOptionalString = (value, maxLength) => {
 
 /**
  * Records one Prompt Strategy card dismissal as a product-feedback record in the
- * ABV learning-data bucket. Tenant, tier and pseudonymous identity are derived
+ * ABV learning-data bucket. Tenant, tier and identity (submitter: IMS user
+ * id, plus email when resolvable) are derived
  * server-side, and the note plus card fields are redacted, by the shared helper.
  *
  * @param {object} context - Request context (dataAccess, env, log, s3, auth).

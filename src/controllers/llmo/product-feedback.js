@@ -26,7 +26,7 @@ import {
 // like the other ABV product feedback (Brand Claims, Overview): one private,
 // append-only JSON record per submission in the ABV learning-data S3 bucket,
 // via the shared storeProductFeedback helper (server-derived tenant and tier,
-// hashed user id, redaction, idempotent on eventId). Each record is classified
+// writer identity, redaction, idempotent on eventId). Each record is classified
 // by the page and in-page tab it was sent from. An optional screenshot is
 // stored as its own private object, in a folder per page, and the record
 // references its key. The screenshot is written only after every check has
@@ -171,7 +171,8 @@ export function scrubPageContext({ pagePath, pageTitle, pageTabs }) {
 /**
  * Records a general product-feedback submission ("Send feedback") as one private
  * product-feedback record in the ABV learning-data bucket, with an optional
- * screenshot object. Tenant, tier and pseudonymous identity are derived
+ * screenshot object. Tenant, tier and identity (submitter: IMS user id,
+ * plus email when resolvable) are derived
  * server-side, and the message is redacted, by the shared helper.
  *
  * @param {object} context - Request context (dataAccess, env, log, s3, auth).

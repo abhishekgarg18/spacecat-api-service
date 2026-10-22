@@ -432,7 +432,7 @@ Product feedback (Brand Claims, Overview, and general "Send feedback") requires:
 
 ```plaintext
 ABV_LEARNING_DATA_BUCKET=shared ABV learning-data S3 bucket
-ABV_ID_HASH_SALT=shared HMAC salt used to derive stable pseudonymous ABV user ids
+ABV_ID_HASH_SALT=shared HMAC salt used to derive stable pseudonymous ABV user ids (kept for continuity; records also carry the identifiable submitter)
 ```
 
 Report-level records are stored under `product_feedback/brand_claims/{rating}/{tier}/...`.

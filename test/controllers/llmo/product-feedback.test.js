@@ -177,7 +177,9 @@ describe('product-feedback', () => {
       const expectedAbvId = `abv_${createHmac('sha256', 'shared-secret')
         .update('user-123@AdobeID').digest('hex').slice(0, 12)}`;
       expect(record.abv_id).to.equal(expectedAbvId);
-      expect(JSON.stringify(record)).to.not.include('user-123');
+      // The writer is identifiable by design (management decision 2026-10-21):
+      // `submitter.userId` carries the IMS id; `abv_id` stays for continuity.
+      expect(record.submitter).to.deep.equal({ userId: 'user-123@AdobeID' });
     });
 
     it('stores the screenshot as its own private object, in a folder per page, after the record', async () => {

@@ -2480,7 +2480,7 @@ llmo-product-feedback:
       The path brand is the authorized resource (`llmo/can_view` on that brand;
       `brand:read` for S2S). Its primary site is derived and access-checked by
       the service and recorded as provenance; a brand without a primary site
-      returns 404. Organization, entitlement tier, and pseudonymous user context
+      returns 404. Organization, entitlement tier, and the writer's identity (IMS user id and, when resolvable, email)
       are derived by the service. The client-supplied `eventId` is the
       record id and names the screenshot object; a retry with the same `eventId`
       is stored once.
@@ -2534,7 +2534,7 @@ llmo-brand-claims-feedback:
       learning-data store. Claim-cluster submissions include an immutable snapshot
       of the representative claim text and optional model/source-file context.
 
-      Organization, site, brand, entitlement tier, and pseudonymous user context
+      Organization, site, brand, entitlement tier, and the writer's identity (IMS user id and, when resolvable, email)
       are derived by the service. The client-supplied `eventId` is used as an
       idempotency key, so retrying the same submission does not create a duplicate.
       Existing clients may omit `feedbackScope`; the service treats it as `report`.
@@ -2615,7 +2615,7 @@ llmo-prompt-strategy-recommendation-feedback:
       The path brand is the authorized resource (`llmo/can_view` on that brand;
       `brand:read` for S2S). Its primary site is derived and access-checked by
       the service and recorded as provenance; a brand without a primary site
-      returns 404. Organization, entitlement tier, and pseudonymous user context
+      returns 404. Organization, entitlement tier, and the writer's identity (IMS user id and, when resolvable, email)
       are derived by the service. The client-supplied `eventId` is the record
       id; a retry with the same `eventId` is stored once.
     operationId: submitPromptStrategyFeedback
@@ -2681,7 +2681,7 @@ llmo-overview-recommendation-feedback:
       requires ordinary access to that site.
 
       The full normalized recommendation card is stored as an immutable snapshot.
-      Organization, site, brand, entitlement tier, and pseudonymous user context
+      Organization, site, brand, entitlement tier, and the writer's identity (IMS user id and, when resolvable, email)
       are derived by the service. The client-supplied `eventId` is an idempotency
       key, so retrying the same dismissal does not create a duplicate.
       A successful response confirms both the feedback event and the operational

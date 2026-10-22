@@ -298,8 +298,10 @@ describe('handlePromptStrategyFeedback', () => {
         preferred_username: 'employee@adobe.com',
       });
       expect(record.internal).to.equal(true);
-      // Only the boolean is stored — never the email or its domain.
-      expect(JSON.stringify(record)).to.not.contain('adobe.com');
+      // The writer's email is stored in `submitter` by design (identifiable
+      // feedback, per the 2026-10-21 management decision); the internal flag
+      // is what readers use for filtering, not a privacy boundary.
+      expect(record.submitter).to.deep.include({ email: 'employee@adobe.com' });
     });
 
     it('is false when the profile has no address at all', async () => {
@@ -351,6 +353,111 @@ describe('handlePromptStrategyFeedback', () => {
       const record = await submitWithTier(null);
       expect(record.tier).to.equal('free');
       expect(record).to.not.have.property('tierDetail');
+    });
+  });
+
+  it('records the writer identity: user id always, email when resolvable', async () => {
+    const result = await handlePromptStrategyFeedback(context, site);
+    expect(result.status).to.equal(202);
+    const record = JSON.parse(s3Send.secondCall.args[0].input.Body);
+    // The fixture profile has user_id and an alias-shaped email.
+    expect(record.submitter).to.deep.equal({ userId: 'user-123@AdobeID' });
+  });
+
+  describe('submitter email resolution', () => {
+    let counter = 0;
+    const submitProfile = async (profile) => {
+      counter += 1;
+      const ctx = {
+        ...context,
+        data: {
+          ...context.data,
+          eventId: `77777777-7777-4777-8777-${String(counter).padStart(12, '0')}`,
+        },
+        attributes: { authInfo: { getProfile: () => profile } },
+      };
+      s3Send.resetHistory();
+      const result = await handlePromptStrategyFeedback(ctx, site);
+      expect(result.status).to.equal(202);
+      return JSON.parse(s3Send.secondCall.args[0].input.Body);
+    };
+
+    it('prefers trial_email over preferred_username', async () => {
+      const record = await submitProfile({
+        user_id: 'employee@AdobeID',
+        trial_email: 'trial@example.com',
+        preferred_username: 'user@example.com',
+        email: 'employee@AdobeID',
+      });
+      expect(record.submitter).to.deep.equal({ userId: 'employee@AdobeID', email: 'trial@example.com' });
+    });
+
+    it('stores no email when the only address-like value is the IMS alias in email', async () => {
+      const record = await submitProfile({ user_id: 'employee@AdobeID', email: 'employee@AdobeID' });
+      expect(record.submitter).to.deep.equal({ userId: 'employee@AdobeID' });
+    });
+
+    it('never stores a real-looking address that is only in the email field', async () => {
+      const record = await submitProfile({ user_id: 'employee@AdobeID', email: 'someone@example.com' });
+      expect(record.submitter).to.deep.equal({ userId: 'employee@AdobeID' });
+    });
+
+    it('does not store an Enterprise alias that arrives in email', async () => {
+      const record = await submitProfile({
+        user_id: 'a1b2c3d4e5f6@1a2b3c4d5e6f7a8b9c0d1e2f.e',
+        email: 'a1b2c3d4e5f6@1a2b3c4d5e6f7a8b9c0d1e2f.e',
+      });
+      expect(record.submitter).to.deep.equal({ userId: 'a1b2c3d4e5f6@1a2b3c4d5e6f7a8b9c0d1e2f.e' });
+    });
+
+    it('stores a padded trial_email trimmed', async () => {
+      const record = await submitProfile({ user_id: 'employee@AdobeID', trial_email: '  trial@example.com  ' });
+      expect(record.submitter.email).to.equal('trial@example.com');
+    });
+
+    it('falls through to preferred_username when trial_email is not an address', async () => {
+      const record = await submitProfile({
+        user_id: 'employee@AdobeID',
+        trial_email: 'not an address',
+        preferred_username: 'user@example.com',
+      });
+      expect(record.submitter.email).to.equal('user@example.com');
+    });
+
+    it('drops an email longer than 254 characters', async () => {
+      const record = await submitProfile({
+        user_id: 'employee@AdobeID',
+        preferred_username: `${'a'.repeat(250)}@example.com`,
+      });
+      expect(record.submitter).to.deep.equal({ userId: 'employee@AdobeID' });
+    });
+
+    it('marks an Adobe address that appears only in email as internal, without storing it', async () => {
+      const record = await submitProfile({ user_id: 'employee@AdobeID', email: 'employee@adobe.com' });
+      expect(record.internal).to.equal(true);
+      expect(record.submitter).to.deep.equal({ userId: 'employee@AdobeID' });
+    });
+  });
+
+  it('records the email when the profile carries a real address', async () => {
+    const withEmail = {
+      ...context,
+      data: { ...context.data, eventId: '66666666-6666-4666-8666-666666666666' },
+      attributes: {
+        authInfo: {
+          getProfile: () => ({
+            user_id: 'employee@AdobeID',
+            preferred_username: 'employee@adobe.com',
+          }),
+        },
+      },
+    };
+    const result = await handlePromptStrategyFeedback(withEmail, site);
+    expect(result.status).to.equal(202);
+    const record = JSON.parse(s3Send.secondCall.args[0].input.Body);
+    expect(record.submitter).to.deep.equal({
+      userId: 'employee@AdobeID',
+      email: 'employee@adobe.com',
     });
   });
 
