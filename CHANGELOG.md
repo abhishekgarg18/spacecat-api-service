@@ -1,3 +1,10 @@
+## [1.882.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.882.1...v1.882.2) (2026-10-22)
+
+
+### Bug Fixes
+
+* bump tokowaka-client to 1.26.0 for multimedia-video preview (LLMO-8609) ([#260](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/260)) ([1aa99dc](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/1aa99dc060a95b7023cb4c14fa32043451ffb891)), closes [Adobe-AEM-Sites/spacecat-shared#27](https://github.com/Adobe-AEM-Sites/spacecat-shared/issues/27)
+
 ## [1.882.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.882.0...v1.882.1) (2026-10-22)
 
 
