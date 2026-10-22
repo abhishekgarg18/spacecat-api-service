@@ -1,3 +1,10 @@
+# [1.881.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.880.0...v1.881.0) (2026-10-22)
+
+
+### Features
+
+* brand semantic index search endpoint (LLMO-8454) ([#211](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/211)) ([fa348a4](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/fa348a407bec354b00a4342ef4f9ba41ab2eb860)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.880.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.879.0...v1.880.0) (2026-10-22)
 
 
