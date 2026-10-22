@@ -160,6 +160,27 @@ describe('startAndEnqueueProvisioning', () => {
     });
   });
 
+  // A 202 passes whether the job is minted or forwarded; only this assertion pins the
+  // forward-don't-mint contract (minting from a SpaceCat JWT bearer 401s at IMS).
+  it('forwards the caller promise token with the semrush pair instead of letting the runner mint', async () => {
+    const promiseToken = { promise_token: 'caller-token' };
+
+    await startAndEnqueueProvisioning(ctx, params({ promiseToken }));
+
+    const job = createAndEnqueueJob.firstCall.args[1];
+    expect(job.promiseToken).to.equal(promiseToken);
+    // Without the pair the runner re-derives none (a token is present) and refuses the enqueue.
+    expect(job.promisePair).to.equal(PROMISE_PAIR_SEMRUSH);
+  });
+
+  it('passes no token or pair when the caller sent none, leaving the runner to mint', async () => {
+    await startAndEnqueueProvisioning(ctx, params());
+
+    const job = createAndEnqueueJob.firstCall.args[1];
+    expect(job).to.not.have.property('promiseToken');
+    expect(job).to.not.have.property('promisePair');
+  });
+
   it('omits the chained job entirely for a bare create (chainedJobType null)', async () => {
     await startAndEnqueueProvisioning(ctx, params({
       sentinel: { ...sentinel, chainedJobType: null, chainedPayload: null },

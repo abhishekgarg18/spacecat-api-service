@@ -9265,6 +9265,36 @@ describe('Brands Controller', () => {
         expect(startEnqueueStub.firstCall.args[1].sentinel).to.equal(bareSentinel);
       });
 
+      [
+        ['forwards the raw caller promise token, typed, without exchanging it', { 'x-promise-token': 'raw-caller-token' }, { promise_token: 'raw-caller-token' }],
+        ['omits promiseToken when the caller sent none, so an IMS caller still mints', {}, undefined],
+      ].forEach(([title, tokenHeaders, expected]) => {
+        it(`bare create ${title}`, async () => {
+          const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+          const controller = await buildController({
+            provisionBrandSubworkspace: sandbox.stub(),
+            provisionBrandSubworkspaceBare: sandbox.stub().resolves(bareSentinel),
+            upsertBrand: upsert,
+          });
+
+          const response = await controller.createBrandForOrg({
+            ...context,
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: { name: 'New Brand', status: 'active', baseSiteId: SITE_ID },
+            pathInfo: { headers: { ...SEMRUSH_PAIR_HEADER, ...tokenHeaders } },
+            dataAccess: mockDataAccess,
+          });
+
+          expect(response.status).to.equal(202);
+          const params = startEnqueueStub.firstCall.args[1];
+          if (expected) {
+            expect(params.promiseToken).to.deep.equal(expected);
+          } else {
+            expect(params).to.not.have.property('promiseToken');
+          }
+        });
+      });
+
       [true, false].forEach((withMarket) => {
         ['active', undefined].forEach((status) => {
           it(`provisions an active own-only anchor with its persisted UUID (${withMarket ? 'market' : 'bare'}, status=${status})`, async () => {

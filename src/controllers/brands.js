@@ -35,6 +35,7 @@ import {
 
 import {
   ErrorWithStatusCode, getImsUserToken, resolveCallerImsUserId, resolveSemrushImsToken,
+  getRawPromiseToken,
   resolvePromisePair,
 } from '../support/utils.js';
 import { hostnameFromUrlString } from '../support/url-utils.js';
@@ -3144,6 +3145,7 @@ function BrandsController(ctx, log, env) {
       if (provisioningSentinel) {
         // 202 only on the path that actually starts an attempt: the controller, not the
         // orchestration module, mints it.
+        const callerPromiseToken = getRawPromiseToken(context);
         const job = await startAndEnqueueProvisioning(context, {
           organizationId: spaceCatId,
           brandId: created.id,
@@ -3152,6 +3154,11 @@ function BrandsController(ctx, log, env) {
           callerId: resolveCallerId(context),
           updatedBy,
           freshRow: !existing,
+          // Forward the caller's promise token, raw and un-exchanged: this branch never
+          // pre-exchanges (the market-bearing branch does its own), so the worker performs
+          // the first exchange. Omitted when absent, leaving the runner to mint as before --
+          // which only succeeds for an IMS-authenticated caller.
+          ...(callerPromiseToken ? { promiseToken: { promise_token: callerPromiseToken } } : {}),
         });
         // `status` stays the brand's own; the job's state is reported as `jobStatus`.
         return createResponse({

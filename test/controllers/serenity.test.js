@@ -3801,6 +3801,60 @@ describe('SerenityController', () => {
       expect(params.sentinel).to.include({ needsProvisioning: true, repairWorkspaceId: 'subworkspace-ws-1' });
     });
 
+    describe('activate promise-token forwarding', () => {
+      const unresolvedWorkspace = () => {
+        const error = new ErrorWithStatusCode('synthetic upstream failure text', 502);
+        error.code = ERROR_CODES.SUBWORKSPACE_CREATION_FAILED;
+        ensureSubworkspaceStub.rejects(error);
+        getBrandBaseSiteIdStub.resolves('primary-site');
+      };
+
+      it('exchanges once and forwards the ROTATED token, never the spent raw one', async () => {
+        unresolvedWorkspace();
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+        const ctx = fakeContext({ promiseToken: 'raw-promise-token', promiseAudience: 'semrush' });
+
+        const response = await controller.activate(ctx);
+
+        expect(response.status).to.equal(202);
+        expect(exchangePromiseTokenResponseStub).to.have.been.calledOnceWithExactly(
+          ctx,
+          'raw-promise-token',
+          getSemrushPair(),
+        );
+        expect(startAndEnqueueProvisioningStub.firstCall.args[1].promiseToken).to.deep.equal({
+          promise_token: 'rotated-promise-token',
+          expires_in: 14399,
+          token_type: 'bearer',
+        });
+        expect(createTransportStub).to.have.been.calledWithMatch({ imsToken: 'bulk-tags-ims-token' });
+      });
+
+      it('401s without enqueueing when the promise token exchange fails', async () => {
+        unresolvedWorkspace();
+        exchangePromiseTokenResponseStub.rejects(new Error('IMS exchange failed'));
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+        const response = await controller.activate(
+          fakeContext({ promiseToken: 'raw-promise-token', promiseAudience: 'semrush' }),
+        );
+
+        expect(response.status).to.equal(401);
+        expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+      });
+
+      it('omits the token for an IMS caller with none, so the runner mints', async () => {
+        unresolvedWorkspace();
+        const controller = SerenityController({ env: {} }, fakeLog(), {});
+
+        const response = await controller.activate(fakeContext({ promiseAudience: 'semrush' }));
+
+        expect(response.status).to.equal(202);
+        expect(exchangePromiseTokenResponseStub).to.not.have.been.called;
+        expect(startAndEnqueueProvisioningStub.firstCall.args[1].promiseToken).to.equal(undefined);
+      });
+    });
+
     it('activate maps a workspace readiness timeout without exposing its workspace id', async () => {
       // Synthetic message, same reasoning as the 502 case above.
       const error = new ErrorWithStatusCode('synthetic upstream timeout text', 504);

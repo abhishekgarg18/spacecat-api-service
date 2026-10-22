@@ -2277,7 +2277,33 @@ function SerenityController(context, log, env) {
       // the true request start rather than per-market function entry
       // (serenity-docs#32).
       const writeDeadline = computeWriteDeadline();
-      const imsToken = await resolveSemrushImsToken(ctx);
+      // Exchange the caller's promise token ONCE here when present. The exchange ROTATES
+      // it, so the provisioning worker must receive the ROTATED token -- forwarding the raw
+      // header after this point would hand the worker a spent credential (same rule as
+      // bulkTagPrompts above). With no promise token the caller must be IMS-authenticated
+      // (`resolveSemrushImsToken` falls back to the strict IMS check and 401s a SpaceCat
+      // JWT), and an IMS bearer can legitimately mint, so the runner's mint still applies.
+      const rawPromiseToken = getRawPromiseToken(ctx);
+      let imsToken;
+      let rotatedPromiseToken;
+      if (rawPromiseToken) {
+        const activatePromisePair = resolvePromisePair(ctx);
+        let exchanged;
+        try {
+          exchanged = await exchangePromiseTokenResponse(ctx, rawPromiseToken, activatePromisePair);
+        } catch (error) {
+          log.error('serenity activate: promise token exchange failed', { error: error?.message });
+          throw new ErrorWithStatusCode('Invalid or expired promise token', 401);
+        }
+        imsToken = exchanged.access_token;
+        rotatedPromiseToken = {
+          promise_token: exchanged.promise_token,
+          expires_in: exchanged.promise_token_expires_in,
+          ...(exchanged.token_type ? { token_type: exchanged.token_type } : {}),
+        };
+      } else {
+        imsToken = await resolveSemrushImsToken(ctx);
+      }
       auth = await authorize(ctx);
       if (auth.error) {
         return auth.error;
@@ -2305,6 +2331,8 @@ function SerenityController(context, log, env) {
           sentinel: result,
           callerId: resolveCallerId(ctx),
           updatedBy: 'serenity-activate',
+          // ROTATED, not raw -- the exchange above consumed the caller's original token.
+          promiseToken: rotatedPromiseToken,
         });
         return accepted(job);
       }

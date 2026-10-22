@@ -159,6 +159,10 @@ async function assertRepairPointerUnchanged(ctx, {
  * @param {string} params.updatedBy
  * @param {boolean} [params.freshRow] - the brand row was written moments ago in this request, so
  *   a failure to start the attempt is recorded on it (it has no attempt for the worker to fail).
+ * @param {{ promise_token: string, expires_in?: number, token_type?: string }}
+ *   [params.promiseToken]
+ *   - the caller's promise token, forwarded onto the job instead of minting one from the request.
+ *   Pass the ROTATED token when the request already exchanged the caller's.
  *
  * ON-REQUEST REPAIR (`sentinel.repairWorkspaceId`): the brand's canonical pointer is a FAILED
  * pointer. This request NEVER detaches anything: `failed` is also written on failures that keep a
@@ -175,6 +179,7 @@ async function assertRepairPointerUnchanged(ctx, {
  */
 export async function startAndEnqueueProvisioning(ctx, {
   organizationId, brandId, parentWorkspaceId, sentinel, callerId, updatedBy, freshRow = false,
+  promiseToken,
 }) {
   const { log } = ctx;
   const { postgrestClient } = ctx.dataAccess.services;
@@ -227,6 +232,17 @@ export async function startAndEnqueueProvisioning(ctx, {
   try {
     job = await createAndEnqueueJob(ctx, {
       jobType: PROVISION_WORKSPACE_JOB_TYPE,
+      // Forward the caller's promise token; do NOT let the runner mint one. Both entry
+      // points are reachable with a SpaceCat JWT on `Authorization`, and IMS answers 401
+      // when asked to mint an EMITTER promise token from a non-IMS bearer (#3214 fixed the
+      // same bug for classify-prompts and bulk-tags; see serenity.js:1138-1147). When the
+      // caller is IMS-authenticated and sent no promise token, `promiseToken` is undefined
+      // and the runner mints as before -- which is legitimate for an IMS bearer.
+      // `promisePair` MUST accompany the token: async-job-runner resolves
+      // `pair = promisePair ?? (promiseToken ? undefined : resolvePromisePair(context))`,
+      // so a token without a pair leaves `pair` undefined and `requirePair` then throws
+      // PROMISE_PAIR_REQUIRED.
+      ...(promiseToken ? { promiseToken, promisePair: PROMISE_PAIR_SEMRUSH } : {}),
       requirePair: PROMISE_PAIR_SEMRUSH,
       // Lease-required chained job types belong on the lease-aware market-jobs queue.
       queueUrl: ctx.env?.[SEMRUSH_MARKET_JOBS_QUEUE_ENV],
