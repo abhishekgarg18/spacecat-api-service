@@ -77,6 +77,49 @@ describe('Serenity CSV import alerts', () => {
     expect(log.info.lastCall.args[1].result).to.equal('posted');
   });
 
+  it('includes the exact server-owned S3 key in failure alerts without exposing client keys', async () => {
+    const key = `serenity/failed-prompt-imports/${'org-'.repeat(10)}/${'brand-'.repeat(10)}/job-123.csv`;
+    await alerts.reportCsvImport({
+      ...report,
+      failureArtifactBucket: 'spacecat-prod-importer',
+      failureArtifactKey: key,
+    }, { ...enrichment, source: 'runner' }, env);
+    const [, message] = postSlackMessage.firstCall.args;
+    expect(message).to.contain(key);
+    expect(message).to.contain('spacecat-prod-importer');
+
+    postSlackMessage.resetHistory();
+    await alerts.reportCsvImport({
+      ...report,
+      failureArtifactKey: 'private/should-not-be-shown.csv',
+    }, enrichment, env);
+    expect(postSlackMessage.firstCall.args[1]).not.to.contain('private/should-not-be-shown.csv');
+
+    postSlackMessage.resetHistory();
+    await alerts.reportCsvImport({
+      ...report,
+      operationId: 'op-missing-source',
+      failureArtifactKey: 'private/missing-source.csv',
+    }, { ...enrichment, source: undefined }, env);
+    expect(postSlackMessage.firstCall.args[1]).not.to.contain('private/missing-source.csv');
+  });
+
+  it('reports the retained staging key separately when archiving the original CSV fails', async () => {
+    await alerts.reportCsvImport({
+      ...report,
+      stagingBucket: 'spacecat-stage-importer',
+      stagingKey: 'serenity/prompt-imports/org/job.csv',
+      failureArtifactStatus: 'archive_failed',
+      failureArtifactErrorCode: 'S3_UNAVAILABLE',
+    }, { ...enrichment, source: 'runner' }, env);
+
+    const [, message] = postSlackMessage.firstCall.args;
+    expect(message).to.contain('Original CSV staging object (archive failed)');
+    expect(message).to.contain('spacecat-stage-importer');
+    expect(message).to.contain('serenity/prompt-imports/org/job.csv');
+    expect(message).to.contain('S3_UNAVAILABLE');
+  });
+
   it('does not mention the user group for customer-input failures', async () => {
     await alerts.reportCsvImport({ ...report, outcome: 'serverRejected' }, enrichment, env);
     const [, message] = postSlackMessage.firstCall.args;

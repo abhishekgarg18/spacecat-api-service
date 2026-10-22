@@ -6705,10 +6705,23 @@ describe('SerenityController', () => {
           })),
           published: false,
         };
-        const ctx = ctxWithJob(makeAsyncJob({ status: 'COMPLETED', result, mode: 'promptImport' }));
+        const job = makeAsyncJob({ status: 'COMPLETED', result, mode: 'promptImport' });
+        job.getMetadata = () => ({
+          brandId: BRAND,
+          mode: 'promptImport',
+          failureArtifact: {
+            status: 'preserved',
+            bucket: 'private-bucket',
+            key: `serenity/failed-prompt-imports/${ORG}/${BRAND}/${JOB}.csv`,
+            workerRequestId: 'worker-req-1',
+          },
+        });
+        const ctx = ctxWithJob(job);
         ctx.request = { url: `https://api.example.test/prompts/jobs/${JOB}` };
 
         const first = await readBody(await controller.getPromptsJobStatus(ctx));
+        expect(first.result).to.not.have.property('failureArtifact');
+        expect(first).to.not.have.property('failureArtifact');
         expect(first.result.failed).to.have.lengthOf(100);
         expect(first.result.updated).to.have.lengthOf(1);
         expect(first.result.resultPage.counts).to.deep.equal({
@@ -6716,6 +6729,7 @@ describe('SerenityController', () => {
         });
         ctx.request.url = `https://api.example.test/prompts/jobs/${JOB}?resultCursor=${first.result.resultPage.nextCursor}`;
         const second = await readBody(await controller.getPromptsJobStatus(ctx));
+        expect(second.result).to.not.have.property('failureArtifact');
         expect(second.result.failed).to.have.lengthOf(50);
         expect(second.result.failed[0].rowNumber).to.equal(102);
         expect(second.result.updated).to.deep.equal([]);

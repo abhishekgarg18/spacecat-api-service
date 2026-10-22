@@ -53,9 +53,15 @@ function escapeSlack(value) {
   return escapeSlackText(withoutBackticks).slice(0, 120);
 }
 
+function escapeS3Key(value) {
+  return escapeSlackText(String(value).replace(/[\n\r\t`]/g, '').slice(0, 1024));
+}
+
 function prune(entries, cutoff) {
   return entries.filter((timestamp) => timestamp > cutoff);
 }
+
+const ARTIFACT_ALERT_SOURCES = new Set(['runner', 'sweep', 'server']);
 
 function formatMessage(report, enrichment) {
   const outcome = report.outcome || 'unknown';
@@ -79,6 +85,15 @@ function formatMessage(report, enrichment) {
   const failedCall = report.failedCall
     ? `\n• First failing call: \`${escapeSlack(report.failedCall)}\`${report.httpStatus ? ` → \`${report.httpStatus}\`` : ''}${report.errorCode ? ` \`${escapeSlack(report.errorCode)}\`` : ''}`
     : '';
+  let failureArtifact = '';
+  if (ARTIFACT_ALERT_SOURCES.has(enrichment.source)) {
+    if (report.failureArtifactKey && report.failureArtifactStatus !== 'archive_failed') {
+      failureArtifact = `\n• Original CSV (private S3 object): bucket \`${escapeSlack(report.failureArtifactBucket || 'unknown')}\`, key \`${escapeS3Key(report.failureArtifactKey)}\``;
+    } else if (report.stagingKey
+      && (!report.failureArtifactStatus || report.failureArtifactStatus === 'archive_failed')) {
+      failureArtifact = `\n• Original CSV staging object (archive failed): bucket \`${escapeSlack(report.stagingBucket || 'unknown')}\`, key \`${escapeS3Key(report.stagingKey)}\` — archive error \`${escapeSlack(report.failureArtifactErrorCode || 'unknown')}\``;
+    }
+  }
   const suppressedSummary = enrichment.suppressedSummary
     ? `\n• Prior rate-limited alerts by org: ${enrichment.suppressedSummary}`
     : '';
@@ -93,7 +108,7 @@ function formatMessage(report, enrichment) {
   const splunkUrl = `https://splunk.or1.adobe.net/en-US/app/search/search?q=${encodeURIComponent(search)}`;
   return `${alertEmoji} ${mention}${alertLabel} — \`${escapeSlack(outcome)}\` (${escapeSlack(report.path || 'unknown')}, ${escapeSlack(enrichment.provenance || 'client-reported')})`
     + `\n• Org: \`${escapeSlack(enrichment.orgName)}\` \`${escapeSlack(enrichment.orgId)}\`  Brand: \`${escapeSlack(enrichment.brandName)}\` \`${escapeSlack(enrichment.brandId)}\`${
-      market}${rowCounts}${tagCounts}${failedCall}${suppressedSummary}\n• Mode: \`${escapeSlack(enrichment.workspaceMode)}\`\n• Operation: \`${escapeSlack(operation)}\` — <${splunkUrl}|Splunk>\n• Runbook: <${RUNBOOK_URL}|CSV import failure response>`;
+      market}${rowCounts}${tagCounts}${failedCall}${failureArtifact}${suppressedSummary}\n• Mode: \`${escapeSlack(enrichment.workspaceMode)}\`\n• Operation: \`${escapeSlack(operation)}\` — <${splunkUrl}|Splunk>\n• Runbook: <${RUNBOOK_URL}|CSV import failure response>`;
 }
 
 export function clearCsvImportAlertState() {

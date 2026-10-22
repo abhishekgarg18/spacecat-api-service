@@ -231,6 +231,7 @@ describe('serenity prompt import support', () => {
   let acceptPromptImport;
   let parsePromptCsv;
   let deleteStoredCsv;
+  let archiveFailedPromptImportCsv;
 
   beforeEach(async () => {
     createAndEnqueueJob = sinon.stub();
@@ -238,6 +239,7 @@ describe('serenity prompt import support', () => {
       acceptPromptImport,
       parsePromptCsv,
       deleteStoredCsv,
+      archiveFailedPromptImportCsv,
     } = await esmock('../../../src/support/serenity/prompt-import.js', {
       '../../../src/support/serenity/async-job-runner.js': {
         createAndEnqueueJob,
@@ -1696,6 +1698,155 @@ describe('serenity prompt import support', () => {
       '[serenity-prompt-import] Cannot delete stored CSV: S3 cleanup is not configured',
       { key: 'serenity/prompt-imports/org/import.csv' },
     );
+  });
+
+  it('copies a failed CSV to a deterministic key and reuses the existing archive on retry', async () => {
+    function HeadObjectCommand(input) {
+      this.input = input;
+    }
+    function CopyObjectCommand(input) {
+      this.input = input;
+    }
+    const notFound = Object.assign(new Error('not found'), {
+      name: 'NotFound', $metadata: { httpStatusCode: 404 },
+    });
+    const send = sinon.stub();
+    send.onFirstCall().rejects(notFound);
+    send.onSecondCall().resolves({});
+    send.onThirdCall().resolves({});
+    const context = {
+      s3: {
+        s3Client: { send },
+        s3Bucket: 'private-bucket',
+        HeadObjectCommand,
+        CopyObjectCommand,
+      },
+    };
+    const params = {
+      sourceKey: 'serenity/prompt-imports/org/job.csv',
+      orgId: ORG,
+      brandId: BRAND,
+      jobId: 'job-123',
+    };
+
+    const first = await archiveFailedPromptImportCsv(context, params);
+    const second = await archiveFailedPromptImportCsv(context, params);
+
+    expect(first).to.deep.equal({
+      bucket: 'private-bucket',
+      key: `serenity/failed-prompt-imports/${ORG}/${BRAND}/job-123.csv`,
+    });
+    expect(second).to.deep.equal(first);
+    expect(send).to.have.been.calledThrice;
+    expect(send.secondCall.args[0]).to.be.instanceOf(CopyObjectCommand);
+    expect(send.secondCall.args[0].input).to.include({
+      Bucket: 'private-bucket',
+      Key: first.key,
+      CopySource: 'private-bucket/serenity/prompt-imports/org/job.csv',
+    });
+    expect(send.firstCall.args[1]?.abortSignal).to.be.an.instanceOf(AbortSignal);
+    expect(send.secondCall.args[1]?.abortSignal).to.be.an.instanceOf(AbortSignal);
+    expect(send.thirdCall.args[0]).to.be.instanceOf(HeadObjectCommand);
+  });
+
+  it('copies when HeadObject fails with NoSuchKey or a 404 with an unrecognised error name', async () => {
+    function HeadObjectCommand(input) {
+      this.input = input;
+    }
+    function CopyObjectCommand(input) {
+      this.input = input;
+    }
+    const send = sinon.stub();
+    send.onCall(0).rejects(Object.assign(new Error('no such key'), { Code: 'NoSuchKey' }));
+    send.onCall(1).resolves({});
+    send.onCall(2).rejects(Object.assign(new Error('missing'), {
+      name: 'UnknownNotFound',
+      $metadata: { httpStatusCode: 404 },
+    }));
+    send.onCall(3).resolves({});
+    const context = {
+      s3: {
+        s3Client: { send },
+        s3Bucket: 'private-bucket',
+        HeadObjectCommand,
+        CopyObjectCommand,
+      },
+    };
+    const params = {
+      sourceKey: 'serenity/prompt-imports/org/job.csv',
+      orgId: ORG,
+      brandId: BRAND,
+      jobId: 'job-123',
+    };
+
+    await archiveFailedPromptImportCsv(context, params);
+    await archiveFailedPromptImportCsv(context, { ...params, jobId: 'job-456' });
+
+    expect(send).to.have.callCount(4);
+    expect(send.getCall(1).args[0]).to.be.instanceOf(CopyObjectCommand);
+    expect(send.getCall(3).args[0]).to.be.instanceOf(CopyObjectCommand);
+  });
+
+  it('throws coded errors for missing identifiers, missing S3 config, or CopyObject rejection', async () => {
+    function HeadObjectCommand(input) {
+      this.input = input;
+    }
+    function CopyObjectCommand(input) {
+      this.input = input;
+    }
+    await expect(archiveFailedPromptImportCsv({}, {
+      sourceKey: '', orgId: ORG, brandId: BRAND, jobId: 'job-123',
+    })).to.be.rejectedWith('Prompt-import archive requires tenant, brand, job, and source identifiers')
+      .that.eventually.includes({ code: 'MISSING_ARCHIVE_IDENTIFIERS' });
+
+    await expect(archiveFailedPromptImportCsv({ s3: {} }, {
+      sourceKey: 'source.csv', orgId: ORG, brandId: BRAND, jobId: 'job-123',
+    })).to.be.rejectedWith('S3 prompt-import archive is not configured')
+      .that.eventually.includes({ code: 'S3_ARCHIVE_NOT_CONFIGURED' });
+
+    const send = sinon.stub();
+    send.onFirstCall().rejects(Object.assign(new Error('not found'), {
+      name: 'NotFound', $metadata: { httpStatusCode: 404 },
+    }));
+    send.onSecondCall().rejects(Object.assign(new Error('copy failed'), {
+      Code: 'InternalError',
+    }));
+    await expect(archiveFailedPromptImportCsv({
+      s3: {
+        s3Client: { send },
+        s3Bucket: 'private-bucket',
+        HeadObjectCommand,
+        CopyObjectCommand,
+      },
+    }, {
+      sourceKey: 'source.csv', orgId: ORG, brandId: BRAND, jobId: 'job-123',
+    })).to.be.rejectedWith('copy failed');
+  });
+
+  it('does not copy when checking the archive fails for a reason other than missing key', async () => {
+    function HeadObjectCommand(input) {
+      this.input = input;
+    }
+    function CopyObjectCommand(input) {
+      this.input = input;
+    }
+    const send = sinon.stub().rejects(Object.assign(new Error('denied'), {
+      name: 'AccessDenied', $metadata: { httpStatusCode: 403 },
+    }));
+    const context = {
+      s3: {
+        s3Client: { send },
+        s3Bucket: 'private-bucket',
+        HeadObjectCommand,
+        CopyObjectCommand,
+      },
+    };
+
+    await expect(archiveFailedPromptImportCsv(context, {
+      sourceKey: 'source.csv', orgId: ORG, brandId: BRAND, jobId: 'job-123',
+    })).to.be.rejectedWith('denied');
+    expect(send).to.have.been.calledOnce;
+    expect(send.firstCall.args[0]).to.be.instanceOf(HeadObjectCommand);
   });
 
   it('deletes a stored CSV when job creation or enqueue fails', async () => {

@@ -48,7 +48,10 @@ import {
   CLASSIFY_PROMPTS_JOB_TYPE,
   promptImportWorkDeadline,
 } from '../support/serenity/handlers/classify-prompts-job.js';
-import { deleteStoredCsv } from '../support/serenity/prompt-import.js';
+import {
+  archiveFailedPromptImportCsv,
+  deleteStoredCsv,
+} from '../support/serenity/prompt-import.js';
 import {
   ALIAS_RECONCILIATION_PLAN_JOB_TYPE, aliasReconciliationPlanHandler,
   ALIAS_RECONCILIATION_PLAN_SHUTDOWN_RESERVE_MS, aliasReconciliationPlanDeadline,
@@ -190,19 +193,124 @@ function requiresJobLease(jobType, metadata) {
   return LEASE_REQUIRED_JOB_TYPES.has(jobType) || isPromptImportJob(jobType, metadata);
 }
 
-async function cleanupStoredPromptImportCsv(context, metadata, jobId) {
+function isTerminalPromptImportFailure(job) {
+  const { outcome } = classifyPromptImportOutcome({
+    status: job.getStatus(),
+    error: job.getError?.(),
+    result: job.getResult?.() ?? {},
+  });
+  return Boolean(outcome && outcome !== 'publishUnconfirmed');
+}
+
+/**
+ * Archives the original CSV before persisting/notifying any terminal failure.
+ * Artifact errors are recorded separately and never replace the import outcome.
+ *
+ * @param {object} context
+ * @param {object} job
+ */
+async function preserveFailedPromptImportCsv(context, job) {
+  const metadata = job.getMetadata?.() ?? {};
+  if (metadata?.mode !== 'promptImport' || metadata?.input?.kind !== 'csv') {
+    return null;
+  }
+  if (!isTerminalPromptImportFailure(job)) {
+    return null;
+  }
+
+  const requestId = context?.invocation?.id || context?.requestId || null;
+  const sourceKey = metadata.input.s3Key;
+  let failureArtifact;
+  try {
+    if (!sourceKey) {
+      throw Object.assign(new Error('Prompt-import source CSV key is missing'), {
+        code: 'MISSING_SOURCE_KEY',
+      });
+    }
+    const archived = await archiveFailedPromptImportCsv(context, {
+      sourceKey,
+      orgId: metadata.orgId,
+      brandId: metadata.brandId,
+      jobId: job.getId(),
+    });
+    failureArtifact = {
+      status: 'preserved',
+      bucket: archived.bucket,
+      key: archived.key,
+      jobId: job.getId(),
+      operationId: metadata.operationId || job.getId(),
+      ...(requestId ? { workerRequestId: requestId } : {}),
+      preservedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    const rawCode = error?.Code || error?.code
+      || (typeof error?.name === 'string' && error.name !== 'Error' ? error.name : null);
+    const errorCode = typeof rawCode === 'string' && /^[\w.-]{1,64}$/.test(rawCode)
+      ? rawCode
+      : 'S3_ARCHIVE_FAILED';
+    failureArtifact = {
+      status: 'archive_failed',
+      ...(context?.s3?.s3Bucket ? { stagingBucket: context.s3.s3Bucket } : {}),
+      ...(sourceKey ? { stagingKey: sourceKey } : {}),
+      jobId: job.getId(),
+      operationId: metadata.operationId || job.getId(),
+      errorCode,
+      ...(requestId ? { workerRequestId: requestId } : {}),
+    };
+    context.log.error('SERENITY_CSV_IMPORT_ARTIFACT_PRESERVATION_FAILED', {
+      jobId: job.getId(),
+      operationId: metadata.operationId || job.getId(),
+      ...(sourceKey ? { sourceKey } : {}),
+      errorCode,
+      ...(requestId ? { workerRequestId: requestId } : {}),
+    });
+  }
+
+  job.setMetadata({ ...metadata, failureArtifact });
+  return failureArtifact;
+}
+
+async function cleanupStoredPromptImportCsv(context, job, jobId) {
+  const metadata = job.getMetadata?.() ?? {};
   const key = metadata?.mode === 'promptImport' && metadata?.input?.kind === 'csv'
     ? metadata.input.s3Key
     : null;
   if (!key) {
     return;
   }
+  if (isTerminalPromptImportFailure(job)) {
+    let artifact = metadata.failureArtifact;
+    if (artifact?.status === 'archive_failed') {
+      artifact = await preserveFailedPromptImportCsv(context, job);
+      if (artifact?.status === 'preserved') {
+        try {
+          await job.save();
+        } catch (error) {
+          context.log.warn('[serenity-job-runner] Failed to persist recovered prompt-import archive metadata', {
+            jobId,
+            ...safeErrorLogFields(error),
+          });
+          return;
+        }
+      }
+    }
+    if (artifact?.status !== 'preserved') {
+      const reason = artifact?.status === 'archive_failed'
+        ? 'its archive failed'
+        : 'no archive artifact was recorded';
+      context.log.warn(`[serenity-job-runner] Retaining failed prompt-import source CSV because ${reason}`, {
+        jobId,
+        sourceKey: key,
+      });
+      return;
+    }
+  }
   try {
     await deleteStoredCsv(context, key);
   } catch (error) {
     context.log.warn(
-      `[serenity-job-runner] Job ${jobId} failed to delete terminal prompt-import CSV `
-      + `${key}: ${error.message}`,
+      `[serenity-job-runner] Job ${jobId} failed to delete terminal prompt-import CSV ${key}`,
+      { jobId, sourceKey: key, ...safeErrorLogFields(error) },
     );
   }
 }
@@ -368,7 +476,7 @@ async function notifyPromptImportTerminal(context, job) {
   } catch (error) {
     context.log.error('SERENITY_CSV_IMPORT_ALERT_CLAIM_FAILED', {
       jobId: job.getId(),
-      error: String(error?.message || error).slice(0, 200),
+      ...safeErrorLogFields(error),
     });
     context.log.info('SERENITY_CSV_IMPORT_ALERT', {
       result: 'post_failed',
@@ -399,11 +507,18 @@ async function notifyPromptImportTerminal(context, job) {
     rowsFailed: failed.length,
     rowsSkipped: result.skipped?.length || 0,
     errorCode: mapped.errorCode,
+    failureArtifactBucket: metadata.failureArtifact?.bucket,
+    failureArtifactKey: metadata.failureArtifact?.key,
+    failureArtifactStatus: metadata.failureArtifact?.status,
+    failureArtifactErrorCode: metadata.failureArtifact?.errorCode,
+    stagingBucket: metadata.failureArtifact?.stagingBucket,
+    stagingKey: metadata.failureArtifact?.stagingKey,
   }, enrichment, context.env || {}, context.log);
 }
 
 /** Persist a failed prompt import, logging only recovery-safe identifiers on save failure. */
 async function persistFailedPromptImport(context, job, jobId) {
+  await preserveFailedPromptImportCsv(context, job);
   let tokenSource;
   try {
     tokenSource = await persistTerminalWithoutCredentials(job, () => job.save());
@@ -482,7 +597,7 @@ export async function run(message, context) {
   // overwrite a COMPLETED job's status with FAILED.
   if (job.getStatus() !== 'IN_PROGRESS') {
     log.info(`[serenity-job-runner] Job ${jobId} already in terminal state ${job.getStatus()}; dropping duplicate delivery`);
-    await cleanupStoredPromptImportCsv(context, job.getMetadata?.() ?? {}, jobId);
+    await cleanupStoredPromptImportCsv(context, job, jobId);
     return ok();
   }
 
@@ -534,7 +649,14 @@ export async function run(message, context) {
         )
         : await claim();
     } catch (error) {
-      log.warn(`[serenity-job-runner] Job ${jobId} lease claim errored; leaving for redelivery: ${error.message}`);
+      if (isPromptImport) {
+        log.warn(`[serenity-job-runner] Job ${jobId} lease claim errored; leaving for redelivery`, {
+          jobId,
+          ...safeErrorLogFields(error),
+        });
+      } else {
+        log.warn(`[serenity-job-runner] Job ${jobId} lease claim errored; leaving for redelivery: ${error.message}`);
+      }
       throw error;
     }
     if (!won) {
@@ -556,7 +678,7 @@ export async function run(message, context) {
     clearJobLease(job);
     const tokenSource = await persistFailedPromptImport(context, job, jobId);
     await invalidateJobPromiseToken(context, job, tokenSource);
-    await cleanupStoredPromptImportCsv(context, metadata, jobId);
+    await cleanupStoredPromptImportCsv(context, job, jobId);
     return ok();
   }
 
@@ -607,7 +729,14 @@ export async function run(message, context) {
       }
     } catch (error) {
       if (error instanceof NeedsReauthError) {
-        log.warn(`[serenity-job-runner] Job ${jobId} needs re-authentication: ${error.message}`);
+        if (isPromptImport) {
+          log.warn(`[serenity-job-runner] Job ${jobId} needs re-authentication`, {
+            jobId,
+            ...safeErrorLogFields(error),
+          });
+        } else {
+          log.warn(`[serenity-job-runner] Job ${jobId} needs re-authentication: ${error.message}`);
+        }
         job.setStatus('FAILED');
         job.setError({ code: error.code, message: error.message, retryable: false });
         if (leaseToken) {
@@ -619,11 +748,14 @@ export async function run(message, context) {
         } else {
           await job.save();
         }
-        await cleanupStoredPromptImportCsv(context, metadata, jobId);
+        await cleanupStoredPromptImportCsv(context, job, jobId);
         return ok();
       }
       if (isPromptImport) {
-        log.error(`[serenity-job-runner] Prompt import ${jobId} token exchange failed terminally: ${error.message}`);
+        log.error(`[serenity-job-runner] Prompt import ${jobId} token exchange failed terminally`, {
+          jobId,
+          ...safeErrorLogFields(error),
+        });
         job.setStatus('FAILED');
         job.setError({
           code: error.code ?? 'JOB_FAILED',
@@ -633,7 +765,7 @@ export async function run(message, context) {
         clearJobLease(job);
         const tokenSource = await persistFailedPromptImport(context, job, jobId);
         await invalidateJobPromiseToken(context, job, tokenSource);
-        await cleanupStoredPromptImportCsv(context, metadata, jobId);
+        await cleanupStoredPromptImportCsv(context, job, jobId);
         return ok();
       }
       // Release the lease on a rethrown (retryable) exchange failure so the
@@ -706,7 +838,12 @@ export async function run(message, context) {
       }
       throw error;
     }
-    if (storedJobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE
+    if (isPromptImport) {
+      log.error(`[serenity-job-runner] Job ${jobId} failed`, {
+        jobId,
+        ...safeErrorLogFields(error),
+      });
+    } else if (storedJobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE
       && error.code === 'RECONCILIATION_BLOCKED') {
       log.info(`[serenity-job-runner] Job ${jobId} planning blocked by the draft-safety contract`);
     } else {
@@ -724,6 +861,9 @@ export async function run(message, context) {
   // token ownership transfer on a self-requeued job.
   clearJobLease(job);
   if (isPromptImport) {
+    if (handlerCompleted) {
+      await preserveFailedPromptImportCsv(context, job);
+    }
     const tokenSource = handlerCompleted
       ? await persistTerminalWithoutCredentials(
         job,
@@ -741,7 +881,7 @@ export async function run(message, context) {
     }
     await job.save();
   }
-  await cleanupStoredPromptImportCsv(context, metadata, jobId);
+  await cleanupStoredPromptImportCsv(context, job, jobId);
 
   return ok();
 }

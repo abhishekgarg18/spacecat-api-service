@@ -403,6 +403,60 @@ export async function deleteStoredCsv(context, key) {
   await s3Client.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }));
 }
 
+const ARCHIVE_TIMEOUT_MS = 5_000;
+
+/**
+ * Copies a failed CSV to a tenant/job-scoped recovery key. The key is stable so
+ * an ambiguous CopyObject response or worker redelivery reuses the same object
+ * instead of creating another version in the versioned importer bucket.
+ *
+ * @param {object} context - Worker context containing S3 dependencies.
+ * @param {{ sourceKey: string, orgId: string, brandId: string, jobId: string }} params
+ * @returns {Promise<{ bucket: string, key: string }>}
+ */
+export async function archiveFailedPromptImportCsv(context, {
+  sourceKey, orgId, brandId, jobId,
+}) {
+  const {
+    s3Client, s3Bucket, HeadObjectCommand, CopyObjectCommand,
+  } = context.s3 ?? {};
+  if (!sourceKey || !orgId || !brandId || !jobId) {
+    throw Object.assign(
+      new Error('Prompt-import archive requires tenant, brand, job, and source identifiers'),
+      { code: 'MISSING_ARCHIVE_IDENTIFIERS' },
+    );
+  }
+  if (!s3Client || !s3Bucket || !HeadObjectCommand || !CopyObjectCommand) {
+    throw Object.assign(
+      new Error('S3 prompt-import archive is not configured'),
+      { code: 'S3_ARCHIVE_NOT_CONFIGURED' },
+    );
+  }
+  const key = `serenity/failed-prompt-imports/${orgId}/${brandId}/${jobId}.csv`;
+  const sendWithTimeout = (command) => s3Client.send(
+    command,
+    { abortSignal: AbortSignal.timeout(ARCHIVE_TIMEOUT_MS) },
+  );
+  try {
+    await sendWithTimeout(new HeadObjectCommand({ Bucket: s3Bucket, Key: key }));
+    return { bucket: s3Bucket, key };
+  } catch (error) {
+    const status = error?.$metadata?.httpStatusCode;
+    const codes = [error?.name, error?.Code, error?.code];
+    if (status !== 404 && !codes.includes('NotFound') && !codes.includes('NoSuchKey')) {
+      throw error;
+    }
+  }
+
+  const encodedSourceKey = encodeURIComponent(sourceKey).replace(/%2F/g, '/');
+  await sendWithTimeout(new CopyObjectCommand({
+    Bucket: s3Bucket,
+    Key: key,
+    CopySource: `${s3Bucket}/${encodedSourceKey}`,
+  }));
+  return { bucket: s3Bucket, key };
+}
+
 /**
  * Durably accepts either a manual JSON prompt request or a whole-file CSV request.
  *

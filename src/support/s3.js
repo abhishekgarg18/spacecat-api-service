@@ -15,6 +15,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
+  CopyObjectCommand,
   ListObjectsV2Command,
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
@@ -52,6 +53,7 @@ export function s3ClientWrapper(fn) {
         GetObjectCommand,
         HeadObjectCommand,
         PutObjectCommand,
+        CopyObjectCommand,
         ListObjectsV2Command,
         DeleteObjectCommand,
       };
