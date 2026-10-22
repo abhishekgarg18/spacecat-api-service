@@ -1,3 +1,10 @@
+# [1.879.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.878.0...v1.879.0) (2026-10-22)
+
+
+### Features
+
+* **serenity:** async Semrush provisioning for the skip sites and completeOnboarding (LLMO-8443, track 2) ([#243](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/243)) ([705701b](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/705701bd0947053053c580920795d0b71b0d6392)), closes [#226](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/226) [#224](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/224) [72/#73](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/73)
+
 # [1.878.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.877.2...v1.878.0) (2026-10-22)
 
 
