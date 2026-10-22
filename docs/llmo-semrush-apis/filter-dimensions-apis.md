@@ -227,7 +227,7 @@ means:
 | `400` | `invalidRequest` | `brandId` is not a UUID |
 | `403` | `forbidden` | Caller has no access to the organisation |
 | `404` | `notFound` | Organisation or brand not found |
-| `404` | `subWorkspaceRequired` | Brand has no Semrush sub-workspace (flat mode / org workspace) — nothing to query |
+| `409` | `semrushProvisioningIncomplete` | Serenity-active brand has no Semrush sub-workspace pointer yet (flat-mode fence) — nothing to query |
 | `409` | `workspaceMisconfigured` | Brand sub-workspace pointer equals the org parent workspace (bad backfill) |
 
 ### Underlying Element

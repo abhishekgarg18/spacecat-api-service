@@ -193,7 +193,7 @@ x-errors: &errors
             - $ref: './schemas.yaml#/SerenityErrorResponse'
             - $ref: './schemas.yaml#/ProductAnalysisSharedHttpError'
   '409':
-    description: Brand sub-workspace is misconfigured as the organization's parent workspace.
+    description: Brand sub-workspace is misconfigured as the organization's parent workspace (`workspaceMisconfigured`), or the brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
     content:
       application/json:
         schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

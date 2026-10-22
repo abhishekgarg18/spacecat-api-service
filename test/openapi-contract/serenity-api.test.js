@@ -1597,7 +1597,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
       'model', 'platform', 'siteId', 'site_id',
     ]);
     expect(Object.keys(pathItem.get.responses).sort()).to.deep.equal([
-      '200', '400', '401', '403', '404', '429', '500', '502', '503',
+      '200', '400', '401', '403', '404', '409', '429', '500', '502', '503',
     ]);
   });
 

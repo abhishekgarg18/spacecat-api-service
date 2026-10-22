@@ -22,6 +22,7 @@ import {
   MainBrandBenchmarkInvariantError,
 } from '../../src/support/serenity/errors.js';
 import { brandPointerReloader } from '../../src/controllers/serenity.js';
+import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import {
   BRAND_BASE_SITE_CONFLICT,
   BRAND_DUPLICATE_ACTIVE_NAME,
@@ -247,6 +248,7 @@ describe('SerenityController', () => {
       resolveWorkspaceId: callCurrent(() => resolveWorkspaceIdStub),
       resolveBrandWorkspace: callCurrent(() => resolveBrandWorkspaceStub),
       clearBrandWorkspaceCache: callCurrent(() => clearBrandWorkspaceCacheStub),
+      BrandNotProvisionedError,
     },
     '../../src/support/serenity/handlers/prompts.js': {
       handleListPrompts: handlerDelegates.handleListPrompts,
@@ -777,6 +779,39 @@ describe('SerenityController', () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
       const response = await controller.listPrompts(fakeContext());
       expect(response.status).to.equal(404);
+    });
+
+    describe('flat-mode fence (LLMO-8443)', () => {
+      const mutating = [
+        'createPrompts', 'finalizePrompts', 'updatePrompt', 'bulkDeletePrompts',
+        'bulkTagPrompts', 'createMarket', 'deleteMarket', 'createTag', 'updateTag',
+        'deleteTag', 'updateModels',
+      ];
+      const exempt = ['listPrompts', 'listMarkets', 'listTags', 'listModels', 'activate', 'deactivate'];
+      const params = {
+        semrushPromptId: '1', tagId: 't1', geoTargetId: '2840', languageCode: 'en',
+      };
+
+      mutating.forEach((name) => {
+        it(`${name} refuses a brand with no sub-workspace pointer with 409 semrushProvisioningIncomplete`, async () => {
+          resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND));
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const response = await controller[name](fakeContext({ params, data: {} }));
+
+          expect(response.status).to.equal(409);
+          expect((await readBody(response)).error).to.equal('semrushProvisioningIncomplete');
+          expect(resolveBrandWorkspaceStub.firstCall.args[3].allowFlat).to.equal(false);
+        });
+      });
+
+      exempt.forEach((name) => {
+        it(`${name} keeps working flat (opts out of the fence)`, async () => {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          await controller[name](fakeContext({ params, data: {} }));
+
+          expect(resolveBrandWorkspaceStub.firstCall.args[3].allowFlat).to.equal(true);
+        });
+      });
     });
 
     it('404s when serenity is not active for the BRAND, without resolving a workspace', async () => {

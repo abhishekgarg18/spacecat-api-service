@@ -22,6 +22,7 @@ import { addDaysToDate } from '../../src/support/elements/week-utils.js';
 // check in checkAccess matches errors thrown by these tests — and so this file keeps a
 // single mock class (max-classes-per-file).
 import { SerenityTransportError } from '../../src/support/serenity/rest-transport.js';
+import { BrandNotProvisionedError } from '../../src/support/serenity/workspace-resolver.js';
 import AdminRateLimitError from '../../src/support/elements/admin-rate-limit-error.js';
 
 use(chaiAsPromised);
@@ -211,6 +212,7 @@ describe('ElementsController', () => {
   let getBrandIdentityStub;
   let resolveBrandWorkspaceStub;
   let isSerenityActiveForBrandStub;
+  let recordFlatFenceRefusedStub;
   let accessControlHasAccessStub;
   let serviceStub;
   let createElementsServiceStub;
@@ -244,6 +246,13 @@ describe('ElementsController', () => {
       '../../src/support/access-control-util.js': MockAccessControlUtil,
     });
 
+    // The real refusal mapper (warn + metric + 409 body), with only the metric sink stubbed.
+    const { brandNotProvisionedResponse } = await esmock('../../src/support/serenity/workspace-resolver.js', {
+      '../../src/support/serenity/flat-fence-metrics.js': {
+        recordFlatFenceRefused: (...args) => recordFlatFenceRefusedStub(...args),
+      },
+    });
+
     ElementsController = (await esmock('../../src/controllers/elements.js', {
       '../../src/support/org-access.js': orgAccess,
       '../../src/support/elements/elements-transport.js': {
@@ -260,6 +269,8 @@ describe('ElementsController', () => {
       },
       '../../src/support/serenity/workspace-resolver.js': {
         resolveBrandWorkspace: (...args) => resolveBrandWorkspaceStub(...args),
+        BrandNotProvisionedError,
+        brandNotProvisionedResponse,
       },
       '../../src/support/serenity/serenity-active.js': {
         isSerenityActiveForBrand: (...args) => isSerenityActiveForBrandStub(...args),
@@ -285,6 +296,7 @@ describe('ElementsController', () => {
     // Both authorizers gate on the brand resolving serenity-active; default ON so
     // the existing cases exercise the surface rather than the gate.
     isSerenityActiveForBrandStub = sandbox.stub().resolves(true);
+    recordFlatFenceRefusedStub = sandbox.stub();
     accessControlHasAccessStub = sandbox.stub().resolves(true);
 
     getBrandIdentityStub = sandbox.stub().resolves({ id: BRAND_ID, name: 'Adobe Brand' });
@@ -410,7 +422,7 @@ describe('ElementsController', () => {
         expect(response.status).to.equal(200);
         const { postgrestClient } = ctx.dataAccess.services;
         sinon.assert.calledOnceWithExactly(getBrandIdentityStub, ORG_ID, BRAND_ID, postgrestClient);
-        expect(resolveBrandWorkspaceStub).to.have.been.calledOnceWithExactly(ctx, ORG_ID, BRAND_ID);
+        expect(resolveBrandWorkspaceStub).to.have.been.calledOnceWith(ctx, ORG_ID, BRAND_ID);
         const vendorCalls = Object.values(serviceStub).flatMap((stub) => stub.getCalls());
         expect(vendorCalls.length).to.be.greaterThan(0);
         vendorCalls.forEach((call) => expect(call.args[0]).to.equal(SUB_WORKSPACE_ID));
@@ -1095,6 +1107,28 @@ describe('ElementsController', () => {
       expect(res.status).to.equal(404);
     });
 
+    it('is fenced: a serenity-active brand with no sub-workspace pointer gets 409, not the org parent', async () => {
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
+      const ctx = fakeContext({ params: { brandId: BRAND_ID } });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listUrlInspectorFilterDimensions(ctx);
+      expect(res.status).to.equal(409);
+      expect((await readBody(res)).error).to.equal('semrushProvisioningIncomplete');
+      expect(resolveBrandWorkspaceStub.firstCall.args[3]?.allowFlat).to.not.equal(true);
+      expect(ctx.log.warn).to.have.been.calledWithMatch(/flat-mode fence/, { brandUuid: BRAND_ID });
+      expect(recordFlatFenceRefusedStub).to.have.been.calledOnceWithExactly('elements');
+    });
+
+    it('rethrows an unexpected resolver failure instead of mapping it to 409', async () => {
+      resolveBrandWorkspaceStub.rejects(new Error('boom'));
+      const ctx = fakeContext({ params: { brandId: BRAND_ID } });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listUrlInspectorFilterDimensions(ctx);
+      expect(res.status).to.equal(500);
+      expect((await readBody(res)).error).to.equal('internalServerError');
+      expect(recordFlatFenceRefusedStub).to.not.have.been.called;
+    });
+
     it('calls the service with the brand sub-workspace ID and scopes to that single brand', async () => {
       resolveBrandWorkspaceStub.resolves({ mode: 'subworkspace', workspaceId: 'sub-ws-uuid-456' });
       const ctx = fakeContext({ params: { brandId: BRAND_ID } });
@@ -1219,6 +1253,28 @@ describe('ElementsController', () => {
         .to.have.been.calledWith(sinon.match.object, ORG_ID, BRAND_ID);
     });
 
+    it('is fenced: a serenity-active brand with no sub-workspace pointer gets 409, not the org parent', async () => {
+      resolveBrandWorkspaceStub.rejects(new BrandNotProvisionedError(BRAND_ID));
+      const ctx = fakeContext({ url: promptsUrl() });
+      const ctrl = ElementsController(ctx, ctx.log, ENV);
+      const res = await ctrl.listPrompts(ctx);
+      expect(res.status).to.equal(409);
+      expect((await readBody(res)).error).to.equal('semrushProvisioningIncomplete');
+      const options = resolveBrandWorkspaceStub.firstCall.args[3];
+      expect(options?.allowFlat).to.not.equal(true);
+      expect(ctx.log.warn).to.have.been.calledWithMatch(/flat-mode fence/, { brandUuid: BRAND_ID });
+      expect(recordFlatFenceRefusedStub).to.have.been.calledOnceWithExactly('elements');
+    });
+
+    it('rethrows an unexpected resolver failure instead of mapping it to 409', async () => {
+      resolveBrandWorkspaceStub.rejects(new Error('boom'));
+      const ctx = fakeContext({ url: promptsUrl() });
+      const ctrl = ElementsController(ctx, fakeLog(), ENV);
+      const res = await ctrl.listPrompts(ctx);
+      expect(res.status).to.equal(500);
+      expect(recordFlatFenceRefusedStub).to.not.have.been.called;
+    });
+
     it('defaults tags and projectIds to empty arrays when absent', async () => {
       const ctx = fakeContext({ url: promptsUrl() });
       const ctrl = ElementsController(ctx, fakeLog(), ENV);
@@ -1291,7 +1347,7 @@ describe('ElementsController', () => {
       expect(serviceStub.getPrompts).to.not.have.been.called;
     });
 
-    it('404s (subWorkspaceRequired) when the brand is in flat mode (no sub-workspace)', async () => {
+    it('404s (subWorkspaceRequired) when the resolver returns flat mode (only reachable with the kill switch)', async () => {
       resolveBrandWorkspaceStub.resolves({
         mode: 'flat', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
       });

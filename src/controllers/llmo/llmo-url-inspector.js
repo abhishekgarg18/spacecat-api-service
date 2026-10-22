@@ -777,10 +777,12 @@ async function resolveSemrushEligibility(ctx, spaceCatId, brandId, client) {
   if (!brandUuid) {
     return { eligible: false };
   }
+  // allowFlat: this read refuses flat mode itself (below).
   const { mode, workspaceId, parentWorkspaceId } = await resolveBrandWorkspace(
     ctx,
     spaceCatId,
     brandUuid,
+    { allowFlat: true },
   );
   if (mode !== 'subworkspace') {
     return { eligible: false };

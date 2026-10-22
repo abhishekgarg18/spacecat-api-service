@@ -38,7 +38,9 @@ import {
 import {
   resolveElementModels, containsAllModelsToken, DEFAULT_ELEMENT_MODEL,
 } from '../support/elements/constants.js';
-import { resolveBrandWorkspace } from '../support/serenity/workspace-resolver.js';
+import {
+  BrandNotProvisionedError, brandNotProvisionedResponse, resolveBrandWorkspace,
+} from '../support/serenity/workspace-resolver.js';
 import { isSerenityActiveForBrand } from '../support/serenity/serenity-active.js';
 import { createSerenityTransport } from '../support/serenity/rest-transport.js';
 import { SerenityTransportError } from '../support/serenity/serenity-transport-error.js';
@@ -701,9 +703,9 @@ function requireImsBearer(ctx) {
  */
 /**
  * Validates org + brand access and resolves the Semrush workspace ID for
- * `:brandId`. `workspaceId` is the brand's Semrush sub-workspace ID, falling
- * back to the org's parent workspace when the brand hasn't been provisioned
- * one yet (per `resolveBrandWorkspace`'s dual-mode resolution). `brand` is
+ * `:brandId`. `workspaceId` is the brand's Semrush sub-workspace ID; a brand
+ * with no sub-workspace yet is refused with 409 `semrushProvisioningIncomplete`
+ * (the flat-mode fence in `resolveBrandWorkspace`). `brand` is
  * looked up via {@link getBrandIdentity} (a lightweight
  * `id, name, baseSiteId, status` identity) — a missing PostgREST client is reported as
  * 503, not masked as a brand 404.
@@ -728,15 +730,28 @@ async function authorizeOrg(ctx) {
   if (!brand) {
     return { error: notFound('Brand not found for this organization') };
   }
-  // Per-brand serenity gate. Without it an unmigrated brand falls through to
-  // `resolveBrandWorkspace`'s flat mode and every read here — the brand-presence
-  // stats and the workspace-access probe — runs against the org's shared PARENT
-  // workspace, answering for the org instead of for the brand. A brand that has
-  // not been released to Semrush has no business on this surface at all.
+  // Per-brand serenity gate: a brand that has not been released to Semrush has no
+  // business on this surface at all.
   if (!await isSerenityActiveForBrand(ctx, spaceCatId, brandIdParam, ctx?.log)) {
     return { error: notFound('Serenity is not active for this brand') };
   }
-  const { workspaceId } = await resolveBrandWorkspace(ctx, spaceCatId, brandIdParam);
+  // Fenced: an active brand with no sub-workspace pointer would resolve to the org
+  // parent, and routes that default to the whole workspace would answer org-wide.
+  let workspaceId;
+  try {
+    ({ workspaceId } = await resolveBrandWorkspace(ctx, spaceCatId, brandIdParam, {
+      log: ctx?.log,
+    }));
+  } catch (e) {
+    if (e instanceof BrandNotProvisionedError) {
+      return {
+        error: brandNotProvisionedResponse(e, { surface: 'elements', log: ctx?.log, spaceCatId }),
+      };
+    }
+    throw e;
+  }
+  // Only reachable with SERENITY_FLAT_FENCE_DISABLED=true (or an org with no parent workspace):
+  // the fence above refuses every serenity-active brand without a sub-workspace pointer.
   if (!hasText(workspaceId)) {
     return { error: notFound('Brand has no resolvable Semrush workspace') };
   }
@@ -757,8 +772,9 @@ async function authorizeOrg(ctx) {
  * @returns {Promise<{workspaceId: string, brandUuid: string, brand: object} | {error: Response}>}
  *   the brand's sub-workspace id, resolved Postgres brand UUID and brand identity
  *   (`{ id, name, baseSiteId, status }`) on success, or a
- *   Response on failure (400 non-UUID brandId, 403 no access, 404 org/brand not found
- *   or brand has no sub-workspace, 409 sub-workspace misconfigured as the parent).
+ *   Response on failure (400 non-UUID brandId, 403 no access, 404 org/brand not found,
+ *   409 `semrushProvisioningIncomplete` when the fence refuses a brand with no sub-workspace,
+ *   409 sub-workspace misconfigured as the parent).
  *   `brandUuid` lets callers run the project-ownership guard (see listUrlPrompts);
  *   `brand.name` is the `CBF_brand` value used to brand-scope elements that are not
  *   scoped by the sub-workspace alone (see topic-prompts.js).
@@ -798,11 +814,18 @@ async function authorizeBrandSubWorkspace(ctx, log) {
       ),
     };
   }
-  const { mode, workspaceId, parentWorkspaceId } = await resolveBrandWorkspace(
-    ctx,
-    spaceCatId,
-    brandUuid,
-  );
+  let resolved;
+  try {
+    resolved = await resolveBrandWorkspace(ctx, spaceCatId, brandUuid, { log });
+  } catch (e) {
+    if (e instanceof BrandNotProvisionedError) {
+      return { error: brandNotProvisionedResponse(e, { surface: 'elements', log, spaceCatId }) };
+    }
+    throw e;
+  }
+  const { mode, workspaceId, parentWorkspaceId } = resolved;
+  // Dead unless SERENITY_FLAT_FENCE_DISABLED=true: the fence above already refuses (409) every
+  // serenity-active brand with no sub-workspace, so flat mode only gets here via the kill switch.
   // Require sub-workspace mode: a flat-mode brand (no semrush_sub_workspace_id)
   // resolves to the org parent workspace, which holds no projects/prompts.
   if (mode !== 'subworkspace') {
@@ -3427,9 +3450,9 @@ export default function ElementsController(context, log, env) {
    * Brand Presence "Total Responses" line: raw AI responses collected per bucket, from
    * the TOTAL_RESPONSES element (15788215). The element has no brand filter, so scoping
    * is by the brand's own Semrush projects (never unscoped). Like the PROMPTS_BY_TOPIC
-   * routes it requires the brand's Semrush sub-workspace (404 `subWorkspaceRequired` for a
-   * flat-mode brand, 409 `workspaceMisconfigured` when it equals the org parent), so a
-   * flat-mode brand can never read the shared parent workspace's totals.
+   * routes it requires the brand's Semrush sub-workspace (409 `semrushProvisioningIncomplete` for a
+   * Serenity-active brand with no sub-workspace, 409 `workspaceMisconfigured` when it equals the
+   * org parent), so a flat-mode brand can never read the shared parent workspace's totals.
    *
    * Query params (all optional, anything else → 400): `startDate`/`endDate` (default
    * trailing window, max 366 days inclusive), `model`/`platform` (absent/`all` → all
@@ -3503,8 +3526,8 @@ export default function ElementsController(context, log, env) {
    * position (-1 → null), sentiment and executions, from PROMPTS_BY_TOPIC (78864493)
    * scoped by `CBF_brand` + the brand's `CBF_brand_urls`, model, projects and tags.
    * Like the other PROMPTS_BY_TOPIC routes (topics / topic prompts) it requires the
-   * brand's Semrush sub-workspace: 404 `subWorkspaceRequired` for a flat-mode brand,
-   * 409 `workspaceMisconfigured` when the sub-workspace equals the org parent.
+   * brand's Semrush sub-workspace: 409 `semrushProvisioningIncomplete` for a Serenity-active
+   * brand with no sub-workspace, 409 `workspaceMisconfigured` when it equals the org parent.
    *
    * Semrush has no server-side paging, so the full result is fetched and filtered/sorted/
    * paged here; every page request refetches upstream (no per-process cache, by design).

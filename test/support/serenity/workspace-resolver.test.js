@@ -14,6 +14,7 @@ import { use, expect } from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
+import esmock from 'esmock';
 
 import {
   resolveWorkspaceId,
@@ -236,7 +237,7 @@ describe('resolveBrandWorkspace', () => {
     const orgFindById = sandbox.stub().resolves(makeOrg('parent-ws'));
     const ctx = makeDualCtx({ brandFindById, orgFindById });
 
-    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
+    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
 
     expect(res).to.deep.equal({
       mode: 'flat', workspaceId: 'parent-ws', parentWorkspaceId: 'parent-ws',
@@ -248,7 +249,7 @@ describe('resolveBrandWorkspace', () => {
     const orgFindById = sandbox.stub().resolves(makeOrg(null));
     const ctx = makeDualCtx({ brandFindById, orgFindById });
 
-    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
+    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
 
     expect(res).to.deep.equal({ mode: 'flat', workspaceId: null, parentWorkspaceId: null });
   });
@@ -258,7 +259,7 @@ describe('resolveBrandWorkspace', () => {
     const orgFindById = sandbox.stub().resolves(makeOrg('parent-ws'));
     const ctx = makeDualCtx({ brandFindById, orgFindById });
 
-    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
+    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
 
     expect(res).to.deep.equal({
       mode: 'flat', workspaceId: 'parent-ws', parentWorkspaceId: 'parent-ws',
@@ -289,14 +290,17 @@ describe('resolveBrandWorkspace', () => {
     expect(brandFindById).to.have.been.calledTwice;
   });
 
-  it('uses the shorter negative TTL for a flat (no subworkspace) brand', async () => {
+  it('gives a flat (no subworkspace) brand the same short TTL, so a worker-bound pointer is seen quickly', async () => {
     clock = sinon.useFakeTimers({ now: 0, toFake: ['Date'] });
     const brandFindById = sandbox.stub().resolves(makeBrand(null));
     const ctx = makeDualCtx({ brandFindById, orgFindById: sandbox.stub().resolves(makeOrg('p')) });
 
-    await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
-    clock.tick(NEG_TTL_MS + 1);
-    await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
+    await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
+    clock.tick(BRAND_CACHE_TTL_MS - 1);
+    await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
+    expect(brandFindById).to.have.been.calledOnce;
+    clock.tick(2);
+    await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
 
     expect(brandFindById).to.have.been.calledTwice;
   });
@@ -305,7 +309,7 @@ describe('resolveBrandWorkspace', () => {
     const brandFindById = sandbox.stub();
     const ctx = makeDualCtx({ brandFindById, orgFindById: sandbox.stub().resolves(makeOrg('p')) });
 
-    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, '');
+    const res = await resolveBrandWorkspace(ctx, SPACECAT_ORG, '', { allowFlat: true });
 
     expect(res).to.deep.equal({ mode: 'flat', workspaceId: 'p', parentWorkspaceId: 'p' });
     expect(brandFindById).to.not.have.been.called;
@@ -329,5 +333,259 @@ describe('resolveBrandWorkspace', () => {
   it('throws when context is missing the Brand data-access', async () => {
     await expect(resolveBrandWorkspace({ dataAccess: {} }, SPACECAT_ORG, BRAND_ID))
       .to.be.rejectedWith(/Brand data-access not available/);
+  });
+});
+
+describe('resolveBrandWorkspace flat-mode fence', () => {
+  const sandbox = sinon.createSandbox();
+  let activeStub;
+  let fenced;
+
+  before(async () => {
+    fenced = await esmock('../../../src/support/serenity/workspace-resolver.js', {
+      '../../../src/support/serenity/serenity-active.js': {
+        isSerenityActiveForBrand: (...args) => activeStub(...args),
+      },
+    });
+  });
+
+  beforeEach(() => {
+    activeStub = sandbox.stub();
+    fenced.clearWorkspaceCache();
+    fenced.clearBrandWorkspaceCache();
+  });
+
+  afterEach(() => sandbox.restore());
+
+  const ctxFor = (subWs) => makeDualCtx({
+    brandFindById: sandbox.stub().resolves(makeBrand(subWs)),
+    orgFindById: sandbox.stub().resolves(makeOrg('parent-ws')),
+  });
+
+  it('refuses an eligible brand with a NULL pointer, failing closed on the flag read', async () => {
+    activeStub.resolves(true);
+    const err = await fenced.resolveBrandWorkspace(ctxFor(null), SPACECAT_ORG, BRAND_ID)
+      .catch((e) => e);
+
+    expect(err).to.be.instanceOf(fenced.BrandNotProvisionedError);
+    expect(err.status).to.equal(409);
+    expect(err.code).to.equal('semrushProvisioningIncomplete');
+    expect(activeStub.firstCall.args[4]).to.deep.equal({ failClosed: true });
+  });
+
+  it('re-reads once before refusing: a pointer bound after the negative was cached passes', async () => {
+    activeStub.resolves(true);
+    const brandFindById = sandbox.stub();
+    brandFindById.onFirstCall().resolves(makeBrand(null));
+    brandFindById.onSecondCall().resolves(makeBrand(SUB_WS));
+    const ctx = makeDualCtx({
+      brandFindById,
+      orgFindById: sandbox.stub().resolves(makeOrg('parent-ws')),
+    });
+
+    const res = await fenced.resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
+
+    expect(res).to.deep.equal({
+      mode: 'subworkspace', workspaceId: SUB_WS, parentWorkspaceId: 'parent-ws',
+    });
+    expect(brandFindById).to.have.been.calledTwice;
+    // the refreshed positive is cached, so the next call needs no read at all
+    await fenced.resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID);
+    expect(brandFindById).to.have.been.calledTwice;
+  });
+
+  it('re-reads uncached before refusing, even when a fresh negative is cached', async () => {
+    activeStub.resolves(true);
+    const brandFindById = sandbox.stub().resolves(makeBrand(null));
+    const ctx = makeDualCtx({
+      brandFindById,
+      orgFindById: sandbox.stub().resolves(makeOrg('parent-ws')),
+    });
+    // an allowFlat read seeds the negative cache with a NULL pointer
+    await fenced.resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
+    expect(brandFindById).to.have.been.calledOnce;
+
+    await expect(fenced.resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID))
+      .to.be.rejectedWith(fenced.BrandNotProvisionedError);
+
+    expect(brandFindById).to.have.been.calledTwice;
+  });
+
+  it('fails closed when the uncached re-read throws', async () => {
+    activeStub.resolves(true);
+    const brandFindById = sandbox.stub();
+    brandFindById.onFirstCall().resolves(makeBrand(null));
+    brandFindById.onSecondCall().rejects(new Error('re-read failed'));
+    const ctx = makeDualCtx({
+      brandFindById,
+      orgFindById: sandbox.stub().resolves(makeOrg('parent-ws')),
+    });
+
+    const err = await fenced.resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID).catch((e) => e);
+
+    expect(err.message).to.equal('re-read failed');
+    expect(err).to.not.have.property('code');
+  });
+
+  it('refreshes the negative cache entry on a still-NULL re-read', async () => {
+    activeStub.resolves(true);
+    const brandFindById = sandbox.stub().resolves(makeBrand(null));
+    const ctx = makeDualCtx({
+      brandFindById,
+      orgFindById: sandbox.stub().resolves(makeOrg('parent-ws')),
+    });
+    await expect(fenced.resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID))
+      .to.be.rejectedWith(fenced.BrandNotProvisionedError);
+    expect(brandFindById).to.have.been.calledTwice;
+
+    // the refreshed negative serves a non-fenced read without another lookup
+    const flat = await fenced.resolveBrandWorkspace(
+      ctx,
+      SPACECAT_ORG,
+      BRAND_ID,
+      { allowFlat: true },
+    );
+
+    expect(flat.mode).to.equal('flat');
+    expect(brandFindById).to.have.been.calledTwice;
+  });
+
+  it('propagates a flag-read failure instead of resolving flat', async () => {
+    activeStub.rejects(new Error('flag read failed'));
+    await expect(fenced.resolveBrandWorkspace(ctxFor(null), SPACECAT_ORG, BRAND_ID))
+      .to.be.rejectedWith('flag read failed');
+  });
+
+  it('passes when the pointer is set, without reading the flag', async () => {
+    const res = await fenced.resolveBrandWorkspace(ctxFor(SUB_WS), SPACECAT_ORG, BRAND_ID);
+
+    expect(res.mode).to.equal('subworkspace');
+    expect(activeStub).to.not.have.been.called;
+  });
+
+  it('passes flat for a brand that is not serenity-eligible', async () => {
+    activeStub.resolves(false);
+    const res = await fenced.resolveBrandWorkspace(ctxFor(null), SPACECAT_ORG, BRAND_ID);
+
+    expect(res).to.deep.equal({
+      mode: 'flat', workspaceId: 'parent-ws', parentWorkspaceId: 'parent-ws',
+    });
+  });
+
+  it('allowFlat opts out without reading the flag', async () => {
+    const res = await fenced.resolveBrandWorkspace(
+      ctxFor(null),
+      SPACECAT_ORG,
+      BRAND_ID,
+      { allowFlat: true },
+    );
+
+    expect(res.mode).to.equal('flat');
+    expect(activeStub).to.not.have.been.called;
+  });
+
+  describe('SERENITY_FLAT_FENCE_DISABLED kill switch', () => {
+    const withEnv = (env) => ({ ...ctxFor(null), env });
+
+    it('is default-ON: an unset or non-true value keeps the fence', async () => {
+      activeStub.resolves(true);
+      await expect(fenced.resolveBrandWorkspace(withEnv({}), SPACECAT_ORG, BRAND_ID))
+        .to.be.rejectedWith(fenced.BrandNotProvisionedError);
+      fenced.clearWorkspaceCache();
+      fenced.clearBrandWorkspaceCache();
+      await expect(fenced.resolveBrandWorkspace(
+        withEnv({ SERENITY_FLAT_FENCE_DISABLED: 'false' }),
+        SPACECAT_ORG,
+        BRAND_ID,
+      )).to.be.rejectedWith(fenced.BrandNotProvisionedError);
+    });
+
+    it("'true' (any case, padded) turns the fence off, resolving flat and warning for an eligible brand", async () => {
+      activeStub.resolves(true);
+      const log = { warn: sandbox.stub() };
+      const res = await fenced.resolveBrandWorkspace(
+        withEnv({ SERENITY_FLAT_FENCE_DISABLED: ' TRUE ' }),
+        SPACECAT_ORG,
+        BRAND_ID,
+        { log },
+      );
+      expect(res.mode).to.equal('flat');
+      expect(activeStub.firstCall.args[4]).to.equal(undefined);
+      expect(log.warn).to.have.been.calledOnceWithExactly(
+        sinon.match(/SERENITY_FLAT_FENCE_DISABLED is letting/),
+        { brandId: BRAND_ID, spaceCatId: SPACECAT_ORG },
+      );
+    });
+
+    it('does not warn when the kill switch is on but the brand is not serenity-active', async () => {
+      activeStub.resolves(false);
+      const log = { warn: sandbox.stub() };
+      const res = await fenced.resolveBrandWorkspace(
+        withEnv({ SERENITY_FLAT_FENCE_DISABLED: 'true' }),
+        SPACECAT_ORG,
+        BRAND_ID,
+        { log },
+      );
+      expect(res.mode).to.equal('flat');
+      expect(log.warn).to.not.have.been.called;
+    });
+
+    it('does not warn or read the flag for a brand with a sub-workspace pointer', async () => {
+      const log = { warn: sandbox.stub() };
+      await fenced.resolveBrandWorkspace(
+        { ...ctxFor(SUB_WS), env: { SERENITY_FLAT_FENCE_DISABLED: 'true' } },
+        SPACECAT_ORG,
+        BRAND_ID,
+        { log },
+      );
+      expect(activeStub).to.not.have.been.called;
+      expect(log.warn).to.not.have.been.called;
+    });
+
+    it('does not warn when allowFlat is passed explicitly', async () => {
+      const log = { warn: sandbox.stub() };
+      await fenced.resolveBrandWorkspace(
+        withEnv({ SERENITY_FLAT_FENCE_DISABLED: 'true' }),
+        SPACECAT_ORG,
+        BRAND_ID,
+        { allowFlat: true, log },
+      );
+      expect(activeStub).to.not.have.been.called;
+      expect(log.warn).to.not.have.been.called;
+    });
+  });
+});
+
+describe('brandNotProvisionedResponse', () => {
+  it('logs a warn, records the metric and returns the 409 body', async () => {
+    const recordFlatFenceRefused = sinon.stub();
+    const mod = await esmock('../../../src/support/serenity/workspace-resolver.js', {
+      '../../../src/support/serenity/flat-fence-metrics.js': { recordFlatFenceRefused },
+    });
+    const log = { warn: sinon.stub() };
+
+    const res = mod.brandNotProvisionedResponse(
+      new mod.BrandNotProvisionedError(BRAND_ID),
+      { surface: 'serenity', log, spaceCatId: SPACECAT_ORG },
+    );
+
+    expect(res.status).to.equal(409);
+    expect((await res.json()).error).to.equal('semrushProvisioningIncomplete');
+    expect(log.warn).to.have.been.calledOnceWithExactly(
+      sinon.match(/^serenity: refusing/),
+      { brandUuid: BRAND_ID, spaceCatId: SPACECAT_ORG },
+    );
+    expect(recordFlatFenceRefused).to.have.been.calledOnceWithExactly('serenity');
+  });
+
+  it('tolerates a missing logger', async () => {
+    const mod = await esmock('../../../src/support/serenity/workspace-resolver.js', {
+      '../../../src/support/serenity/flat-fence-metrics.js': { recordFlatFenceRefused: () => {} },
+    });
+    const res = mod.brandNotProvisionedResponse(
+      new mod.BrandNotProvisionedError(BRAND_ID),
+      { surface: 'elements' },
+    );
+    expect(res.status).to.equal(409);
   });
 });

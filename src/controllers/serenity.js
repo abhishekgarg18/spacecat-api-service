@@ -25,6 +25,8 @@ import {
   ERROR_CODES, isSemrushTransportError, unwrapTransportCause,
 } from '../support/serenity/errors.js';
 import {
+  BrandNotProvisionedError,
+  brandNotProvisionedResponse,
   resolveBrandWorkspace,
   clearBrandWorkspaceCache,
 } from '../support/serenity/workspace-resolver.js';
@@ -778,8 +780,13 @@ function SerenityController(context, log, env) {
    * @param {boolean} [options.requireLlmoWrite=false] - When true, additionally require
    *   LLMO write authority (see the gate below). Pass it from every mutating
    *   handler; reads leave it off.
+   * @param {boolean} [options.fenceFlat=false] - When true, refuse (409
+   *   `semrushProvisioningIncomplete`) a serenity-active brand with no sub-workspace pointer
+   *   instead of resolving it flat to the org parent workspace. Pass it from every
+   *   handler that mutates upstream state, except activate/deactivate, which ARE the
+   *   provisioning/disconnect path and must run flat. Reads degrade as before.
    */
-  async function authorize(ctx, { requireLlmoWrite = false } = {}) {
+  async function authorize(ctx, { requireLlmoWrite = false, fenceFlat = false } = {}) {
     const spaceCatId = ctx?.params?.spaceCatId;
     const brandId = ctx?.params?.brandId;
     if (!isValidUUID(brandId)) {
@@ -863,11 +870,19 @@ function SerenityController(context, log, env) {
     // workspace, so a missing/cleared parent must NOT 404 it out of a
     // functioning sub-workspace - only flat mode without a parent is a genuine
     // "no workspace" 404 (in flat mode workspaceId IS the parent).
-    const { mode, workspaceId, parentWorkspaceId } = await resolveBrandWorkspace(
-      ctx,
-      spaceCatId,
-      brandUuid,
-    );
+    let resolved;
+    try {
+      resolved = await resolveBrandWorkspace(ctx, spaceCatId, brandUuid, {
+        allowFlat: !fenceFlat,
+        log,
+      });
+    } catch (e) {
+      if (e instanceof BrandNotProvisionedError) {
+        return { error: brandNotProvisionedResponse(e, { surface: 'serenity', log, spaceCatId }) };
+      }
+      throw e;
+    }
+    const { mode, workspaceId, parentWorkspaceId } = resolved;
     if (mode !== 'subworkspace' && (!workspaceId || !hasText(workspaceId))) {
       return { error: notFound('Organization has no semrush_workspace_id') };
     }
@@ -1021,7 +1036,7 @@ function SerenityController(context, log, env) {
   const createPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1225,6 +1240,9 @@ function SerenityController(context, log, env) {
     }
   };
 
+  // Deliberately NOT fenced (`fenceFlat`): this writes nothing upstream. It sanitizes a small
+  // client report and emits an alert; `auth.mode` is enrichment only. Fencing it would 409 the
+  // failure-reporting channel exactly when a brand is mid-provisioning.
   const reportPromptCsvImport = async (ctx) => {
     const rawData = ctx.data || {};
     const requestLength = Number(ctx?.pathInfo?.headers?.['content-length']);
@@ -1314,7 +1332,7 @@ function SerenityController(context, log, env) {
   const finalizePrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1366,7 +1384,7 @@ function SerenityController(context, log, env) {
       if (!hasText(semrushPromptId)) {
         throw new ErrorWithStatusCode('Missing semrushPromptId', 400);
       }
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1414,7 +1432,7 @@ function SerenityController(context, log, env) {
   const bulkDeletePrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1470,7 +1488,7 @@ function SerenityController(context, log, env) {
   const bulkTagPrompts = async (ctx) => {
     let auth;
     try {
-      auth = await authorize(ctx, { requireLlmoWrite: true });
+      auth = await authorize(ctx, { requireLlmoWrite: true, fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1622,7 +1640,7 @@ function SerenityController(context, log, env) {
       // request start (serenity-docs#32).
       const writeDeadline = computeWriteDeadline();
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1645,7 +1663,7 @@ function SerenityController(context, log, env) {
     let auth;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1836,7 +1854,7 @@ function SerenityController(context, log, env) {
     let auth;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1905,7 +1923,7 @@ function SerenityController(context, log, env) {
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -1955,7 +1973,7 @@ function SerenityController(context, log, env) {
       if (!hasText(tagId)) {
         throw new ErrorWithStatusCode('Missing tagId', 400);
       }
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -2199,7 +2217,7 @@ function SerenityController(context, log, env) {
     let auth;
     try {
       const imsToken = await resolveSemrushImsToken(ctx);
-      auth = await authorize(ctx);
+      auth = await authorize(ctx, { fenceFlat: true });
       if (auth.error) {
         return auth.error;
       }
@@ -2578,6 +2596,11 @@ function SerenityController(context, log, env) {
    * permissive display-identity resolver. Accepts a replacement token ONLY with
    * the explicit Semrush pair, updates the record atomically, and re-enqueues the
    * SAME job id.
+   *
+   * Deliberately NOT fenced (`fenceFlat`): it never writes to a workspace (authorize()
+   * still resolves one, flat allowed). It re-enqueues a job already bound to its workspace at
+   * enqueue time, under the strict same-IMS-user check above, so a fence would only strand a job
+   * just its requester can rescue.
    */
   const reauthSemrushMarketGenerationJob = async (ctx) => {
     let auth;

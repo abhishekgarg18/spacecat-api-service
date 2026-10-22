@@ -15,7 +15,7 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
 import { readFeatureFlagScopes, resolveFlagRowForBrand } from '../feature-flags-storage.js';
-import { BRAND_CACHE_TTL_MS, MAX_ENTRIES } from './workspace-resolver.js';
+import { BRAND_CACHE_TTL_MS, MAX_ENTRIES } from './workspace-cache-limits.js';
 
 /**
  * The rollout switch for the Semrush-backed "serenity" experience, stored in the

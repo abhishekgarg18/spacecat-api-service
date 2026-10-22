@@ -270,6 +270,10 @@ export const ERROR_CODES = Object.freeze({
   // limits with its contractual 429. Permanent until allocation/configuration changes.
   PUBLISH_QUOTA_EXHAUSTED: 'publishQuotaExhausted',
   PUBLISH_CONFLICT: 'publishConflict',
+  // The brand has no usable sub-workspace yet (provisioning pending or failed), so a write would
+  // land in the shared org parent workspace. The 409 token elmo's classifier already matches as
+  // "nothing was created, retry once provisioning settles"; do not respell it.
+  SEMRUSH_PROVISIONING_INCOMPLETE: 'semrushProvisioningIncomplete',
   PUBLISH_PENDING: 'publishPending',
   // Stable public quota token used by both legacy metered-write 405 classification and async AIO
   // publish 429 classification.

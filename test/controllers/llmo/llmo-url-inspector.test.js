@@ -2056,6 +2056,12 @@ describe('URL Inspector Handlers', () => {
       const response = await handler(context);
 
       expect(response.status).to.equal(200);
+      expect(resolveBrandWorkspaceStub).to.have.been.calledWith(
+        sinon.match.any,
+        sinon.match.any,
+        sinon.match.any,
+        { allowFlat: true },
+      );
       expect(getUrlPromptsStub).to.not.have.been.called;
       expect(rpcStub).to.have.been.calledWith('rpc_url_inspector_url_prompts', sinon.match({ p_url_id: urlId }));
     });

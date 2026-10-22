@@ -2336,12 +2336,12 @@ export default function serenityTests(
         });
       });
 
-      it('returns 404 subWorkspaceRequired for a flat-mode brand', async () => {
+      it('returns 409 semrushProvisioningIncomplete for a flat-mode brand (was 404 subWorkspaceRequired)', async () => {
         const res = await s2s().get(
           `/v2/orgs/${ORG_1_ID}/brands/${FLAT_MODE_BRAND_ID}/serenity/brand-presence/total-responses`,
         );
-        expect(res.status).to.equal(404);
-        expect(res.body.error).to.equal('subWorkspaceRequired');
+        expect(res.status).to.equal(409);
+        expect(res.body.error).to.equal('semrushProvisioningIncomplete');
       });
 
       it('returns 403 for a caller without access to the organization', async () => {
@@ -2402,12 +2402,12 @@ export default function serenityTests(
         });
       });
 
-      it('returns 404 subWorkspaceRequired for a flat-mode brand', async () => {
+      it('returns 409 semrushProvisioningIncomplete for a flat-mode brand (was 404 subWorkspaceRequired)', async () => {
         const res = await s2s().get(
           `/v2/orgs/${ORG_1_ID}/brands/${FLAT_MODE_BRAND_ID}/serenity/brand-presence/prompt-rankings`,
         );
-        expect(res.status).to.equal(404);
-        expect(res.body.error).to.equal('subWorkspaceRequired');
+        expect(res.status).to.equal(409);
+        expect(res.body.error).to.equal('semrushProvisioningIncomplete');
       });
 
       it('returns 403 for a caller without access to the organization', async () => {

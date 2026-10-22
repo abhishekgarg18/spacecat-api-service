@@ -179,9 +179,11 @@ async function resolveSemrushBrand(context, organizationId, brandId) {
   )) {
     return null;
   }
+  // allowFlat: a flat-mode brand is scoped to its own brand_semrush_projects (usesSharedWorkspace),
+  // and reads nothing when it has none.
   const {
     mode, workspaceId, parentWorkspaceId,
-  } = await resolveBrandWorkspace(context, organizationId, brandId);
+  } = await resolveBrandWorkspace(context, organizationId, brandId, { allowFlat: true });
   return hasText(workspaceId) ? {
     brandId, mode, workspaceId, parentWorkspaceId,
   } : null;

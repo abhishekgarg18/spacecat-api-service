@@ -12,7 +12,56 @@
 
 // @ts-check
 
+import { createResponse } from '@adobe-aem-sites/spacecat-shared-http-utils';
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
+
+import { BRAND_CACHE_TTL_MS, MAX_ENTRIES } from './workspace-cache-limits.js';
+import { isSerenityActiveForBrand } from './serenity-active.js';
+import { ERROR_CODES } from './errors.js';
+import { recordFlatFenceRefused } from './flat-fence-metrics.js';
+
+/**
+ * Kill switch for the flat-mode fence. Default-ON (absent means fenced);
+ * `'true'` (case/whitespace-insensitive) lets a NULL-pointer brand resolve to
+ * the org parent workspace again, per environment, without a redeploy.
+ */
+export const FLAT_FENCE_DISABLED_FLAG = 'SERENITY_FLAT_FENCE_DISABLED';
+
+export function isFlatFenceDisabled(env) {
+  return String(env?.[FLAT_FENCE_DISABLED_FLAG] ?? '').trim().toLowerCase() === 'true';
+}
+
+/**
+ * Thrown by {@link resolveBrandWorkspace} when the flat-mode fence refuses a
+ * Serenity-eligible brand that has no sub-workspace pointer. Controllers map it
+ * to HTTP 409 `semrushProvisioningIncomplete` (same status family as
+ * `workspaceMisconfigured`).
+ */
+export class BrandNotProvisionedError extends Error {
+  constructor(brandId) {
+    super('Brand has no Semrush sub-workspace yet; refusing to operate on the organization workspace');
+    this.name = 'BrandNotProvisionedError';
+    this.status = 409;
+    this.code = ERROR_CODES.SEMRUSH_PROVISIONING_INCOMPLETE;
+    this.brandId = brandId;
+  }
+}
+
+/**
+ * Maps a {@link BrandNotProvisionedError} to its 409 response, logging a warning and emitting the
+ * `FlatFenceRefused` metric so every fence refusal is observable on both route surfaces.
+ *
+ * @param {BrandNotProvisionedError} e
+ * @param {{ surface: 'elements'|'serenity', log?: object, spaceCatId?: string }} options
+ * @returns {ReturnType<typeof createResponse>}
+ */
+export function brandNotProvisionedResponse(e, { surface, log, spaceCatId }) {
+  log?.warn?.(`${surface}: refusing request on brand with no sub-workspace (flat-mode fence)`, {
+    brandUuid: e.brandId, spaceCatId,
+  });
+  recordFlatFenceRefused(surface);
+  return createResponse({ error: e.code, message: e.message }, e.status);
+}
 
 /**
  * Module-scoped TTL+size-bounded cache. AWS Lambda reuses module state across
@@ -38,17 +87,7 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
  */
 export const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes — positive
 export const NEG_TTL_MS = 30 * 1000; // 30 seconds — negative
-// Brand-subworkspace positive TTL is deliberately short. A brand's mode can
-// flip at runtime (activate binds a sub-workspace; deactivate clears it), and
-// this cache is process-local: clearBrandWorkspaceCache() only evicts the
-// calling Lambda container, so every OTHER warm container keeps routing the
-// brand in its stale mode until its own entry expires. Bounding the positive
-// TTL to a few seconds caps that cross-instance staleness window — after a
-// flip, a sibling instance re-reads the pointer within ~BRAND_CACHE_TTL_MS
-// instead of up to CACHE_TTL_MS. The flips are rare and low-QPS, so the extra
-// Brand.findById reads are negligible.
-export const BRAND_CACHE_TTL_MS = 10 * 1000; // 10 seconds — positive (brand subworkspace)
-export const MAX_ENTRIES = 1024;
+export { BRAND_CACHE_TTL_MS, MAX_ENTRIES };
 
 const cache = new Map();
 
@@ -140,13 +179,13 @@ function evictBrandIfNeeded() {
   }
 }
 
-async function resolveBrandSubworkspaceId(ctx, brandId) {
+async function resolveBrandSubworkspaceId(ctx, brandId, { bypassCache = false } = {}) {
   if (!hasText(brandId)) {
     return null;
   }
   const now = Date.now();
   const cached = brandCache.get(brandId);
-  if (cached && cached.expiresAt > now) {
+  if (!bypassCache && cached && cached.expiresAt > now) {
     return cached.value;
   }
 
@@ -162,8 +201,9 @@ async function resolveBrandSubworkspaceId(ctx, brandId) {
 
   brandCache.delete(brandId);
   evictBrandIfNeeded();
-  const ttl = subworkspaceId === null ? NEG_TTL_MS : BRAND_CACHE_TTL_MS;
-  brandCache.set(brandId, { value: subworkspaceId, expiresAt: now + ttl });
+  // The same short TTL for a NULL pointer: the worker binds a pointer from another container, so a
+  // longer negative window would 409 a brand that is already provisioned.
+  brandCache.set(brandId, { value: subworkspaceId, expiresAt: now + BRAND_CACHE_TTL_MS });
   return subworkspaceId;
 }
 
@@ -184,10 +224,23 @@ async function resolveBrandSubworkspaceId(ctx, brandId) {
  * @param {object} ctx - Request context (uses ctx.dataAccess.Brand + .Organization).
  * @param {string} spaceCatId - SpaceCat organization UUID (for the flat-mode parent).
  * @param {string} brandId - Brand UUID.
+ * @param {object} [options]
+ * @param {boolean} [options.allowFlat=false] - Opt out of the flat-mode fence.
+ *   By default a Serenity-eligible brand whose sub-workspace pointer is NULL
+ *   (mid-provisioning, failed, demoted or legacy) is REFUSED with
+ *   {@link BrandNotProvisionedError} instead of resolving to the org's shared
+ *   parent workspace, where a mutation would hit every brand in the org. Pass
+ *   `true` only on read paths that legitimately work flat, or that refuse flat
+ *   themselves; the call site then shows the exemption.
+ *   Setting `SERENITY_FLAT_FENCE_DISABLED=true` disables the fence for every caller.
+ * @param {object} [options.log] - Optional logger.
  * @returns {Promise<{mode: 'subworkspace'|'flat', workspaceId: string|null,
  *   parentWorkspaceId: string|null}>}
+ * @throws {BrandNotProvisionedError} When fenced. Also propagates a failure to
+ *   read the eligibility flag (fail closed) — that read only happens when the
+ *   fence applies.
  */
-export async function resolveBrandWorkspace(ctx, spaceCatId, brandId) {
+export async function resolveBrandWorkspace(ctx, spaceCatId, brandId, options = {}) {
   // Independent reads (brand subworkspace + org parent) — resolve concurrently
   // so a cold cache costs one round-trip, not two, on this hot-path predicate.
   const [subworkspaceId, parentWorkspaceId] = await Promise.all([
@@ -196,6 +249,35 @@ export async function resolveBrandWorkspace(ctx, spaceCatId, brandId) {
   ]);
   if (hasText(subworkspaceId)) {
     return { mode: 'subworkspace', workspaceId: subworkspaceId, parentWorkspaceId };
+  }
+  if (!options.allowFlat && isFlatFenceDisabled(ctx?.env)) {
+    const wouldRefuse = await isSerenityActiveForBrand(ctx, spaceCatId, brandId, options.log);
+    if (wouldRefuse) {
+      options.log?.warn?.(
+        `${FLAT_FENCE_DISABLED_FLAG} is letting a serenity-active brand with no sub-workspace resolve to the org workspace`,
+        { brandId, spaceCatId },
+      );
+    }
+  } else if (!options.allowFlat) {
+    const eligible = await isSerenityActiveForBrand(
+      ctx,
+      spaceCatId,
+      brandId,
+      options.log,
+      { failClosed: true },
+    );
+    if (eligible) {
+      // The negative cache can hold a NULL pointer for up to BRAND_CACHE_TTL_MS after the worker
+      // bound one, and the cache is process-local so nothing can invalidate it from the worker.
+      // Re-read once, uncached, before refusing: this is the cold path (serenity-active with a NULL
+      // pointer), so the extra read is cheap, and 409ing a brand that is actually ready is the
+      // worst outcome a write guard can have.
+      const fresh = await resolveBrandSubworkspaceId(ctx, brandId, { bypassCache: true });
+      if (hasText(fresh)) {
+        return { mode: 'subworkspace', workspaceId: fresh, parentWorkspaceId };
+      }
+      throw new BrandNotProvisionedError(brandId);
+    }
   }
   return { mode: 'flat', workspaceId: parentWorkspaceId, parentWorkspaceId };
 }

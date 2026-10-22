@@ -313,6 +313,7 @@ v2-serenity-prompts:
           A prompt supplied more than 50 caller-owned tag ids
           (`tagLimitExceeded`), an idempotency key was reused for different
           input.
+          Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -420,7 +421,13 @@ v2-serenity-prompts-finalize:
       '404':
         description: Organization or brand not found, or serenity is not active for the organization.
       '409':
-        description: Idempotency conflict (`idempotencyConflict`) — the same key was reused with different normalized slices.
+        description: >-
+          Idempotency conflict (`idempotencyConflict`) — the same key was reused with
+          different normalized slices. Also returned as `semrushProvisioningIncomplete`
+          when the brand has no Semrush sub-workspace yet.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
       '503':
         description: >-
@@ -497,6 +504,7 @@ v2-serenity-prompt-by-id:
           The new text exactly matches a different prompt's text in this slice,
           or the complete replacement tag set exceeds the 50-id limit. Nothing
           was changed upstream.
+          Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -557,6 +565,11 @@ v2-serenity-prompts-bulk-delete:
           organizations), or carry the legacy `is_llmo_administrator` claim.
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response.
         content:
@@ -642,7 +655,7 @@ v2-serenity-prompts-bulk-tags:
           organizations), or carry the legacy `is_llmo_administrator` claim.
       '404': { $ref: './responses.yaml#/404' }
       '409':
-        description: Tag limit, incompatible taxonomy, or idempotency conflict.
+        description: Tag limit, incompatible taxonomy, or idempotency conflict. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -955,7 +968,10 @@ v2-serenity-markets:
       '404':
         description: Organization has no workspace, or serenity is not active for the organization.
       '409':
-        description: A market already exists for this (brandId, geoTargetId, languageCode) slice.
+        description: A market already exists for this (brandId, geoTargetId, languageCode) slice. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response.
         content:
@@ -1037,6 +1053,11 @@ v2-serenity-market-by-slice:
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, or workspace not found, or serenity is not active for the organization.
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '500': { $ref: './responses.yaml#/500' }
       '502':
         description: Upstream non-404 failure; DB row was NOT removed.
@@ -1279,7 +1300,7 @@ v2-serenity-tags:
                 compatibility:
                   $ref: './schemas.yaml#/SerenityTagCompatibility'
       '409':
-        description: Multiple canonical-equivalent siblings, or a conflicting/unconfirmed publish (`publishPending`).
+        description: Multiple canonical-equivalent siblings, or a conflicting/unconfirmed publish (`publishPending`). Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1565,7 +1586,7 @@ v2-serenity-tag-by-id:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: Canonical-name collision or a conflicting/unconfirmed publish (`publishPending`).
+        description: Canonical-name collision or a conflicting/unconfirmed publish (`publishPending`). Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -1659,7 +1680,7 @@ v2-serenity-tag-by-id:
       '404':
         description: Organization, brand, market, or tag absent from both draft and live trees (`tagNotFound`).
       '409':
-        description: A conflicting or unconfirmed publish (`publishPending`); the draft deletion remains staged.
+        description: A conflicting or unconfirmed publish (`publishPending`); the draft deletion remains staged. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -2009,6 +2030,11 @@ v2-serenity-models:
       '400': { $ref: './responses.yaml#/400' }
       '404':
         description: Organization, brand, workspace, or market slice not found, or serenity is not active for the organization.
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response.
         content:
@@ -2312,6 +2338,11 @@ v2-serenity-url-inspector-filter-dimensions:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -2375,6 +2406,11 @@ v2-serenity-brand-presence-access:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace.
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream resource-allowance request failed (5xx or timeout).
         content:
@@ -2696,6 +2732,11 @@ v2-serenity-brand-presence-sentiment-overview:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -2791,7 +2832,10 @@ v2-serenity-brand-presence-responses:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: More than one owned project maps to the requested market.
+        description: More than one owned project maps to the requested market. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '429':
         $ref: './responses.yaml#/semrush-admin-rate-limited'
       '502':
@@ -2856,7 +2900,7 @@ v2-serenity-brand-presence-responses:
       '404':
         description: Organization, brand, active Serenity, sub-workspace, or owned market not found. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
       '409':
-        description: Ambiguous market mapping or misconfigured sub-workspace.
+        description: Ambiguous market mapping or misconfigured sub-workspace. Also returned as `semrushProvisioningIncomplete` when the brand has no Semrush sub-workspace yet.
       '429':
         $ref: './responses.yaml#/semrush-admin-rate-limited-head'
       '502':
@@ -2979,6 +3023,11 @@ v2-serenity-brand-presence-subreddits:
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3106,6 +3155,11 @@ v2-serenity-brand-presence-reddit-threads:
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3237,6 +3291,11 @@ v2-serenity-brand-presence-youtube-videos:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -3342,6 +3401,11 @@ v2-serenity-brand-presence-topics:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no Semrush sub-workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3461,6 +3525,11 @@ v2-serenity-brand-presence-topic-prompts:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -3564,6 +3633,11 @@ v2-serenity-brand-presence-weeks:
         description: Caller lacks organization access, or user-scoped upstream authorization failed.
       '404':
         description: Organization or brand not found, Serenity inactive, no resolvable workspace, or upstream element not found.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3729,6 +3803,11 @@ v2-serenity-brand-presence-stats:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -3909,6 +3988,11 @@ v2-serenity-url-inspector-stats:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
@@ -4045,6 +4129,11 @@ v2-serenity-url-inspector-prompts-count:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4210,6 +4299,11 @@ v2-serenity-url-inspector-url-prompts:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found, brand not found for this organization, the brand has no resolvable Semrush workspace, or (when no `projectId` is given) the brand has no Semrush projects configured at all. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4429,6 +4523,11 @@ v2-serenity-url-inspector-owned-urls:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404, malformed or inconsistent pagination metadata, an incomplete/duplicate page set, or a result exceeding the request safety limits.
         content:
@@ -4593,6 +4692,11 @@ v2-serenity-url-inspector-cited-domains:
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -4766,6 +4870,11 @@ v2-serenity-url-inspector-domain-urls:
         description: Caller lacks access to the organization, or a supplied projectId is not owned by the brand.
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -5043,6 +5152,11 @@ v2-serenity-market-tracking-trends:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -5239,6 +5353,11 @@ v2-serenity-kpi-headlines:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -5420,6 +5539,11 @@ v2-serenity-source-visibility-headline:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -5466,7 +5590,7 @@ v2-serenity-total-responses:
 
       Like Prompt Rankings and the other per-brand Prompts-by-Topic routes, this
       requires the brand's own Semrush sub-workspace: a brand without one (flat
-      mode) is a 404 `subWorkspaceRequired`, and a sub-workspace that equals the
+      mode) is a 409 `semrushProvisioningIncomplete` (previously 404 `subWorkspaceRequired`), and a sub-workspace that equals the
       organization parent workspace is a 409 `workspaceMisconfigured`.
 
       `granularity` maps to Semrush `auto_bucketing` (`day` → `date`, `week` →
@@ -5597,12 +5721,15 @@ v2-serenity-total-responses:
       '403':
         description: Caller lacks access to the organization, or a requested projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`). Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization not found, brand not found for this organization, or Serenity not active for the brand. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`).
+        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`). Also returned as `semrushProvisioningIncomplete` when the brand is Serenity-active but has no Semrush sub-workspace pointer yet (flat-mode fence; mid-provisioning, failed, demoted or legacy brand).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404.
         content:
@@ -5667,7 +5794,7 @@ v2-serenity-prompt-rankings:
 
       Like the other Prompts-by-Topic routes (topics, topic prompts), this
       requires the brand's own Semrush sub-workspace: a brand without one (flat
-      mode) is a 404 `subWorkspaceRequired`, and a sub-workspace that equals the
+      mode) is a 409 `semrushProvisioningIncomplete` (previously 404 `subWorkspaceRequired`), and a sub-workspace that equals the
       organization parent workspace is a 409 `workspaceMisconfigured`.
 
       Date range is optional and defaults to a 28-day trailing window. Both
@@ -5856,12 +5983,15 @@ v2-serenity-prompt-rankings:
       '403':
         description: Caller lacks access to the organization, or a requested projectId is not owned by the brand.
       '404':
-        description: Organization not found, brand not found for this organization, Serenity not active for the brand, or the brand has no Semrush sub-workspace (`subWorkspaceRequired`). Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        description: Organization not found, brand not found for this organization, or Serenity not active for the brand. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '409':
-        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`).
+        description: The brand's sub-workspace equals the organization parent workspace (`workspaceMisconfigured`). Also returned as `semrushProvisioningIncomplete` when the brand is Serenity-active but has no Semrush sub-workspace pointer yet (flat-mode fence; mid-provisioning, failed, demoted or legacy brand).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       '502':
         description: Upstream returned a non-2xx response other than 404 or an oversized body.
         content:
@@ -5998,6 +6128,11 @@ v2-serenity-competitor-summary:
         description: Caller lacks access to the organization.
       '404':
         description: Organization not found, brand not found for this organization, or the brand has no resolvable Semrush workspace. Also returned as `elementsNotFound` when the upstream Semrush element responds 404 (for example, the brand's sub-workspace has no data for the element).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
@@ -6228,6 +6363,11 @@ v2-serenity-source-analysis-filters:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       <<: *sourceAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-source-analysis-dashboard:
   parameters:
@@ -6285,6 +6425,11 @@ v2-serenity-source-analysis-dashboard:
           application/json:
             schema: { $ref: './schemas.yaml#/SourceAnalysisDashboard' }
       <<: *sourceAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-source-analysis-citations:
   parameters:
@@ -6340,6 +6485,11 @@ v2-serenity-source-analysis-citations:
           application/json:
             schema: { $ref: './schemas.yaml#/SourceAnalysisCitationsPageResponse' }
       <<: *sourceAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-source-analysis-performance:
   parameters:
@@ -6402,6 +6552,11 @@ v2-serenity-source-analysis-performance:
           application/json:
             schema: { $ref: './schemas.yaml#/SourceAnalysisPerformancePageResponse' }
       <<: *sourceAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 # ─── Sentiment Analysis (LLMO-7837) ────────────────────────────────────────
 # SpaceCat owns Semrush auth, transport, workspace/project resolution, and the
@@ -6654,6 +6809,11 @@ v2-serenity-sentiment-analysis-filters:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
       <<: *sentimentAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-sentiment-analysis-dashboard:
   parameters:
@@ -6713,6 +6873,11 @@ v2-serenity-sentiment-analysis-dashboard:
           application/json:
             schema: { $ref: './schemas.yaml#/SentimentAnalysisDashboard' }
       <<: *sentimentAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-sentiment-analysis-sentiment-changes:
   parameters:
@@ -6783,6 +6948,11 @@ v2-serenity-sentiment-analysis-sentiment-changes:
           application/json:
             schema: { $ref: './schemas.yaml#/SentimentAnalysisChangesPageResponse' }
       <<: *sentimentAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-sentiment-analysis-product-sentiment:
   parameters:
@@ -6839,6 +7009,11 @@ v2-serenity-sentiment-analysis-product-sentiment:
           application/json:
             schema: { $ref: './schemas.yaml#/SentimentAnalysisProductSentimentPageResponse' }
       <<: *sentimentAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-sentiment-analysis-tag-sentiment:
   parameters:
@@ -6895,6 +7070,11 @@ v2-serenity-sentiment-analysis-tag-sentiment:
           application/json:
             schema: { $ref: './schemas.yaml#/SentimentAnalysisTagSentimentPageResponse' }
       <<: *sentimentAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }
 
 v2-serenity-sentiment-analysis-concepts:
   parameters:
@@ -6952,3 +7132,8 @@ v2-serenity-sentiment-analysis-concepts:
           application/json:
             schema: { $ref: './schemas.yaml#/SentimentAnalysisConceptsPageResponse' }
       <<: *sentimentAnalysisErrorResponses
+      '409':
+        description: The brand has no Semrush sub-workspace yet (`semrushProvisioningIncomplete`).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityErrorResponse' }

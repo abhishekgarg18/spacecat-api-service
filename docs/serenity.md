@@ -645,6 +645,17 @@ curl -X DELETE "${API_BASE}/organizations/${ORG_ID}/feature-flags/llmo/serenity_
   -H "x-api-key: ${SPACECAT_ADMIN_KEY}"
 ```
 
+### Flat-mode fence
+
+A Serenity-active brand whose `semrush_sub_workspace_id` is NULL (mid-provisioning,
+failed, demoted or legacy) is refused with `409 semrushProvisioningIncomplete`
+instead of resolving to the org's shared parent workspace. This applies to the
+fenced `/serenity/*` routes and to the brand-presence (elements) routes. The
+environment-wide `SERENITY_FLAT_FENCE_DISABLED=true` kill switch turns the fence
+off, restoring the pre-fence flat resolution (and logs a warning per request that it lets
+through). It is default-ON: when the variable is unset the fence is **active** and such brands
+are refused.
+
 ### Pre-deploy migration off the two retired flags
 
 **The deploy that ships the merged flag makes every `serenity_unbounded_tag_authoring`

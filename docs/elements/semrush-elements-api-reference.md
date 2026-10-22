@@ -368,8 +368,8 @@ omitted, the upstream bucketing keeps its original value and the response is the
 | GET | `/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses` | `getTotalResponses` | `TOTAL_RESPONSES` |
 | GET | `/v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/prompt-rankings` | `listPromptRankings` | `BRAND_URLS` → `PROMPTS_BY_TOPIC` |
 
-Both new routes require the brand's own Semrush sub-workspace (flat mode → 404
-`subWorkspaceRequired`; sub-workspace equal to the parent → 409 `workspaceMisconfigured`), accept a
+Both new routes require the brand's own Semrush sub-workspace (Serenity-active brand with no sub-workspace → 409
+`semrushProvisioningIncomplete`; sub-workspace equal to the parent → 409 `workspaceMisconfigured`), accept a
 strict query allow-list (any other parameter → 400), require `startDate`/`endDate` together, and
 count date ranges inclusively (`endDate - startDate + 1` days).
 

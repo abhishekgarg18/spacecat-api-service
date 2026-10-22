@@ -224,6 +224,12 @@ describe('chatgpt-paid-eligibility', () => {
       context.dataAccess.BrandSemrushProject.allByBrandId.resolves([]);
       expect(await isChatgptPaidEligible(site, context)).to.be.false;
       expect(transport.fetchElement.called).to.be.false;
+      expect(resolveBrandWorkspace).to.have.been.calledWith(
+        context,
+        ORG_ID,
+        BRAND_A,
+        { allowFlat: true },
+      );
     });
 
     it('scopes by projects when the sub-workspace is the org workspace', async () => {
