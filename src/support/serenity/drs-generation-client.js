@@ -13,8 +13,23 @@
 // @ts-check
 
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
+import * as imsClientModule from '@adobe-aem-sites/spacecat-shared-ims-client';
 import { retryableJobError } from './async-job-runner.js';
 import { emitMetric, resolveEnvironment } from '../metrics-emf.js';
+
+// ImsClient is a runtime value (its constructor + getServiceAccessTokenV3 method)
+// but the package's .d.ts re-exports it as a type only, so tsc can't see it as a
+// value — the same gotcha as spacecat-shared-data-access's models (see
+// site-linkage.js). Reach it through the namespace and assert the one shape this
+// module depends on, rather than a bare `{ImsClient}` named import.
+/**
+ * @typedef {new (config: object, log: object) => {
+ *   getServiceAccessTokenV3(): Promise<{ access_token: string }>
+ * }} ImsClientCtor
+ */
+const { ImsClient } = /** @type {{ ImsClient: ImsClientCtor }} */ (
+  /** @type {unknown} */ (imsClientModule)
+);
 
 /**
  * Client for the stateless SYNCHRONOUS DRS prompt-generation service
@@ -22,13 +37,21 @@ import { emitMetric, resolveEnvironment } from '../metrics-emf.js';
  * prompt-generation LLM and no language detector, so DRS owns generation, the
  * language gate, and the quality/guardrail filtering, and returns a validated
  * batch. This module is the api-service side of that boundary: it bundles the
- * server-resolved seeds and invokes the DRS Lambda with `RequestResponse`
- * (bounded, synchronous — NOT an enqueue-and-await of a DRS job).
+ * server-resolved seeds and invokes DRS — by default the Lambda with
+ * `RequestResponse` (bounded, synchronous — NOT an enqueue-and-await of a DRS
+ * job); see {@link MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV} for the newer
+ * Mystique HTTP transport, which carries the identical wire contract.
  *
- * SECURITY INVARIANT: **no promise token and no raw IMS token ever crosses this
- * boundary.** DRS receives only catalogue seeds + brand/market facts; the
- * write-scoped Semrush access token is exchanged AFTER this call returns, in the
- * worker, immediately before the Semrush writes.
+ * SECURITY INVARIANT: **no promise token and no raw end-user IMS token ever
+ * crosses this boundary.** DRS/Mystique receive only catalogue seeds +
+ * brand/market facts in the request BODY; the write-scoped Semrush access
+ * token is exchanged AFTER this call returns, in the worker, immediately
+ * before the Semrush writes. The Mystique HTTP transport's own S2S
+ * `client_credentials` bearer token (this service's machine identity, not an
+ * end-user or promise token) is unrelated to this invariant — it authenticates
+ * the HTTP call itself (an `Authorization` header), never touches the request
+ * body, and is exchanged fresh per invoke from this service's own registered
+ * credential (see {@link MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV}).
  */
 
 /**
@@ -99,6 +122,39 @@ export const DRS_INVOKE_TIMEOUT_MS = 300 * 1000;
 
 /** Env key overriding the generation model sent to DRS. */
 export const DRS_MODEL_ENV = 'DRS_PROMPT_GENERATION_MODEL';
+
+/**
+ * TODO(vas): remove this flag, {@link createMystiqueHttpInvoker}, and
+ * {@link createLambdaInvoker} once onboarding_paid fully cuts over to the
+ * Mystique HTTP route and the DRS Lambda path is decommissioned.
+ *
+ * Env flag selecting the Mystique HTTP route over the legacy DRS Lambda invoke.
+ * Default (unset/anything other than the literal string `"true"`) is the
+ * existing Lambda path — ZERO behavior change for current production traffic
+ * until this is deliberately flipped. Mystique's route was built to byte-match
+ * the DRS Lambda's own request/response contract (see {@link toDrsRequestPayload}),
+ * so this is a pure transport swap: everything downstream of the invoker
+ * (verdict/error mapping, metrics, retry classification) is unchanged either way.
+ */
+export const MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV = 'MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED';
+
+/** Env key carrying Mystique's base URL (e.g. `https://m.adobe.io`). */
+export const MYSTIQUE_API_BASE_URL_ENV = 'MYSTIQUE_API_BASE_URL';
+
+/**
+ * Mystique's onboarding_paid generation route path, appended to
+ * {@link MYSTIQUE_API_BASE_URL_ENV}.
+ */
+export const MYSTIQUE_ONBOARDING_PAID_ROUTE_PATH = '/v1/control/onboarding-paid/semrush-market/generate';
+
+/**
+ * Env keys carrying this service's registered Mystique S2S credential (IMS
+ * `client_credentials`).
+ */
+export const MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV = 'MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID';
+export const MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET_ENV = 'MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET';
+/** Optional — omitted scope lets IMS apply the credential's own registered default scope set. */
+export const MYSTIQUE_ONBOARDING_PAID_IMS_SCOPE_ENV = 'MYSTIQUE_ONBOARDING_PAID_IMS_SCOPE';
 
 /** Default generation model (matches the canonical contract fixture). */
 export const DEFAULT_DRS_MODEL = 'gpt-5-nano';
@@ -294,6 +350,83 @@ export function createLambdaInvoker(context) {
 }
 
 /**
+ * HTTP-backed invoker calling Mystique's onboarding_paid route directly, instead of
+ * the DRS Lambda — see {@link MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV}. Obtains a
+ * plain IMS `client_credentials` token (no `org_id` — Mystique's auth gate gates on
+ * the client_id alone, the same shape as BrandAid's own registered credential, NOT
+ * an org-scoped Service Principal exchange) and POSTs the same wire payload DRS
+ * already consumes. Same response-shape handling as {@link createLambdaInvoker}:
+ * {@link unwrapDrsBody} tolerates both a direct JSON body and a `{statusCode,body}`
+ * proxy shape, so no caller-side changes were needed there.
+ *
+ * @param {object} context - worker context (`env`, `log`).
+ * @returns {(functionName: string, payload: object) => Promise<object>} parsed JSON body
+ *   (`functionName` is accepted only to match {@link createLambdaInvoker}'s invoker
+ *   signature — this transport ignores it, there is no Lambda function name).
+ */
+export function createMystiqueHttpInvoker(context) {
+  const { env, log } = context;
+  const baseUrl = env?.[MYSTIQUE_API_BASE_URL_ENV];
+  if (!baseUrl) {
+    throw new DrsGenerationTerminalError(
+      `Mystique base URL not configured (${MYSTIQUE_API_BASE_URL_ENV} unset)`,
+    );
+  }
+  const imsClient = new ImsClient({
+    imsHost: env?.IMS_HOST,
+    clientId: env?.[MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV],
+    clientSecret: env?.[MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET_ENV],
+    scope: env?.[MYSTIQUE_ONBOARDING_PAID_IMS_SCOPE_ENV],
+  }, log);
+
+  return async (_functionName, payload) => {
+    const abortSignal = AbortSignal.timeout(DRS_INVOKE_TIMEOUT_MS);
+    let accessToken;
+    try {
+      ({ access_token: accessToken } = await imsClient.getServiceAccessTokenV3());
+    } catch (error) {
+      // An IMS outage/misconfig is transient from the job's perspective — retry
+      // within the bound, same posture as a transport error below.
+      throw retryableJobError(`Mystique onboarding_paid IMS token exchange failed: ${error.message}`);
+    }
+
+    let response;
+    try {
+      response = await fetch(new URL(MYSTIQUE_ONBOARDING_PAID_ROUTE_PATH, baseUrl), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify(payload),
+        signal: abortSignal,
+      });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw retryableJobError(`Mystique onboarding_paid invoke timed out after ${DRS_INVOKE_TIMEOUT_MS}ms`);
+      }
+      // A network-level failure is transport-shaped — transient by default, same
+      // posture as the Lambda invoker's own transport-error handling.
+      throw retryableJobError(`Mystique onboarding_paid invoke failed (network): ${error.message}`);
+    }
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      throw retryableJobError(
+        `Mystique onboarding_paid invoke failed (status=${response.status}): ${body.slice(0, 500)}`,
+      );
+    }
+
+    try {
+      return await response.json();
+    } catch (e) {
+      // A non-JSON body is a contract violation, not a transient blip — terminal.
+      throw new DrsGenerationTerminalError(`Mystique onboarding_paid invoke returned non-JSON payload: ${e.message}`);
+    }
+  };
+}
+
+/**
  * Normalises the many shapes an AWS Lambda proxy/direct response can take into the
  * DRS body. A direct invoke returns the handler's return value verbatim; an
  * API-Gateway-proxy-shaped Lambda wraps it under `{ statusCode, body }` where
@@ -320,47 +453,58 @@ function unwrapDrsBody(parsed) {
 }
 
 /**
- * Invokes DRS generation and returns the validated batch, or throws a typed
- * retryable/terminal error derived from `ship_summary`.
+ * Invokes DRS (or, once {@link MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV} is
+ * `"true"`, Mystique's onboarding_paid route) generation and returns the
+ * validated batch, or throws a typed retryable/terminal error derived from
+ * `ship_summary`.
  *
  * @param {object} context - worker context (`env`, `runtime`, `log`).
  * @param {DrsGenerationRequest} request - the server-resolved generation request
  *   (NO token — see the security invariant above).
  * @param {object} [opts]
  * @param {(functionName: string, payload: object) => Promise<object>} [opts.invoke]
- *   - injectable invoker (defaults to {@link createLambdaInvoker}); the seam unit
- *   tests drive without a live Lambda.
+ *   - injectable invoker (defaults to {@link createLambdaInvoker} or
+ *   {@link createMystiqueHttpInvoker} per the flag above); the seam unit tests
+ *   drive without a live Lambda or a live Mystique.
  * @returns {Promise<DrsGenerationResult>}
  * @throws {Error} `retryableJobError` on a retryable outcome;
  *   {@link DrsGenerationTerminalError} on terminal.
  */
 export async function invokeDrsGeneration(context, request, { invoke } = {}) {
   const { env, log } = context;
-  const functionName = env?.[DRS_GENERATION_TARGET_ENV];
-  if (!functionName) {
-    // A missing target is an environment-readiness defect (infra#780) — terminal,
-    // never retry a permanent misconfiguration forever.
-    throw new DrsGenerationTerminalError(
-      `DRS generation target not configured (${DRS_GENERATION_TARGET_ENV} unset)`,
-    );
-  }
-  if (!isFullLambdaArn(functionName)) {
-    // The target is set but is NOT a full cross-account ARN. The worker invokes with a
-    // region-only client and no cross-account creds, so a bare name resolves in the
-    // caller's OWN account (spacecat) and fails with a confusing AWS `ResourceNotFound`
-    // mid-invoke — almost certainly a misconfiguration for this cross-account path
-    // (see DRS_GENERATION_TARGET_ENV). Fail fast, terminally, with a clear code; log
-    // the value's SHAPE (never the full value — it may carry an account id) for ops.
-    log?.warn?.('[drs-generation] invalid DRS target: not a full cross-account Lambda ARN', {
-      env: DRS_GENERATION_TARGET_ENV,
-      shape: describeTargetShape(functionName),
-    });
-    throw new DrsGenerationTerminalError(
-      `DRS generation target is not a full Lambda ARN (${DRS_GENERATION_TARGET_ENV} must be `
-      + 'arn:aws:lambda:<region>:<drs-account-id>:function:<name>; a bare name resolves in '
-      + 'the caller account and fails)',
-      { code: GENERATION_ERROR_CODE.INVALID_TARGET },
-    );
+  const useMystiqueRoute = env?.[MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV] === 'true';
+
+  // The Lambda ARN target only applies to the legacy DRS transport — the Mystique
+  // HTTP invoker has no function name and reads its own target from
+  // MYSTIQUE_API_BASE_URL_ENV instead (validated inside createMystiqueHttpInvoker).
+  let functionName;
+  if (!useMystiqueRoute) {
+    functionName = env?.[DRS_GENERATION_TARGET_ENV];
+    if (!functionName) {
+      // A missing target is an environment-readiness defect (infra#780) — terminal,
+      // never retry a permanent misconfiguration forever.
+      throw new DrsGenerationTerminalError(
+        `DRS generation target not configured (${DRS_GENERATION_TARGET_ENV} unset)`,
+      );
+    }
+    if (!isFullLambdaArn(functionName)) {
+      // The target is set but is NOT a full cross-account ARN. The worker invokes with a
+      // region-only client and no cross-account creds, so a bare name resolves in the
+      // caller's OWN account (spacecat) and fails with a confusing AWS `ResourceNotFound`
+      // mid-invoke — almost certainly a misconfiguration for this cross-account path
+      // (see DRS_GENERATION_TARGET_ENV). Fail fast, terminally, with a clear code; log
+      // the value's SHAPE (never the full value — it may carry an account id) for ops.
+      log?.warn?.('[drs-generation] invalid DRS target: not a full cross-account Lambda ARN', {
+        env: DRS_GENERATION_TARGET_ENV,
+        shape: describeTargetShape(functionName),
+      });
+      throw new DrsGenerationTerminalError(
+        `DRS generation target is not a full Lambda ARN (${DRS_GENERATION_TARGET_ENV} must be `
+        + 'arn:aws:lambda:<region>:<drs-account-id>:function:<name>; a bare name resolves in '
+        + 'the caller account and fails)',
+        { code: GENERATION_ERROR_CODE.INVALID_TARGET },
+      );
+    }
   }
 
   // Best-effort EMF metrics (spacecat-infrastructure#780 alarms read these). Both
@@ -389,7 +533,9 @@ export async function invokeDrsGeneration(context, request, { invoke } = {}) {
     log?.warn?.(`[drs-generation] model '${requestedModel}' is not in the DRS priced set; falling back to ${DEFAULT_DRS_MODEL}`);
   }
 
-  const invoker = invoke ?? createLambdaInvoker(context);
+  const invoker = invoke ?? (
+    useMystiqueRoute ? createMystiqueHttpInvoker(context) : createLambdaInvoker(context)
+  );
   const wirePayload = toDrsRequestPayload(request, env);
   const startedAt = Date.now();
   let parsed;

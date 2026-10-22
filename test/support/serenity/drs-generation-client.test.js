@@ -23,6 +23,12 @@ import {
   DrsGenerationTerminalError,
   DRS_GENERATION_TARGET_ENV,
   DRS_MODEL_ENV,
+  MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV,
+  MYSTIQUE_API_BASE_URL_ENV,
+  MYSTIQUE_ONBOARDING_PAID_ROUTE_PATH,
+  MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV,
+  MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET_ENV,
+  createMystiqueHttpInvoker,
 } from '../../../src/support/serenity/drs-generation-client.js';
 import { isRetryableJobError } from '../../../src/support/serenity/async-job-runner.js';
 
@@ -33,6 +39,20 @@ const CONTRACT = JSON.parse(readFileSync(
 
 use(chaiAsPromised);
 use(sinonChai);
+
+/** Snapshot at load time so we can reset after other suites stub `globalThis.fetch`. */
+const ORIGINAL_FETCH = globalThis.fetch;
+
+/** Avoid "fetch is already stubbed" when another test leaves globalThis.fetch wrapped. */
+function restoreGlobalFetchIfStubbed() {
+  const f = globalThis.fetch;
+  if (f && typeof f.restore === 'function') {
+    f.restore();
+  }
+  if (typeof ORIGINAL_FETCH === 'function') {
+    globalThis.fetch = ORIGINAL_FETCH;
+  }
+}
 
 // A constructor that returns an object is used by `new` as-is, so these avoid
 // class syntax (max-classes-per-file / class-methods-use-this) for the esmock.
@@ -246,6 +266,179 @@ describe('drs-generation-client — createLambdaInvoker', () => {
     const invoker = createLambdaInvoker({ runtime: { region: 'us-east-1' } });
     const err = await invoker('fn', {}).catch((e) => e);
     expect(isRetryableJobError(err)).to.equal(true);
+  });
+});
+
+describe('drs-generation-client — createMystiqueHttpInvoker', () => {
+  const mystiqueEnv = {
+    [MYSTIQUE_API_BASE_URL_ENV]: 'https://m.adobe.io',
+    [MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV]: 'client-id',
+    [MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET_ENV]: 'client-secret',
+    IMS_HOST: 'ims-na1.adobelogin.com',
+  };
+
+  // Matches llmo.test.js's MockImsClient shape — a constructor-style esmock stub.
+  function imsClientMock(getServiceAccessTokenV3Stub) {
+    return {
+      ImsClient: function MockImsClient() {
+        this.getServiceAccessTokenV3 = (...args) => getServiceAccessTokenV3Stub(...args);
+      },
+    };
+  }
+
+  afterEach(() => {
+    restoreGlobalFetchIfStubbed();
+  });
+
+  it('throws terminal when the Mystique base URL is not configured', () => {
+    expect(() => createMystiqueHttpInvoker({ env: {}, log: { warn: sinon.stub() } }))
+      .to.throw(DrsGenerationTerminalError, /MYSTIQUE_API_BASE_URL/);
+  });
+
+  it('obtains a plain client_credentials token (no org_id) and POSTs with Bearer auth to the onboarding_paid route', async () => {
+    const tokenStub = sinon.stub().resolves({ access_token: 'tok-abc', expires_in: 3600, token_type: 'bearer' });
+    const { createMystiqueHttpInvoker: createMystiqueHttpInvokerMocked } = await esmock(
+      '../../../src/support/serenity/drs-generation-client.js',
+      { '@adobe-aem-sites/spacecat-shared-ims-client': imsClientMock(tokenStub) },
+    );
+    const fetchStub = sinon.stub(globalThis, 'fetch').resolves({
+      ok: true,
+      json: () => Promise.resolve({ ship_summary: { verdict: 'ship' }, prompts: [] }),
+    });
+
+    const invoker = createMystiqueHttpInvokerMocked(
+      { env: mystiqueEnv, log: { warn: sinon.stub() } },
+    );
+    const result = await invoker('unused-function-name', { a: 1 });
+
+    expect(result.ship_summary.verdict).to.equal('ship');
+    expect(tokenStub).to.have.been.calledOnce;
+    // getServiceAccessTokenV3 takes no org_id — a plain client_credentials grant,
+    // not an org-scoped Service Principal exchange.
+    expect(tokenStub.firstCall.args).to.deep.equal([]);
+    expect(fetchStub).to.have.been.calledOnce;
+    const [url, opts] = fetchStub.firstCall.args;
+    expect(url.toString()).to.equal(`https://m.adobe.io${MYSTIQUE_ONBOARDING_PAID_ROUTE_PATH}`);
+    expect(opts.method).to.equal('POST');
+    expect(opts.headers.Authorization).to.equal('Bearer tok-abc');
+    expect(JSON.parse(opts.body)).to.deep.equal({ a: 1 });
+  });
+
+  it('converts an IMS token-exchange failure into a retryable job error', async () => {
+    const tokenStub = sinon.stub().rejects(new Error('IMS unreachable'));
+    const { createMystiqueHttpInvoker: createMystiqueHttpInvokerMocked } = await esmock(
+      '../../../src/support/serenity/drs-generation-client.js',
+      { '@adobe-aem-sites/spacecat-shared-ims-client': imsClientMock(tokenStub) },
+    );
+    const invoker = createMystiqueHttpInvokerMocked(
+      { env: mystiqueEnv, log: { warn: sinon.stub() } },
+    );
+    const err = await invoker('fn', {}).catch((e) => e);
+    expect(isRetryableJobError(err)).to.equal(true);
+  });
+
+  it('converts a fetch AbortError/timeout into a retryable job error', async () => {
+    const tokenStub = sinon.stub().resolves({ access_token: 'tok-abc' });
+    const { createMystiqueHttpInvoker: createMystiqueHttpInvokerMocked } = await esmock(
+      '../../../src/support/serenity/drs-generation-client.js',
+      { '@adobe-aem-sites/spacecat-shared-ims-client': imsClientMock(tokenStub) },
+    );
+    sinon.stub(globalThis, 'fetch').rejects(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+
+    const invoker = createMystiqueHttpInvokerMocked(
+      { env: mystiqueEnv, log: { warn: sinon.stub() } },
+    );
+    const err = await invoker('fn', {}).catch((e) => e);
+    expect(isRetryableJobError(err)).to.equal(true);
+  });
+
+  it('treats a non-ok HTTP response as retryable', async () => {
+    const tokenStub = sinon.stub().resolves({ access_token: 'tok-abc' });
+    const { createMystiqueHttpInvoker: createMystiqueHttpInvokerMocked } = await esmock(
+      '../../../src/support/serenity/drs-generation-client.js',
+      { '@adobe-aem-sites/spacecat-shared-ims-client': imsClientMock(tokenStub) },
+    );
+    sinon.stub(globalThis, 'fetch').resolves({
+      ok: false,
+      status: 503,
+      text: () => Promise.resolve('upstream unavailable'),
+    });
+
+    const invoker = createMystiqueHttpInvokerMocked(
+      { env: mystiqueEnv, log: { warn: sinon.stub() } },
+    );
+    const err = await invoker('fn', {}).catch((e) => e);
+    expect(isRetryableJobError(err)).to.equal(true);
+  });
+
+  it('treats a non-JSON response body as terminal', async () => {
+    const tokenStub = sinon.stub().resolves({ access_token: 'tok-abc' });
+    const {
+      createMystiqueHttpInvoker: createInvokerMocked,
+      DrsGenerationTerminalError: MockedTerminalError,
+    } = await esmock(
+      '../../../src/support/serenity/drs-generation-client.js',
+      { '@adobe-aem-sites/spacecat-shared-ims-client': imsClientMock(tokenStub) },
+    );
+    sinon.stub(globalThis, 'fetch').resolves({
+      ok: true,
+      json: () => Promise.reject(new Error('not json')),
+    });
+
+    const invoker = createInvokerMocked({ env: mystiqueEnv, log: { warn: sinon.stub() } });
+    const err = await invoker('fn', {}).catch((e) => e);
+    expect(err).to.be.instanceOf(MockedTerminalError);
+  });
+});
+
+describe('drs-generation-client — invokeDrsGeneration Mystique route selection', () => {
+  afterEach(() => {
+    restoreGlobalFetchIfStubbed();
+  });
+
+  it('uses the Mystique HTTP route (and skips DRS Lambda ARN validation) when the flag is "true"', async () => {
+    const tokenStub = sinon.stub().resolves({ access_token: 'tok-abc' });
+    const { invokeDrsGeneration: invokeWithMystique } = await esmock(
+      '../../../src/support/serenity/drs-generation-client.js',
+      {
+        '@adobe-aem-sites/spacecat-shared-ims-client': {
+          ImsClient: function MockImsClient() {
+            this.getServiceAccessTokenV3 = (...args) => tokenStub(...args);
+          },
+        },
+      },
+    );
+    sinon.stub(globalThis, 'fetch').resolves({
+      ok: true,
+      json: () => Promise.resolve({
+        prompts: [{ prompt: 'p1' }],
+        ship_summary: { verdict: 'ship' },
+      }),
+    });
+
+    // Deliberately NO DRS_GENERATION_TARGET_ENV — proves the Lambda ARN gate is
+    // skipped entirely when the Mystique route is selected.
+    const context = {
+      env: {
+        [MYSTIQUE_ONBOARDING_PAID_ROUTE_ENABLED_ENV]: 'true',
+        [MYSTIQUE_API_BASE_URL_ENV]: 'https://m.adobe.io',
+        [MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_ID_ENV]: 'client-id',
+        [MYSTIQUE_ONBOARDING_PAID_IMS_CLIENT_SECRET_ENV]: 'client-secret',
+      },
+      log: { info: sinon.stub(), warn: sinon.stub() },
+    };
+
+    const result = await invokeWithMystique(context, baseRequest);
+
+    expect(result.prompts).to.have.length(1);
+    expect(result.shipSummary.verdict).to.equal('ship');
+  });
+
+  it('still requires the DRS Lambda target when the flag is unset (regression — default stays the legacy path)', async () => {
+    const err = await invokeDrsGeneration({ env: {}, log: { warn: sinon.stub() } }, baseRequest)
+      .catch((e) => e);
+    expect(err).to.be.instanceOf(DrsGenerationTerminalError);
+    expect(err.message).to.match(new RegExp(DRS_GENERATION_TARGET_ENV));
   });
 });
 
