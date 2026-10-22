@@ -1,3 +1,10 @@
+## [1.881.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.881.0...v1.881.1) (2026-10-22)
+
+
+### Bug Fixes
+
+* **serenity:** forward the caller's promise token for async provisioning (prod hotfix) ([#259](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/259)) ([985252f](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/985252fddc55bf498fa66d4e3fda1495d84aa7cb)), closes [#243](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/243) [#3214](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/3214)
+
 # [1.881.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.880.0...v1.881.0) (2026-10-22)
 
 
