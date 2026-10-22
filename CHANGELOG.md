@@ -1,3 +1,10 @@
+# [1.878.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.877.2...v1.878.0) (2026-10-22)
+
+
+### Features
+
+* **serenity:** fence flat-mode workspace resolution for unbound brands (LLMO-8443) ([#242](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/242)) ([b561c70](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/b561c707d813bfa92bbabe9b8eb0ff8b61641466))
+
 ## [1.877.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.877.1...v1.877.2) (2026-10-22)
 
 
