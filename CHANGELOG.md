@@ -1,3 +1,13 @@
+# [1.882.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.881.1...v1.882.0) (2026-10-22)
+
+
+### Features
+
+* brand presence dashbaord serenity apis to fetch prompt execution details ([#257](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/257)) ([006cab0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/006cab05098075e2e24d83d9616e088d8a3e86e8))
+* **llmo:** record the writer identity on product-feedback records ([#246](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/246)) ([5212c14](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/5212c140a771dea15816f582f0decb3f38fff4f6)), closes [Hi#level](https://github.com/Hi/issues/level)
+* **sentiment-analysis:** return 10 rows per dashboard table (LLMO-8528) ([#247](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/247)) ([c96b54e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c96b54e1d9a3a3ddc71f12255b9dc53f978ca251)), closes [Hi#level](https://github.com/Hi/issues/level) [aem-content-connectivity-services#907](https://github.com/aem-content-connectivity-services/issues/907)
+* **serenity:** add Mystique HTTP route as a flagged alternative to the DRS Lambda invoke ([#252](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/252)) ([405cf10](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/405cf109f5ef987079768668045887e65ec6dd87)), closes [#1170](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1170) [#217](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/217) [Hi#level](https://github.com/Hi/issues/level) [#1170](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/1170)
+
 ## [1.881.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.881.0...v1.881.1) (2026-10-22)
 
 

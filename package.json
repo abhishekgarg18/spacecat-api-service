@@ -1,6 +1,6 @@
 {
   "name": "@adobe/spacecat-api-service",
-  "version": "1.881.1",
+  "version": "1.882.0",
   "description": "SpaceCat API Service",
   "main": "src/index.js",
   "type": "module",
