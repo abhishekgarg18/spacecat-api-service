@@ -1,3 +1,10 @@
+## [1.882.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.882.0...v1.882.1) (2026-10-22)
+
+
+### Bug Fixes
+
+* preserve terminally failed prompt upload CSVs ([#227](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/227)) ([37a6f78](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/37a6f78c6aa9b158a466f3b38bf7d2e0fdb930ff))
+
 # [1.882.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.881.1...v1.882.0) (2026-10-22)
 
 
