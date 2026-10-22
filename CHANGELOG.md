@@ -1,3 +1,10 @@
+# [1.880.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.879.0...v1.880.0) (2026-10-22)
+
+
+### Features
+
+* **opportunity-view:** Wikipedia view carries the page's narrative and comparison badges (LLMO-8465) ([#249](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/249)) ([986a741](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/986a741813870b3b6ed519ad5144b0efc5dc36bb)), closes [Hi#level](https://github.com/Hi/issues/level)
+
 # [1.879.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.878.0...v1.879.0) (2026-10-22)
 
 
