@@ -216,6 +216,43 @@ describe('async-job-runner', () => {
       });
     });
 
+    it('refuses to enqueue with no queue URL, before any AsyncJob row exists', async () => {
+      const createStub = sandbox.stub().resolves(makeJob());
+      const sendMessageStub = sandbox.stub().resolves();
+      const context = {
+        dataAccess: { AsyncJob: { create: createStub } },
+        sqs: { sendMessage: sendMessageStub },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: '  ' },
+        log: { error: sandbox.stub(), warn: sandbox.stub() },
+      };
+
+      await expect(createAndEnqueueJob(context, { jobType: 'serenity-classify-prompts' }))
+        .to.be.rejectedWith('No queue URL');
+      expect(createStub).to.not.have.been.called;
+      expect(sendMessageStub).to.not.have.been.called;
+    });
+
+    it('sends with a clamped per-message delay only when delaySeconds is an integer', async () => {
+      const job = makeJob();
+      const sendMessageStub = sandbox.stub().resolves();
+      const context = {
+        dataAccess: { AsyncJob: { create: sandbox.stub().resolves(job) } },
+        sqs: { sendMessage: sendMessageStub },
+        env: { SERENITY_JOB_RUNNER_QUEUE_URL: 'queue-url' },
+        log: { error: sandbox.stub(), warn: sandbox.stub() },
+      };
+      const base = { jobType: 'serenity-classify-prompts', promiseToken: { promise_token: 'p', expires_in: 1 } };
+
+      await createAndEnqueueJob(context, { ...base, delaySeconds: 20 });
+      await createAndEnqueueJob(context, { ...base, delaySeconds: 5000 });
+      await createAndEnqueueJob(context, { ...base, delaySeconds: 2.5 });
+
+      const msg = { jobId: 'job-123', type: 'serenity-classify-prompts' };
+      expect(sendMessageStub.getCall(0).args).to.deep.equal(['queue-url', msg, undefined, { delaySeconds: 20 }]);
+      expect(sendMessageStub.getCall(1).args).to.deep.equal(['queue-url', msg, undefined, { delaySeconds: 900 }]);
+      expect(sendMessageStub.getCall(2).args).to.deep.equal(['queue-url', msg]);
+    });
+
     it('uses an explicitly-supplied promiseToken instead of minting one, when provided', async () => {
       const job = makeJob();
       const createStub = sandbox.stub().resolves(job);

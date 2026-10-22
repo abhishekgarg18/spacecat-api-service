@@ -63,6 +63,18 @@ import {
   SEMRUSH_MARKET_GENERATION_JOB_TYPE,
 } from '../support/serenity/handlers/semrush-market-generation-job.js';
 import {
+  provisionWorkspaceHandler,
+  PROVISION_WORKSPACE_JOB_TYPE,
+} from '../support/serenity/handlers/provision-workspace-job.js';
+import {
+  activateBrandWorkspaceJobHandler,
+  ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
+} from '../support/serenity/handlers/activate-brand-workspace-job.js';
+import {
+  activateMarketsJobHandler,
+  ACTIVATE_MARKETS_JOB_TYPE,
+} from '../support/serenity/handlers/activate-markets-job.js';
+import {
   isRetryableFailure,
 } from '../support/serenity/errors.js';
 
@@ -128,8 +140,11 @@ export const vaultOpts = {
  * first-and-persist promise-token handling, terminal-state invalidation).
  * Per-consumer job logic — serenity-docs#33's prompt intent classification
  * (classify -> create-with-tags -> publish) — lives in
- * `../support/serenity/handlers/classify-prompts-job.js` and is registered
- * below.
+ * `../support/serenity/handlers/classify-prompts-job.js`; bulk tag operations live in
+ * `../support/serenity/handlers/bulk-tags-job.js`; LLMO-7352/LLMO-7418's async Semrush
+ * sub-workspace provisioning lives in `../support/serenity/handlers/provision-workspace-job.js`;
+ * and the brand-status-flip half of `activate`'s "skip"-mode branches lives in
+ * `../support/serenity/handlers/activate-brand-workspace-job.js`. All are registered below.
  *
  * A deferred-exchange handler receives a null token and exchanges it itself.
  * @type {Record<string, (context: object, job: object,
@@ -140,6 +155,9 @@ const HANDLERS = {
   [CLASSIFY_PROMPTS_JOB_TYPE]: classifyPromptsHandler,
   [BULK_TAGS_JOB_TYPE]: bulkTagsHandler,
   [SEMRUSH_MARKET_GENERATION_JOB_TYPE]: semrushMarketGenerationHandler,
+  [PROVISION_WORKSPACE_JOB_TYPE]: provisionWorkspaceHandler,
+  [ACTIVATE_BRAND_WORKSPACE_JOB_TYPE]: activateBrandWorkspaceJobHandler,
+  [ACTIVATE_MARKETS_JOB_TYPE]: activateMarketsJobHandler,
 };
 
 /**
@@ -148,10 +166,24 @@ const HANDLERS = {
  * SQS at-least-once delivery). A delivery that cannot win the lease is dropped;
  * a delivery that cannot even attempt the claim (no PostgREST client / query
  * error) fails closed and is redelivered rather than processed unguarded.
+ *
+ * The provisioning job carries a `promiseToken`/`promisePair` that the runner exchanges (a
+ * replayed delivery replays a live token) and writes to Semrush (sub-workspace create). Its
+ * compare-and-set discipline does not replace the lease: CAS makes a duplicate delivery's DB write
+ * lose only AFTER the upstream call already happened, so a concurrent redelivery would still
+ * create a real sub-workspace that then needs cleanup. Every hop is a NEW AsyncJob with its own
+ * id, so a hop never contends with its own successor.
+ *
+ * The chained activate-markets job carries the forwarded token and creates and publishes real
+ * Semrush projects, so a duplicate delivery would double-write upstream; it is not idempotent
+ * before its first upstream write, so it takes the lease. The chained activate-brand-workspace
+ * job is deliberately absent: it is a read-only status report that never talks to Semrush.
  */
 const LEASE_REQUIRED_JOB_TYPES = new Set([
   ALIAS_RECONCILIATION_PLAN_JOB_TYPE,
   SEMRUSH_MARKET_GENERATION_JOB_TYPE,
+  PROVISION_WORKSPACE_JOB_TYPE,
+  ACTIVATE_MARKETS_JOB_TYPE,
 ]);
 
 function requiresJobLease(jobType, metadata) {
@@ -628,14 +660,36 @@ export async function run(message, context) {
     } else {
       result = await handler(context, job, accessToken);
     }
-    job.setStatus('COMPLETED');
-    job.setResult(result ?? null);
+    // Internal signal, stripped below like `tokenHandedOff`: the handler failed after handing
+    // the token off, so it cannot throw (that would revoke the token) but must not read COMPLETED.
+    const terminalFailure = result?.terminalFailure;
+    job.setStatus(terminalFailure ? 'FAILED' : 'COMPLETED');
+    if (terminalFailure) {
+      job.setError({
+        code: terminalFailure.code ?? 'JOB_FAILED',
+        message: terminalFailure.message ?? 'job failed',
+        retryable: false,
+      });
+      delete (/** @type {any} */ (result)).terminalFailure;
+    }
     // A handler that self-requeues (e.g. classify-prompts-job.js's
     // `requeuePending`) forwards this job's CURRENT promise token onto the new
     // job's metadata, rather than minting a fresh one — the worker has no HTTP
     // context to mint from. Revocation is by identity, so invalidating here
-    // would also kill the requeued job's copy before it ever runs.
-    tokenOwnershipTransferred = Boolean(result?.requeuedJobId);
+    // would also kill the requeued job's copy before it ever runs. A CHAINED job
+    // (provision-workspace-job.js enqueuing a follow-up job after promoting to ready)
+    // forwards the SAME token for the identical reason, and a handler may hand the token to jobs
+    // it enqueued itself (`tokenHandedOff`); without these signals the invalidate below kills the
+    // token by identity and the job it just created fails its exchange.
+    tokenOwnershipTransferred = Boolean(
+      result?.requeuedJobId || result?.chainedJobId || result?.tokenHandedOff,
+    );
+    // Internal signal only: stripped BEFORE the result is stored, so it never reaches a client
+    // polling this job.
+    if (result && typeof result === 'object' && 'tokenHandedOff' in result) {
+      delete (/** @type {any} */ (result)).tokenHandedOff;
+    }
+    job.setResult(result ?? null);
     handlerCompleted = true;
   } catch (error) {
     if (!isPromptImport && isRetryableJobError(error)) {

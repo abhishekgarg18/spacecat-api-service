@@ -51,6 +51,7 @@ import {
 } from '../support/serenity/prompt-import.js';
 import { CLASSIFY_PROMPTS_JOB_TYPE } from '../support/serenity/job-types.js';
 import { SEMRUSH_MARKET_GENERATION_JOB_TYPE } from '../support/serenity/handlers/semrush-market-generation-job.js';
+import { PROVISION_WORKSPACE_JOB_TYPE } from '../support/serenity/handlers/provision-workspace-job.js';
 import {
   isAsyncPromptGenEnabled,
   resolveStableImsUserId,
@@ -166,6 +167,7 @@ import {
   BRAND_BASE_SITE_CONFLICT,
   BRAND_DUPLICATE_ACTIVE_NAME,
   BRAND_SITE_ORG_MISMATCH,
+  cancelProvisioningAttemptWithRetry,
   getBrandAliases,
   getBrandUrlSources,
   getBrandCompetitors,
@@ -201,6 +203,15 @@ import {
 import { logUpstreamError } from '../support/serenity/upstream-log.js';
 import { runCreateMarket } from '../support/serenity/handlers/create-market-orchestration.js';
 import { runActivateMarkets } from '../support/serenity/handlers/activate-markets-orchestration.js';
+import {
+  isProvisioningPaused,
+  isProvisioningSentinel,
+  provisioningPausedResponse,
+} from '../support/serenity/provisioning-sentinel.js';
+import {
+  findFailedProvisioningPointer,
+  startAndEnqueueProvisioning,
+} from '../support/serenity/start-provisioning.js';
 
 const MAX_ERR_MSG_LEN = 500;
 const BEARER_PREFIX = 'Bearer ';
@@ -986,6 +997,7 @@ function SerenityController(context, log, env) {
     brandBaseSiteConflict: BRAND_BASE_SITE_CONFLICT,
     brandDuplicateActiveName: BRAND_DUPLICATE_ACTIVE_NAME,
     brandSiteOrgMismatch: BRAND_SITE_ORG_MISMATCH,
+    findFailedProvisioningPointer,
   };
 
   /**
@@ -2278,7 +2290,24 @@ function SerenityController(context, log, env) {
         writeDeadline,
         log,
         deps: activateMarketsDeps,
+        onUnresolvedWorkspace: 'enqueue',
       });
+      if (isProvisioningSentinel(result)) {
+        if (isProvisioningPaused(ctx)) {
+          return provisioningPausedResponse(log, 'serenity-activate');
+        }
+        // The brand has no workspace yet: the worker creates it, waits for `created` and binds
+        // it. Only this path, where an attempt actually starts, answers 202.
+        const job = await startAndEnqueueProvisioning(ctx, {
+          organizationId: ctx.params.spaceCatId,
+          brandId: /** @type {string} */ (auth.brandUuid),
+          parentWorkspaceId: auth.parentWorkspaceId ?? '',
+          sentinel: result,
+          callerId: resolveCallerId(ctx),
+          updatedBy: 'serenity-activate',
+        });
+        return accepted(job);
+      }
       return createResponse(result.body, result.status);
     } catch (e) {
       return mapError(e, log, reqCtxOf(ctx, auth));
@@ -2306,6 +2335,18 @@ function SerenityController(context, log, env) {
       }
       const transport = buildTransport(ctx, imsToken);
       const brand = await loadBrand(ctx, auth.brandUuid);
+      // Fence an in-flight async provisioning attempt BEFORE anything is decommissioned or the
+      // status is written: deactivate leaves the brand `pending`, which is inside the
+      // promote/rotate/begin brand-lifecycle predicate, so without this an in-flight attempt
+      // would re-bind the just-emptied workspace and flip the brand active with its mappings
+      // already tombstoned (F3). Best-effort, bounded retries; never fails the deactivate (a
+      // total failure logs SEMRUSH_PROVISIONING_CANCEL_FAILED).
+      await cancelProvisioningAttemptWithRetry({
+        organizationId: ctx.params.spaceCatId,
+        brandId: auth.brandUuid,
+        postgrestClient: ctx.dataAccess.services.postgrestClient,
+        log,
+      });
       const subworkspaceId = brand.getSemrushSubWorkspaceId?.();
       if (hasText(subworkspaceId)) {
         await decommissionBrandWorkspace(
@@ -2405,7 +2446,7 @@ function SerenityController(context, log, env) {
       if (!AsyncJob || typeof AsyncJob.findById !== 'function') {
         return internalServerError('AsyncJob data-access not available');
       }
-      const job = await AsyncJob.findById(jobId);
+      let job = await AsyncJob.findById(jobId);
       // A job that does not exist AND a job that belongs to another brand answer
       // the same 404: whether the id is unknown or simply not yours is not the
       // caller's business (mirrors authorize's brand-not-found contract).
@@ -2419,12 +2460,40 @@ function SerenityController(context, log, env) {
           || auth.mode !== 'subworkspace')) {
         return notFound(`Job not found: ${jobId}`);
       }
+      const isProvisioningJob = metadata.jobType === PROVISION_WORKSPACE_JOB_TYPE;
+      // A provisioning hop is marked COMPLETED even when it only self-requeues
+      // (`requeuedJobId`) or chains a follow-up job (`chainedJobId`), so the first hop's id
+      // would otherwise report COMPLETED before the work finished. Follow the chain to its
+      // effective terminal hop; jobId/jobType keep reporting the requested job. Scoped to
+      // provisioning jobs: classifyPrompts also self-requeues, and its shipped polling
+      // contract returns the FIRST hop's result. Ownership is re-asserted on every hop, and
+      // the walk is bounded against a cyclic chain.
+      const MAX_CHAIN_FOLLOW_HOPS = 10;
+      for (
+        let hops = 0;
+        isProvisioningJob && job.getStatus() === 'COMPLETED' && hops < MAX_CHAIN_FOLLOW_HOPS;
+        hops += 1
+      ) {
+        const hopResult = job.getResult?.();
+        const nextJobId = hopResult?.chainedJobId || hopResult?.requeuedJobId;
+        if (!nextJobId) {
+          break;
+        }
+        // eslint-disable-next-line no-await-in-loop
+        const nextJob = await AsyncJob.findById(nextJobId);
+        if (!nextJob || nextJob.getMetadata?.()?.brandId !== auth.brandUuid) {
+          break;
+        }
+        job = nextJob;
+      }
       /**
        * @type {'classifyPrompts' | 'promptImport' | 'bulkTags' | 'tagImpact'
-       *   | 'aliasReconciliationPlan'}
+       *   | 'aliasReconciliationPlan' | 'provisionWorkspace'}
        */
       let publicJobType = 'classifyPrompts';
-      if (metadata.jobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE) {
+      if (isProvisioningJob) {
+        publicJobType = 'provisionWorkspace';
+      } else if (metadata.jobType === ALIAS_RECONCILIATION_PLAN_JOB_TYPE) {
         publicJobType = ALIAS_RECONCILIATION_PLAN_PUBLIC_JOB_TYPE;
       } else if (metadata.mode === 'promptImport') {
         publicJobType = 'promptImport';
@@ -2533,7 +2602,7 @@ function SerenityController(context, log, env) {
       }
       return createResponse(
         {
-          jobId: job.getId(),
+          jobId,
           jobType: publicJobType,
           status,
           result,

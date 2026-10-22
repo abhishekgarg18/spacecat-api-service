@@ -21,6 +21,11 @@ import {
   ensureSubworkspace,
   decommissionBrandWorkspace,
   deleteAllProjects,
+  emptyWorkspaceBestEffort,
+  createOrAdoptSubworkspaceCandidate,
+  isWorkspaceReady,
+  isWorkspaceTerminalFailure,
+  isWorkspaceReplaceableShell,
 } from '../../../src/support/serenity/workspace-lifecycle.js';
 import { ERROR_CODES } from '../../../src/support/serenity/errors.js';
 import { SerenityTransportError } from '../../../src/support/serenity/rest-transport.js';
@@ -158,6 +163,45 @@ describe('workspace-lifecycle', () => {
       expect(transport.listProjects).to.have.been.calledWith(SUB_WS);
     });
 
+    it('refuses a synchronous create with 503 while the pause switch is on, touching nothing', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand();
+
+      const error = await ensureSubworkspace(
+        transport,
+        brand,
+        PARENT_WS,
+        log,
+        NOOP_TIMING,
+        null,
+        { env: { SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' } },
+      ).catch((e) => e);
+
+      expect(error.status).to.equal(503);
+      expect(error.code).to.equal('semrushProvisioningPaused');
+      expect(transport.listWorkspaceFamily).to.not.have.been.called;
+      expect(transport.createSubworkspace).to.not.have.been.called;
+      expect(brand.save).to.not.have.been.called;
+    });
+
+    it('still settles an already-bound workspace while the pause switch is on', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand({ workspaceId: SUB_WS });
+
+      const result = await ensureSubworkspace(
+        transport,
+        brand,
+        PARENT_WS,
+        log,
+        NOOP_TIMING,
+        null,
+        { env: { SERENITY_ASYNC_PROVISIONING_PAUSED: '1' } },
+      );
+
+      expect(result).to.equal(SUB_WS);
+      expect(transport.createSubworkspace).to.not.have.been.called;
+    });
+
     it('settles and returns the workspace when the brand already has a (kept) one', async () => {
       const transport = makeTransport();
       const brand = makeBrand({ workspaceId: SUB_WS });
@@ -275,66 +319,36 @@ describe('workspace-lifecycle', () => {
       );
     });
 
-    it('createReadiness "skip": creates and persists WITHOUT the settle poll (LLMO-6569 bare path)', async () => {
-      const transport = makeTransport();
-      // A not-ready workspace would make the legacy poll spin (and time out); 'skip' must not probe
-      // getWorkspaceStatus at all — it persists the pointer immediately and lets it settle async.
-      transport.getWorkspaceStatus.resolves({ status: 'not ready' });
-      const brand = makeBrand();
-
-      const result = await ensureSubworkspace(
-        transport,
-        brand,
-        PARENT_WS,
-        log,
-        NOOP_TIMING,
-        null,
-        { createReadiness: 'skip' },
-      );
-
-      expect(result).to.equal(SUB_WS);
-      expect(transport.createSubworkspace)
-        .to.have.been.calledOnceWithExactly(PARENT_WS, EXPECTED_TITLE);
-      // The whole point of the fix: no settle poll on the create path.
-      expect(transport.getWorkspaceStatus).to.not.have.been.called;
-      // Pointer still persisted immediately, closing the orphan window.
-      expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUB_WS);
-      expect(brand.save).to.have.been.calledOnce;
-    });
-
-    it('detects a terminal status when a skip-mode workspace is checked later', async () => {
+    it('never persists an unready workspace id: the settle poll runs BEFORE binding (AC1/R10)', async () => {
       const sleep = sinon.stub().resolves();
-      const localLog = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
       const transport = makeTransport({
-        getWorkspaceStatus: sinon.stub().resolves({ status: 'creation failed' }),
+        getWorkspaceStatus: sinon.stub().resolves({ status: 'not ready' }),
       });
       const brand = makeBrand();
-
-      await ensureSubworkspace(
-        transport,
-        brand,
-        PARENT_WS,
-        localLog,
-        { attempts: 3, intervalMs: 1, sleep },
-        null,
-        { createReadiness: 'skip', brandCollection: makeBrandCollection() },
-      );
 
       const error = await ensureSubworkspace(
         transport,
         brand,
         PARENT_WS,
-        localLog,
-        { attempts: 3, intervalMs: 1, sleep },
+        log,
+        { attempts: 2, intervalMs: 1, sleep },
       ).catch((e) => e);
 
-      expect(error.status).to.equal(502);
-      expect(error.code).to.equal(ERROR_CODES.SUBWORKSPACE_CREATION_FAILED);
-      expect(brand.getSemrushSubWorkspaceId()).to.equal(SUB_WS);
-      expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUB_WS);
+      expect(error.status).to.equal(504);
+      expect(transport.getWorkspaceStatus).to.have.been.calledTwice;
+      expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
+      expect(brand.save).to.not.have.been.called;
+    });
+
+    it('binds the pointer only after the workspace reports created', async () => {
+      const transport = makeTransport();
+      const brand = makeBrand();
+
+      const result = await ensureSubworkspace(transport, brand, PARENT_WS, log, NOOP_TIMING);
+
+      expect(result).to.equal(SUB_WS);
+      expect(brand.setSemrushSubWorkspaceId).to.have.been.calledAfter(transport.getWorkspaceStatus);
       expect(brand.save).to.have.been.calledOnce;
-      expect(transport.getWorkspaceStatus).to.have.been.calledOnceWithExactly(SUB_WS);
-      expect(sleep).to.not.have.been.called;
     });
 
     it('adopts a unique created family match after a create timeout (504 recovery preserved)', async () => {
@@ -1556,6 +1570,248 @@ describe('workspace-lifecycle', () => {
         .to.be.rejectedWith(/must not be the organization parent workspace/);
       expect(transport.listProjects).to.not.have.been.called;
       expect(transport.deleteProject).to.not.have.been.called;
+    });
+  });
+
+  describe('workspace status classifiers', () => {
+    it('isWorkspaceReady accepts created/active/ready, normalising case and whitespace', () => {
+      ['created', 'active', 'ready', ' Created ', 'ACTIVE'].forEach((s) => {
+        expect(isWorkspaceReady(s), s).to.equal(true);
+      });
+      ['not ready', 'creation_failed', '', undefined, null, 42].forEach((s) => {
+        expect(isWorkspaceReady(s), String(s)).to.equal(false);
+      });
+    });
+
+    it('isWorkspaceTerminalFailure covers every terminal string and nothing else', () => {
+      ['creation_failed', 'Creation Failed', 'failed', 'error', 'invalid subscription', ' ERROR ']
+        .forEach((s) => expect(isWorkspaceTerminalFailure(s), s).to.equal(true));
+      ['created', 'not ready', undefined, null].forEach((s) => {
+        expect(isWorkspaceTerminalFailure(s), String(s)).to.equal(false);
+      });
+    });
+
+    it('isWorkspaceReplaceableShell is ONLY creation_failed (never invalid subscription/failed/error)', () => {
+      ['creation_failed', 'creation failed', ' Creation_Failed ']
+        .forEach((s) => expect(isWorkspaceReplaceableShell(s), s).to.equal(true));
+      ['invalid subscription', 'failed', 'error', 'created', 'not ready', undefined]
+        .forEach((s) => expect(isWorkspaceReplaceableShell(s), String(s)).to.equal(false));
+    });
+  });
+
+  describe('emptyWorkspaceBestEffort', () => {
+    it('deletes every project and logs info on success', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [{ id: 'p1' }] }),
+      });
+      const spyLog = { info: sinon.stub(), error: sinon.stub() };
+
+      await emptyWorkspaceBestEffort(transport, SUB_WS, PARENT_WS, spyLog, 'test-phase');
+
+      expect(transport.deleteProject).to.have.been.calledOnceWithExactly(SUB_WS, 'p1');
+      expect(spyLog.info).to.have.been.calledOnceWithExactly(
+        'serenity: emptied sub-workspace',
+        { semrushWorkspaceId: SUB_WS, phase: 'test-phase' },
+      );
+      expect(spyLog.error).to.not.have.been.called;
+    });
+
+    it('never throws — swallows a cleanup failure and logs it at error with the workspace id', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().rejects(new Error('cleanup network error')),
+      });
+      const spyLog = { info: sinon.stub(), error: sinon.stub() };
+
+      await expect(emptyWorkspaceBestEffort(transport, SUB_WS, PARENT_WS, spyLog, 'test-phase'))
+        .to.be.fulfilled;
+
+      expect(spyLog.error).to.have.been.calledOnceWithExactly(
+        'serenity: failed to empty sub-workspace',
+        { semrushWorkspaceId: SUB_WS, phase: 'test-phase', error: 'cleanup network error' },
+      );
+      expect(spyLog.info).to.not.have.been.called;
+    });
+
+    it('tolerates a missing log and swallows the parent-workspace refusal', async () => {
+      const transport = makeTransport({
+        listProjects: sinon.stub().resolves({ items: [{ id: 'p1' }] }),
+      });
+      await expect(emptyWorkspaceBestEffort(transport, PARENT_WS, PARENT_WS, undefined, 'p'))
+        .to.be.fulfilled;
+      expect(transport.deleteProject).to.not.have.been.called;
+    });
+  });
+
+  describe('createOrAdoptSubworkspaceCandidate', () => {
+    const call = (transport, claim = { brandCollection: makeBrandCollection() }) => (
+      createOrAdoptSubworkspaceCandidate(transport, PARENT_WS, EXPECTED_TITLE, log, claim)
+    );
+
+    it('creates a fresh workspace and flags it freshlyCreated', async () => {
+      const transport = makeTransport();
+
+      expect(await call(transport)).to.deep.equal({ workspaceId: SUB_WS, freshlyCreated: true });
+      expect(transport.createSubworkspace)
+        .to.have.been.calledOnceWithExactly(PARENT_WS, EXPECTED_TITLE);
+    });
+
+    it('adopts an existing same-title ready match and does NOT flag it freshlyCreated', async () => {
+      const transport = makeTransport({
+        listWorkspaceFamily: sinon.stub().resolves([
+          { id: 'existing-ws', title: EXPECTED_TITLE, status: 'created' },
+        ]),
+      });
+
+      expect(await call(transport))
+        .to.deep.equal({ workspaceId: 'existing-ws', freshlyCreated: false });
+      expect(transport.createSubworkspace).to.not.have.been.called;
+    });
+
+    it('excludes a same-title workspace claimed by ANOTHER brand and creates a fresh one', async () => {
+      const transport = makeTransport({
+        listWorkspaceFamily: sinon.stub().resolves([
+          { id: 'sibling-ws', title: EXPECTED_TITLE, status: 'created' },
+        ]),
+      });
+      const claim = {
+        brandCollection: makeBrandCollection({ 'sibling-ws': OTHER_BRAND_ID }),
+        selfBrandId: BRAND_ID,
+      };
+
+      expect(await call(transport, claim))
+        .to.deep.equal({ workspaceId: SUB_WS, freshlyCreated: true });
+      expect(transport.createSubworkspace).to.have.been.calledOnce;
+    });
+
+    describe('pending candidate claims', () => {
+      // Chainable PostgREST stub: records filters, resolves `{ data, error }` at `limit`.
+      const makeCandidateClient = ({ data = [], error = null } = {}) => {
+        const calls = [];
+        const query = {
+          select: () => query,
+          eq: (col, val) => {
+            calls.push(['eq', col, val]);
+            return query;
+          },
+          neq: (col, val) => {
+            calls.push(['neq', col, val]);
+            return query;
+          },
+          limit: async () => ({ data, error }),
+        };
+        return { client: { from: () => query }, calls };
+      };
+      const family = () => makeTransport({
+        listWorkspaceFamily: sinon.stub().resolves([
+          { id: 'sibling-ws', title: EXPECTED_TITLE, status: 'created' },
+        ]),
+      });
+
+      it('skips the candidate query when the calling brand id is unknown', async () => {
+        const { client, calls } = makeCandidateClient({ data: [{ id: OTHER_BRAND_ID }] });
+        const transport = family();
+
+        const result = await call(transport, {
+          brandCollection: makeBrandCollection(), selfBrandId: undefined, postgrestClient: client,
+        });
+
+        expect(calls).to.deep.equal([]);
+        expect(result.workspaceId).to.equal('sibling-ws');
+      });
+
+      it('does not adopt a workspace another brand holds as its pending candidate', async () => {
+        const { client, calls } = makeCandidateClient({ data: [{ id: OTHER_BRAND_ID }] });
+        const transport = family();
+
+        const result = await call(transport, {
+          brandCollection: makeBrandCollection(), selfBrandId: BRAND_ID, postgrestClient: client,
+        });
+
+        expect(result).to.deep.equal({ workspaceId: SUB_WS, freshlyCreated: true });
+        expect(calls).to.deep.include(['eq', 'semrush_provisioning_candidate_workspace_id', 'sibling-ws']);
+        expect(calls).to.deep.include(['eq', 'semrush_provisioning_status', 'pending']);
+        expect(calls).to.deep.include(['neq', 'id', BRAND_ID]);
+      });
+
+      it('adopts it when no other brand holds it as a candidate', async () => {
+        const { client } = makeCandidateClient({ data: [] });
+
+        expect(await call(family(), {
+          brandCollection: makeBrandCollection(), selfBrandId: BRAND_ID, postgrestClient: client,
+        })).to.deep.equal({ workspaceId: 'sibling-ws', freshlyCreated: false });
+      });
+
+      it('fails rather than guesses when the candidate-claim lookup errors', async () => {
+        const { client } = makeCandidateClient({ error: { message: 'boom' } });
+        const transport = family();
+
+        await expect(call(transport, {
+          brandCollection: makeBrandCollection(), selfBrandId: BRAND_ID, postgrestClient: client,
+        })).to.be.rejectedWith(/candidate-claim lookup failed/);
+        expect(transport.createSubworkspace).to.not.have.been.called;
+      });
+    });
+
+    it('still adopts a workspace claimed by THIS brand', async () => {
+      const transport = makeTransport({
+        listWorkspaceFamily: sinon.stub().resolves([
+          { id: 'own-ws', title: EXPECTED_TITLE, status: 'created' },
+        ]),
+      });
+      const claim = {
+        brandCollection: makeBrandCollection({ 'own-ws': BRAND_ID }),
+        selfBrandId: BRAND_ID,
+      };
+
+      expect(await call(transport, claim))
+        .to.deep.equal({ workspaceId: 'own-ws', freshlyCreated: false });
+    });
+
+    it('recovers via claim-filtered family adoption on a 504 ambiguous-create timeout', async () => {
+      const transport = makeTransport({
+        createSubworkspace: sinon.stub().rejects(new SerenityTransportError(504, 'timeout')),
+        listWorkspaceFamily: sinon.stub()
+          .onFirstCall()
+          .resolves([])
+          .onSecondCall()
+          .resolves([
+            { id: 'recovered-ws', title: EXPECTED_TITLE, status: 'created' },
+          ]),
+      });
+
+      expect(await call(transport))
+        .to.deep.equal({ workspaceId: 'recovered-ws', freshlyCreated: false });
+    });
+
+    it('re-throws a non-504 create failure', async () => {
+      const transport = makeTransport({
+        createSubworkspace: sinon.stub().rejects(new Error('boom')),
+      });
+
+      await expect(call(transport)).to.be.rejectedWith('boom');
+    });
+
+    it('throws 502 when create returns no workspace id', async () => {
+      const transport = makeTransport({ createSubworkspace: sinon.stub().resolves({}) });
+
+      await expect(call(transport)).to.be.rejectedWith(/returned no workspace id/);
+    });
+
+    it('refuses a workspace id that IS the org parent', async () => {
+      const transport = makeTransport({
+        createSubworkspace: sinon.stub().resolves({ id: PARENT_WS }),
+      });
+
+      await expect(call(transport))
+        .to.be.rejectedWith(/must not be the organization parent workspace/);
+    });
+
+    it('neither polls readiness nor persists anything', async () => {
+      const transport = makeTransport();
+
+      await call(transport);
+
+      expect(transport.getWorkspaceStatus).to.not.have.been.called;
     });
   });
 });

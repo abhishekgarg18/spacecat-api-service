@@ -303,6 +303,7 @@ describe('resolveBrandWorkspace', () => {
     await resolveBrandWorkspace(ctx, SPACECAT_ORG, BRAND_ID, { allowFlat: true });
 
     expect(brandFindById).to.have.been.calledTwice;
+    expect(BRAND_CACHE_TTL_MS).to.be.below(NEG_TTL_MS);
   });
 
   it('returns flat mode when brandId is blank (no Brand lookup)', async () => {

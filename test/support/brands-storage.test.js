@@ -1208,6 +1208,76 @@ describe('brands-storage', () => {
       expect(flatResult.pendingSemrushProvisioning).to.equal(null);
     });
 
+    it('maps semrush_provisioning_* columns to the read-only semrushProvisioning* fields, null when absent', async () => {
+      const startedAt = '2026-01-02T03:04:05.000Z';
+      const row = makeBrandRow({
+        semrush_provisioning_status: 'failed',
+        semrush_provisioning_error: 'boom',
+        semrush_provisioning_started_at: startedAt,
+      });
+      const result = await getBrandById(
+        ORG_ID,
+        BRAND_ID,
+        { from: sinon.stub().returns(createChainableQuery({ data: row, error: null })) },
+      );
+      expect(result.semrushProvisioningStatus).to.equal('failed');
+      expect(result.semrushProvisioningError).to.equal('boom');
+      expect(result.semrushProvisioningStartedAt).to.equal(startedAt);
+
+      const bare = await getBrandById(
+        ORG_ID,
+        BRAND_ID,
+        { from: sinon.stub().returns(createChainableQuery({ data: makeBrandRow(), error: null })) },
+      );
+      expect(bare.semrushProvisioningStatus).to.equal(null);
+      expect(bare.semrushProvisioningError).to.equal(null);
+      expect(bare.semrushProvisioningStartedAt).to.equal(null);
+    });
+
+    [
+      ['active', 'ready'],
+      ['pending', 'pending'],
+      ['active', 'failed'],
+    ].forEach(([brandStatus, provStatus]) => {
+      it(`emits populated semrushProvisioning* fields for a ${brandStatus} brand (${provStatus})`, async () => {
+        const startedAt = '2026-01-02T03:04:05.000Z';
+        const row = makeBrandRow({
+          status: brandStatus,
+          semrush_provisioning_status: provStatus,
+          semrush_provisioning_error: 'boom',
+          semrush_provisioning_started_at: startedAt,
+        });
+        const result = await getBrandById(
+          ORG_ID,
+          BRAND_ID,
+          { from: sinon.stub().returns(createChainableQuery({ data: row, error: null })) },
+        );
+        expect(result.semrushProvisioningStatus).to.equal(provStatus);
+        expect(result.semrushProvisioningError).to.equal(provStatus === 'failed' ? 'boom' : null);
+        expect(result.semrushProvisioningStartedAt).to.equal(startedAt);
+      });
+    });
+
+    ['deleted', 'ignored'].forEach((brandStatus) => {
+      it(`returns null semrushProvisioning* fields for a ${brandStatus} brand even when populated`, async () => {
+        const row = makeBrandRow({
+          status: brandStatus,
+          semrush_provisioning_status: 'failed',
+          semrush_provisioning_error: 'boom',
+          semrush_provisioning_started_at: '2026-01-02T03:04:05.000Z',
+        });
+        const result = await getBrandById(
+          ORG_ID,
+          BRAND_ID,
+          { from: sinon.stub().returns(createChainableQuery({ data: row, error: null })) },
+        );
+        expect(result.status).to.equal(brandStatus);
+        expect(result.semrushProvisioningStatus).to.equal(null);
+        expect(result.semrushProvisioningError).to.equal(null);
+        expect(result.semrushProvisioningStartedAt).to.equal(null);
+      });
+    });
+
     it('defaults to empty regions when competitor regions is missing', async () => {
       const dbRow = makeBrandRow({
         competitors: [{ name: 'Rival', url: null }], // no regions key — triggers || []
@@ -3954,6 +4024,7 @@ describe('brands-storage', () => {
               },
               eq: sinon.stub().returnsThis(),
               neq: sinon.stub().returnsThis(),
+              or: sinon.stub().returnsThis(),
               in: sinon.stub().returnsThis(),
               select: sinon.stub().returnsThis(),
               single: sinon.stub().returnsThis(),
@@ -3968,7 +4039,7 @@ describe('brands-storage', () => {
                   }
                   if (!activated) {
                     activated = true;
-                    await persistSemrushBrandBinding(model, 'workspace', client);
+                    await persistSemrushBrandBinding(model, 'workspace', client, 'org-1');
                   }
                   Object.assign(candidate, patch);
                   return {
@@ -4060,11 +4131,38 @@ describe('brands-storage', () => {
         brands: { data: { semrush_sub_workspace_id: 'workspace' }, error: null },
       });
       const brand = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
-      await persistSemrushBrandBinding(brand, 'workspace', client);
+      await persistSemrushBrandBinding(brand, 'workspace', client, 'org-1');
       expect(client.capturedCalls.update).to.deep.equal([{
         table: 'brands', row: { semrush_sub_workspace_id: 'workspace' },
       }]);
       expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWith('workspace');
+      expect(client.capturedCalls.or).to.deep.equal([{
+        table: 'brands',
+        filter: 'semrush_sub_workspace_id.is.null,semrush_sub_workspace_id.eq.workspace',
+      }]);
+      expect(client.capturedCalls.eq).to.deep.include({
+        table: 'brands', col: 'organization_id', val: 'org-1',
+      });
+    });
+
+    it('refuses to overwrite a pointer another writer bound, as a 409 (fence matched no row)', async () => {
+      const client = createCapturingClient({ brands: { data: null, error: null } });
+      const brand = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
+      const err = await persistSemrushBrandBinding(brand, 'workspace', client, 'org-1')
+        .catch((e) => e);
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_binding_conflict');
+      expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
+    });
+
+    it('fails closed without an organization and on a workspace id that could alter the filter', async () => {
+      const client = createCapturingClient({ brands: { data: { semrush_sub_workspace_id: 'w' }, error: null } });
+      const brand = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
+      await expect(persistSemrushBrandBinding(brand, 'workspace', client))
+        .to.be.rejectedWith('organizationId is required');
+      await expect(persistSemrushBrandBinding(brand, 'w),id.not.is.null,(x', client, 'org-1'))
+        .to.be.rejectedWith('unexpected shape');
+      expect(client.capturedCalls.update).to.be.empty;
     });
 
     it('does not change the in-memory binding when the activation write fails', async () => {
@@ -4072,7 +4170,7 @@ describe('brands-storage', () => {
         brands: { data: null, error: { message: 'write unavailable' } },
       });
       const brand = { getId: () => BRAND_ID, setSemrushSubWorkspaceId: sinon.spy() };
-      await expect(persistSemrushBrandBinding(brand, 'workspace', client))
+      await expect(persistSemrushBrandBinding(brand, 'workspace', client, 'org-1'))
         .to.be.rejectedWith('write unavailable');
       expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
     });
@@ -8891,6 +8989,30 @@ describe('brands-storage', () => {
       expect(err.status).to.equal(409);
       expect(err.code).to.equal('brand_status_demotion_not_allowed');
       expect(err.message).to.contain(BRAND_ID);
+    });
+
+    it('upsertBrand refuses to promote a mid-flight pending brand (live attempt, no pointer) to active (LLMO-8443 O-2)', async () => {
+      const postgrestClient = createTableMockClient({
+        brands: [{
+          data: {
+            id: BRAND_ID,
+            site_id: 'site-1',
+            status: 'pending',
+            semrush_sub_workspace_id: null,
+            semrush_provisioning_status: 'pending',
+          },
+          error: null,
+        }],
+      });
+
+      const err = await upsertBrand({
+        organizationId: ORG_ID,
+        brand: { name: 'Express', status: 'active' },
+        postgrestClient,
+      }).catch((e) => e);
+
+      expect(err.status).to.equal(409);
+      expect(err.code).to.equal('brand_provisioning_in_progress');
     });
 
     it('upsertBrand maps a 23514 chk_active_brand_has_site_id violation to a 400 (re-land of #2504)', async () => {

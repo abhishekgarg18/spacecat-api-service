@@ -74,6 +74,7 @@ describe('serenity-prompt-classification worker entry', () => {
   let bulkTagsHandlerStub;
   let semrushMarketGenerationHandlerStub;
   let aliasReconciliationPlanHandlerStub;
+  let activateMarketsJobHandlerStub;
   let claimJobLeaseStub;
   let clearJobLeaseStub;
   let deleteStoredCsvStub;
@@ -89,6 +90,7 @@ describe('serenity-prompt-classification worker entry', () => {
     semrushMarketGenerationHandlerStub = sandbox.stub()
       .resolves({ promptCount: 3, published: true });
     aliasReconciliationPlanHandlerStub = sandbox.stub();
+    activateMarketsJobHandlerStub = sandbox.stub().resolves({ status: 200, body: {} });
     claimJobLeaseStub = sandbox.stub().resolves(true);
     clearJobLeaseStub = sandbox.stub();
     deleteStoredCsvStub = sandbox.stub().resolves();
@@ -140,6 +142,10 @@ describe('serenity-prompt-classification worker entry', () => {
       '../../src/support/serenity/handlers/semrush-market-generation-job.js': {
         semrushMarketGenerationHandler: semrushMarketGenerationHandlerStub,
         SEMRUSH_MARKET_GENERATION_JOB_TYPE: 'serenity-generate-semrush-market',
+      },
+      '../../src/support/serenity/handlers/activate-markets-job.js': {
+        activateMarketsJobHandler: activateMarketsJobHandlerStub,
+        ACTIVATE_MARKETS_JOB_TYPE: 'serenity-activate-markets',
       },
     }));
   });
@@ -362,6 +368,48 @@ describe('serenity-prompt-classification worker entry', () => {
     expect(job.save).to.have.been.called;
   });
 
+  it('keeps the promise token alive when the handler chained a follow-up job', async () => {
+    const job = makeJob();
+    const context = makeContext(job);
+    exchangeAndPersistStub.resolves('access-token');
+    classifyPromptsHandlerStub.resolves({ provisioningStatus: 'ready', chainedJobId: 'job-chained' });
+
+    await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+    expect(job.getStatus()).to.equal('COMPLETED');
+    expect(invalidateStub).to.not.have.been.called;
+  });
+
+  it('honours tokenHandedOff and strips it from the stored result', async () => {
+    const job = makeJob();
+    const context = makeContext(job);
+    exchangeAndPersistStub.resolves('access-token');
+    classifyPromptsHandlerStub.resolves({ provisioningStatus: 'ready', tokenHandedOff: true });
+
+    await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+    expect(invalidateStub).to.not.have.been.called;
+    expect(job.getResult()).to.deep.equal({ provisioningStatus: 'ready' });
+  });
+
+  it('ends FAILED, keeps the token and strips the signal when a handed-off job reports terminalFailure', async () => {
+    const job = makeJob();
+    const context = makeContext(job);
+    exchangeAndPersistStub.resolves('access-token');
+    classifyPromptsHandlerStub.resolves({
+      status: 500,
+      tokenHandedOff: true,
+      terminalFailure: { code: 'serenityMarketJobFailed', message: 'boom' },
+    });
+
+    await run({ jobId: 'job-123', type: 'serenity-classify-prompts' }, context);
+
+    expect(invalidateStub).to.not.have.been.called;
+    expect(job.getStatus()).to.equal('FAILED');
+    expect(job.getError()).to.include({ code: 'serenityMarketJobFailed', retryable: false });
+    expect(job.getResult()).to.deep.equal({ status: 500 });
+  });
+
   it('leaves a bulk job IN_PROGRESS and rethrows when the handler requests SQS retry', async () => {
     const job = makeJob('IN_PROGRESS', 'serenity-bulk-tags');
     const context = makeContext(job);
@@ -475,6 +523,46 @@ describe('serenity-prompt-classification worker entry', () => {
     expect(exchangeAndPersistStub).to.not.have.been.called;
     expect(classifyPromptsHandlerStub).to.not.have.been.called;
     expect(job.getStatus()).to.equal('COMPLETED');
+  });
+
+  [
+    ['serenity-activate-markets', () => activateMarketsJobHandlerStub],
+  ].forEach(([jobType, stub]) => {
+    describe(`chained ${jobType} job`, () => {
+      it('claims the lease, exchanges the token and dispatches the handler', async () => {
+        const job = makeJob('IN_PROGRESS', jobType);
+        const context = makeContext(job);
+        exchangeAndPersistStub.resolves('access-token');
+
+        await run({ jobId: 'job-123', type: jobType }, context);
+
+        expect(claimJobLeaseStub).to.have.been.calledOnce;
+        expect(stub()).to.have.been.calledOnceWith(context, job, 'access-token');
+        expect(job.getStatus()).to.equal('COMPLETED');
+        expect(invalidateStub).to.have.been.called;
+      });
+
+      it('drops a duplicate delivery that loses the lease', async () => {
+        claimJobLeaseStub.resolves(false);
+        const job = makeJob('IN_PROGRESS', jobType);
+
+        await run({ jobId: 'job-123', type: jobType }, makeContext(job));
+
+        expect(stub()).to.not.have.been.called;
+        expect(exchangeAndPersistStub).to.not.have.been.called;
+      });
+
+      it('keeps the token alive when the handler handed it to a generation job', async () => {
+        const job = makeJob('IN_PROGRESS', jobType);
+        exchangeAndPersistStub.resolves('access-token');
+        stub().resolves({ status: 201, body: {}, tokenHandedOff: true });
+
+        await run({ jobId: 'job-123', type: jobType }, makeContext(job));
+
+        expect(invalidateStub).to.not.have.been.called;
+        expect(job.getResult()).to.deep.equal({ status: 201, body: {} });
+      });
+    });
   });
 
   describe('Semrush-market generation (lease-required, deferred-exchange)', () => {

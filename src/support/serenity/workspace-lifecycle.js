@@ -17,6 +17,8 @@ import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ErrorWithStatusCode } from '../utils.js';
 import { ERROR_CODES, isUpstreamGone } from './errors.js';
 import { clearBrandWorkspaceCache } from './workspace-resolver.js';
+import { recordProvisioningCleanupFailed } from './provisioning-metrics.js';
+import { assertProvisioningNotPaused } from './provisioning-sentinel.js';
 
 /** @typedef {import('./rest-transport.js').SerenityTransport} SerenityTransport */
 
@@ -80,6 +82,19 @@ const normalizeWorkspaceStatus = (status) => (typeof status === 'string' ? statu
 const isWorkspaceReady = (status) => WORKSPACE_READY_STATUSES.has(normalizeWorkspaceStatus(status));
 const isWorkspaceTerminalFailure = (status) => (
   WORKSPACE_TERMINAL_FAILURE_STATUSES.has(normalizeWorkspaceStatus(status))
+);
+export { isWorkspaceReady, isWorkspaceTerminalFailure };
+
+// The SUBSET of terminal statuses meaning "failed at creation and is an empty shell", as distinct
+// from "exists and may hold live projects but is not usable right now". Only the former may be
+// abandoned and replaced by the provisioning worker's retry path. `invalid subscription` is
+// excluded: it can describe a healthy workspace full of live projects, and a replacement would sit
+// under the same lapsed subscription. `failed`/`error` are excluded because their payload shape was
+// never independently observed; refusing to destroy an association on an unverified status is the
+// safe default.
+const WORKSPACE_REPLACEABLE_SHELL_STATUSES = new Set(['creation_failed', 'creation failed']);
+export const isWorkspaceReplaceableShell = (status) => (
+  WORKSPACE_REPLACEABLE_SHELL_STATUSES.has(normalizeWorkspaceStatus(status))
 );
 
 // A brand's sub-workspace must never coincide with the org's shared parent
@@ -237,14 +252,39 @@ function familyItems(family) {
  *
  * @param {object} brandCollection - the data-access Brand collection.
  * @param {string} [workspaceId]
+ * @param {{ postgrestClient?: any, selfBrandId?: string }} [options]
  * @returns {Promise<string|null>}
  */
-async function claimedBrandId(brandCollection, workspaceId) {
+async function claimedBrandId(brandCollection, workspaceId, options = {}) {
+  const { postgrestClient, selfBrandId } = options;
   if (!workspaceId || !hasText(workspaceId)) {
     return null;
   }
   const owner = await brandCollection.findBySemrushSubWorkspaceId(workspaceId);
-  return owner?.getId?.() ?? null;
+  const ownerId = owner?.getId?.() ?? null;
+  // Without our own id the candidate query cannot exclude our own attempt and would refuse to
+  // adopt our own candidate, so it is skipped rather than run unscoped.
+  if (ownerId || !postgrestClient || !selfBrandId || !hasText(selfBrandId)) {
+    return ownerId;
+  }
+  // Another brand's in-flight attempt may hold this workspace as its CANDIDATE: it is not
+  // canonical yet, so the pointer lookup above cannot see it, and adopting it would hand two
+  // brands the same workspace. Only `pending` candidates count; a failed attempt's leftover is
+  // not a live claim.
+  let query = postgrestClient
+    .from('brands')
+    .select('id')
+    .eq('semrush_provisioning_candidate_workspace_id', workspaceId)
+    .eq('semrush_provisioning_status', 'pending');
+  query = query.neq('id', selfBrandId);
+  const { data, error } = await query.limit(1);
+  if (error) {
+    throw new ErrorWithStatusCode(
+      `Cannot evaluate subworkspace candidates: candidate-claim lookup failed (${error.message})`,
+      500,
+    );
+  }
+  return data?.[0]?.id ?? null;
 }
 
 /**
@@ -291,10 +331,12 @@ async function claimedBrandId(brandCollection, workspaceId) {
  *   detect a candidate already bound to another brand.
  * @param {string} [claim.selfBrandId] - this brand's id; a candidate claimed by it is
  *   still adoptable.
+ * @param {any} [claim.postgrestClient] - when given, another brand's pending provisioning
+ *   candidate also counts as a claim (the async worker passes it).
  * @returns {Promise<object|null>} the sole adoptable family entry, or null.
  */
 async function findAdoptableFamilyMatch(transport, parentWorkspaceId, title, log, claim) {
-  const { brandCollection, selfBrandId } = claim;
+  const { brandCollection, selfBrandId, postgrestClient } = claim;
   const family = await transport.listWorkspaceFamily(parentWorkspaceId);
   // The family response includes the queried parent itself (live-verified against the
   // gateway); exclude it before candidate selection, or a brand whose name matches the
@@ -318,7 +360,7 @@ async function findAdoptableFamilyMatch(transport, parentWorkspaceId, title, log
     );
   }
   const owners = await Promise.all(
-    sameTitle.map((w) => claimedBrandId(brandCollection, w?.id)),
+    sameTitle.map((w) => claimedBrandId(brandCollection, w?.id, { postgrestClient, selfBrandId })),
   );
   // One predicate for both partitions so they can never drift apart.
   const isAdoptable = (i) => !owners[i] || owners[i] === selfBrandId;
@@ -411,6 +453,7 @@ async function findAdoptableFamilyMatch(transport, parentWorkspaceId, title, log
  * @param {object} claim - claim-filter inputs, forwarded to findAdoptableFamilyMatch.
  * @param {object} [claim.brandCollection]
  * @param {string} [claim.selfBrandId]
+ * @param {any} [claim.postgrestClient]
  * @returns {Promise<object>} the adopted family entry.
  */
 async function adoptFromFamily(transport, parentWorkspaceId, title, log, claim) {
@@ -469,13 +512,107 @@ export async function deleteAllProjects(transport, workspaceId, parentWorkspaceI
 }
 
 /**
+ * Empties a sub-workspace this service provisioned, best-effort. Deletes every project and leaves
+ * the (now-empty) shell in place — production never deletes a sub-workspace, and the shell carries
+ * no resource allocation to reclaim (see the module header).
+ *
+ * Never throws: every caller is already on an error path, so a failure here is logged at ERROR
+ * (with the workspace id, for manual recovery) and swallowed rather than masking the original
+ * error. The log messages are fixed literals with the call site in the structured `phase` field,
+ * so one grep finds every occurrence of this failure class across all provisioning paths.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} workspaceId - the sub-workspace to empty.
+ * @param {string|undefined} parentWorkspaceId - the org parent; the assertNotParent guard input.
+ * @param {object} [log]
+ * @param {string} [phase] - which provisioning path is cleaning up (structured log dimension).
+ * @returns {Promise<void>}
+ */
+export async function emptyWorkspaceBestEffort(
+  transport,
+  workspaceId,
+  parentWorkspaceId,
+  log,
+  phase,
+) {
+  try {
+    await deleteAllProjects(transport, workspaceId, parentWorkspaceId);
+    log?.info?.('serenity: emptied sub-workspace', { semrushWorkspaceId: workspaceId, phase });
+  } catch (emptyErr) {
+    log?.error?.('serenity: failed to empty sub-workspace', {
+      semrushWorkspaceId: workspaceId, phase, error: emptyErr?.message,
+    });
+    recordProvisioningCleanupFailed(phase);
+  }
+}
+
+/**
+ * The create-or-adopt CORE of {@link ensureSubworkspace}, for a caller that must NOT run the
+ * settle poll or persist the canonical pointer inline (the async provisioning worker). It reuses
+ * the same claim-filter / 504-recovery helpers (`findAdoptableFamilyMatch`, `adoptFromFamily`)
+ * and returns without polling or persisting anything: the worker persists the returned id as a
+ * CANDIDATE via its own attempt-scoped compare-and-set, and polls readiness itself.
+ *
+ * Takes no `reloadPointer`: the worker's attempt-scoped CAS on write is strictly stronger than
+ * that best-effort read-then-compare.
+ *
+ * @param {SerenityTransport} transport
+ * @param {string} parentWorkspaceId
+ * @param {string} title - the sub-workspace title (see `subworkspaceTitle`).
+ * @param {object} log
+ * @param {object} claim - claim-filter inputs, forwarded to `findAdoptableFamilyMatch`.
+ * @param {object} [claim.brandCollection]
+ * @param {string} [claim.selfBrandId]
+ * @param {any} [claim.postgrestClient]
+ * @returns {Promise<{workspaceId: string, freshlyCreated: boolean}>} the candidate id and whether
+ *   this call created it upstream. An adopted workspace may belong to a same-named sibling brand's
+ *   still-in-flight provisioning and must never be torn down by the caller.
+ * @throws {ErrorWithStatusCode} on an unrecoverable create/adopt failure, with the same error
+ *   contract as the corresponding segment of `ensureSubworkspace`.
+ */
+export async function createOrAdoptSubworkspaceCandidate(
+  transport,
+  parentWorkspaceId,
+  title,
+  log,
+  claim,
+) {
+  let created = await findAdoptableFamilyMatch(transport, parentWorkspaceId, title, log, claim);
+  let freshlyCreated = false;
+  if (!created) {
+    try {
+      created = await transport.createSubworkspace(parentWorkspaceId, title);
+      freshlyCreated = true;
+    } catch (e) {
+      // Same condition as ensureSubworkspace: a 504 from the transport (a SerenityTransportError,
+      // not an ErrorWithStatusCode) is an ambiguous create, recovered by adoption.
+      if (!(e instanceof ErrorWithStatusCode) && e?.status === 504) {
+        created = await adoptFromFamily(transport, parentWorkspaceId, title, log, claim);
+      } else {
+        throw e;
+      }
+    }
+  }
+
+  const workspaceId = String(created?.id || '');
+  if (!hasText(workspaceId)) {
+    throw new ErrorWithStatusCode('createSubworkspace returned no workspace id', 502);
+  }
+  assertNotParent(workspaceId, parentWorkspaceId);
+
+  return { workspaceId, freshlyCreated };
+}
+
+/**
  * Guarantees the brand has a subworkspace and returns its id (design §6). Three cases:
  *   - column set        → the brand is already bound to a sub-workspace
  *                         (idempotent re-activate): settle it and hand it back. Note a
  *                         deactivated brand has a NULL column (deactivate clears
  *                         it), so it takes the create path below, not this one.
- *   - no column, create → create subworkspace → gate on `created` per `createReadiness`
- *                         (poll / skip) → persist the column.
+ *   - no column, create → create subworkspace → poll until `created` → persist the column.
+ *                         Readiness always precedes binding: an accepted-but-unready workspace
+ *                         id is never persisted (LLMO-8443). Request paths that must not block on
+ *                         the poll hand the create to the provisioning worker instead.
  *   - create timeout    → adopt from the parent family by exact title.
  *
  * Persisting the column flips the brand into subworkspace mode (resolveBrandWorkspace).
@@ -490,18 +627,6 @@ export async function deleteAllProjects(transport, workspaceId, parentWorkspaceI
  *   When supplied, the create path uses it as a last-update concurrency guard
  *   (see below) so a parallel activation cannot orphan a workspace.
  * @param {object} [options]
- * @param {'poll'|'skip'} [options.createReadiness] - how the fresh-CREATE path gates on the new
- *   sub-workspace settling to `created` (LLMO-6569). 'poll' (default): up to ~30s settle poll —
- *   the legacy behaviour, kept for callers that create a project/prompts against the workspace in
- *   THIS request (brand-create-with-market, and the market/project-creating activation branch), so
- *   the write does not race a not-yet-`created` workspace. 'skip': no readiness gate at all — for
- *   sub-workspace-only callers that create NOTHING against the workspace in this request (bare
- *   brand create, and the sub-workspace-only activate branches — pending→active and bare
- *   reactivation), so the pointer persists immediately and the workspace settles asynchronously (a
- *   later market-add settles it via the existing-sub-workspace branch before creating a project).
- *   Affects only the create path — the existing-sub-workspace branch always settles, because a
- *   'skip' create persists the pointer before the workspace is `created`, so a bound pointer can
- *   legitimately point at one that has not settled yet and the next caller must wait for it.
  * @param {object} [options.brandCollection] - the data-access Brand collection. Required on the
  *   create path whenever the parent family holds a same-title `created` candidate: titles are
  *   bare brand names, so the claim lookup is what distinguishes our own interrupted create from
@@ -512,6 +637,11 @@ export async function deleteAllProjects(transport, workspaceId, parentWorkspaceI
  *   an ADOPTED workspace is tearing down a workspace it does not own. Titles are bare brand
  *   names, so an adopted workspace can belong to a same-named sibling brand whose own
  *   provisioning is still in flight and has not yet persisted its claim.
+ * @param {any} [options.postgrestClient] - lets the claim filter see another brand's pending
+ *   candidate, which the canonical-pointer lookup cannot.
+ * @param {Record<string, any>} [options.env] - the request env. A synchronous caller that reaches
+ *   the create-or-adopt branch while the operator pause switch is on is refused with 503; the
+ *   existing-pointer branch never creates and is unaffected.
  * @param {function} [options.persistBinding] - persists the pointer without changing
  *   configuration regions for an existing API brand. Initial provisioning
  *   omits it because its in-memory brand stub only captures the future binding.
@@ -527,7 +657,7 @@ export async function ensureSubworkspace(
   options = {},
 ) {
   const {
-    createReadiness = 'poll', brandCollection, onWorkspaceCreated, persistBinding,
+    brandCollection, onWorkspaceCreated, persistBinding, env, postgrestClient,
   } = options;
   const poll = {
     attempts: timing.attempts ?? DEFAULT_POLL_ATTEMPTS,
@@ -551,8 +681,10 @@ export async function ensureSubworkspace(
     throw new ErrorWithStatusCode('Cannot create a subworkspace: organization has no parent workspace', 404);
   }
 
+  assertProvisioningNotPaused(env, log, 'sync-ensure-subworkspace');
+
   const title = subworkspaceTitle(brand);
-  const claim = { brandCollection, selfBrandId: brand?.getId?.() };
+  const claim = { brandCollection, selfBrandId: brand?.getId?.(), postgrestClient };
   // Idempotent create-or-adopt (issue #2718): a retry after a partial
   // provisioning failure must NOT spawn a duplicate stub for this brand (a retry
   // rebuilds the same title). Check the parent family for an existing `created`,
@@ -594,16 +726,10 @@ export async function ensureSubworkspace(
   // never persist the parent as the brand's sub-workspace.
   assertNotParent(workspaceId, parentWorkspaceId);
 
-  // LLMO-6569: the fresh sub-workspace settle poll (up to 30×1s) was the top cause of the ~15s
-  // Fastly edge timeout, and — sitting between the create above and the pointer persist below — its
-  // timeout was exactly what orphaned brands (workspace created upstream, pointer never written).
-  // 'skip' lets a caller that creates NOTHING against the workspace in this request (bare brand
-  // create) persist the pointer immediately and let the workspace settle asynchronously; the first
-  // market-add later settles it (existing-sub-workspace branch) before creating a project. Any
-  // other value keeps the legacy poll. See @param options.createReadiness.
-  if (createReadiness !== 'skip') {
-    await pollUntilCreated(transport, workspaceId, poll, log);
-  }
+  // Readiness before binding: the pointer is never persisted for a workspace that has not read
+  // back `created`. Request paths that cannot afford this poll enqueue the provisioning worker
+  // instead of skipping it (LLMO-8443).
+  await pollUntilCreated(transport, workspaceId, poll, log);
 
   // Concurrency guard (defense-in-depth against a lost-update orphan): a
   // parallel activate / createMarket for the SAME brand may have created and
@@ -652,10 +778,8 @@ export async function ensureSubworkspace(
     onWorkspaceCreated(workspaceId);
   }
 
-  // Persist the pointer — this flips the brand into subworkspace mode. On 'poll' the workspace has
-  // already read back `created` above; on 'skip' (LLMO-6569) we persist WITHOUT waiting for settle,
-  // because the caller creates nothing against the workspace in this request, so readiness is not
-  // required here — the workspace settles asynchronously.
+  // Persist the pointer — this flips the brand into subworkspace mode. The workspace has already
+  // read back `created` above.
   if (typeof persistBinding === 'function') {
     await persistBinding(brand, workspaceId);
   } else {

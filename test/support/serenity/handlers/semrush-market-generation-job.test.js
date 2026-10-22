@@ -181,6 +181,23 @@ describe('semrush-market-generation-job — producer', () => {
     expect(serialized).to.not.contain('promise_token');
     expect(serialized).to.not.contain('access_token');
   });
+
+  it('forwards a pre-minted promiseToken to createAndEnqueueJob, never into metadata', async () => {
+    const promiseToken = { promise_token: 'pre-minted' };
+    await enqueueSemrushMarketGeneration(context(), baseParams({ promiseToken }));
+    const [, opts] = createAndEnqueueJobStub.firstCall.args;
+    expect(opts.promiseToken).to.equal(promiseToken);
+    expect(JSON.stringify(opts.metadata)).to.not.contain('pre-minted');
+  });
+
+  it('leaves the createAndEnqueueJob options free of a promiseToken key when none is passed', async () => {
+    await enqueueSemrushMarketGeneration(context(), baseParams());
+    const [, opts] = createAndEnqueueJobStub.firstCall.args;
+    expect(opts).to.not.have.property('promiseToken');
+    expect(Object.keys(opts).sort()).to.deep.equal(
+      ['jobId', 'jobType', 'metadata', 'promisePair', 'queueUrl', 'requirePair'],
+    );
+  });
 });
 
 describe('semrush-market-generation-job — worker handler', () => {

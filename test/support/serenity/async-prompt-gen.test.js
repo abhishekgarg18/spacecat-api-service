@@ -205,4 +205,157 @@ describe('async-prompt-gen', () => {
       expect(out).to.deep.equal({ jobId: 'job-1', status: 'provisioning', reused: true });
     });
   });
+
+  describe('enqueueMarketGenerations', () => {
+    let enqueueStub;
+    let mod;
+    let log;
+
+    before(async () => {
+      enqueueStub = sinon.stub();
+      mod = await esmock('../../../src/support/serenity/async-prompt-gen.js', {
+        '../../../src/support/serenity/handlers/semrush-market-generation-job.js': {
+          enqueueSemrushMarketGeneration: (...args) => enqueueStub(...args),
+          SEMRUSH_MARKET_GENERATION_PUBLIC_JOB_TYPE: 'generateSemrushMarket',
+        },
+        '../../../src/support/brands-storage.js': {
+          getBrandBaseSiteId: sinon.stub().resolves(null),
+        },
+      });
+    });
+
+    beforeEach(() => {
+      enqueueStub = sinon.stub().resolves({ enqueued: true, jobId: 'job-1', status: 'IN_PROGRESS' });
+      log = { warn: sinon.stub() };
+    });
+
+    const ctx = (extra = {}) => ({
+      params: { spaceCatId: 'org-1' },
+      attributes: { authInfo: { getProfile: () => ({ user_id: 'U1' }) } },
+      ...extra,
+    });
+    const inputs = [{ brandId: 'b', market: 'US', languageCode: 'en' }];
+
+    it('does not export a resolveBrandName (the controller keeps its own closure)', () => {
+      expect(mod.resolveBrandName).to.equal(undefined);
+    });
+
+    it('returns 0 without enqueuing for empty or missing inputs', async () => {
+      expect(await mod.enqueueMarketGenerations(ctx(), { inputs: [], log })).to.equal(0);
+      expect(await mod.enqueueMarketGenerations(ctx(), { log })).to.equal(0);
+      expect(enqueueStub).to.not.have.been.called;
+    });
+
+    it('threads the promiseToken into the producer params when present', async () => {
+      const token = { promise_token: 'pt' };
+      const n = await mod.enqueueMarketGenerations(ctx(), {
+        inputs, transport: {}, brandUuid: 'b', log, promiseToken: token, imsOrgId: 'ims',
+      });
+      expect(n).to.equal(1);
+      const params = enqueueStub.firstCall.args[1];
+      expect(params.promiseToken).to.equal(token);
+      expect(params.imsOrgId).to.equal('ims');
+      expect(params).to.not.have.property('callerId');
+    });
+
+    it('forwards a token to one new job only, never sharing it across markets', async () => {
+      const token = { promise_token: 'pt' };
+      const n = await mod.enqueueMarketGenerations(ctx(), {
+        inputs: [...inputs, { ...inputs[0], market: 'DE' }],
+        transport: {},
+        brandUuid: 'b',
+        log,
+        promiseToken: token,
+        imsOrgId: 'ims',
+      });
+      expect(n).to.equal(1);
+      expect(enqueueStub).to.have.been.calledOnce;
+    });
+
+    it('stamps the callerId when given and does not count a reused job as enqueued', async () => {
+      enqueueStub.resolves({ enqueued: false, reused: true, jobId: 'live-1' });
+      const n = await mod.enqueueMarketGenerations(ctx(), {
+        inputs, transport: {}, brandUuid: 'b', log, imsOrgId: 'ims', callerId: 'c1',
+      });
+      expect(n).to.equal(0);
+      expect(enqueueStub.firstCall.args[1].callerId).to.equal('c1');
+    });
+
+    it('omits the promiseToken key entirely when none is given', async () => {
+      await mod.enqueueMarketGenerations(ctx(), {
+        inputs, transport: {}, brandUuid: 'b', log, imsOrgId: 'ims', callerId: 'c1',
+      });
+      const params = enqueueStub.firstCall.args[1];
+      expect(params).to.not.have.property('promiseToken');
+      expect(params.callerId).to.equal('c1');
+    });
+
+    it('resolves imsOrgId from the organization, falling back to the space id', async () => {
+      const findById = sinon.stub().resolves({ getImsOrgId: () => 'ims-from-org' });
+      await mod.enqueueMarketGenerations(ctx({ dataAccess: { Organization: { findById } } }), {
+        inputs, transport: {}, brandUuid: 'b', log,
+      });
+      expect(enqueueStub.firstCall.args[1].imsOrgId).to.equal('ims-from-org');
+
+      const org = (finder) => ctx({ dataAccess: { Organization: { findById: finder } } });
+      const failing = sinon.stub().rejects(new Error('boom'));
+      await mod.enqueueMarketGenerations(org(failing), {
+        inputs, transport: {}, brandUuid: 'b', log,
+      });
+      expect(enqueueStub.secondCall.args[1].imsOrgId).to.equal('org-1');
+
+      await mod.enqueueMarketGenerations(org(async () => ({})), {
+        inputs, transport: {}, brandUuid: 'b', log,
+      });
+      expect(enqueueStub.thirdCall.args[1].imsOrgId).to.equal('org-1');
+    });
+
+    it('annotates the matching market entry and counts only real enqueues', async () => {
+      enqueueStub.onSecondCall().resolves({ enqueued: false, reason: 'no-seeds' });
+      const markets = [
+        { market: 'US', languageCode: 'en', body: { id: 1 } },
+        { market: 'DE', languageCode: 'de', body: {} },
+      ];
+      const n = await mod.enqueueMarketGenerations(ctx(), {
+        inputs: [
+          { brandId: 'b', market: 'US', languageCode: 'en' },
+          { brandId: 'b', market: 'DE', languageCode: 'de' },
+          { brandId: 'b', market: 'FR', languageCode: 'fr' },
+        ],
+        markets,
+        transport: {},
+        brandUuid: 'b',
+        log,
+        imsOrgId: 'ims',
+      });
+      expect(n).to.equal(2);
+      expect(markets[0].body).to.deep.equal({
+        id: 1, promptGeneration: { jobId: 'job-1', status: 'provisioning', reused: false },
+      });
+      expect(markets[1].body).to.deep.equal({});
+    });
+
+    it('is best-effort: an enqueue failure is logged and does not abort the batch', async () => {
+      enqueueStub.onFirstCall().rejects(new Error('sqs down'));
+      const n = await mod.enqueueMarketGenerations(ctx(), {
+        inputs: [
+          { brandId: 'b', market: 'US', languageCode: 'en' },
+          { brandId: 'b', market: 'DE', languageCode: 'de' },
+        ],
+        transport: {},
+        brandUuid: 'b',
+        log,
+        imsOrgId: 'ims',
+      });
+      expect(n).to.equal(1);
+      expect(log.warn).to.have.been.calledOnce;
+    });
+
+    it('tolerates a missing log when an enqueue fails', async () => {
+      enqueueStub.rejects(new Error('x'));
+      expect(await mod.enqueueMarketGenerations(ctx(), {
+        inputs, transport: {}, brandUuid: 'b', imsOrgId: 'ims',
+      })).to.equal(0);
+    });
+  });
 });

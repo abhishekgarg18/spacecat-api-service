@@ -12,6 +12,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { stubProvisioningEnqueue, SEMRUSH_AUDIENCE_HEADERS as SEMRUSH_AUDIENCE } from '../shared/helpers/provisioning-enqueue-stub.js';
 
 import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
@@ -203,6 +205,7 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
   const targetOwnerId = 'af829500-0000-4000-8000-000000000004';
   let indexDefinition;
   let indexDropped;
+  let enqueueSandbox;
 
   before(() => {
     assertOwnedDatabase();
@@ -210,6 +213,8 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
   });
 
   beforeEach(async () => {
+    enqueueSandbox = sinon.createSandbox();
+    stubProvisioningEnqueue(enqueueSandbox);
     indexDropped = false;
     await resetPostgres();
     await resetSemrushMocks();
@@ -225,6 +230,7 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
   });
 
   afterEach(() => {
+    enqueueSandbox.restore();
     clearSerenityFlagCache();
     query(`DELETE FROM brands WHERE id = '${targetOwnerId}'`);
     if (indexDropped) {
@@ -291,15 +297,25 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
           urls: [{ value: SITE_2_BASE_URL }],
           semrushMarket: { market: 'us', languageCode: 'en' },
         } : {}),
-      });
-      expect(response.status).to.equal(201);
-      expect(response.body.status).to.equal('active');
+      }, withMarket ? undefined : SEMRUSH_AUDIENCE);
       expect(response.body.id).to.equal(BRAND_1_ID);
       expect(response.body.baseSiteId).to.equal(SITE_1_ID);
-      expect(response.body.semrushSubWorkspaceId).to.be.a('string').and.not.equal('');
       expect(query(`SELECT site_id FROM brands WHERE id = '${BRAND_1_ID}'`)).to.equal(SITE_1_ID);
-      expect(query(`SELECT semrush_sub_workspace_id FROM brands WHERE id = '${BRAND_1_ID}'`))
-        .to.equal(response.body.semrushSubWorkspaceId);
+      if (withMarket) {
+        expect(response.status).to.equal(201);
+        expect(response.body.status).to.equal('active');
+        expect(response.body.semrushSubWorkspaceId).to.be.a('string').and.not.equal('');
+        expect(query(`SELECT semrush_sub_workspace_id FROM brands WHERE id = '${BRAND_1_ID}'`))
+          .to.equal(response.body.semrushSubWorkspaceId);
+      } else {
+        // The bare anchor is provisioned asynchronously: 202, workspace not yet bound. The
+        // already-active row is not demoted while the attempt runs.
+        expect(response.status).to.equal(202);
+        expect(response.body).to.include({ status: 'active', semrushSubWorkspaceId: null });
+        expect(response.body.jobId).to.be.a('string').and.not.equal('');
+        expect(query(`SELECT status, semrush_sub_workspace_id IS NULL, semrush_provisioning_status
+          FROM brands WHERE id = '${BRAND_1_ID}'`)).to.equal('active|t|pending');
+      }
     });
 
     it(`rejects a saved anchor moved to another org before ${withMarket ? 'market' : 'bare'} provisioning`, async () => {
@@ -447,7 +463,22 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
             semrushMarket: { market: 'us', languageCode: 'en' },
             generatePrompts: false,
           } : {}),
-        });
+        }, withMarket ? undefined : SEMRUSH_AUDIENCE);
+        if (!withMarket) {
+          // Bare enrichment of a pending brand is provisioned asynchronously.
+          expect(response.status).to.equal(202);
+          expect(response.body).to.include({
+            id: BRAND_1_ID,
+            status: 'pending',
+            baseSiteId: SITE_1_ID,
+            createdBy: 'human',
+            semrushSubWorkspaceId: null,
+          });
+          expect(response.body.jobId).to.be.a('string').and.not.equal('');
+          expect(query(`SELECT status, site_id, semrush_sub_workspace_id IS NULL FROM brands
+            WHERE id = '${BRAND_1_ID}'`)).to.equal(`pending|${SITE_1_ID}|t`);
+          return;
+        }
         expect(response.status).to.equal(201);
         expect(response.body).to.include({
           id: BRAND_1_ID, status: 'active', baseSiteId: SITE_1_ID, createdBy: 'human',

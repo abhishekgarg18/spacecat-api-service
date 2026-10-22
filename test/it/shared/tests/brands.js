@@ -11,6 +11,7 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { clearSerenityFlagCache } from '../../../../src/support/serenity/serenity-active.js';
 import {
   ORG_1_ID,
@@ -22,6 +23,7 @@ import {
   MARKET_SITE_1_ID,
   MARKET_SITE_1_BASE_URL,
 } from '../seed-ids.js';
+import { stubProvisioningEnqueue, SEMRUSH_AUDIENCE_HEADERS } from '../helpers/provisioning-enqueue-stub.js';
 
 /**
  * @param {Function} getHttpClient
@@ -1096,22 +1098,27 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
     });
   });
 
-  // ORG_1 is serenity-active (seed-data/feature-flags.js), so a non-pending create is a
-  // Semrush create: provisioning picks the row id, and that is where the key's derived id
-  // is applied. A flat-mode org would leave the key inert, and a pending create defers
-  // provisioning, so neither can show a replay. No baseSiteId: the unanchored brand is
-  // stored pending, which a replay accepts, and no primary site is occupied.
+  // ORG_1 is serenity-active (seed-data/feature-flags.js), so a bare create is an async
+  // Semrush create: it answers 202 with the provisioning job and stores the brand pending,
+  // and the provisioning worker never runs in IT. The enqueue boundaries are stubbed
+  // (the SQS send is the proof that a replay starts no second attempt).
   describe('Brands v2 idempotent create via Idempotency-Key (LLMO-8443)', () => {
+    let sandbox;
+
     before(async () => {
       await resetData();
       clearSerenityFlagCache();
     });
 
-    it('replays the first brand for the same key, never replays a deleted one, and 409s on a different name', async () => {
+    afterEach(() => sandbox?.restore());
+
+    it('replays the first brand and its in-flight job for the same key, never replays a deleted one, and 409s on a different name', async () => {
+      sandbox = sinon.createSandbox();
+      const { sendMessage } = stubProvisioningEnqueue(sandbox);
       const http = getHttpClient();
       const path = `/v2/orgs/${ORG_1_ID}/brands`;
       const NAME = 'Idempotent Create IT';
-      const headers = { 'Idempotency-Key': 'it-create-attempt-1' };
+      const headers = { ...SEMRUSH_AUDIENCE_HEADERS, 'Idempotency-Key': 'it-create-attempt-1' };
       const countByName = async (name) => {
         const list = await http.admin.get(path);
         expect(list.status).to.equal(200);
@@ -1119,14 +1126,22 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       };
 
       const first = await http.admin.post(path, { name: NAME }, headers);
-      expect(first.status).to.equal(201);
+      expect(first.status, JSON.stringify(first.body)).to.equal(202);
       expect(first.headers.get('idempotent-replayed')).to.equal(null);
+      expect(first.body.jobId).to.be.a('string').and.not.empty;
+      expect(first.body.jobType).to.be.a('string').and.not.empty;
+      expect(first.body.jobStatus).to.be.a('string').and.not.empty;
       const brandId = first.body.id;
+      expect(sendMessage).to.have.been.calledOnce;
 
+      // The attempt is still in flight: the replay hands back the same brand and job,
+      // and starts nothing.
       const replay = await http.admin.post(path, { name: NAME }, headers);
-      expect(replay.status).to.equal(201);
+      expect(replay.status, JSON.stringify(replay.body)).to.equal(202);
       expect(replay.headers.get('idempotent-replayed')).to.equal('true');
       expect(replay.body.id).to.equal(brandId);
+      expect(replay.body.jobId).to.equal(first.body.jobId);
+      expect(sendMessage).to.have.been.calledOnce;
       expect(await countByName(NAME)).to.equal(1);
 
       const reused = await http.admin.post(path, { name: 'Another Name' }, headers);
@@ -1138,11 +1153,12 @@ export default function brandsTests(getHttpClient, resetData, fixtures = {}) {
       expect(deleted.status).to.equal(204);
 
       // The key's brand is gone: it is never resurrected, and the request runs as a
-      // plain create that gets a fresh id.
+      // plain create that gets a fresh id and its own attempt.
       const again = await http.admin.post(path, { name: NAME }, headers);
-      expect(again.status).to.equal(201);
+      expect(again.status, JSON.stringify(again.body)).to.equal(202);
       expect(again.headers.get('idempotent-replayed')).to.equal(null);
       expect(again.body.id).to.not.equal(brandId);
+      expect(sendMessage).to.have.been.calledTwice;
       expect(await countByName(NAME)).to.equal(1);
     });
   });

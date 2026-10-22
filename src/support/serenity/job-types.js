@@ -13,3 +13,10 @@
 // @ts-check
 
 export const CLASSIFY_PROMPTS_JOB_TYPE = 'serenity-classify-prompts';
+
+/**
+ * Job type dispatched to `activateMarketsJobHandler` (`handlers/activate-markets-job.js`). It
+ * lives in this leaf module so the activate orchestration can name it in its provisioning
+ * sentinel without an import cycle through the handler that runs the orchestration.
+ */
+export const ACTIVATE_MARKETS_JOB_TYPE = 'serenity-activate-markets';

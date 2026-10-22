@@ -135,6 +135,7 @@ describe('Brands Controller', () => {
   let brandsController;
   let mockEnv;
   let context;
+  const SEMRUSH_PAIR_HEADER = { 'x-promise-audience': 'semrush' };
 
   beforeEach(() => {
     Object.values(loggerStub).forEach((logger) => logger.resetHistory());
@@ -8131,6 +8132,25 @@ describe('Brands Controller', () => {
         semrushModelIds: ['model-a', 'model-b'],
       };
 
+      const bareSentinel = {
+        needsProvisioning: true,
+        title: 'New Brand',
+        chainedJobType: null,
+        chainedPayload: null,
+        parentWorkspaceId: 'parent-ws',
+      };
+      const startedJob = {
+        jobId: 'job-1', jobType: 'serenity-provision-workspace', status: 'IN_PROGRESS',
+      };
+      let startEnqueueStub;
+      let assertRepairStub;
+
+      beforeEach(() => {
+        context.pathInfo = { headers: { ...context.pathInfo.headers, ...SEMRUSH_PAIR_HEADER } };
+        startEnqueueStub = sinon.stub().resolves(startedJob);
+        assertRepairStub = sinon.stub().resolves();
+      });
+
       async function buildController({
         provisionBrandSubworkspace, provisionBrandSubworkspaceBare, upsertBrand, ensureMarketSite,
         upsertMappingRow, linkSiteToLiveRows, emptyProvisionedWorkspace,
@@ -8140,12 +8160,17 @@ describe('Brands Controller', () => {
         isSerenityActiveForOrg = sinon.stub().resolves(true),
       }) {
         const Mocked = await esmock('../../src/controllers/brands.js', {
+          '../../src/support/serenity/start-provisioning.js': {
+            startAndEnqueueProvisioning: startEnqueueStub,
+            assertRepairPointerStillFailed: assertRepairStub,
+          },
           '../../src/support/serenity/brand-provisioning.js': {
             provisionBrandSubworkspace,
-            // Bare (no-market) sub-workspace provisioner (LLMO-6405). Default-stubbed so a
+            // Bare (no-market) provisioner (LLMO-6405 / LLMO-8443): validates and returns the
+            // provisioning sentinel; the worker creates the workspace. Default-stubbed so a
             // market-less serenity create does not reach the real upstream helper.
             provisionBrandSubworkspaceBare:
-              provisionBrandSubworkspaceBare || sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' }),
+              provisionBrandSubworkspaceBare || sinon.stub().resolves(bareSentinel),
             ...(emptyProvisionedWorkspace ? { emptyProvisionedWorkspace } : {}),
           },
           // Stub the site mirror by default so these tests stay isolated from the
@@ -8551,13 +8576,13 @@ describe('Brands Controller', () => {
               geoTargetId: 2840,
               languageCode: 'en',
             });
-            const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'ordinary-workspace' });
+            const bare = sandbox.stub().resolves(bareSentinel);
             const upsert = sandbox.stub().resolves({
               id: BRAND_UUID,
               name: 'Ordinary Pending',
               baseSiteId: SITE_ID,
               status: pending ? 'pending' : 'active',
-              semrushSubWorkspaceId: pending ? null : 'ordinary-workspace',
+              semrushSubWorkspaceId: pending || !withMarket ? null : 'ordinary-workspace',
             });
             const mapping = sandbox.stub().resolves();
             const mirror = sandbox.stub().resolves(SITE_ID);
@@ -8582,13 +8607,16 @@ describe('Brands Controller', () => {
               },
               dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
             });
-            expect(response.status).to.equal(201);
+            // Only the bare activation starts an attempt (202); pending and market creates do not.
+            const startsAttempt = !pending && !withMarket;
+            expect(response.status).to.equal(startsAttempt ? 202 : 201);
             expect(await response.json()).to.include({
               id: BRAND_UUID,
               baseSiteId: SITE_ID,
               status: pending ? 'pending' : 'active',
-              semrushSubWorkspaceId: pending ? null : 'ordinary-workspace',
+              semrushSubWorkspaceId: pending || !withMarket ? null : 'ordinary-workspace',
             }).and.not.have.property('provisioningDeferred');
+            expect(startEnqueueStub.callCount).to.equal(startsAttempt ? 1 : 0);
             expect(provision.callCount).to.equal(!pending && withMarket ? 1 : 0);
             expect(bare.callCount).to.equal(!pending && !withMarket ? 1 : 0);
             expect(mapping.callCount).to.equal(!pending && withMarket ? 1 : 0);
@@ -8596,9 +8624,9 @@ describe('Brands Controller', () => {
             expect(link.callCount).to.equal(!pending && withMarket ? 1 : 0);
             expect(upsert.firstCall.args[0]).to.include({
               forceBrandId: pending ? null : BRAND_UUID,
-              semrushSubWorkspaceId: pending ? null : 'ordinary-workspace',
+              semrushSubWorkspaceId: pending || !withMarket ? null : 'ordinary-workspace',
             });
-            if (pending) {
+            if (pending || !withMarket) {
               expect(upsert.firstCall.args[0]).to.not.have.property('expectedSemrushSubWorkspaceId');
             } else {
               expect(upsert.firstCall.args[0]).to.have.property('expectedSemrushSubWorkspaceId', null);
@@ -9012,6 +9040,112 @@ describe('Brands Controller', () => {
         expect(empty).to.not.have.been.called;
       });
 
+      describe('on-request repair of a FAILED existing pointer (LLMO-8443 step D)', () => {
+        const repairExisting = (over = {}) => ({
+          id: BRAND_UUID,
+          site_id: SITE_ID,
+          status: 'active',
+          semrush_sub_workspace_id: 'ws-failed',
+          semrush_provisioning_status: 'failed',
+          ...over,
+        });
+        const runRepair = async ({
+          existing, env = {}, bare, data = {},
+        }) => {
+          const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+          const controller = await buildController({
+            provisionBrandSubworkspace: sandbox.stub(),
+            provisionBrandSubworkspaceBare: bare,
+            upsertBrand: upsert,
+          });
+          const response = await controller.createBrandForOrg({
+            ...context,
+            env: { ...context.env, ...env },
+            params: { spaceCatId: ORGANIZATION_ID },
+            data: {
+              name: 'New Brand', status: 'active', baseSiteId: SITE_ID, ...data,
+            },
+            dataAccess: {
+              ...mockDataAccess,
+              services: { postgrestClient: anchoredCreateClient(existing) },
+            },
+          });
+          return { response, upsert };
+        };
+
+        it('hands the exact failed pointer to the provisioning start (202) and keeps the pointer in the upsert', async () => {
+          const bare = sandbox.stub().resolves(bareSentinel);
+
+          const { response, upsert } = await runRepair({ existing: repairExisting(), bare });
+
+          expect(response.status).to.equal(202);
+          expect(startEnqueueStub).to.have.been.calledOnce;
+          expect(startEnqueueStub.firstCall.args[1].sentinel).to.include({
+            needsProvisioning: true, repairWorkspaceId: 'ws-failed',
+          });
+          // The row is never given a different pointer; an already-active brand keeps its status.
+          expect(upsert.firstCall.args[0].semrushSubWorkspaceId).to.equal(null);
+          expect(upsert.firstCall.args[0].brand.status).to.equal('active');
+          expect(startEnqueueStub).to.have.been.calledAfter(upsert);
+        });
+
+        it('refuses a moved failed pointer with a 409 before any write', async () => {
+          const conflict = Object.assign(new Error('moved'), { status: 409 });
+          assertRepairStub.rejects(conflict);
+          const bare = sandbox.stub().resolves(bareSentinel);
+
+          const { response, upsert } = await runRepair({ existing: repairExisting(), bare });
+
+          expect(response.status).to.equal(409);
+          expect(assertRepairStub.firstCall.args[1]).to.include({
+            organizationId: ORGANIZATION_ID, brandId: BRAND_UUID, repairWorkspaceId: 'ws-failed',
+          });
+          expect(upsert).to.not.have.been.called;
+          expect(startEnqueueStub).to.not.have.been.called;
+        });
+
+        [
+          ['a ready pointer', { semrush_provisioning_status: 'ready' }],
+          ['a legacy pointer with no provisioning state', { semrush_provisioning_status: null }],
+          ['a pending (live) attempt', { semrush_provisioning_status: 'pending' }],
+        ].forEach(([label, over]) => {
+          it(`never repairs ${label}`, async () => {
+            const bare = sandbox.stub().resolves(bareSentinel);
+
+            const { response } = await runRepair({ existing: repairExisting(over), bare });
+
+            expect(response.status).to.equal(201);
+            expect(bare).to.not.have.been.called;
+            expect(startEnqueueStub).to.not.have.been.called;
+          });
+        });
+
+        it('does not repair on the market-bearing create path', async () => {
+          const bare = sandbox.stub().resolves(bareSentinel);
+
+          await runRepair({
+            existing: repairExisting(),
+            bare,
+            data: { semrushMarket: { market: 'us', languageCode: 'en' } },
+          });
+
+          expect(bare).to.not.have.been.called;
+          expect(startEnqueueStub).to.not.have.been.called;
+        });
+
+        it('answers 503 before any write while paused', async () => {
+          const bare = sandbox.stub().resolves(bareSentinel);
+
+          const { response, upsert } = await runRepair({
+            existing: repairExisting(), env: { SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' }, bare,
+          });
+
+          expect(response.status).to.equal(503);
+          expect(upsert).to.not.have.been.called;
+          expect(startEnqueueStub).to.not.have.been.called;
+        });
+      });
+
       [
         { requestedStatus: 'pending', workspace: null, expectedStatus: 409 },
         { requestedStatus: 'active', workspace: 'live-workspace', expectedStatus: 201 },
@@ -9064,8 +9198,35 @@ describe('Brands Controller', () => {
         });
       });
 
-      it('provisions a pending unanchored brand with its persisted UUID', async () => {
-        const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+      it('answers 503 semrushProvisioningPaused with no pending row and no enqueue while paused', async () => {
+        const bare = sandbox.stub().resolves(bareSentinel);
+        const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
+        const provision = sandbox.stub();
+        const controller = await buildController({
+          provisionBrandSubworkspace: provision,
+          provisionBrandSubworkspaceBare: bare,
+          upsertBrand: upsert,
+        });
+
+        const response = await controller.createBrandForOrg({
+          ...context,
+          env: { ...context.env, SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' },
+          params: { spaceCatId: ORGANIZATION_ID },
+          data: { name: 'New Brand', status: 'active', baseSiteId: SITE_ID },
+          dataAccess: mockDataAccess,
+        });
+
+        expect(response.status).to.equal(503);
+        expect(response.headers.get('retry-after')).to.equal('300');
+        expect((await response.json()).error).to.equal('semrushProvisioningPaused');
+        expect(upsert).to.not.have.been.called;
+        expect(startEnqueueStub).to.not.have.been.called;
+        // never the sync fallback
+        expect(provision).to.not.have.been.called;
+      });
+
+      it('starts provisioning (202) for a new unanchored brand: pending row, NO pointer, persisted UUID', async () => {
+        const bare = sandbox.stub().resolves(bareSentinel);
         const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
         const controller = await buildController({
           provisionBrandSubworkspace: sandbox.stub(),
@@ -9080,13 +9241,28 @@ describe('Brands Controller', () => {
           dataAccess: mockDataAccess,
         });
 
-        expect(response.status).to.equal(201);
+        expect(response.status).to.equal(202);
+        expect(await response.json()).to.include({
+          jobId: 'job-1', jobType: 'serenity-provision-workspace', jobStatus: 'IN_PROGRESS',
+        });
         expect(bare.firstCall.args[1].brandId).to.equal(BRAND_UUID);
+        expect(bare.firstCall.args[1].onUnresolvedWorkspace).to.equal('enqueue');
+        // AC1/R10: an accepted-but-unready workspace id is never persisted; a fresh row is pending.
         expect(upsert.firstCall.args[0]).to.include({
           forceBrandId: BRAND_UUID,
-          semrushSubWorkspaceId: 'new-workspace',
-          expectedSemrushSubWorkspaceId: null,
+          semrushSubWorkspaceId: null,
         });
+        expect(upsert.firstCall.args[0].brand.status).to.equal('pending');
+        expect(upsert.firstCall.args[0]).to.not.have.property('expectedSemrushSubWorkspaceId');
+        // The attempt starts only AFTER the row exists.
+        expect(startEnqueueStub).to.have.been.calledAfter(upsert);
+        expect(startEnqueueStub).to.have.been.calledOnce;
+        expect(startEnqueueStub.firstCall.args[1]).to.include({
+          organizationId: ORGANIZATION_ID,
+          brandId: BRAND_UUID,
+          parentWorkspaceId: 'parent-ws',
+        });
+        expect(startEnqueueStub.firstCall.args[1].sentinel).to.equal(bareSentinel);
       });
 
       [true, false].forEach((withMarket) => {
@@ -9097,7 +9273,7 @@ describe('Brands Controller', () => {
             };
             const client = anchoredCreateClient(existing, [existing]);
             const provision = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
-            const bare = sandbox.stub().resolves({ semrushSubWorkspaceId: 'new-workspace' });
+            const bare = sandbox.stub().resolves(bareSentinel);
             const upsert = sandbox.stub().resolves({ id: BRAND_UUID, name: 'New Brand' });
             const controller = await buildController({
               provisionBrandSubworkspace: provision,
@@ -9122,7 +9298,8 @@ describe('Brands Controller', () => {
                 services: { postgrestClient: client },
               },
             });
-            expect(response.status).to.equal(201);
+            expect(response.status).to.equal(withMarket ? 201 : 202);
+            expect(startEnqueueStub.callCount).to.equal(withMarket ? 0 : 1);
             expect(withMarket ? provision : bare).to.have.been.calledOnce;
             expect(withMarket ? bare : provision).to.not.have.been.called;
             expect((withMarket ? provision : bare).firstCall.args[1].brandId).to.equal(BRAND_UUID);
@@ -9132,8 +9309,14 @@ describe('Brands Controller', () => {
               });
             }
             expect(upsert.firstCall.args[0]).to.include({
-              forceBrandId: BRAND_UUID, semrushSubWorkspaceId: 'new-workspace',
+              forceBrandId: BRAND_UUID,
+              semrushSubWorkspaceId: withMarket ? 'new-workspace' : null,
             });
+            if (!withMarket) {
+              // An existing active row keeps its status; no pointer is written before readiness.
+              expect(upsert.firstCall.args[0].brand.status).to.not.equal('pending');
+              expect(startEnqueueStub.firstCall.args[1].freshRow).to.equal(false);
+            }
             expect(client.from.withArgs('brands')).to.have.been.calledTwice;
             const ownerQuery = client.from.withArgs('brands').getCalls()[1].returnValue;
             expect(ownerQuery.eq).to.have.been.calledWith('site_id', SITE_ID);
@@ -9275,7 +9458,7 @@ describe('Brands Controller', () => {
         function idemClient({
           byId = {}, byName = null, idError = null, flagError = null,
         } = {}) {
-          const lookups = { id: [], name: [] };
+          const lookups = { id: [], name: [], state: [] };
           const client = {
             lookups,
             from: sinon.stub().callsFake((table) => {
@@ -9292,6 +9475,11 @@ describe('Brands Controller', () => {
                     return { data: null, error: null };
                   }
                   if (filters.id !== undefined) {
+                    if (filters.organization_id === undefined) {
+                      // The provisioning-state read selects by id alone.
+                      lookups.state.push({ ...filters });
+                      return { data: byId[filters.id] || null, error: null };
+                    }
                     lookups.id.push({ ...filters });
                     const row = byId[filters.id];
                     return {
@@ -9320,10 +9508,10 @@ describe('Brands Controller', () => {
         });
 
         async function create({
-          client, data, headers, orgId = ORGANIZATION_ID,
+          client, data, headers, orgId = ORGANIZATION_ID, env,
         }) {
           const provision = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1', projectId: null });
-          const bare = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' });
+          const bare = sinon.stub().resolves(bareSentinel);
           const upsert = sinon.stub().resolves({ id: 'persisted', name: 'Idem Brand' });
           const controller = await buildController({
             provisionBrandSubworkspace: provision,
@@ -9334,7 +9522,8 @@ describe('Brands Controller', () => {
             ...context,
             params: { spaceCatId: orgId },
             data,
-            pathInfo: { headers: headers || {} },
+            pathInfo: { headers: { ...SEMRUSH_PAIR_HEADER, ...headers } },
+            ...(env ? { env: { ...context.env, ...env } } : {}),
             dataAccess: { ...mockDataAccess, services: { postgrestClient: client } },
           });
           return {
@@ -9349,19 +9538,24 @@ describe('Brands Controller', () => {
             it('without a key mints a random id and never looks a brand up by id', async () => {
               const client = idemClient();
               const r = await create({ client, data });
-              expect(r.response.status).to.equal(201);
+              expect(r.response.status).to.equal(which === 'provision' ? 201 : 202);
               const { brandId } = provisioned(r).firstCall.args[1];
               expect(brandId).to.match(/^[0-9a-f-]{36}$/);
               expect(brandId).to.not.equal(deriveIdempotentBrandId(ORGANIZATION_ID, KEY));
               expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(brandId);
               expect(client.lookups.id).to.have.length(0);
+              if (which !== 'provision') {
+                // No existing row: the helper may record a start failure on the row it created.
+                expect(startEnqueueStub.firstCall.args[1].freshRow).to.equal(true);
+                expect(r.upsert.firstCall.args[0].brand.status).to.equal('pending');
+              }
             });
 
             it('with a key and no name match provisions under the derived id', async () => {
               const client = idemClient();
               const r = await create({ client, data, headers: { 'Idempotency-Key': KEY } });
               const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
-              expect(r.response.status).to.equal(201);
+              expect(r.response.status).to.equal(which === 'provision' ? 201 : 202);
               expect(provisioned(r).firstCall.args[1].brandId).to.equal(derived);
               expect(r.upsert.firstCall.args[0].forceBrandId).to.equal(derived);
               expect(client.lookups.id).to.deep.equal([
@@ -9376,7 +9570,7 @@ describe('Brands Controller', () => {
                 },
               });
               const r = await create({ client, data, headers: { 'Idempotency-Key': KEY } });
-              expect(r.response.status).to.equal(201);
+              expect(r.response.status).to.equal(which === 'provision' ? 201 : 202);
               expect(provisioned(r).calledOnce).to.equal(true);
               expect(provisioned(r).firstCall.args[1].brandId).to.equal(EXISTING_ID);
               expect(r.upsert.calledOnce).to.equal(true);
@@ -9437,6 +9631,200 @@ describe('Brands Controller', () => {
           });
         });
 
+        describe('replay of an in-flight provisioning attempt (AC7)', () => {
+          const derived = () => deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
+          const pendingRow = (overrides) => row({
+            id: derived(),
+            status: 'pending',
+            semrush_provisioning_status: 'pending',
+            semrush_provisioning_attempt_id: 'attempt-1',
+            semrush_provisioning_job_id: 'job-live',
+            semrush_provisioning_started_at: new Date().toISOString(),
+            ...overrides,
+          });
+          const replay = (client, env) => create({
+            client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': KEY }, env,
+          });
+          const expectNothingStarted = (r) => {
+            expect(startEnqueueStub).to.not.have.been.called;
+            expect(r.bare).to.not.have.been.called;
+            expect(r.provision).to.not.have.been.called;
+            expect(r.upsert).to.not.have.been.called;
+          };
+
+          it('returns 202 with the live job so the poller keeps working', async () => {
+            const client = idemClient({ byId: { [derived()]: pendingRow() } });
+            const r = await replay(client);
+            expect(r.response.status).to.equal(202);
+            expect(r.response.headers.get('idempotent-replayed')).to.equal('true');
+            const body = await r.response.json();
+            expect(body).to.include({
+              id: derived(),
+              status: 'pending',
+              semrushProvisioningStatus: 'pending',
+              jobId: 'job-live',
+              jobType: 'serenity-provision-workspace',
+              jobStatus: 'IN_PROGRESS',
+            });
+            expectNothingStarted(r);
+          });
+
+          it('is not refused by the operator pause switch (it writes nothing)', async () => {
+            const client = idemClient({ byId: { [derived()]: pendingRow() } });
+            const r = await replay(client, { SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' });
+            expect(r.response.status).to.equal(202);
+            expect((await r.response.json()).jobId).to.equal('job-live');
+            expectNothingStarted(r);
+          });
+
+          it('answers a retriable 503 while the job id is not persisted yet', async () => {
+            const client = idemClient({
+              byId: {
+                [derived()]: pendingRow({
+                  semrush_provisioning_job_id: null,
+                  semrush_provisioning_started_at: new Date().toISOString(),
+                }),
+              },
+            });
+            const r = await replay(client);
+            expect(r.response.status).to.equal(503);
+            expect(r.response.headers.get('retry-after')).to.equal('2');
+            const body = await r.response.json();
+            expect(body.error).to.equal('provisioning_job_not_ready');
+            expect(body).to.not.have.property('jobId');
+            expectNothingStarted(r);
+          });
+
+          ['ready', 'failed'].forEach((terminal) => {
+            it(`keeps 201 with the ${terminal} DTO and no job for a terminal attempt`, async () => {
+              const client = idemClient({
+                byId: {
+                  [derived()]: pendingRow({
+                    status: terminal === 'ready' ? 'active' : 'pending',
+                    semrush_provisioning_status: terminal,
+                    semrush_provisioning_job_id: 'job-done',
+                  }),
+                },
+              });
+              const r = await replay(client);
+              expect(r.response.status).to.equal(201);
+              expect(r.response.headers.get('idempotent-replayed')).to.equal('true');
+              const body = await r.response.json();
+              expect(body.semrushProvisioningStatus).to.equal(terminal);
+              expect(body).to.not.have.property('jobId');
+              expect(client.lookups.state).to.have.length(0);
+              expectNothingStarted(r);
+            });
+          });
+
+          it('does not replay a deleted brand even if it carries a pending attempt', async () => {
+            const client = idemClient({
+              byId: { [derived()]: pendingRow({ status: 'deleted' }) },
+            });
+            const r = await replay(client);
+            expect(r.response.status).to.equal(202);
+            expect(r.response.headers.get('idempotent-replayed')).to.equal(null);
+            expect((await r.response.json()).jobId).to.equal('job-1');
+            expect(startEnqueueStub).to.have.been.calledOnce;
+          });
+          const minutesAgo = (m) => new Date(Date.now() - m * 60 * 1000).toISOString();
+
+          it('answers 503 for a FRESH job-less attempt (inside the staleness window)', async () => {
+            const client = idemClient({
+              byId: {
+                [derived()]: pendingRow({
+                  semrush_provisioning_job_id: null,
+                  semrush_provisioning_started_at: minutesAgo(1),
+                }),
+              },
+            });
+            const r = await replay(client);
+            expect(r.response.status).to.equal(503);
+            expectNothingStarted(r);
+          });
+
+          it('does not 503 a STALE job-less attempt: the create path runs and reclaims it', async () => {
+            const stale = pendingRow({
+              semrush_provisioning_job_id: null,
+              semrush_provisioning_started_at: minutesAgo(11),
+            });
+            const client = idemClient({ byId: { [derived()]: stale }, byName: stale });
+            const r = await replay(client);
+            expect(r.response.status).to.equal(202);
+            expect(r.response.headers.get('idempotent-replayed')).to.equal(null);
+            expect((await r.response.json()).jobId).to.equal('job-1');
+            expect(startEnqueueStub).to.have.been.calledOnce;
+            expect(startEnqueueStub.firstCall.args[1].brandId).to.equal('persisted');
+          });
+
+          it('reclaims a STALE attempt that does have a job id instead of replaying it forever', async () => {
+            const stale = pendingRow({ semrush_provisioning_started_at: minutesAgo(30) });
+            const client = idemClient({ byId: { [derived()]: stale }, byName: stale });
+            const r = await replay(client);
+            expect(r.response.status).to.equal(202);
+            expect(r.response.headers.get('idempotent-replayed')).to.equal(null);
+            expect((await r.response.json()).jobId).to.equal('job-1');
+            expect(startEnqueueStub).to.have.been.calledOnce;
+          });
+        });
+
+        describe('a refused provisioning request writes nothing (F1/F2)', () => {
+          const pendingBrand = (startedAt) => row({
+            status: 'pending',
+            semrush_sub_workspace_id: null,
+            semrush_provisioning_status: 'pending',
+            semrush_provisioning_attempt_id: 'attempt-1',
+            semrush_provisioning_started_at: startedAt,
+          });
+          const minutesAgo = (m) => new Date(Date.now() - m * 60 * 1000).toISOString();
+          const existingClient = (brand) => idemClient({
+            byId: { [EXISTING_ID]: brand }, byName: brand,
+          });
+
+          it('400s a create without the semrush promise-pair header before any write', async () => {
+            const client = idemClient();
+            const r = await create({
+              client, data: { name: 'Idem Brand' }, headers: { 'x-promise-audience': '' },
+            });
+            expect(r.response.status).to.equal(400);
+            expect((await r.response.json()).message).to.equal(
+              'Semrush provisioning requires the x-promise-audience: semrush header',
+            );
+            expect(r.upsert).to.not.have.been.called;
+            expect(startEnqueueStub).to.not.have.been.called;
+          });
+
+          it('409s a live pending attempt before upsertBrand touches the row', async () => {
+            const r = await create({
+              client: existingClient(pendingBrand(minutesAgo(1))),
+              data: { name: 'Idem Brand', competitors: [] },
+            });
+            expect(r.response.status).to.equal(409);
+            expect((await r.response.json()).code).to.equal('semrushProvisioningInProgress');
+            expect(r.upsert).to.not.have.been.called;
+            expect(startEnqueueStub).to.not.have.been.called;
+          });
+
+          it('409s a live activate attempt on an active NULL-pointer brand before any write', async () => {
+            const r = await create({
+              client: existingClient({ ...pendingBrand(minutesAgo(1)), status: 'active' }),
+              data: { name: 'Idem Brand' },
+            });
+            expect(r.response.status).to.equal(409);
+            expect(r.upsert).to.not.have.been.called;
+          });
+
+          it('lets a STALE pending attempt through to the reclaiming start', async () => {
+            const r = await create({
+              client: existingClient(pendingBrand(minutesAgo(11))),
+              data: { name: 'Idem Brand' },
+            });
+            expect(r.response.status).to.equal(202);
+            expect(r.upsert).to.have.been.calledOnce;
+            expect(startEnqueueStub).to.have.been.calledOnce;
+          });
+        });
+
         it('answers 409 when the key is reused with a different brand name', async () => {
           const derived = deriveIdempotentBrandId(ORGANIZATION_ID, KEY);
           const client = idemClient({ byId: { [derived]: row({ id: derived, name: 'First Brand' }) } });
@@ -9461,7 +9849,7 @@ describe('Brands Controller', () => {
             const r = await create({
               client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': KEY },
             });
-            expect(r.response.status).to.equal(201);
+            expect(r.response.status).to.equal(202);
             expect(r.response.headers.get('idempotent-replayed')).to.equal(null);
             expect((await r.response.json()).name).to.equal('Idem Brand');
             const { brandId } = r.bare.firstCall.args[1];
@@ -9501,7 +9889,7 @@ describe('Brands Controller', () => {
           const r = await create({
             client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': KEY },
           });
-          expect(r.response.status).to.equal(201);
+          expect(r.response.status).to.equal(202);
           expect(JSON.stringify(await r.response.json())).to.not.include('Secret');
           expect(client.lookups.id[0].organization_id).to.equal(ORGANIZATION_ID);
           expect(r.bare).to.have.been.calledOnce;
@@ -9513,7 +9901,7 @@ describe('Brands Controller', () => {
             const r = await create({
               client, data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': blank },
             });
-            expect(r.response.status).to.equal(201);
+            expect(r.response.status).to.equal(202);
             expect(client.lookups.id).to.have.length(0);
             const { brandId } = r.bare.firstCall.args[1];
             expect(brandId).to.not.equal(deriveIdempotentBrandId(ORGANIZATION_ID, blank));
@@ -9533,7 +9921,7 @@ describe('Brands Controller', () => {
           const ok = await create({
             client: idemClient(), data: { name: 'Idem Brand' }, headers: { 'Idempotency-Key': 'k'.repeat(256) },
           });
-          expect(ok.response.status).to.equal(201);
+          expect(ok.response.status).to.equal(202);
 
           const client = idemClient();
           const r = await create({
@@ -10275,13 +10663,14 @@ describe('Brands Controller', () => {
         expect(provisionStub.called).to.equal(false);
       });
 
-      it('creates a bare sub-workspace (no project) when no market is supplied (serenity-active)', async () => {
+      it('starts async provisioning (202, no project, no pointer) when no market is supplied (serenity-active)', async () => {
         // LLMO-6405: market-scoped inputs moved to market creation, so a serenity-active
         // create with no market provisions just the sub-workspace (no project) — the
         // market-based project provisioner is never called, and there is no market
-        // domain to mirror, so ensureMarketSite is skipped.
+        // domain to mirror, so ensureMarketSite is skipped. LLMO-8443: the worker creates and
+        // settles the workspace; the request persists a pending row WITHOUT a pointer.
         const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-1' });
-        const bareStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' });
+        const bareStub = sinon.stub().resolves(bareSentinel);
         const upsertStub = sinon.stub().resolves({ id: 'forced-id', name: 'New Brand' });
         const ensureMarketSiteStub = sinon.stub().resolves('site-x');
         const controller = await buildController({
@@ -10299,15 +10688,20 @@ describe('Brands Controller', () => {
           attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
         });
 
-        expect(response.status).to.equal(201);
+        expect(response.status).to.equal(202);
+        const body = await response.json();
+        expect(body).to.include({
+          id: 'forced-id', jobId: 'job-1', jobType: 'serenity-provision-workspace', jobStatus: 'IN_PROGRESS',
+        });
         expect(provisionStub.called).to.equal(false);
         expect(bareStub.called).to.equal(true);
         // No market domain on the bare path → the Site mirror is skipped.
         expect(ensureMarketSiteStub.called).to.equal(false);
         const upsertArgs = upsertStub.firstCall.args[0];
-        // Anchored by BOTH the bare sub-workspace and the primary site.
-        expect(upsertArgs.semrushSubWorkspaceId).to.equal('ws-bare');
+        // Anchored by the primary site only; the pointer is bound by the worker once `created`.
+        expect(upsertArgs.semrushSubWorkspaceId).to.equal(null);
         expect(upsertArgs.brand.baseSiteId).to.equal('site-123');
+        expect(startEnqueueStub).to.have.been.calledOnce;
       });
 
       it('surfaces a bare sub-workspace provisioning failure and does not write the brand', async () => {
@@ -10594,6 +10988,22 @@ describe('Brands Controller', () => {
     });
 
     describe('competitor self-reference guard + Semrush-mode gating (create)', () => {
+      const bareSentinel = {
+        needsProvisioning: true,
+        title: 'New Brand',
+        chainedJobType: null,
+        chainedPayload: null,
+        parentWorkspaceId: 'parent-ws',
+      };
+      let startEnqueueStub;
+
+      beforeEach(() => {
+        context.pathInfo = { headers: { ...context.pathInfo.headers, ...SEMRUSH_PAIR_HEADER } };
+        startEnqueueStub = sinon.stub().resolves({
+          jobId: 'job-1', jobType: 'serenity-provision-workspace', status: 'IN_PROGRESS',
+        });
+      });
+
       async function buildCreateController({
         upsertBrand, provisionBrandSubworkspace, provisionBrandSubworkspaceBare,
         isSerenityActiveForOrg = sinon.stub().resolves(true),
@@ -10601,11 +11011,14 @@ describe('Brands Controller', () => {
         const mocks = {
           '../../src/support/brands-storage.js': { upsertBrand },
           '../../src/support/serenity/serenity-active.js': { isSerenityActiveForOrg },
-          // Bare (no-market) sub-workspace provisioner default-stubbed (LLMO-6405) so a
-          // market-less serenity create does not reach the real upstream helper.
+          '../../src/support/serenity/start-provisioning.js': {
+            startAndEnqueueProvisioning: startEnqueueStub,
+          },
+          // Bare (no-market) provisioner default-stubbed (LLMO-6405) so a market-less serenity
+          // create does not reach the real upstream helper; it returns the sentinel (LLMO-8443).
           '../../src/support/serenity/brand-provisioning.js': {
             provisionBrandSubworkspaceBare:
-              provisionBrandSubworkspaceBare || sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' }),
+              provisionBrandSubworkspaceBare || sinon.stub().resolves(bareSentinel),
             ...(provisionBrandSubworkspace ? { provisionBrandSubworkspace } : {}),
           },
         };
@@ -10632,7 +11045,7 @@ describe('Brands Controller', () => {
           attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
         });
 
-        expect(response.status).to.equal(201);
+        expect(response.status).to.equal(202);
         const { brand } = upsertStub.firstCall.firstArg;
         expect(brand.competitors.map((c) => c.url)).to.deep.equal(['https://rival.com']);
         expect(loggerStub.info).to.have.been.calledWithMatch(
@@ -10662,7 +11075,7 @@ describe('Brands Controller', () => {
           attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
         });
 
-        expect(response.status).to.equal(201);
+        expect(response.status).to.equal(202);
         const { brand } = upsertStub.firstCall.firstArg;
         // Nothing dropped: both competitors survive.
         expect(brand.competitors.map((c) => c.url)).to.deep.equal([
@@ -10677,7 +11090,7 @@ describe('Brands Controller', () => {
         // sub-workspace (no project), never the market-based project provisioner.
         const upsertStub = sinon.stub().resolves({ id: BRAND_UUID, name: 'Bare Brand' });
         const provisionStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-x' });
-        const bareStub = sinon.stub().resolves({ semrushSubWorkspaceId: 'ws-bare' });
+        const bareStub = sinon.stub().resolves(bareSentinel);
         const controller = await buildCreateController({
           upsertBrand: upsertStub,
           provisionBrandSubworkspace: provisionStub,
@@ -10697,11 +11110,12 @@ describe('Brands Controller', () => {
           attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
         });
 
-        expect(response.status).to.equal(201);
+        expect(response.status).to.equal(202);
         expect(provisionStub.called).to.equal(false);
         expect(bareStub.called).to.equal(true);
-        expect(upsertStub.firstCall.firstArg.semrushSubWorkspaceId).to.equal('ws-bare');
+        expect(upsertStub.firstCall.firstArg.semrushSubWorkspaceId).to.equal(null);
         expect(upsertStub.firstCall.firstArg.brand.pendingSemrushProvisioning).to.equal(undefined);
+        expect(startEnqueueStub).to.have.been.calledOnce;
       });
 
       it('flat-creates (no 403) a non-serenity org sending a bare generatePrompts:false', async () => {
@@ -15934,12 +16348,193 @@ describe('Brands Controller', () => {
       expect(response.status).to.equal(404);
     });
 
-    it('returns 404 when deleteBrand returns false', async () => {
+    it('F11: cancels the attempt on BOTH sides of the delete (order: cancel, delete, cancel)', async () => {
+      const writes = [];
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake(() => {
+          const q = { payload: null };
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            neq: sandbox.stub().returnsThis(),
+            not: sandbox.stub().returnsThis(),
+            order: sandbox.stub().returnsThis(),
+            limit: sandbox.stub().returnsThis(),
+            ilike: sandbox.stub().returnsThis(),
+            update: sandbox.stub().callsFake((payload) => {
+              q.payload = payload;
+              return chain;
+            }),
+            maybeSingle: sandbox.stub().callsFake(async () => {
+              if (q.payload) {
+                writes.push(q.payload);
+              }
+              return { data: { id: BRAND_UUID }, error: null };
+            }),
+          };
+          return chain;
+        }),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.deleteBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+      expect(response.status).to.equal(204);
+      expect(writes).to.have.length(3);
+      expect(writes[0]).to.include({ semrush_provisioning_status: 'failed' });
+      expect(writes[0].semrush_provisioning_error).to.match(/deleted or deactivated/);
+      expect(writes[1]).to.include({ status: 'deleted' });
+      expect(writes[2]).to.include({ semrush_provisioning_status: 'failed' });
+      expect(writes[2].semrush_provisioning_error).to.match(/deleted or deactivated/);
+    });
+
+    it('F11: a failed delete (throws) still leaves the pre-delete cancel done, no post-cancel, 500', async () => {
+      const writes = [];
+      let call = 0;
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake(() => {
+          const q = { payload: null };
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            neq: sandbox.stub().returnsThis(),
+            not: sandbox.stub().returnsThis(),
+            order: sandbox.stub().returnsThis(),
+            limit: sandbox.stub().returnsThis(),
+            ilike: sandbox.stub().returnsThis(),
+            update: sandbox.stub().callsFake((payload) => {
+              q.payload = payload;
+              return chain;
+            }),
+            maybeSingle: sandbox.stub().callsFake(async () => {
+              call += 1;
+              if (q.payload) {
+                writes.push(q.payload);
+              }
+              return call === 4
+                ? { data: null, error: { message: 'delete boom' } }
+                : { data: { id: BRAND_UUID }, error: null };
+            }),
+          };
+          return chain;
+        }),
+      };
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+
+      const response = await brandsController.deleteBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+      expect(response.status).to.equal(500);
+      expect(writes.map((w) => w.status || w.semrush_provisioning_status))
+        .to.deep.equal(['failed', 'deleted']);
+    });
+
+    it('F11/R1-F3b: each cancel is retried up to 3 times; exhaustion is alerted and the delete still succeeds', async () => {
+      const warnStub = sandbox.stub();
+      const errorStub = sandbox.stub();
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake(() => {
+          const q = { payload: null };
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            neq: sandbox.stub().returnsThis(),
+            not: sandbox.stub().returnsThis(),
+            order: sandbox.stub().returnsThis(),
+            limit: sandbox.stub().returnsThis(),
+            ilike: sandbox.stub().returnsThis(),
+            update: sandbox.stub().callsFake((payload) => {
+              q.payload = payload;
+              return chain;
+            }),
+            maybeSingle: sandbox.stub().callsFake(async () => (
+              q.payload?.semrush_provisioning_status === 'failed'
+                ? { data: null, error: { message: 'cancel boom' } }
+                : { data: { id: BRAND_UUID }, error: null })),
+          };
+          return chain;
+        }),
+      };
+      brandsController = BrandsController(
+        context,
+        { ...loggerStub, warn: warnStub, error: errorStub },
+        mockEnv,
+      );
+
+      const response = await brandsController.deleteBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+      expect(response.status).to.equal(204);
+      // two sides x (2 intermediate warns) and one exhaustion error each
+      expect(warnStub).to.have.callCount(4);
+      expect(errorStub).to.have.been.calledTwice;
+      expect(errorStub.firstCall.args[0]).to.match(/^SEMRUSH_PROVISIONING_CANCEL_FAILED:/);
+    });
+
+    it('R2-F3: a cancel that fails once then succeeds still gives 204', async () => {
+      const warnStub = sandbox.stub();
+      let cancelTries = 0;
+      mockDataAccess.services.postgrestClient = {
+        from: sandbox.stub().callsFake(() => {
+          const q = { payload: null };
+          const chain = {
+            select: sandbox.stub().returnsThis(),
+            eq: sandbox.stub().returnsThis(),
+            neq: sandbox.stub().returnsThis(),
+            not: sandbox.stub().returnsThis(),
+            order: sandbox.stub().returnsThis(),
+            limit: sandbox.stub().returnsThis(),
+            ilike: sandbox.stub().returnsThis(),
+            update: sandbox.stub().callsFake((payload) => {
+              q.payload = payload;
+              return chain;
+            }),
+            maybeSingle: sandbox.stub().callsFake(async () => {
+              if (q.payload?.semrush_provisioning_status === 'failed') {
+                cancelTries += 1;
+                if (cancelTries === 1) {
+                  return { data: null, error: { message: 'cancel boom' } };
+                }
+              }
+              return { data: { id: BRAND_UUID }, error: null };
+            }),
+          };
+          return chain;
+        }),
+      };
+      brandsController = BrandsController(
+        context,
+        { ...loggerStub, warn: warnStub },
+        mockEnv,
+      );
+
+      const response = await brandsController.deleteBrandForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { getType: () => 'ims', profile: { email: 'user@test.com' } } },
+      });
+      expect(response.status).to.equal(204);
+      expect(warnStub).to.have.been.calledOnce;
+    });
+
+    it('returns 404 when deleteBrand returns false (pre-cancel ran, post-cancel never does)', async () => {
       const maybeSingleStub = sandbox.stub();
-      // First call: resolveBrandUuid succeeds
-      maybeSingleStub.onFirstCall().resolves({ data: { id: BRAND_UUID }, error: null });
-      // Second call: deleteBrand returns null (not found)
-      maybeSingleStub.onSecondCall().resolves({ data: null, error: null });
+      // 1: resolveBrandUuid, 2: pre-delete cancel, 3: deleteBrand read -> not found
+      maybeSingleStub.onCall(0).resolves({ data: { id: BRAND_UUID }, error: null });
+      maybeSingleStub.onCall(1).resolves({ data: { id: BRAND_UUID }, error: null });
+      maybeSingleStub.onCall(2).resolves({ data: null, error: null });
+      maybeSingleStub.onCall(3).throws(new Error('post-cancel must not run'));
 
       mockDataAccess.services.postgrestClient = {
         from: sandbox.stub().callsFake(() => ({
@@ -16045,6 +16640,82 @@ describe('Brands Controller', () => {
         attributes: { authInfo: { profile: { email: 'user@test.com' } } },
       });
       expect(response.status).to.equal(200);
+    });
+
+    const recordingClient = (writes) => ({
+      from: sandbox.stub().callsFake(() => {
+        const q = { payload: null };
+        const chain = {
+          select: sandbox.stub().returnsThis(),
+          eq: sandbox.stub().returnsThis(),
+          neq: sandbox.stub().returnsThis(),
+          in: sandbox.stub().returnsThis(),
+          is: sandbox.stub().returnsThis(),
+          or: sandbox.stub().returnsThis(),
+          order: sandbox.stub().returnsThis(),
+          limit: sandbox.stub().returnsThis(),
+          ilike: sandbox.stub().returnsThis(),
+          update: sandbox.stub().callsFake((payload) => {
+            q.payload = payload;
+            return chain;
+          }),
+          maybeSingle: sandbox.stub().callsFake(async () => {
+            if (q.payload) {
+              writes.push(q.payload);
+            }
+            return {
+              data: {
+                id: BRAND_UUID,
+                name: 'Express',
+                status: q.payload?.status || 'pending',
+                origin: 'human',
+                updated_at: '2026-01-02T00:00:00Z',
+                updated_by: 'user@test.com',
+                brand_aliases: [],
+                brand_social_accounts: [],
+                brand_earned_sources: [],
+                competitors: [],
+                brand_sites: [],
+              },
+              error: null,
+            };
+          }),
+        };
+        return chain;
+      }),
+    });
+
+    it('F3: a demotion to pending cancels the in-flight attempt BEFORE the status write', async () => {
+      const writes = [];
+      mockDataAccess.services.postgrestClient = recordingClient(writes);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+      const response = await brandsController.transitionBrandStatusForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { status: 'pending' },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { profile: { email: 'user@test.com' } } },
+      });
+      expect(response.status).to.equal(200);
+      const idxCancel = writes.findIndex((w) => w.semrush_provisioning_status === 'failed');
+      const idxStatus = writes.findIndex((w) => w.status === 'pending');
+      expect(idxCancel, 'cancel write').to.be.at.least(0);
+      expect(idxStatus, 'status write').to.be.at.least(0);
+      expect(idxCancel).to.be.below(idxStatus);
+    });
+
+    it('F3: a promotion to active does not cancel any attempt', async () => {
+      const writes = [];
+      mockDataAccess.services.postgrestClient = recordingClient(writes);
+      brandsController = BrandsController(context, loggerStub, mockEnv);
+      await brandsController.transitionBrandStatusForOrg({
+        ...context,
+        params: { spaceCatId: ORGANIZATION_ID, brandId: BRAND_UUID },
+        data: { status: 'active' },
+        dataAccess: mockDataAccess,
+        attributes: { authInfo: { profile: { email: 'user@test.com' } } },
+      });
+      expect(writes.some((w) => w.semrush_provisioning_status === 'failed')).to.equal(false);
     });
 
     [undefined, 'deleted', 'Active', 'invalid', null, '', false, 0, [], {}].forEach((status) => {

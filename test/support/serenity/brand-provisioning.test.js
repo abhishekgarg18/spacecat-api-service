@@ -581,104 +581,32 @@ describe('provisionBrandSubworkspaceBare', () => {
     });
   }
 
-  it('provisions the bare sub-workspace and returns its id — no project created', async () => {
+  it('returns the provisioning sentinel (not an HTTP response) and creates nothing inline', async () => {
     const { provisionBrandSubworkspaceBare } = await loadBareModule();
-    const result = await provisionBrandSubworkspaceBare(buildContext(), bareParams);
-    expect(result).to.deep.equal({ semrushSubWorkspaceId: NEW_WS, createdByThisRequest: true });
-    // Ensured against the org parent; the child is created with no allocation of its own.
-    expect(ensureSubworkspace).to.have.been.calledOnce;
-    expect(ensureSubworkspace.firstCall.args[0]).to.equal(TRANSPORT);
-    expect(ensureSubworkspace.firstCall.args[2]).to.equal(PARENT_WS);
-    // Success → no cleanup.
-    expect(deleteAllProjects).to.not.have.been.called;
-    // The Brand collection is threaded through so the claim filter can run, and the
-    // created-vs-adopted callback so failure compensation can gate on provenance.
-    // createReadiness 'skip' (LLMO-6569): bare create makes no project/prompts, so it skips the
-    // up-to-30s settle poll and persists the pointer immediately.
-    const options = ensureSubworkspace.firstCall.args[6];
-    expect(options.createReadiness).to.equal('skip');
-    expect(options.brandCollection).to.equal(BRAND_COLLECTION);
-    expect(options.onWorkspaceCreated).to.be.a('function');
-  });
-
-  it('falls back to the captured workspace id when ensureSubworkspace returns nothing', async () => {
-    // Sets the stub id but returns undefined → resolved via capturedWorkspaceId.
-    ensureSubworkspace = sinon.stub().callsFake(async (transport, brand, ...rest) => {
-      brand.setSemrushSubWorkspaceId(NEW_WS);
-      notifyCreated(rest, NEW_WS);
-      return undefined;
+    const result = await provisionBrandSubworkspaceBare(
+      buildContext(),
+      { ...bareParams, onUnresolvedWorkspace: 'enqueue' },
+    );
+    expect(result).to.deep.equal({
+      needsProvisioning: true,
+      title: 'Acme',
+      chainedJobType: null,
+      chainedPayload: null,
+      parentWorkspaceId: PARENT_WS,
     });
-    const { provisionBrandSubworkspaceBare } = await loadBareModule();
-    const result = await provisionBrandSubworkspaceBare(buildContext(), bareParams);
-    expect(result).to.deep.equal({ semrushSubWorkspaceId: NEW_WS, createdByThisRequest: true });
-  });
-
-  it('throws 502 when neither a returned nor a captured sub-workspace id is available', async () => {
-    ensureSubworkspace = sinon.stub().resolves(undefined); // never sets the stub id
-    const { provisionBrandSubworkspaceBare } = await loadBareModule();
-    try {
-      await provisionBrandSubworkspaceBare(buildContext(), bareParams);
-      expect.fail('should have thrown');
-    } catch (e) {
-      expect(e.status).to.equal(502);
-      expect(e.message).to.equal('Semrush provisioning returned no sub-workspace id');
-    }
+    expect(result).to.not.have.property('status');
+    expect(result).to.not.have.property('body');
+    // The worker creates and settles the workspace: nothing is created or persisted here.
+    expect(ensureSubworkspace).to.not.have.been.called;
     expect(deleteAllProjects).to.not.have.been.called;
   });
 
-  it('empties the captured sub-workspace when ensureSubworkspace throws after creating it', async () => {
-    ensureSubworkspace = sinon.stub().callsFake(async (transport, brand, ...rest) => {
-      brand.setSemrushSubWorkspaceId(NEW_WS);
-      notifyCreated(rest, NEW_WS); // created upstream...
-      throw new SerenityTransportError(502, 'settle timeout'); // ...then failed
-    });
+  it('fails closed (409, nothing created) by default when no workspace is resolved', async () => {
     const { provisionBrandSubworkspaceBare } = await loadBareModule();
-    const log = { info: sinon.stub(), error: sinon.stub() };
-    try {
-      await provisionBrandSubworkspaceBare(buildContext(), bareParams, log);
-      expect.fail('should have thrown');
-    } catch (e) {
-      expect(e.status).to.equal(502);
-    }
-    // The orphaned (empty) sub-workspace's projects are emptied; the shell is left in place.
-    // The org parent is threaded through as the assertNotParent guard input.
-    expect(deleteAllProjects).to.have.been.calledOnceWithExactly(TRANSPORT, NEW_WS, PARENT_WS);
-    expect(log.info).to.have.been.called;
-  });
-
-  it('does NOT attempt a cleanup when ensureSubworkspace throws before creating the sub-workspace', async () => {
-    ensureSubworkspace = sinon.stub().rejects(new SerenityTransportError(500, 'early boom'));
-    const { provisionBrandSubworkspaceBare } = await loadBareModule();
-    try {
-      await provisionBrandSubworkspaceBare(buildContext(), bareParams);
-      expect.fail('should have thrown');
-    } catch (e) {
-      expect(e.status).to.equal(500);
-    }
-    expect(deleteAllProjects).to.not.have.been.called;
-  });
-
-  it('swallows a cleanup failure (logs at error) and re-throws the original error', async () => {
-    ensureSubworkspace = sinon.stub().callsFake(async (transport, brand, ...rest) => {
-      brand.setSemrushSubWorkspaceId(NEW_WS);
-      notifyCreated(rest, NEW_WS);
-      throw new SerenityTransportError(502, 'settle timeout');
-    });
-    deleteAllProjects = sinon.stub().rejects(new Error('cleanup network error'));
-    const { provisionBrandSubworkspaceBare } = await loadBareModule();
-    const log = { info: sinon.stub(), error: sinon.stub() };
-    try {
-      await provisionBrandSubworkspaceBare(buildContext(), bareParams, log);
-      expect.fail('should have thrown');
-    } catch (e) {
-      // The ORIGINAL error is re-thrown, not the release failure.
-      expect(e.status).to.equal(502);
-    }
-    expect(log.error).to.have.been.called;
-    const [msg, meta] = log.error.firstCall.args;
-    expect(msg).to.include('failed to empty');
-    expect(meta.semrushWorkspaceId).to.equal(NEW_WS);
-    expect(meta.error).to.equal('cleanup network error');
+    const error = await provisionBrandSubworkspaceBare(buildContext(), bareParams)
+      .catch((e) => e);
+    expect(error.status).to.equal(409);
+    expect(ensureSubworkspace).to.not.have.been.called;
   });
 
   it('throws 400 when brandName is missing', async () => {
@@ -738,7 +666,7 @@ describe('emptyProvisionedWorkspace', () => {
   async function loadWithTransport(
     transport,
     {
-      resolveSemrushImsToken, createSerenityTransport, resolveWorkspaceId,
+      resolveSemrushImsToken, createSerenityTransport, resolveWorkspaceId, recordCleanupFailed,
     } = {},
   ) {
     const overrides = {
@@ -752,6 +680,11 @@ describe('emptyProvisionedWorkspace', () => {
     }
     if (resolveWorkspaceId) {
       overrides['../../../src/support/serenity/workspace-resolver.js'] = { resolveWorkspaceId };
+    }
+    if (recordCleanupFailed) {
+      overrides['../../../src/support/serenity/provisioning-metrics.js'] = {
+        recordProvisioningCleanupFailed: recordCleanupFailed,
+      };
     }
     return esmock('../../../src/support/serenity/brand-provisioning.js', overrides);
   }
@@ -798,10 +731,15 @@ describe('emptyProvisionedWorkspace', () => {
     const transport = makeTransport({
       listProjects: sinon.stub().rejects(new SerenityTransportError(500, 'boom')),
     });
-    const { emptyProvisionedWorkspace } = await loadWithTransport(transport);
+    const recordCleanupFailed = sinon.stub();
+    const { emptyProvisionedWorkspace } = await loadWithTransport(
+      transport,
+      { recordCleanupFailed },
+    );
     const log = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub() };
     // Must NOT throw — the caller is already on an error path.
     await emptyProvisionedWorkspace(buildAuthedContext(), NEW_WS, 'org-1', log);
+    expect(recordCleanupFailed).to.have.been.calledOnceWithExactly('orphaned-brand-row');
     expect(log.error.calledOnce).to.equal(true);
     expect(log.error.firstCall.args[1].semrushWorkspaceId).to.equal(NEW_WS);
   });

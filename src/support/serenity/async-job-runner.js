@@ -128,6 +128,9 @@ export function isRetryableJobError(error) {
 
 const REAUTH_STATUS_PATTERN = /status: (401|403)\b/;
 
+// AWS SQS's hard cap on a message's `DelaySeconds` (15 minutes).
+export const SQS_MAX_DELAY_SECONDS = 900;
+
 const SAFE_ERROR_FIELD = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /**
@@ -266,6 +269,8 @@ export async function invalidateJobPromiseToken(context, job, source = job.getMe
  *   A token-bearing Semrush-write job passes its own dedicated queue
  *   (`env.SERENITY_MARKET_JOBS_QUEUE_URL`, spacecat-infrastructure#780) whose DLQ
  *   is deliberately NOT auto-redriven — recovery is the lease-aware runbook.
+ * @param {number} [params.delaySeconds] - Per-message SQS delivery delay (the async provisioning
+ *   worker's bounded backoff). Clamped to `SQS_MAX_DELAY_SECONDS`; omitted sends immediately.
  * @returns {Promise<object>} The created job (an AsyncJob instance).
  * @throws On SQS send failure, after rolling back the created job record; on an
  *   unresolvable required pair (`PROMISE_PAIR_REQUIRED`); on a non-typed token
@@ -275,12 +280,18 @@ export async function createAndEnqueueJob(
   context,
   {
     jobType, metadata = {}, promiseToken, promisePair, jobId, requirePair, queueUrl,
+    delaySeconds,
   },
 ) {
   const {
     dataAccess, sqs, env, log,
   } = context;
   const targetQueueUrl = queueUrl ?? env.SERENITY_JOB_RUNNER_QUEUE_URL;
+  // Fail before the AsyncJob row exists: an empty target would otherwise persist an IN_PROGRESS
+  // job and only then fail the send.
+  if (typeof targetQueueUrl !== 'string' || targetQueueUrl.trim() === '') {
+    throw new Error('[serenity-job-runner] No queue URL: pass queueUrl or set SERENITY_JOB_RUNNER_QUEUE_URL');
+  }
   const isPromptImport = isPromptImportJob(jobType, metadata);
 
   // When a pre-minted token is supplied (worker self-requeue), the pair must come
@@ -317,10 +328,14 @@ export async function createAndEnqueueJob(
   });
 
   try {
-    await sqs.sendMessage(targetQueueUrl, {
-      jobId: job.getId(),
-      type: jobType,
-    });
+    const message = { jobId: job.getId(), type: jobType };
+    if (Number.isInteger(delaySeconds)) {
+      await sqs.sendMessage(targetQueueUrl, message, undefined, {
+        delaySeconds: Math.min(/** @type {number} */ (delaySeconds), SQS_MAX_DELAY_SECONDS),
+      });
+    } else {
+      await sqs.sendMessage(targetQueueUrl, message);
+    }
   } catch (error) {
     log.error('[serenity-job-runner] Failed to enqueue job; rolling back', {
       jobId: job.getId(),

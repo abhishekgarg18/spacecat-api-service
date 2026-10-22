@@ -8812,6 +8812,40 @@ V2Brand:
       description: >-
         Read-only deferred Semrush provisioning data for a pending (draft)
         brand. Null for a non-pending brand. See V2PendingSemrushProvisioning.
+    semrushProvisioningStatus:
+      type:
+        - string
+        - 'null'
+      enum: [pending, ready, failed, null]
+      readOnly: true
+      description: >-
+        Read-only (LLMO-7352/LLMO-7418): the brand's async Semrush provisioning
+        state. `pending` — an attempt is in flight; `ready` — completed;
+        `failed` — the last attempt failed (see `semrushProvisioningError`) and
+        the brand can be retried; `null` — never provisioned asynchronously
+        (synchronous path or predates it), not a problem state. For display,
+        treat `null` and `ready` identically. Always `null` for deleted or
+        ignored brands.
+    semrushProvisioningError:
+      type:
+        - string
+        - 'null'
+      readOnly: true
+      description: >-
+        Read-only: failure detail of the last failed provisioning attempt. Null
+        unless `semrushProvisioningStatus` is `failed`. Always null for deleted
+        or ignored brands.
+    semrushProvisioningStartedAt:
+      type:
+        - string
+        - 'null'
+      format: date-time
+      readOnly: true
+      description: >-
+        Read-only: when the CURRENT provisioning attempt began; null when none
+        is in flight. Use this, not `updatedAt` (bumped by a trigger on any
+        brand edit), to decide an attempt is taking longer than expected.
+        Always null for deleted or ignored brands.
     updatedAt:
       $ref: '#/DateTime'
     updatedBy:
@@ -13886,6 +13920,63 @@ SerenityLegacyClassifyPromptsJobAccepted:
       type: string
       enum: [IN_PROGRESS, COMPLETED, FAILED]
 
+SerenityProvisioningJobResult:
+  type: object
+  description: |
+    Result of a provisioning job once COMPLETED. A hop may only hand off, so the poll
+    follows `requeuedJobId`/`chainedJobId` to the effective terminal hop; `provisioningStatus`
+    is set when the attempt reached a terminal state (`failed`, `superseded`). The terminal hop
+    of a chained activation carries that job's own `{status, body}` result.
+  additionalProperties: false
+  minProperties: 1
+  properties:
+    provisioningStatus:
+      type: string
+      enum: [ready, failed, superseded]
+    requeuedJobId:
+      type: string
+      format: uuid
+    chainedJobId:
+      type: string
+      format: uuid
+    status:
+      type: integer
+      description: HTTP-shaped status of a chained market job's own result.
+    body:
+      type: object
+      additionalProperties: true
+      description: Body of a chained market job's own result.
+
+SerenityProvisioningAccepted:
+  type: object
+  description: |
+    202 envelope of an async sub-workspace provisioning attempt (LLMO-8443): the
+    request wrote no workspace id; the worker creates the sub-workspace, waits for
+    it to be `created`, then binds it. Poll the job for the outcome. Secret-free.
+  required: [jobId, jobType, status]
+  properties:
+    jobId:
+      type: string
+      format: uuid
+    jobType:
+      type: string
+      enum: [serenity-provision-workspace]
+    status:
+      type: string
+      enum: [IN_PROGRESS]
+
+SerenityProvisioningPaused:
+  type: object
+  description: |
+    503 returned while the operator pause switch `SERENITY_ASYNC_PROVISIONING_PAUSED` is on.
+    Returned before any write; retry after the `Retry-After` header.
+  required: [error, message]
+  properties:
+    error:
+      type: string
+      enum: [semrushProvisioningPaused]
+    message: { type: string }
+
 SerenityPromptsJobStatus:
   type: object
   description: |
@@ -13904,7 +13995,7 @@ SerenityPromptsJobStatus:
       format: uuid
     jobType:
       type: string
-      enum: [classifyPrompts, promptImport, bulkTags, tagImpact, aliasReconciliationPlan]
+      enum: [classifyPrompts, promptImport, bulkTags, tagImpact, aliasReconciliationPlan, provisionWorkspace]
     status:
       type: string
       enum: [IN_PROGRESS, COMPLETED, FAILED]
@@ -13922,6 +14013,7 @@ SerenityPromptsJobStatus:
         - { $ref: '#/SerenityBulkTagsResult' }
         - { $ref: '#/SerenityTagImpact' }
         - { $ref: '#/SerenityAliasReconciliationPlanResult' }
+        - { $ref: '#/SerenityProvisioningJobResult' }
         - { type: 'null' }
     error:
       description: |

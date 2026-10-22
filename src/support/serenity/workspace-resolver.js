@@ -201,8 +201,10 @@ async function resolveBrandSubworkspaceId(ctx, brandId, { bypassCache = false } 
 
   brandCache.delete(brandId);
   evictBrandIfNeeded();
-  // The same short TTL for a NULL pointer: the worker binds a pointer from another container, so a
-  // longer negative window would 409 a brand that is already provisioned.
+  // Both outcomes use the short TTL: the async worker binds the pointer in another container,
+  // so a cached "no sub-workspace" would keep routing the brand to the parent workspace for the
+  // whole (longer) org-level negative window after provisioning settles, and under the flat-mode
+  // fence a longer negative window would 409 a brand that is already provisioned.
   brandCache.set(brandId, { value: subworkspaceId, expiresAt: now + BRAND_CACHE_TTL_MS });
   return subworkspaceId;
 }

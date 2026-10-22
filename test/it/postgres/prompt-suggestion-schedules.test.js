@@ -13,6 +13,7 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { clearSerenityFlagCache } from '../../../src/support/serenity/serenity-active.js';
 import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
@@ -21,6 +22,7 @@ import {
   ORG_1_ID, BRAND_1_ID, SITE_1_ID, SITE_2_ID,
 } from '../shared/seed-ids.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
+import { stubProvisioningEnqueue, SEMRUSH_AUDIENCE_HEADERS } from '../shared/helpers/provisioning-enqueue-stub.js';
 
 describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
   let server;
@@ -242,17 +244,25 @@ describe('Prompt-suggestion schedules — PostgreSQL HTTP lifecycle', () => {
   });
 
   it('brand lifecycle routes other than first activation do not call DRS', async () => {
-    const created = await ctx.httpClient.admin.post(base, {
-      name: 'Direct Active Brand', status: 'active', baseSiteId: SITE_2_ID,
-    });
-    expect(created.status).to.equal(201);
-    expect(created.body).not.to.have.property('promptSuggestionSchedules');
+    const sandbox = sinon.createSandbox();
+    stubProvisioningEnqueue(sandbox);
+    try {
+      const semrush = SEMRUSH_AUDIENCE_HEADERS;
+      const created = await ctx.httpClient.admin.post(base, {
+        name: 'Direct Active Brand', status: 'active', baseSiteId: SITE_2_ID,
+      }, semrush);
+      expect(created.status).to.equal(202);
+      expect(created.body).not.to.have.property('promptSuggestionSchedules');
 
-    const deactivated = await ctx.httpClient.admin.post(`${base}/${BRAND_1_ID}/serenity/deactivate`, {});
-    expect(deactivated.status).to.equal(200);
-    const serenity = await ctx.httpClient.admin.post(`${base}/${BRAND_1_ID}/serenity/activate`, {});
-    expect(serenity.body.status).to.equal('active');
-    expect(serenity.body).not.to.have.property('promptSuggestionSchedules');
+      const deactivated = await ctx.httpClient.admin.post(`${base}/${BRAND_1_ID}/serenity/deactivate`, {});
+      expect(deactivated.status).to.equal(200);
+      const serenity = await ctx.httpClient.admin.post(`${base}/${BRAND_1_ID}/serenity/activate`, {}, semrush);
+      expect(serenity.status).to.equal(202);
+      expect(serenity.body.jobId).to.be.a('string').and.not.equal('');
+      expect(serenity.body).not.to.have.property('promptSuggestionSchedules');
+    } finally {
+      sandbox.restore();
+    }
 
     expect(promptSuggestionRequests()).to.be.empty;
     expect(schedules.size).to.equal(0);

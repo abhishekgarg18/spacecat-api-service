@@ -69,7 +69,15 @@ function fakeContext({ params = {}, data = undefined, query = {} } = {}) {
           save: sinon.stub().resolves(),
         }),
       },
-      services: { postgrestClient: { from: () => ({}) } },
+      services: {
+        postgrestClient: {
+          from: () => ({
+            select: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+            }),
+          }),
+        },
+      },
       // Only consumed by getSerenityBrandPresenceStats's aggregate (no-region)
       // path — without at least one project, getStats 404s before ever
       // reaching the service call.
@@ -219,6 +227,29 @@ const FIXTURES = {
     // COMPLETED job owned by BRAND so the documented { jobId, status, result }
     // shape is exercised. Metadata.brandId MUST match auth.brandUuid (BRAND) or
     // the controller 404s (jobs are never leaked across brands).
+    params: { jobId: '00000000-0000-4000-8000-000000000000' },
+    asyncJob: {
+      getId: () => '00000000-0000-4000-8000-000000000000',
+      getStatus: () => 'COMPLETED',
+      getResult: () => ({
+        created: [{
+          semrushPromptId: 'sem-1',
+          geoTargetId: 2840,
+          languageCode: 'en',
+          text: 'sample',
+        }],
+        skipped: [],
+        failed: [],
+        published: true,
+      }),
+      getError: () => null,
+      getMetadata: () => ({ brandId: BRAND }),
+    },
+  },
+  getSerenityJobStatus: {
+    expectedStatus: 200,
+    controllerMethod: 'getPromptsJobStatus',
+    // Alias of getSerenityPromptsJobStatus (same controller method); same brand-owned fixture.
     params: { jobId: '00000000-0000-4000-8000-000000000000' },
     asyncJob: {
       getId: () => '00000000-0000-4000-8000-000000000000',
@@ -1864,6 +1895,13 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
           ensureSubworkspace: serenityHandlerForwarders.ensureSubworkspace,
           decommissionBrandWorkspace: serenityHandlerForwarders.decommissionBrandWorkspace,
         },
+        '../../src/support/serenity/start-provisioning.js': {
+          startAndEnqueueProvisioning: () => Promise.resolve({
+            jobId: '11111111-1111-4111-8111-111111111111',
+            jobType: 'serenity-provision-workspace',
+            status: 'IN_PROGRESS',
+          }),
+        },
         '../../src/support/serenity/serenity-active.js': {
           isSerenityActiveForBrand: () => Promise.resolve(true),
           isTagMultiDimensionActiveForBrand: () => Promise.resolve(true),
@@ -2133,6 +2171,27 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
         const pendingBrand = await ctx.dataAccess.Brand.findById(BRAND);
         pendingBrand.getStatus = () => 'pending';
         ctx.data = { ...fx.data, completeOnboarding: true };
+
+        // No workspace yet: the request starts an async attempt and answers the 202 envelope.
+        const accepted = await serenityController.activate(ctx);
+        expect(accepted.status).to.equal(202);
+        const acceptedBody = await readJsonBody(accepted);
+        const validateAccepted = responseValidator(operationId, 202, op.responseSchema(202));
+        expect(validateAccepted(acceptedBody), JSON.stringify(validateAccepted.errors)).to.equal(true);
+
+        // Operator pause: 503 with a stable code and Retry-After, validated against the spec.
+        ctx.env = { ...ctx.env, SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' };
+        const paused = await serenityController.activate(ctx);
+        expect(paused.status).to.equal(503);
+        expect(paused.headers.get('retry-after')).to.equal('300');
+        const pausedBody = await readJsonBody(paused);
+        expect(pausedBody.error).to.equal('semrushProvisioningPaused');
+        const validatePaused = responseValidator(operationId, 503, op.responseSchema(503));
+        expect(validatePaused(pausedBody), JSON.stringify(validatePaused.errors)).to.equal(true);
+        delete ctx.env.SERENITY_ASYNC_PROVISIONING_PAUSED;
+
+        // The remaining outcomes are for a brand that already has a workspace.
+        pendingBrand.getSemrushSubWorkspaceId = () => 'ws-bound';
         handlerStubs.handleCreateMarketSubworkspace.resolves({
           status: 503, body: { error: 'serenityUpstreamError', message: 'Market activation failed' },
         });

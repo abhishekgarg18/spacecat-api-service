@@ -564,6 +564,8 @@ async function generateAndAttachPrompts(transport, workspaceId, projectId, {
  * @param {number} [options.writeDeadline] - shared request-write deadline; defaults
  *   to a fresh {@link computeWriteDeadline} for direct/test callers.
  * @param {string | null} [options.orgId] - IMS org id, for the Slack alert payload only.
+ * @param {string | null} [options.organizationId] - SpaceCat organization id; required for the
+ *   tenant-scoped pointer write when `dataAccess.services.postgrestClient` is supplied.
  * @param {string} [options.callerId='unknown'] - resolved caller id (see
  *   `resolveCallerId`) stamped as `created_by`/`updated_by` on any AI-generated
  *   prompt this create attaches (LLMO-6289). Defaults to the `unknown` sentinel
@@ -592,6 +594,7 @@ export async function handleCreateMarketSubworkspace(
     env = null,
     writeDeadline = computeWriteDeadline(),
     orgId = null,
+    organizationId = null,
     callerId = 'unknown',
   } = {},
 ) {
@@ -625,11 +628,14 @@ export async function handleCreateMarketSubworkspace(
       {
         brandCollection,
         onWorkspaceCreated,
+        env,
+        postgrestClient: dataAccess?.services?.postgrestClient,
         persistBinding: dataAccess?.services?.postgrestClient
           ? (model, id) => persistSemrushBrandBinding(
             model,
             id,
             dataAccess.services.postgrestClient,
+            organizationId,
           )
           : undefined,
       },

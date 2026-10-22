@@ -18,46 +18,22 @@ import { ErrorWithStatusCode, resolveSemrushImsToken } from '../utils.js';
 import { createSerenityTransport } from './rest-transport.js';
 import { isSemrushTransportError } from './errors.js';
 import { resolveWorkspaceId } from './workspace-resolver.js';
-import { deleteAllProjects, ensureSubworkspace } from './workspace-lifecycle.js';
+import { resolveUnresolvedWorkspace } from './provisioning-sentinel.js';
+import { deleteAllProjects, emptyWorkspaceBestEffort } from './workspace-lifecycle.js';
+import { recordProvisioningCleanupFailed } from './provisioning-metrics.js';
 import { handleCreateMarketSubworkspace } from './handlers/markets-subworkspace.js';
 import { isSerenityDeferPublishEnabled } from './defer-publish-active.js';
 import { computeWriteDeadline } from './intent-classification.js';
 import { resolveCanonicalDefaultModelIds } from './default-models.js';
 import { resolveCallerId } from './handlers/prompts.js';
 
+/** @typedef {import('./provisioning-sentinel.js').ProvisioningSentinel} ProvisioningSentinel */
+
 // Brand-create generation policy (tunable). Keep the top N generated topics by
 // search volume; brand-topics returns up to 10 topics x up to 100 prompts each,
 // so an uncapped attach could be ~1000 prompts — cap keeps the project focused
 // and the synchronous create within budget.
 export const MAX_TOPICS_ON_CREATE = 5;
-
-/**
- * Empties a sub-workspace this service provisioned, best-effort. Deletes every project and leaves
- * the (now-empty) shell in place — production never deletes a sub-workspace, and the shell carries
- * no resource allocation to reclaim (see `workspace-lifecycle.js`).
- *
- * Never throws: every caller is already on an error path, so a failure here is logged at ERROR
- * (with the workspace id, for manual recovery) and swallowed rather than masking the original
- * error. The log messages are fixed literals with the call site in the structured `phase` field,
- * so one grep finds every occurrence of this failure class across all provisioning paths.
- *
- * @param {object} transport
- * @param {string} workspaceId - the sub-workspace to empty.
- * @param {string|undefined} parentWorkspaceId - the org parent; the assertNotParent guard input.
- * @param {object} [log]
- * @param {string} [phase] - which provisioning path is cleaning up (structured log dimension).
- * @returns {Promise<void>}
- */
-async function emptyWorkspaceBestEffort(transport, workspaceId, parentWorkspaceId, log, phase) {
-  try {
-    await deleteAllProjects(transport, workspaceId, parentWorkspaceId);
-    log?.info?.('serenity: emptied sub-workspace', { semrushWorkspaceId: workspaceId, phase });
-  } catch (emptyErr) {
-    log?.error?.('serenity: failed to empty sub-workspace', {
-      semrushWorkspaceId: workspaceId, phase, error: emptyErr?.message,
-    });
-  }
-}
 
 /**
  * Serenity-first provisioning for a brand created in Semrush-prompts mode
@@ -334,30 +310,28 @@ export async function provisionBrandSubworkspace(context, {
  * initial market (LLMO-6405). Market-scoped inputs moved out of brand creation, so
  * a serenity-active brand is created with just its Semrush sub-workspace (the
  * active-brand anchor) and NO project; its markets are added afterwards from the
- * Markets tab. Mirrors {@link provisionBrandSubworkspace}'s serenity-first contract
- * (sub-workspace created BEFORE the brand row via a lightweight stub whose `save` is
- * a no-op; the caller persists the returned id onto the new row). On failure the
- * just-created sub-workspace's projects are emptied and the shell is left in place — it holds no
- * allocation to reclaim, and production never deletes a sub-workspace.
+ * Markets tab.
+ *
+ * LLMO-8443: this no longer creates the sub-workspace in the request. The create-and-poll body
+ * (which persisted an accepted-but-unready id in its former skip mode) was removed; the function
+ * validates its inputs and the org's workspace configuration (400s stay pre-202) and then returns
+ * a {@link ProvisioningSentinel} for the controller to hand to the provisioning worker. Callers
+ * that did not pass `onUnresolvedWorkspace: 'enqueue'` fail closed.
  *
  * @param {object} context - request context (env, dataAccess, pathInfo headers).
  * @param {object} params
  * @param {string} params.spaceCatId - SpaceCat organization UUID.
  * @param {string} params.brandId - pre-generated brand UUID.
  * @param {string} params.brandName - brand display name (sub-workspace title).
- * @param {object} [log]
- * @returns {Promise<{ semrushSubWorkspaceId: string, createdByThisRequest: boolean }>} the
- *   sub-workspace id, plus whether this request CREATED it (as opposed to adopting an existing
- *   same-title one). The caller's failure compensation must gate on `createdByThisRequest`:
- *   titles are bare brand names, so an adopted workspace can belong to a same-named sibling
- *   brand whose own provisioning has not yet persisted its claim, and releasing it would empty
- *   that brand's live sub-workspace.
- * @throws {ErrorWithStatusCode} on workspace create failure (the caller then skips
- *   the brand write).
+ * @param {'enqueue'|'fail'} [params.onUnresolvedWorkspace] - 'enqueue' returns the sentinel;
+ *   anything else (default 'fail') throws 409.
+ * @returns {Promise<ProvisioningSentinel & { parentWorkspaceId: string }>}
+ * @throws {ErrorWithStatusCode} 400 on missing inputs or no configured org workspace; 409 when
+ *   the caller did not opt into 'enqueue'.
  */
 export async function provisionBrandSubworkspaceBare(context, {
-  spaceCatId, brandId, brandName,
-}, log = console) {
+  spaceCatId, brandId, brandName, onUnresolvedWorkspace = 'fail',
+}) {
   if (!hasText(brandName)) {
     throw new ErrorWithStatusCode('brandName is required for Semrush provisioning', 400);
   }
@@ -370,72 +344,15 @@ export async function provisionBrandSubworkspaceBare(context, {
     throw new ErrorWithStatusCode('Organization has no Semrush workspace configured', 400);
   }
 
-  const imsToken = await resolveSemrushImsToken(context, log, 'brand-provisioning');
-  const transport = createSerenityTransport({ env: context.env, imsToken });
-
-  /** @type {string|null} */
-  let capturedWorkspaceId = null;
-  // Set ONLY when ensureSubworkspace freshly created the sub-workspace — see the identical
-  // note in provisionBrandSubworkspace above for why an ADOPTED one must never be emptied.
-  /** @type {string|null} */
-  let createdWorkspaceId = null;
-  const brandStub = {
-    getId: () => brandId,
-    getName: () => brandName,
-    getSemrushSubWorkspaceId: () => undefined,
-    setSemrushSubWorkspaceId: (id) => { capturedWorkspaceId = id; },
-    save: async () => {},
+  // The worker, not this request, creates the sub-workspace and waits for it to read back
+  // `created` before binding it. There is no pre-resolved workspace on this path (the brand row
+  // does not exist yet), so the only outcomes are the sentinel and failing closed.
+  return {
+    ...resolveUnresolvedWorkspace(onUnresolvedWorkspace, {
+      title: brandName, chainedJobType: null, chainedPayload: null,
+    }),
+    parentWorkspaceId,
   };
-
-  try {
-    // createReadiness: 'skip' (LLMO-6569) — this path creates NO project/prompts, so nothing
-    // downstream needs a settled workspace. Skipping the up-to-30s settle poll lets the
-    // sub-workspace pointer be captured/persisted immediately (instead of after the poll) and lets
-    // the workspace settle asynchronously; the first market-add later settles it before creating a
-    // project. Pre-fix, a poll timeout here fired BEFORE the id was captured, so the failure
-    // cleanup saw a null id and no-op'd — leaking the sub-workspace upstream with no brand row yet
-    // referencing it. (The "created upstream but never linked" orphan is the ACTIVATE variant,
-    // where the brand row already exists — see serenity.js.) This is Rainer's point #1 ("we don't
-    // create markets in that").
-    const subWorkspaceId = await ensureSubworkspace(
-      transport,
-      brandStub,
-      parentWorkspaceId,
-      log,
-      {},
-      null,
-      // The brand row does not exist yet on this path (it is written only after a
-      // successful provision), so ANY family candidate the claim lookup finds bound
-      // to a brand is provably another brand's — never this one's.
-      {
-        // createReadiness 'skip' (LLMO-6569): bare create makes no project/prompts, so skip the
-        // up-to-30s settle poll and persist the pointer immediately; the workspace settles async.
-        createReadiness: 'skip',
-        brandCollection: context?.dataAccess?.Brand,
-        onWorkspaceCreated: (id) => { createdWorkspaceId = id; },
-      },
-    );
-    const resolved = hasText(subWorkspaceId) ? subWorkspaceId : capturedWorkspaceId;
-    if (!resolved || !hasText(resolved)) {
-      throw new ErrorWithStatusCode('Semrush provisioning returned no sub-workspace id', 502);
-    }
-    return {
-      semrushSubWorkspaceId: resolved,
-      createdByThisRequest: createdWorkspaceId === resolved,
-    };
-  } catch (e) {
-    // Empty the sub-workspace on failure — the brand row is never written, so nothing
-    // references it. Best-effort; never masks the original error.
-    // deleteAllProjects tolerates an empty workspace. Only a workspace this request
-    // CREATED is emptied; an adopted one may be a same-named sibling brand's.
-    // Narrow via a const (hasText is not a type guard, and a closure-mutated `let`
-    // is not narrowed by control flow — see this dir's CLAUDE.md).
-    const wsId = createdWorkspaceId;
-    if (wsId && hasText(wsId)) {
-      await emptyWorkspaceBestEffort(transport, wsId, parentWorkspaceId, log, 'bare-brand-create');
-    }
-    throw e;
-  }
 }
 
 /**
@@ -485,10 +402,11 @@ export async function emptyProvisionedWorkspace(
   } catch (e) {
     // This try deliberately spans IMS-token + transport + parent resolution as well as the
     // delete, so it cannot delegate to emptyWorkspaceBestEffort — an acquisition failure must be
-    // swallowed here too. It emits the same literals and `phase` dimension so the two paths stay
-    // greppable as one failure class.
+    // swallowed here too. It emits the same literals, `phase` dimension and metric so the two
+    // paths stay one failure class.
     log?.error?.('serenity: failed to empty sub-workspace', {
       semrushWorkspaceId: workspaceId, phase: PHASE, error: e?.message,
     });
+    recordProvisioningCleanupFailed(PHASE);
   }
 }

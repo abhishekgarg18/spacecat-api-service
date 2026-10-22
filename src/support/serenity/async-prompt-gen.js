@@ -121,7 +121,9 @@ export async function maybeEnqueueMarketGeneration(context, {
   const result = await enqueueSemrushMarketGeneration(context, {
     ...producerParams,
     siteId,
-    imsUserId: resolveStableImsUserId(context),
+    // A worker context has no authInfo; a chained job forwards the id it resolved at the
+    // original HTTP enqueue through `producerParams.imsUserId`.
+    imsUserId: resolveStableImsUserId(context) ?? producerParams.imsUserId ?? null,
   });
   if (!result.enqueued && !result.reused) {
     // No catalogue seeds → nothing generated; the market stands without prompts.
@@ -174,4 +176,84 @@ export function toGenerationJobDto(job) {
     createdAt: job.getCreatedAt?.(),
     updatedAt: job.getUpdatedAt?.(),
   };
+}
+
+/**
+ * Enqueues the DRS prompt-generation producer for each market an activate batch just created,
+ * annotating that market's entry in the response.
+ *
+ * Shared by the synchronous controller and the chained worker because activate hands off PER
+ * MARKET, not once: duplicating this loop in two places is how the two paths drift apart.
+ *
+ * Best-effort throughout. Every market here is already created and published upstream; a
+ * producer hiccup must never turn that into a failed activation.
+ *
+ * @param {object} context - a request or worker context (needs sqs/dataAccess/env).
+ * @param {object} params
+ * @param {object[]|undefined} params.inputs - per-market producer inputs from the orchestration.
+ * @param {object[]|undefined} params.markets - the response's market entries, annotated in place.
+ * @param {object} params.transport
+ * @param {string} params.brandUuid
+ * @param {object} params.log
+ * @param {object} [params.promiseToken] - pre-minted token; required off the request path.
+ * @param {string} [params.callerId] - stamped only when present; no placeholder is invented.
+ * @param {string} [params.imsOrgId]
+ * @returns {Promise<number>} how many NEW generation jobs were enqueued (a reused, already
+ *   in-flight job is not counted: it never stores a forwarded token). A caller running
+ *   on the WORKER path must check this: a forwarded `promiseToken` now belongs to those jobs, and
+ *   the runner invalidates this job's token by identity on terminal state, which would kill the
+ *   forwarded copy before it is ever exchanged.
+ */
+export async function enqueueMarketGenerations(context, {
+  inputs, markets, transport, brandUuid, log, promiseToken, callerId, imsOrgId,
+}) {
+  if (!Array.isArray(inputs) || inputs.length === 0) {
+    return 0;
+  }
+  let enqueuedCount = 0;
+  let resolvedImsOrgId = imsOrgId;
+  if (!resolvedImsOrgId) {
+    try {
+      const org = await context?.dataAccess?.Organization?.findById?.(context?.params?.spaceCatId);
+      resolvedImsOrgId = org?.getImsOrgId?.() ?? context?.params?.spaceCatId;
+    } catch {
+      resolvedImsOrgId = context?.params?.spaceCatId;
+    }
+  }
+  for (const input of inputs) {
+    // A forwarded token is revoked by identity when its job finishes, so it backs one new job only.
+    if (promiseToken && enqueuedCount > 0) {
+      break;
+    }
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const promptGeneration = await maybeEnqueueMarketGeneration(context, {
+        enabled: true,
+        generateRequested: true,
+        producerParams: {
+          ...input,
+          transport,
+          imsOrgId: resolvedImsOrgId,
+          ...(callerId ? { callerId } : {}),
+          ...(promiseToken ? { promiseToken } : {}),
+        },
+      });
+      // A reused job keeps the token it was created with and never stores a forwarded one.
+      if (promptGeneration && promptGeneration.reused !== true) {
+        enqueuedCount += 1;
+      }
+      if (promptGeneration && Array.isArray(markets)) {
+        const entry = markets.find((m) => m.market === input.market
+          && m.languageCode === input.languageCode);
+        if (entry) {
+          entry.body = { ...entry.body, promptGeneration };
+        }
+      }
+    } catch (e) {
+      log?.warn?.('serenity activate: async prompt-generation enqueue failed (non-fatal)', {
+        brandId: brandUuid, market: input.market, error: e?.message,
+      });
+    }
+  }
+  return enqueuedCount;
 }

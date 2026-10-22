@@ -273,6 +273,40 @@ async function ensureMinIoBucket() {
   }
 }
 
+// Migrations the pinned mysticat-data-service image (docker-compose.yml) predates.
+// Remove each entry once the image pin is bumped past the release that ships it.
+const PENDING_MIGRATIONS = [
+  // LLMO-8443 one-replacement budget marker.
+  'ALTER TABLE public.brands ADD COLUMN IF NOT EXISTS semrush_provisioning_replacement_attempt_id uuid',
+  // PostgREST caches its schema; without this the column is invisible to the REST API.
+  "NOTIFY pgrst, 'reload schema'",
+];
+
+function applyPendingMigrations() {
+  PENDING_MIGRATIONS.forEach((sql) => {
+    execSync(
+      `docker exec spacecat-it-db psql -U postgres -d mysticat -v ON_ERROR_STOP=1 -c ${JSON.stringify(sql)}`,
+      { stdio: 'inherit', timeout: 30_000 },
+    );
+  });
+  // ADD COLUMN IF NOT EXISTS silently keeps a pre-existing column of another shape, so a
+  // released migration that drifts from this DDL would otherwise pass the IT unnoticed.
+  const shape = execSync(
+    'docker exec spacecat-it-db psql -U postgres -d mysticat -At -c '
+    + '"SELECT data_type, is_nullable FROM information_schema.columns '
+    + "WHERE table_schema='public' AND table_name='brands' "
+    + "AND column_name='semrush_provisioning_replacement_attempt_id'\"",
+    { encoding: 'utf8', timeout: 30_000 },
+  ).trim();
+  if (shape !== 'uuid|YES') {
+    throw new Error(
+      `brands.semrush_provisioning_replacement_attempt_id is "${shape}", expected "uuid|YES". `
+      + 'Align PENDING_MIGRATIONS with the owning mysticat-data-service migration '
+      + '(20261019190000_brands_add_semrush_provisioning_replacement_attempt_id).',
+    );
+  }
+}
+
 /**
  * Starts the full IT container stack via docker compose — PostgreSQL + PostgREST
  * (data-service), MinIO, and the Semrush Project Engine / User Manager mocks —
@@ -322,6 +356,7 @@ export async function startContainers() {
     waitForSemrushMocks(),
   ]);
 
+  applyPendingMigrations();
   await ensureMinIoBucket();
 
   return POSTGREST_URL;

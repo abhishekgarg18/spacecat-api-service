@@ -110,6 +110,10 @@ export function buildEnv(publicKeyB64) {
 
     // Other middleware (dummy values, not called by Tier 1 routes)
     AUDIT_JOBS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/000000000000/dummy-audits',
+    // Provisioning refuses to enqueue without a queue URL; the SQS send itself is stubbed in IT.
+    SERENITY_JOB_RUNNER_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/000000000000/dummy-serenity-jobs',
+    // Provisioning jobs go to the lease-aware market-jobs queue, not the shared runner queue.
+    SERENITY_MARKET_JOBS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/000000000000/dummy-serenity-market-jobs',
     S3_CONFIG_BUCKET: 'dummy-config-bucket',
 
     // LLMO Cloudflare onboarding — GET .../cloudflare/config returns this verbatim to the

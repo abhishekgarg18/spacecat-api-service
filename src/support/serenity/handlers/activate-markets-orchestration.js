@@ -18,7 +18,13 @@ import {
   ERROR_CODES, isSemrushTransportError, unwrapTransportCause,
 } from '../errors.js';
 import { ErrorWithStatusCode } from '../../utils.js';
+import { ACTIVATE_MARKETS_JOB_TYPE } from '../job-types.js';
+import { resolveUnresolvedWorkspace } from '../provisioning-sentinel.js';
+import { ACTIVATE_BRAND_WORKSPACE_JOB_TYPE } from './activate-brand-workspace-job.js';
 
+/**
+ * @typedef {import('../provisioning-sentinel.js').ProvisioningSentinel} ProvisioningSentinel
+ */
 /**
  * @typedef {{
  *   geoTargetId: number, languageCode: string|null, workspaceId: string,
@@ -49,10 +55,17 @@ import { ErrorWithStatusCode } from '../../utils.js';
  * @param {any} params.writeDeadline Shared write-budget deadline from request entry.
  * @param {any} params.log Logger.
  * @param {Record<string, any>} params.deps Injected helper functions / constants.
- * @returns {Promise<{ status: number, body: any }>}
+ * @param {'enqueue'|'fail'} [params.onUnresolvedWorkspace] What to do when the brand has no
+ *   bound sub-workspace and the path would have to create one (the three sub-workspace-only /
+ *   completeOnboarding paths). 'enqueue' returns a {@link ProvisioningSentinel} for the caller to
+ *   hand to the provisioning worker; 'fail' (the default, so a non-HTTP caller fails closed)
+ *   throws. This module never mints the HTTP 202 itself. An 'enqueue' caller also gets a sentinel
+ *   carrying `repairWorkspaceId` when the bound pointer is FAILED
+ *   (`deps.findFailedProvisioningPointer`).
+ * @returns {Promise<{ status: number, body: any }|ProvisioningSentinel>}
  */
 export async function runActivateMarkets({
-  ctx, auth, transport, writeDeadline, log, deps,
+  ctx, auth, transport, writeDeadline, log, deps, onUnresolvedWorkspace = 'fail',
 }) {
   const {
     loadBrand,
@@ -83,6 +96,7 @@ export async function runActivateMarkets({
     brandBaseSiteConflict,
     brandDuplicateActiveName,
     brandSiteOrgMismatch,
+    findFailedProvisioningPointer,
   } = deps;
 
   // authorize() guarantees a resolved brand (it 404s a missing one), but the
@@ -146,7 +160,7 @@ export async function runActivateMarkets({
   // Ordinary pending approval creates only the sub-workspace. Slack completion
   // opts into the project path below. Both paths require a primary site before
   // provisioning: the active-brand DB constraint rejects legacy drafts without one.
-  const ensureActivationSubworkspace = async (createReadiness) => {
+  const ensureActivationSubworkspace = async () => {
     try {
       return await ensureSubworkspace(
         transport,
@@ -156,12 +170,14 @@ export async function runActivateMarkets({
         {},
         brandPointerReloader(ctx, auth.brandUuid),
         {
-          createReadiness,
           brandCollection: ctx?.dataAccess?.Brand,
+          env: ctx?.env,
+          postgrestClient: ctx?.dataAccess?.services?.postgrestClient,
           persistBinding: (model, id) => persistSemrushBrandBinding(
             model,
             id,
             ctx.dataAccess.services.postgrestClient,
+            ctx?.params?.spaceCatId,
           ),
         },
       );
@@ -182,6 +198,63 @@ export async function runActivateMarkets({
       throw e;
     }
   };
+  // A brand with no bound sub-workspace must have one created before any of the paths below can
+  // proceed. The create (and its settle poll) never runs inside this request: the caller either
+  // hands the sentinel to the provisioning worker ('enqueue') or fails closed (default).
+  // A pointer found FAILED counts as unresolved too (enqueue callers only): the worker path
+  // disconnects exactly that pointer and provisions the one replacement (on-request repair).
+  // Looked up lazily, only on the three paths that can enqueue, so every other path costs no read.
+  const boundPointer = brand.getSemrushSubWorkspaceId?.();
+  const workspaceUnresolved = !hasText(boundPointer);
+  let repairWorkspaceId;
+  const needsProvisioning = async () => {
+    if (workspaceUnresolved) {
+      return true;
+    }
+    if (onUnresolvedWorkspace !== 'enqueue') {
+      return false;
+    }
+    const failed = await findFailedProvisioningPointer(
+      ctx.dataAccess.services.postgrestClient,
+      { organizationId: ctx?.params?.spaceCatId, brandId: brandUuid },
+    );
+    // Only the pointer this request loaded may be repaired.
+    repairWorkspaceId = failed === boundPointer ? failed : undefined;
+    return repairWorkspaceId !== undefined;
+  };
+  const unresolvedWorkspaceOutcome = (chainedJobType, chainedPayload) => {
+    const title = brand.getName?.();
+    if (!hasText(title)) {
+      throw new ErrorWithStatusCode(
+        'Brand sub-workspace title requires a brand name (none resolved)',
+        500,
+      );
+    }
+    return resolveUnresolvedWorkspace(onUnresolvedWorkspace, {
+      title,
+      chainedJobType,
+      chainedPayload,
+      ...(repairWorkspaceId ? { repairWorkspaceId } : {}),
+    });
+  };
+  // An already-bound pointer that upstream reports terminally failed is detected by the settle
+  // poll inside ensureSubworkspace, which throws subworkspaceCreationFailed. Rather than 502 on
+  // every retry, hand that known-terminal pointer to the worker as a repair; the worker alone
+  // decides (replaceable shell + confirmed empty) whether to abandon it. A healthy workspace
+  // never reaches the catch, so the happy path gains nothing.
+  const ensureOrRepair = async (ensure, chainedJobType, chainedPayload) => {
+    try {
+      return { workspaceId: await ensure() };
+    } catch (e) {
+      if (onUnresolvedWorkspace === 'enqueue'
+        && hasText(boundPointer)
+        && e?.code === ERROR_CODES.SUBWORKSPACE_CREATION_FAILED) {
+        repairWorkspaceId = boundPointer;
+        return { outcome: unresolvedWorkspaceOutcome(chainedJobType, chainedPayload) };
+      }
+      throw e;
+    }
+  };
   if (wasPending && !completeOnboarding) {
     const existingSiteId = await getBrandBaseSiteId(
       /** @type {string} */ (ctx?.params?.spaceCatId),
@@ -191,9 +264,22 @@ export async function runActivateMarkets({
     if (!existingSiteId) {
       throw new ErrorWithStatusCode(`Brand has no onboarded primary site: ${brandUuid}`, 400);
     }
-    // Approval without markets links the workspace immediately; project
-    // provisioning below uses the normal readiness poll before creating slices.
-    const pendingWorkspaceId = await ensureActivationSubworkspace('skip');
+    if (await needsProvisioning()) {
+      return unresolvedWorkspaceOutcome(
+        ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
+        { brandId: brandUuid, wasPending: true },
+      );
+    }
+    // The workspace is already bound: this only settles it, never creates one.
+    const pendingEnsured = await ensureOrRepair(
+      ensureActivationSubworkspace,
+      ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
+      { brandId: brandUuid, wasPending: true },
+    );
+    if (pendingEnsured.outcome) {
+      return pendingEnsured.outcome;
+    }
+    const pendingWorkspaceId = pendingEnsured.workspaceId;
     let pendingActivateSucceeded = true;
     if (typeof brand.setStatus === 'function') {
       brand.setStatus('active');
@@ -246,26 +332,41 @@ export async function runActivateMarkets({
     if (generatePrompts) {
       throw new ErrorWithStatusCode('A primary URL is required to generate prompts', 400);
     }
-    const bareWorkspaceId = await ensureSubworkspace(
-      transport,
-      brand,
-      auth.parentWorkspaceId ?? '',
-      log,
-      {},
-      brandPointerReloader(ctx, auth.brandUuid),
-      {
-        // createReadiness 'skip' (LLMO-6569): bare reactivation of an already-active brand is
-        // sub-workspace-only (no project/prompts), so skip the settle poll — same safety and
-        // orphan-window rationale as the pending→active branch above.
-        createReadiness: 'skip',
-        brandCollection: ctx?.dataAccess?.Brand,
-        persistBinding: (model, id) => persistSemrushBrandBinding(
-          model,
-          id,
-          ctx.dataAccess.services.postgrestClient,
-        ),
-      },
+    if (await needsProvisioning()) {
+      return unresolvedWorkspaceOutcome(
+        ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
+        { brandId: brandUuid, wasPending: false },
+      );
+    }
+    // Bare reactivation of an already-active brand is sub-workspace-only (no project/prompts).
+    // The workspace is bound here, so this only settles it.
+    const bareEnsured = await ensureOrRepair(
+      () => ensureSubworkspace(
+        transport,
+        brand,
+        auth.parentWorkspaceId ?? '',
+        log,
+        {},
+        brandPointerReloader(ctx, auth.brandUuid),
+        {
+          brandCollection: ctx?.dataAccess?.Brand,
+          env: ctx?.env,
+          postgrestClient: ctx?.dataAccess?.services?.postgrestClient,
+          persistBinding: (model, id) => persistSemrushBrandBinding(
+            model,
+            id,
+            ctx.dataAccess.services.postgrestClient,
+            ctx?.params?.spaceCatId,
+          ),
+        },
+      ),
+      ACTIVATE_BRAND_WORKSPACE_JOB_TYPE,
+      { brandId: brandUuid, wasPending: false },
     );
+    if (bareEnsured.outcome) {
+      return bareEnsured.outcome;
+    }
+    const bareWorkspaceId = bareEnsured.workspaceId;
     let bareSucceeded = true;
     if (typeof brand.setStatus === 'function') {
       brand.setStatus('active');
@@ -304,6 +405,14 @@ export async function runActivateMarkets({
   if (markets.length > maxMarkets) {
     throw new ErrorWithStatusCode(`markets must not exceed ${maxMarkets} entries`, 400);
   }
+  // completeOnboarding of a brand with no workspace: every 400 above and in the markets check
+  // already ran, so a bad request still fails here, before anything is enqueued.
+  if (completeOnboarding && await needsProvisioning()) {
+    return unresolvedWorkspaceOutcome(
+      ACTIVATE_MARKETS_JOB_TYPE,
+      { brandId: brandUuid, orgId: ctx?.params?.spaceCatId, requestBody: body },
+    );
+  }
   // Read brand-level configuration once and apply it to every market.
   const brandAliases = await getBrandAliases(
     brandUuid,
@@ -323,9 +432,19 @@ export async function runActivateMarkets({
   // Ensure the sub-workspace ONCE for the whole batch, then create each market against the
   // resolved workspace. (Calling ensureSubworkspace per market would re-poll N times —
   // seconds of redundant settling that risks the Lambda timeout.)
-  const workspaceId = completeOnboarding
-    ? await ensureActivationSubworkspace(undefined)
-    : await ensureSubworkspace(
+  let workspaceId;
+  if (completeOnboarding) {
+    const ensured = await ensureOrRepair(
+      ensureActivationSubworkspace,
+      ACTIVATE_MARKETS_JOB_TYPE,
+      { brandId: brandUuid, orgId: ctx?.params?.spaceCatId, requestBody: body },
+    );
+    if (ensured.outcome) {
+      return ensured.outcome;
+    }
+    ({ workspaceId } = ensured);
+  } else {
+    workspaceId = await ensureSubworkspace(
       transport,
       brand,
       auth.parentWorkspaceId ?? '',
@@ -334,13 +453,17 @@ export async function runActivateMarkets({
       brandPointerReloader(ctx, auth.brandUuid),
       {
         brandCollection: ctx?.dataAccess?.Brand,
+        env: ctx?.env,
+        postgrestClient: ctx?.dataAccess?.services?.postgrestClient,
         persistBinding: (model, id) => persistSemrushBrandBinding(
           model,
           id,
           ctx.dataAccess.services.postgrestClient,
+          ctx?.params?.spaceCatId,
         ),
       },
     );
+  }
   // LLMO-6554: resolved ONCE for the whole batch (same brand, so every market
   // in this request gets the same default) — mirrors whichever models the
   // brand's existing markets already track, falling back to the canonical

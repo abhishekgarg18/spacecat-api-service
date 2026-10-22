@@ -11,11 +11,15 @@
  */
 
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { ctx } from './harness.js';
 import { resetPostgres } from './seed.js';
 import { resetSemrushMocks } from './setup.js';
-import { ORG_1_ID, BRAND_1_ID, SITE_1_ID } from '../shared/seed-ids.js';
+import {
+  ORG_1_ID, BRAND_1_ID, SITE_1_ID, SERENITY_MOCK_WORKSPACE_ID,
+} from '../shared/seed-ids.js';
 import { POSTGREST_WRITER_JWT } from '../shared/postgrest-jwt.js';
+import { stubProvisioningEnqueue, SEMRUSH_AUDIENCE_HEADERS } from '../shared/helpers/provisioning-enqueue-stub.js';
 
 const POSTGREST_URL = `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`;
 const BASE = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}`;
@@ -46,6 +50,10 @@ const readBrand = async () => (await databaseRequest(`brands?id=eq.${BRAND_1_ID}
 const patchBrand = (updates) => databaseRequest(`brands?id=eq.${BRAND_1_ID}`, {
   method: 'PATCH', body: JSON.stringify(updates),
 });
+// Market-bearing activation is synchronous only for a brand already bound to a workspace.
+const bindMockWorkspace = () => patchBrand({
+  semrush_sub_workspace_id: SERENITY_MOCK_WORKSPACE_ID,
+});
 
 describe('Serenity API - Slack pending onboarding', function slackOnboardingSuite() {
   this.timeout(60000);
@@ -63,6 +71,7 @@ describe('Serenity API - Slack pending onboarding', function slackOnboardingSuit
   });
 
   it('creates live projects, retains the Slack primary site, and persists active only on success', async () => {
+    await bindMockWorkspace();
     const initial = await ctx.httpClient.admin.get(BASE);
     expect(initial.status).to.equal(200);
     expect(initial.body).to.include({
@@ -90,6 +99,7 @@ describe('Serenity API - Slack pending onboarding', function slackOnboardingSuit
   });
 
   it('keeps a partially provisioned real row pending and reuses live projects on retry', async () => {
+    await bindMockWorkspace();
     const response = await ctx.httpClient.admin.post(`${BASE}/serenity/activate`, {
       ...input,
       markets: [...input.markets, { market: 'ZZ', languageCode: 'en' }],
@@ -107,6 +117,29 @@ describe('Serenity API - Slack pending onboarding', function slackOnboardingSuit
     expect((await readBrand()).status).to.equal('active');
     expect(await databaseRequest(`brand_to_semrush_projects?brand_id=eq.${BRAND_1_ID}`))
       .to.have.length(1);
+  });
+
+  it('answers 202 for an unbound pending Slack brand and leaves it pending without a workspace', async () => {
+    const sandbox = sinon.createSandbox();
+    const { sendMessage } = stubProvisioningEnqueue(sandbox);
+    let response;
+    try {
+      response = await ctx.httpClient.admin.post(
+        `${BASE}/serenity/activate`,
+        input,
+        SEMRUSH_AUDIENCE_HEADERS,
+      );
+    } finally {
+      sandbox.restore();
+    }
+    expect(response.status, JSON.stringify(response.body)).to.equal(202);
+    expect(response.body.jobId).to.be.a('string').and.not.empty;
+    expect(sendMessage).to.have.been.calledOnce;
+    expect(await readBrand()).to.include({
+      status: 'pending', semrush_sub_workspace_id: null, site_id: SITE_1_ID,
+    });
+    expect(await databaseRequest(`brand_to_semrush_projects?brand_id=eq.${BRAND_1_ID}`))
+      .to.have.length(0);
   });
 
   it('rejects a non-Slack pending brand without provisioning or changing its row', async () => {

@@ -12,6 +12,8 @@
 
 import { composeBaseURL, hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 
+import { ErrorWithStatusCode } from './utils.js';
+import { ERROR_CODES } from './serenity/errors.js';
 import { SERENITY_BRAND_SITE_TYPE } from './serenity/site-linkage.js';
 import { normalizeBrandName } from './normalize-brand-name.js';
 import {
@@ -52,23 +54,6 @@ function brandLookupError(message, cause) {
   return Object.assign(new Error(message, { cause }), {
     brandLookupCategory: 'postgrest_failure',
   });
-}
-
-/**
- * Persist the Semrush pointer without changing customer configuration geography,
- * then refresh the shared Brand model for subsequent status saves.
- */
-export async function persistSemrushBrandBinding(brand, workspaceId, postgrestClient) {
-  const { data, error } = await postgrestClient
-    .from('brands')
-    .update({ semrush_sub_workspace_id: workspaceId })
-    .eq('id', brand.getId())
-    .select('semrush_sub_workspace_id')
-    .single();
-  if (error || !data) {
-    throw new Error(`Failed to persist brand binding: ${error?.message ?? 'brand not found'}`);
-  }
-  brand.setSemrushSubWorkspaceId(data.semrush_sub_workspace_id);
 }
 
 /**
@@ -489,6 +474,7 @@ const mapAssociatedBrandsToV2 = (rows, includeCandidates = false) => (rows || []
  */
 function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
   const { urls, siteIds } = mapBrandUrlsToV2(row.brand_urls, row.brand_sites, includeCandidates);
+  const isLive = row.status !== 'deleted' && row.status !== 'ignored';
   return {
     id: row.id,
     name: row.name,
@@ -499,6 +485,19 @@ function mapDbBrandToV2(row, { includeCandidates = false } = {}) {
     // sub-workspace minted yet). Consumers use it to scope per-brand Semrush
     // views to the sub-workspace.
     semrushSubWorkspaceId: row.semrush_sub_workspace_id ?? null,
+    // Read-only: the brand's async Semrush provisioning state (pending | ready | failed), the same
+    // CAS state the provisioning worker reads/writes. Null for a brand that never went through an
+    // async attempt (synchronous create, or created before the columns existed), and always null
+    // for non-live brands (deleted/ignored), whose provisioning state is meaningless.
+    semrushProvisioningStatus: isLive ? (row.semrush_provisioning_status || null) : null,
+    // Read-only: failure detail of the last failed attempt; null unless status is 'failed'
+    // (and null for non-live brands).
+    semrushProvisioningError: isLive && row.semrush_provisioning_status === 'failed'
+      ? (row.semrush_provisioning_error || null) : null,
+    // Read-only: when the CURRENT attempt began; null when none is in flight (and for non-live
+    // brands). Clients must use this, not `updatedAt` (bumped by a trigger on any brand edit),
+    // to judge a stuck attempt.
+    semrushProvisioningStartedAt: isLive ? (row.semrush_provisioning_started_at || null) : null,
     // Read-only: deferred Semrush provisioning data for a pending (draft) brand
     // (serenity dual-mode). Object { primaryUrl, markets: [{ market,
     // languageCode }] } the wizard collected before provisioning; null once
@@ -742,7 +741,7 @@ async function findExistingBrandByName(
 ) {
   let query = postgrestClient
     .from('brands')
-    .select('id, site_id, status, semrush_sub_workspace_id, created_by')
+    .select('id, site_id, status, semrush_sub_workspace_id, created_by, semrush_provisioning_status')
     .eq('organization_id', organizationId)
     .eq('name', name);
   if (!includeDeleted) {
@@ -2691,6 +2690,20 @@ export async function upsertBrand({
     ? 'pending'
     : requestedStatus;
 
+  // LLMO-8443 O-2: a pending brand whose provisioning attempt is live has no pointer yet; an
+  // upsert must not promote it to active (an active brand without a workspace is the state the
+  // async worker exists to prevent). The worker promotes it when it binds.
+  if (status === 'active' && existing?.status === 'pending'
+    && existing.semrush_provisioning_status === 'pending'
+    && existing.semrush_sub_workspace_id == null && !changingWorkspace) {
+    const err = new Error(
+      `Brand "${brand.name}" is still provisioning its Semrush sub-workspace; retry once it completes.`,
+    );
+    err.status = 409;
+    err.code = 'brand_provisioning_in_progress';
+    throw err;
+  }
+
   // LLMO-5587: a by-name upsert that resolves onto an existing *active* brand must
   // not silently demote it to pending — that is the express.adobe.com vector (a
   // create/re-upsert colliding on (org, name) with a stale/pending status). Intentful
@@ -3647,4 +3660,1021 @@ export async function listRegions(postgrestClient) {
     throw new Error(`Failed to list regions: ${error.message}`);
   }
   return data || [];
+}
+
+// =============================================================================
+// Async Semrush sub-workspace provisioning state machine (LLMO-7352 / LLMO-8443)
+// =============================================================================
+//
+// Columns (mysticat-data-service 20260916000000 / 20260916000100, in prod):
+// semrush_provisioning_{status,attempt_id,started_at,job_id,error,candidate_workspace_id}.
+//
+// What `semrush_provisioning_status` MEANS (R2-N6 decision): the liveness of the LATEST
+// provisioning OPERATION on the brand (pending = an operation is in flight, ready = it settled,
+// failed = it ended without a confirmed workspace, incl. cancelled). It is NOT brand lifecycle
+// state - that is `brands.status`. Because the attempt is also the per-request mutex
+// (`startProvisioningAttempt` flips even a healthy brand to `pending` for an Add Market), a
+// reader that surfaces it to users must (a) ignore it for non-live brands (deleted/ignored),
+// (b) not paint `PROVISIONING_CANCELLED_ERROR` as a setup failure, and (c) treat `ready` as
+// "nothing to show". (a) is discharged by the brand mapper (`mapDbBrandToV2`), which returns
+// null for the three read-only DTO fields when the brand is deleted/ignored. (b) and (c) remain
+// consumer obligations: the mapper still emits the raw error text and `ready`, so they are owed
+// BEFORE the worker is enabled.
+//
+// Every write below is an attempt-id-scoped compare-and-set evaluated by Postgres on the UPDATE
+// itself: a stale/superseded attempt matches ZERO rows (`false`), it never overwrites a winner.
+// Callers treat `false` as "stand down", not as an error.
+
+/** Recorded on a cancelled attempt; lets a reader tell a cancellation from a real failure. */
+export const PROVISIONING_CANCELLED_ERROR = 'Brand was deleted or deactivated while a '
+  + 'provisioning attempt was in flight; the attempt was cancelled';
+
+/**
+ * A `pending` attempt older than this is presumed dead. The worker's bounded backoff tops out
+ * around ~2.5 minutes of legitimate `pending` time, so 10 minutes only ever reclaims a row
+ * whose own failure-recording also failed (or a crash-looped DLQ message).
+ */
+export const PROVISIONING_STALE_THRESHOLD_MS = 10 * 60 * 1000;
+
+const POSTGRES_CHECK_VIOLATION = '23514';
+const POSTGRES_UNIQUE_VIOLATION = '23505';
+
+// Includes the candidate column (R1-F7 / GAP 2: "written but never read back") so a stale hop can
+// tell whether its own candidate is the one the brand is currently using, and `organization_id`,
+// which the promotion's ownership/parent checks need. The candidate column keeps its single
+// meaning (a workspace id, NULL until persisted): it is deliberately NOT overloaded as a budget.
+const PROVISIONING_SELECT = 'id, organization_id, semrush_provisioning_status, '
+  + 'semrush_provisioning_attempt_id, semrush_provisioning_job_id, '
+  + 'semrush_provisioning_started_at, semrush_provisioning_candidate_workspace_id, '
+  + 'semrush_provisioning_replacement_attempt_id, '
+  + 'semrush_sub_workspace_id, status, site_id, updated_at';
+
+function requirePostgrest(postgrestClient) {
+  if (!postgrestClient?.from) {
+    throw new Error('PostgREST client is required');
+  }
+}
+
+/**
+ * Reads a brand's async-provisioning state. Plain read (no CAS).
+ *
+ * @param {string} brandId
+ * @param {object} postgrestClient
+ * @returns {Promise<object|null>} camelCase state, or null if the brand does not exist.
+ * @throws {Error} on a PostgREST failure, with the Postgres SQLSTATE preserved on `err.code`
+ *   (R1-F1: the guard must be able to tell 42703 from a transient failure).
+ */
+export async function getBrandProvisioningState(brandId, postgrestClient) {
+  requirePostgrest(postgrestClient);
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .select(PROVISIONING_SELECT)
+    .eq('id', brandId)
+    .maybeSingle();
+
+  if (error) {
+    const err = new Error(`Failed to read brand provisioning state: ${error.message}`);
+    err.code = error.code;
+    throw err;
+  }
+  if (!data) {
+    return null;
+  }
+  return {
+    id: data.id,
+    organizationId: data.organization_id,
+    status: data.status,
+    siteId: data.site_id,
+    semrushSubWorkspaceId: data.semrush_sub_workspace_id,
+    provisioningStatus: data.semrush_provisioning_status,
+    provisioningAttemptId: data.semrush_provisioning_attempt_id,
+    provisioningJobId: data.semrush_provisioning_job_id,
+    provisioningStartedAt: data.semrush_provisioning_started_at,
+    provisioningCandidateWorkspaceId: data.semrush_provisioning_candidate_workspace_id,
+    provisioningReplacementAttemptId: data.semrush_provisioning_replacement_attempt_id,
+    updatedAt: data.updated_at,
+  };
+}
+
+// Workspace ids are interpolated into PostgREST `or=` filter strings, so only this shape is
+// ever allowed there.
+const isFilterSafeWorkspaceId = (workspaceId) => hasText(workspaceId)
+  && /^[\w-]+$/.test(workspaceId);
+
+function requireOrganizationId(organizationId, fnName) {
+  if (!hasText(organizationId)) {
+    throw new Error(`organizationId is required for ${fnName}`);
+  }
+}
+
+/**
+ * Persist the Semrush pointer without changing customer configuration geography,
+ * then refresh the shared Brand model for subsequent status saves.
+ */
+export async function persistSemrushBrandBinding(
+  brand,
+  workspaceId,
+  postgrestClient,
+  organizationId,
+) {
+  // The brand entity maps no organization_id (brand.schema.js), so the tenant comes from the
+  // caller; a missing one must fail closed rather than fall back to a brand-id-only write.
+  requireOrganizationId(organizationId, 'persistSemrushBrandBinding');
+  // The id is interpolated into an `or=` filter; Semrush returns it, so it is shape-checked.
+  if (!isFilterSafeWorkspaceId(workspaceId)) {
+    throw new Error('Failed to persist brand binding: workspace id has an unexpected shape');
+  }
+  // Write-once: the async worker promotes the canonical pointer under a CAS, and this path must
+  // not clobber a pointer another writer bound meanwhile. Re-binding the same id is a no-op.
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({ semrush_sub_workspace_id: workspaceId })
+    .eq('id', brand.getId())
+    .eq('organization_id', organizationId)
+    .or(`semrush_sub_workspace_id.is.null,semrush_sub_workspace_id.eq.${workspaceId}`)
+    .select('semrush_sub_workspace_id')
+    .maybeSingle();
+  if (error) {
+    throw new Error(`Failed to persist brand binding: ${error.message}`);
+  }
+  if (!data) {
+    const err = new Error('The brand was bound to a different Semrush workspace in the meantime - reload and retry.');
+    err.status = 409;
+    err.code = 'brand_binding_conflict';
+    throw err;
+  }
+  brand.setSemrushSubWorkspaceId(data.semrush_sub_workspace_id);
+}
+
+/**
+ * Persists the attempt's FIRST candidate (non-canonical) workspace id, right after
+ * create-or-adopt resolves. CAS on attempt id + `pending` + candidate still NULL: two
+ * concurrent deliveries of the same first hop cannot both win (the loser must clean up its own
+ * freshly created workspace and may read the winner's id back via getBrandProvisioningState).
+ * Idempotent for the SAME workspace id (candidate NULL or already equal to it), so a redelivered
+ * hop that re-adopts the workspace it already registered is not mistaken for a competing one.
+ *
+ * Carries the same organization and brand-lifecycle (`status IN pending/active`) predicates as
+ * promote/rotate/begin/cancel, so a late hop can never register a candidate against a deleted
+ * brand or another organization's brand.
+ *
+ * @returns {Promise<boolean>} true if the write landed, false if the CAS was rejected.
+ */
+export async function persistProvisioningCandidate({
+  brandId, organizationId, attemptId, candidateWorkspaceId, postgrestClient,
+}) {
+  requirePostgrest(postgrestClient);
+  requireOrganizationId(organizationId, 'persistProvisioningCandidate');
+  if (!isFilterSafeWorkspaceId(candidateWorkspaceId)) {
+    throw new Error('candidateWorkspaceId has an unexpected shape; refusing to persist');
+  }
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({ semrush_provisioning_candidate_workspace_id: candidateWorkspaceId })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', attemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .in('status', ['pending', 'active'])
+    .or(`semrush_provisioning_candidate_workspace_id.is.null,semrush_provisioning_candidate_workspace_id.eq.${candidateWorkspaceId}`)
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to persist provisioning candidate: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Drains the PREVIOUS attempt's leftover candidate so the current attempt can persist its own.
+ * {@link beginProvisioningAttempt} deliberately leaves the column alone, and
+ * {@link persistProvisioningCandidate} refuses any workspace id other than NULL or its own, so a
+ * first hop that skips this call stands down on every Retry.
+ *
+ * Scoped to the EXACT stale id as well as the attempt: two deliveries of the same hop share an
+ * attempt id, and a late one must not wipe the candidate its sibling has already persisted.
+ * `false` means there was nothing to drain (already cleared by a sibling, superseded, or the
+ * column holds a different id) - the caller proceeds to persist either way and lets that CAS
+ * decide.
+ *
+ * @returns {Promise<boolean>} true if the stale candidate was cleared.
+ */
+export async function clearAbandonedProvisioningCandidate({
+  brandId, organizationId, attemptId, staleCandidateWorkspaceId, postgrestClient,
+}) {
+  requirePostgrest(postgrestClient);
+  requireOrganizationId(organizationId, 'clearAbandonedProvisioningCandidate');
+  if (!hasText(staleCandidateWorkspaceId)) {
+    throw new Error('staleCandidateWorkspaceId is required to clear an abandoned candidate');
+  }
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({ semrush_provisioning_candidate_workspace_id: null })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', attemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .in('status', ['pending', 'active'])
+    .eq('semrush_provisioning_candidate_workspace_id', staleCandidateWorkspaceId)
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to clear abandoned provisioning candidate: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * ONE-SHOT REPLACEMENT BY ATTEMPT-ID ROTATION (GAP 1+2, Decision B).
+ *
+ * When a FRESHLY CREATED candidate settles to a terminal-failed status on an activate /
+ * createMarket attempt, the worker may spend the operation's single replacement. The budget is
+ * spent by CAS-rotating the brand's `semrush_provisioning_attempt_id` from `oldAttemptId` to
+ * `newAttemptId` while the attempt is still `pending`. Order is load-bearing and must be:
+ *
+ *   rotate  ->  allocate the replacement upstream  ->  persistProvisioningCandidate  ->
+ *   enqueue the next hop (carrying `newAttemptId` and `replacementConsumed: true`)
+ *
+ * Why this closes SQS at-least-once redelivery: every CAS in this file keys on the attempt id, so
+ * once rotated, a redelivery of the rotating hop - or of any earlier hop - carries the OLD id and
+ * fails every write and the worker's currency check, and two concurrent deliveries of the
+ * rotating hop race this one CAS (exactly one wins, the loser stands down BEFORE it can allocate).
+ * Rotating first also means a deactivate/delete that already cancelled the attempt (status no
+ * longer `pending`) makes this CAS fail, so no replacement shell is ever created for a cancelled
+ * brand. The brand-lifecycle predicate (`status IN pending/active`, same as promote and begin)
+ * closes the case where the cancel itself was lost: a soft-deleted brand still has provisioning
+ * status `pending`, and this predicate alone then refuses the rotation.
+ *
+ * "Replacement consumed" lives in the NEXT hop's job metadata under the new id; a user Retry goes
+ * through {@link startProvisioningAttempt}, whose metadata has no such flag (fresh budget).
+ * Crash recovery is by staleness: this write deliberately does NOT refresh
+ * `semrush_provisioning_started_at`, so the whole operation, replacement included, stays bounded
+ * by {@link PROVISIONING_STALE_THRESHOLD_MS}. A crash after the rotate leaves at most one
+ * stranded shell, then the guard reclaims the row and a user Retry starts clean.
+ *
+ * Clears the failed candidate (so persistProvisioningCandidate's `.is(null)` mutex works for the
+ * replacement) and the job id (the next hop records its own).
+ *
+ * @param {object} params
+ * @param {string} params.organizationId
+ * @param {string} params.brandId
+ * @param {string} params.oldAttemptId
+ * @param {string} params.newAttemptId - freshly minted by the caller.
+ * @param {boolean} params.replacementConsumed - from the hop metadata; true is refused.
+ * @param {object} params.postgrestClient
+ * @returns {Promise<boolean>} true if this caller now owns the rotated attempt; false means
+ *   stand down (superseded, cancelled, or another delivery already rotated).
+ * @throws {Error} when `replacementConsumed` is true (the budget is spent; caller bug).
+ */
+export async function rotateProvisioningAttemptForReplacement({
+  organizationId, brandId, oldAttemptId, newAttemptId, replacementConsumed, postgrestClient,
+}) {
+  requirePostgrest(postgrestClient);
+  if (replacementConsumed) {
+    throw new Error('The replacement budget for this provisioning operation is already spent');
+  }
+  // Interpolated into an `or=` filter below.
+  if (!isFilterSafeWorkspaceId(oldAttemptId)) {
+    throw new Error('oldAttemptId has an unexpected shape; refusing to rotate');
+  }
+
+  // Persisted budget: the rotated-in attempt is recorded as the operation's replacement, so the
+  // budget is spent iff the column equals the CURRENT attempt id. A user Retry mints a new
+  // attempt id and so starts with a fresh budget. PostgREST cannot compare two columns, hence
+  // the `neq.<oldAttemptId>` form (neq never matches NULL, so `is.null` is a separate disjunct).
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({
+      semrush_provisioning_attempt_id: newAttemptId,
+      semrush_provisioning_replacement_attempt_id: newAttemptId,
+      semrush_provisioning_candidate_workspace_id: null,
+      semrush_provisioning_job_id: null,
+    })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', oldAttemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .in('status', ['pending', 'active'])
+    .or(`semrush_provisioning_replacement_attempt_id.is.null,semrush_provisioning_replacement_attempt_id.neq.${oldAttemptId}`)
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to rotate provisioning attempt: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Detaches a dead workspace from the brand's canonical pointer (§3b D1-D6). CAS on organization,
+ * attempt id, lifecycle (`status IN pending/active`), `pending` provisioning status and the pointer
+ * still being EXACTLY `workspaceId`, so a concurrent promote or a different pointer is never
+ * overwritten.
+ *
+ * - `'replacement'` (attempt live): clears the pointer, status stays `pending`. The only caller is
+ *   the provisioning worker, which has already established (empty-workspace probe plus the
+ *   replaceable-shell check) that the pointer is dead.
+ *
+ * There is deliberately no request-time disconnect: `semrush_provisioning_status = 'failed'` does
+ * not imply the pointer is dead (admission refusal after a successful provision leaves a healthy,
+ * populated workspace bound). A repair request only mints an attempt; the worker decides, and
+ * fails closed with the pointer left bound. Never add a caller that detaches on the strength of
+ * the status alone.
+ *
+ * The caller MUST call `clearBrandWorkspaceCache()` after a `true` result (not done here: the
+ * resolver imports this module's neighbours, and importing it back would create a cycle).
+ *
+ * @returns {Promise<boolean>} true if the pointer was cleared, false if the CAS matched no row.
+ * @throws {Error} on a malformed workspace id, an unknown reason, or a database error.
+ */
+export async function disconnectProvisioningPointer({
+  brandId, organizationId, attemptId, workspaceId, reason, postgrestClient, updatedBy = 'system',
+}) {
+  requirePostgrest(postgrestClient);
+  requireOrganizationId(organizationId, 'disconnectProvisioningPointer');
+  if (!isFilterSafeWorkspaceId(workspaceId)) {
+    throw new Error('workspaceId has an unexpected shape; refusing to disconnect');
+  }
+  if (reason !== 'replacement') {
+    throw new Error(`Unknown disconnect reason: ${reason}`);
+  }
+
+  const patch = {
+    semrush_sub_workspace_id: null,
+    updated_by: updatedBy,
+    // The dead pointer may also be recorded as this attempt's candidate (existing-pointer fast
+    // path); leaving it would make the replacement's own persist refuse a different id.
+    semrush_provisioning_candidate_workspace_id: null,
+  };
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update(patch)
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', attemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .in('status', ['pending', 'active'])
+    .eq('semrush_sub_workspace_id', workspaceId)
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to disconnect provisioning pointer: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Pure: given every brand row that references workspace W (canonical pointer or persisted
+ * candidate), may the hop dispatched with `attemptId` for `brandId` empty W?
+ *
+ * W is off-limits when it is bound to anything other than this hop's own, still-unpromoted
+ * attempt: another brand's row, this brand's canonical pointer (live workspace, including an own
+ * attempt that already reached `ready`), or the persisted candidate of a DIFFERENT attempt
+ * (a rotated attempt or a user Retry that adopted W by family-title match).
+ *
+ * @param {object} params
+ * @param {Array<object>} params.rows - raw `brands` rows referencing W.
+ * @param {string} params.brandId
+ * @param {string} params.attemptId
+ * @param {string} params.workspaceId
+ * @returns {boolean}
+ */
+export function isCandidateUnboundForCleanup({
+  rows, brandId, attemptId, workspaceId,
+}) {
+  return rows.every((r) => r.id === brandId
+    && r.semrush_sub_workspace_id !== workspaceId
+    && (r.semrush_provisioning_candidate_workspace_id !== workspaceId
+      || r.semrush_provisioning_attempt_id === attemptId));
+}
+
+/**
+ * Ownership check to run IMMEDIATELY BEFORE a hop empties a workspace it believes it owns
+ * (R1-F2 / adopt-by-title hazard). `freshlyCreated` is a creation-time fact; by cleanup time a
+ * rotated attempt or a user Retry may have adopted the same workspace by family-title match
+ * (the adoption filter only excludes workspaces claimed by a CANONICAL pointer), so emptying it
+ * would delete a workspace another attempt holds.
+ *
+ * FAILS CLOSED: any read error (or an unusable client) returns false - an unanswered ownership
+ * question is never evidence the workspace is unclaimed. Residual window: an adoption that
+ * lands between this read and the emptying call; harmless in practice because projects only
+ * exist after that attempt promotes (a full poll hop later) and emptying only deletes projects.
+ *
+ * @param {object} params
+ * @param {string} params.brandId
+ * @param {string} params.attemptId - the cleaning hop's own attempt id.
+ * @param {string} params.workspaceId - the workspace the hop wants to empty.
+ * @param {object} params.postgrestClient
+ * @param {object} [params.log]
+ * @returns {Promise<boolean>} true only when W is confirmed unbound (safe to empty).
+ */
+export async function isCandidateSafeToCleanUp({
+  brandId, attemptId, workspaceId, postgrestClient, log,
+}) {
+  if (!isFilterSafeWorkspaceId(workspaceId)) {
+    return false;
+  }
+  try {
+    requirePostgrest(postgrestClient);
+    const { data, error } = await postgrestClient
+      .from('brands')
+      .select('id, semrush_sub_workspace_id, semrush_provisioning_attempt_id, semrush_provisioning_candidate_workspace_id')
+      .or(`semrush_sub_workspace_id.eq.${workspaceId},semrush_provisioning_candidate_workspace_id.eq.${workspaceId}`);
+    if (error || !Array.isArray(data)) {
+      throw new Error(error?.message ?? 'unreadable ownership listing');
+    }
+    return isCandidateUnboundForCleanup({
+      rows: data, brandId, attemptId, workspaceId,
+    });
+  } catch (error) {
+    log?.warn?.('brands-storage: could not confirm workspace ownership; skipping cleanup', {
+      brandId, attemptId, error: error?.message,
+    });
+    return false;
+  }
+}
+
+/**
+ * Records the async_jobs id driving the CURRENT attempt (first hop and every self-requeue).
+ * Same attempt-id + `pending` + organization + `status IN pending/active` CAS as every other
+ * write.
+ *
+ * @returns {Promise<boolean>} true if the write landed, false if the CAS was rejected.
+ */
+export async function updateProvisioningJobId({
+  brandId, organizationId, attemptId, jobId, postgrestClient,
+}) {
+  requirePostgrest(postgrestClient);
+  requireOrganizationId(organizationId, 'updateProvisioningJobId');
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({ semrush_provisioning_job_id: jobId })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', attemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .in('status', ['pending', 'active'])
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to update provisioning job id: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Terminal promotion to READY: writes the CANONICAL `semrush_sub_workspace_id` and, when safe,
+ * flips the brand active - one atomic CAS.
+ *
+ * - Attempt id + `pending` (a stale attempt matches nothing).
+ * - `organization_id` (ownership; GAP 5): the brand must still belong to the org the worker was
+ *   dispatched for.
+ * - `status IN ('pending','active')` (R1-F3): never resurrect a deleted/ignored brand.
+ * - Parent (GAP 5): `brands` carries no parent column - the parent lives on
+ *   `organizations.semrush_workspace_id`, and PostgREST cannot filter an UPDATE through a join -
+ *   so the parent is verified by reading the org row IMMEDIATELY before the CAS and comparing to
+ *   `parentWorkspaceId` (the parent the worker created/adopted the candidate under). This shrinks
+ *   the TOCTOU window from the whole self-requeue chain (~155 s) to the gap between two
+ *   statements; closing it fully needs a trigger/RPC (data-service change), not done here.
+ * - A 23514 on `chk_active_brand_has_site_id` becomes a typed 400 (R1-F5); `hasSiteAnchor`
+ *   normally prevents it, this covers the unlink race.
+ * - The canonical pointer is WRITE-ONCE: the CAS only matches while it is NULL or already equals
+ *   `workspaceId` (same rule as upsertBrand). Without it a renamed brand (title no longer
+ *   matches, so a fresh workspace is created) would be re-pointed and its old, undeletable
+ *   workspace orphaned with every market project.
+ * - The CAS also requires the row's persisted candidate to equal `workspaceId`, so only the
+ *   workspace this row itself registered can be promoted (never an id that merely arrived in job
+ *   metadata after a rotation cleared the candidate).
+ * - Order (F12): attempt ownership is evaluated FIRST (a superseded/cancelled hop returns false
+ *   and stands down - it never sees the parent check), then the parent check (409), then, only
+ *   when this write flips the brand active, the same two admission asserts every other
+ *   pending->active path runs (F2). A definitive admission rejection (an error carrying an HTTP
+ *   status) FAILS the attempt terminally with a sanitized reason and returns false; a transient
+ *   read error (no status) is rethrown with the attempt left `pending`.
+ * - The candidate column and start time are cleared: the attempt (and its replacement budget)
+ *   is over.
+ *
+ * @param {object} params
+ * @param {string} params.brandId
+ * @param {string} params.organizationId
+ * @param {string} params.attemptId
+ * @param {string} params.workspaceId - the CONFIRMED-ready workspace to make canonical.
+ * @param {string} params.parentWorkspaceId - parent the candidate was created/adopted under.
+ * @param {boolean} params.hasSiteAnchor
+ * @param {object} params.postgrestClient
+ * @param {string} [params.updatedBy]
+ * @param {object} [params.log] - structured logger for the admission asserts (default console).
+ * @returns {Promise<'promoted'|'superseded'|'admission-refused'|'pointer-refused'>}
+ *   - `'promoted'`: the CAS landed.
+ *   - `'superseded'`: the attempt was superseded/cancelled, or the brand is deleted/in another
+ *     org/has a different candidate: the caller cleans up ITS OWN fresh candidate only, gated by
+ *     isCandidateSafeToCleanUp.
+ *   - `'admission-refused'`: admission refused the activation; the attempt is already `failed`
+ *     (read the state for the reason).
+ *   - `'pointer-refused'`: the attempt is still ours but the canonical pointer is set to a
+ *     DIFFERENT workspace (the write-once fence). Callers must alert, never log at info: a silent
+ *     refusal is what made the fence worse than the bug it fixed. Resolved by one extra read on
+ *     the lost-CAS path only, so it is TOCTOU-best-effort: a lost race can still read as
+ *     `'superseded'`.
+ * @throws {ErrorWithStatusCode} 409 `semrushParentMismatch` when the org's parent workspace no
+ *   longer equals `parentWorkspaceId` (the attempt must fail, not stand down silently);
+ *   409 `semrush_workspace_id_conflict` on the UNIQUE pointer; 400 on the site CHECK.
+ */
+export async function promoteProvisioningReady({
+  brandId, organizationId, attemptId, workspaceId, parentWorkspaceId, hasSiteAnchor,
+  postgrestClient, updatedBy = 'system', log = console,
+}) {
+  requirePostgrest(postgrestClient);
+  if (!hasText(organizationId) || !hasText(parentWorkspaceId)) {
+    throw new Error('organizationId and parentWorkspaceId are required to promote provisioning');
+  }
+  if (!isFilterSafeWorkspaceId(workspaceId)) {
+    throw new Error('workspaceId has an unexpected shape; refusing to promote');
+  }
+
+  const { data: owned, error: ownedError } = await postgrestClient
+    .from('brands')
+    .select('name, status, site_id')
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', attemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .in('status', ['pending', 'active'])
+    .maybeSingle();
+  if (ownedError) {
+    throw new Error(`Failed to verify provisioning attempt ownership: ${ownedError.message}`);
+  }
+  if (!owned) {
+    return 'superseded';
+  }
+
+  const { data: org, error: orgError } = await postgrestClient
+    .from('organizations')
+    .select('semrush_workspace_id')
+    .eq('id', organizationId)
+    .maybeSingle();
+  if (orgError) {
+    throw new Error(`Failed to verify organization parent workspace: ${orgError.message}`);
+  }
+  if (org?.semrush_workspace_id !== parentWorkspaceId) {
+    const err = new ErrorWithStatusCode(
+      'The organization\'s Semrush parent workspace changed during provisioning; the new '
+      + 'sub-workspace cannot be bound.',
+      409,
+    );
+    err.code = ERROR_CODES.SEMRUSH_PARENT_MISMATCH;
+    throw err;
+  }
+
+  if (hasSiteAnchor && owned.status !== 'active') {
+    try {
+      await assertNoDuplicateActiveBrandName({
+        postgrestClient, organizationId, name: owned.name, excludeBrandId: brandId, log,
+      });
+      await assertSharedPrimarySiteEligible({
+        organizationId,
+        siteId: owned.site_id,
+        brandId,
+        semrushSubWorkspaceId: workspaceId,
+        postgrestClient,
+        log,
+      });
+    } catch (admissionError) {
+      if (!admissionError?.status) {
+        throw admissionError;
+      }
+      // The code stays in the log: the error column is customer-visible.
+      log.warn?.('Brand activation refused after provisioning', {
+        brandId, code: admissionError.code, status: admissionError.status,
+      });
+      // eslint-disable-next-line no-use-before-define -- hoisted function declaration
+      await promoteProvisioningFailed({
+        brandId,
+        organizationId,
+        attemptId,
+        error: 'Brand activation was refused after provisioning',
+        postgrestClient,
+      });
+      return 'admission-refused';
+    }
+  }
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({
+      semrush_sub_workspace_id: workspaceId,
+      semrush_provisioning_status: 'ready',
+      semrush_provisioning_started_at: null,
+      semrush_provisioning_candidate_workspace_id: null,
+      semrush_provisioning_error: null,
+      ...(hasSiteAnchor ? { status: 'active' } : {}),
+      updated_by: updatedBy,
+    })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', attemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .in('status', ['pending', 'active'])
+    .eq('semrush_provisioning_candidate_workspace_id', workspaceId)
+    .or(`semrush_sub_workspace_id.is.null,semrush_sub_workspace_id.eq.${workspaceId}`)
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    if (error.code === POSTGRES_UNIQUE_VIOLATION
+      && error.message?.includes('semrush_sub_workspace_id')) {
+      const err = new Error('Workspace id already claimed by another brand/attempt');
+      err.status = 409;
+      err.code = 'semrush_workspace_id_conflict';
+      throw err;
+    }
+    if (error.code === POSTGRES_CHECK_VIOLATION
+      && error.message?.includes('chk_active_brand_has_site_id')) {
+      const err = new Error('Cannot activate a brand without a base site URL');
+      err.status = 400;
+      throw err;
+    }
+    throw new Error(`Failed to promote provisioning to ready: ${error.message}`);
+  }
+  if (data) {
+    return 'promoted';
+  }
+  // The CAS matched no row and PostgREST does not say which predicate failed. One read, on this
+  // lost-CAS path only: a live attempt whose row is still ours but whose canonical pointer is
+  // set to ANOTHER workspace is the pointer fence refusing (alertable), anything else is a
+  // stand-down.
+  const state = await getBrandProvisioningState(brandId, postgrestClient);
+  if (state
+    && state.organizationId === organizationId
+    && state.provisioningAttemptId === attemptId
+    && state.provisioningStatus === 'pending'
+    && hasText(state.semrushSubWorkspaceId)
+    && state.semrushSubWorkspaceId !== workspaceId) {
+    return 'pointer-refused';
+  }
+  return 'superseded';
+}
+
+/**
+ * Terminal promotion to FAILED: records a sanitized reason, leaves the canonical pointer alone,
+ * clears the start time. Attempt id + `pending` + organization CAS. The candidate column is kept
+ * as a diagnostic of which workspace failed.
+ *
+ * `demoteIfUnbound`: ONLY for callers whose operation itself detached the canonical pointer (a
+ * replacement that abandoned a dead pointer and then failed). The CAS cannot tell a pointer this
+ * attempt nulled from a pointer that was never set (an active brand receiving its first
+ * workspace), so the caller owns that distinction. A second CAS scoped to the SAME attempt id
+ * demotes the brand to `pending` so dashboards that filter on active brands keep it visible and
+ * actionable. It never fires while a pointer is still bound, never touches a brand that is
+ * already `pending`, a superseded attempt cannot demote, and a write error is logged, not thrown.
+ * @param {object} [params.log]
+ *
+ * @param {object} params
+ * @param {string} params.brandId
+ * @param {string} params.organizationId
+ * @param {string} params.attemptId
+ * @param {object} params.postgrestClient
+ * @param {string} params.error - sanitized reason (never a raw upstream body or workspace id).
+ * @param {boolean} [params.demoteIfUnbound]
+ * @returns {Promise<boolean>} true if the write landed, false if the CAS was rejected.
+ */
+export async function promoteProvisioningFailed({
+  brandId, organizationId, attemptId, error: failureReason, postgrestClient,
+  demoteIfUnbound = false, log,
+}) {
+  requirePostgrest(postgrestClient);
+  requireOrganizationId(organizationId, 'promoteProvisioningFailed');
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({
+      semrush_provisioning_status: 'failed',
+      semrush_provisioning_started_at: null,
+      semrush_provisioning_error: failureReason,
+    })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_attempt_id', attemptId)
+    .eq('semrush_provisioning_status', 'pending')
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to promote provisioning to failed: ${error.message}`);
+  }
+  // Not gated on the first CAS landing: if an earlier call recorded `failed` and then lost this
+  // write, a retry must still be able to demote. The CAS below pins the attempt id and `failed`,
+  // so it no-ops on any row this attempt does not own.
+  if (demoteIfUnbound) {
+    const { error: demoteError } = await postgrestClient
+      .from('brands')
+      .update({ status: 'pending' })
+      .eq('id', brandId)
+      .eq('organization_id', organizationId)
+      .eq('semrush_provisioning_attempt_id', attemptId)
+      .eq('semrush_provisioning_status', 'failed')
+      .eq('status', 'active')
+      .is('semrush_sub_workspace_id', null)
+      .select('id')
+      .maybeSingle();
+    if (demoteError) {
+      // Log and continue: the failure is already recorded, and throwing would send the caller
+      // into cleanup paths that the terminal branch deliberately refused.
+      log?.error?.('brands-storage: failed to demote the unbound failed brand to pending', {
+        brandId, attemptId, error: demoteError.message,
+      });
+    }
+  }
+  return Boolean(data);
+}
+
+/**
+ * Cancels whichever attempt is `pending` for the brand. Call sites (all via
+ * {@link cancelProvisioningAttemptWithRetry}): brand delete (both sides of the delete, F11),
+ * serenity `deactivate` and the `setBrandStatus` demotion to pending (F3). No attempt
+ * id filter: those callers do not know it, and any in-flight attempt must stop. Scoped to the
+ * organization. A worker hop then stands down because status is no longer `pending`.
+ *
+ * Ordering is per call site. For a DELETE the cancel runs on BOTH sides of the delete (F11): the
+ * brand-lifecycle predicate (`status IN pending/active` on promote, rotate and begin) already
+ * refuses a late hop once the delete landed, the post-delete cancel is the one that survives a
+ * failed delete, and the pre-delete cancel closes the window in which the live brand could still
+ * be promoted. For a DEACTIVATE / demotion the brand stays `pending`, which is inside that
+ * predicate, so the cancel is the only fence and must run BEFORE the status write (#20
+ * serenity.js R1-F3b).
+ * Callers should use {@link cancelProvisioningAttemptWithRetry}.
+ *
+ * @returns {Promise<boolean>} true if a pending attempt was cancelled, false if none.
+ */
+export async function cancelProvisioningAttempt({ organizationId, brandId, postgrestClient }) {
+  requirePostgrest(postgrestClient);
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({
+      semrush_provisioning_status: 'failed',
+      semrush_provisioning_started_at: null,
+      semrush_provisioning_error: PROVISIONING_CANCELLED_ERROR,
+    })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .eq('semrush_provisioning_status', 'pending')
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to cancel provisioning attempt: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+export const CANCEL_PROVISIONING_ATTEMPTS = 3;
+// Waits after try 1 and try 2; back-to-back retries would all hit the same PostgREST blip.
+export const CANCEL_PROVISIONING_BACKOFF_MS = [100, 500];
+
+const defaultSleep = (ms) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
+
+/**
+ * {@link cancelProvisioningAttempt} with up to CANCEL_PROVISIONING_ATTEMPTS tries (R1-F3b, same
+ * bound as #20's deactivate), with a backoff between tries. Never throws (`log` is optional): it
+ * must not block the caller's delete/deactivate.
+ *
+ * Total failure (F10) is logged at error level with the greppable, alertable token
+ * `SEMRUSH_PROVISIONING_CANCEL_FAILED` (precedent: SERENITY_DEACTIVATE_SAVE_DIVERGENCE): an
+ * in-flight attempt may still be live, so it must be visible rather than one ordinary log line.
+ *
+ * @returns {Promise<boolean>} true if the cancel call succeeded (even if nothing was pending),
+ * false if every try failed.
+ */
+export async function cancelProvisioningAttemptWithRetry({
+  organizationId, brandId, postgrestClient, log, sleep = defaultSleep,
+}) {
+  for (let attempt = 1; attempt <= CANCEL_PROVISIONING_ATTEMPTS; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await cancelProvisioningAttempt({ organizationId, brandId, postgrestClient });
+      return true;
+    } catch (cancelError) {
+      const msg = `Could not cancel provisioning attempt for brand ${brandId} (try ${attempt}/${CANCEL_PROVISIONING_ATTEMPTS}): ${cancelError.message}`;
+      if (attempt < CANCEL_PROVISIONING_ATTEMPTS) {
+        log?.warn?.(msg);
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(CANCEL_PROVISIONING_BACKOFF_MS[attempt - 1]);
+      } else {
+        log?.error?.(`SEMRUSH_PROVISIONING_CANCEL_FAILED: ${msg}; an in-flight provisioning attempt may still be live`);
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Mints a NEW attempt (the CAS flip to `pending`) and clears the previous attempt's residue,
+ * EXCEPT the candidate: a still-live hop of the previous attempt may have just registered one,
+ * and wiping it out from under that hop is what let two attempts allocate two shells. The new
+ * attempt's first hop must drain it with {@link clearAbandonedProvisioningCandidate} BEFORE it
+ * persists its own candidate - until then {@link persistProvisioningCandidate} refuses any other
+ * workspace id. A new attempt, e.g. a user Retry, always starts with a FRESH replacement budget.
+ * Refuses a `pending` row and any brand that is not pending/active.
+ *
+ * Do not call this directly from a controller: use {@link startProvisioningAttempt}, which runs
+ * the concurrency guard first.
+ *
+ * @returns {Promise<boolean>} true if the attempt was minted, false otherwise.
+ */
+export async function beginProvisioningAttempt({
+  organizationId, brandId, attemptId, postgrestClient, updatedBy = 'system',
+}) {
+  requirePostgrest(postgrestClient);
+
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({
+      semrush_provisioning_status: 'pending',
+      semrush_provisioning_attempt_id: attemptId,
+      // Staleness is measured from this, never `updated_at` (a trigger bumps that on any edit).
+      semrush_provisioning_started_at: new Date().toISOString(),
+      semrush_provisioning_job_id: null,
+      // The previous failure reason is deliberately kept: a refused repair would otherwise erase
+      // the diagnostic it was triggered by. promoteProvisioningReady clears it on success, a new
+      // failure overwrites it, and the DTO only exposes it while the status is 'failed'.
+      updated_by: updatedBy,
+    })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .in('status', ['pending', 'active'])
+    .or('semrush_provisioning_status.is.null,semrush_provisioning_status.eq.ready,semrush_provisioning_status.eq.failed')
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to begin provisioning attempt: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Best-effort failure marker for a brand row created moments ago in the SAME request whose
+ * {@link beginProvisioningAttempt} threw. Guarded on the row still having NO provisioning
+ * status, so it can never clobber a real attempt.
+ *
+ * @returns {Promise<boolean>} true if recorded.
+ */
+export async function recordFreshBrandProvisioningStartFailure({
+  organizationId, brandId, error: failureReason, postgrestClient,
+}) {
+  requirePostgrest(postgrestClient);
+  const { data, error } = await postgrestClient
+    .from('brands')
+    .update({
+      semrush_provisioning_status: 'failed',
+      semrush_provisioning_started_at: null,
+      semrush_provisioning_error: failureReason,
+    })
+    .eq('id', brandId)
+    .eq('organization_id', organizationId)
+    .is('semrush_provisioning_status', null)
+    .select('id')
+    .maybeSingle();
+  if (error) {
+    throw new Error(`Failed to record provisioning-start failure: ${error.message}`);
+  }
+  return Boolean(data);
+}
+
+/**
+ * Pure staleness decision for a `pending` attempt (R1-F11 / R2-N7).
+ *
+ * Age is measured from `startedAt` (falling back to `updatedAt` only when `startedAt` is
+ * null/undefined - a row from before the column existed). It is STALE (reclaimable) when:
+ * - the timestamp is missing/unparseable (NaN) - an attempt whose clock cannot be read must not
+ *   hold the brand forever (R2-N7); reclaiming is safe because the reconcile is an attempt-id CAS
+ *   and `begin` always writes a valid `startedAt`, so a healthy attempt never lands here;
+ * - it is at least the threshold old;
+ * - it is more than the threshold in the FUTURE (a corrupt/skewed value would otherwise be
+ *   "fresh" indefinitely). Small negative ages (clock skew) are fresh.
+ *
+ * @returns {boolean}
+ */
+export function isProvisioningAttemptStale({ startedAt, updatedAt, now = Date.now() }) {
+  const ageMs = now - Date.parse(String(startedAt ?? updatedAt));
+  return Number.isNaN(ageMs)
+    || ageMs >= PROVISIONING_STALE_THRESHOLD_MS
+    || ageMs < -PROVISIONING_STALE_THRESHOLD_MS;
+}
+
+function provisioningInProgressError() {
+  const err = new ErrorWithStatusCode(
+    'A Semrush sub-workspace provisioning attempt is already in progress for this brand; please retry shortly.',
+    409,
+  );
+  err.code = ERROR_CODES.SEMRUSH_PROVISIONING_IN_PROGRESS;
+  return err;
+}
+
+/**
+ * Concurrency guard: refuses (409) while a FRESH attempt is pending, reconciles a STALE one to
+ * `failed`, no-op otherwise. This is the lazy reconciliation - there is no scheduled sweep.
+ *
+ * Organization-scoped (F13): a brand that belongs to another organization is invisible to the
+ * guard (no-op; {@link beginProvisioningAttempt} then refuses it), and the reconcile write
+ * carries the organization predicate.
+ *
+ * Fails closed on EVERY read error (F14): the error is rethrown with its SQLSTATE preserved and
+ * an unreadable state is never treated as empty. SQLSTATE 42703 (async-provisioning columns
+ * absent) is deliberately NOT a silent no-op any more: {@link beginProvisioningAttempt} cannot
+ * degrade (it would have to mint an attempt on columns that do not exist), so a guard that
+ * degraded merely deferred the same failure to a later, less obvious 500. The columns are live
+ * in prod (data-service v5.161.0), so the degrade had no valid continuation. This supersedes the
+ * "degrade only on 42703" wording of checklist R1-F1; what R1-F1 protects (a transient DB error
+ * is not mistaken for "no attempt") is unchanged.
+ *
+ * @throws {ErrorWithStatusCode} 409 `semrushProvisioningInProgress`.
+ */
+export async function guardAgainstConcurrentProvisioning(
+  brandId,
+  postgrestClient,
+  log,
+  organizationId,
+) {
+  requireOrganizationId(organizationId, 'guardAgainstConcurrentProvisioning');
+  const state = await getBrandProvisioningState(brandId, postgrestClient);
+  if (!state || state.organizationId !== organizationId
+    || state.provisioningStatus !== 'pending') {
+    return;
+  }
+
+  if (!isProvisioningAttemptStale({
+    startedAt: state.provisioningStartedAt, updatedAt: state.updatedAt,
+  })) {
+    throw provisioningInProgressError();
+  }
+
+  log?.warn?.('brands-storage: reconciling a stale pending provisioning attempt', {
+    brandId, attemptId: state.provisioningAttemptId,
+  });
+  const reconciled = await promoteProvisioningFailed({
+    brandId,
+    organizationId,
+    attemptId: state.provisioningAttemptId,
+    error: 'Provisioning attempt went stale (no update within the expected window) and was '
+      + 'reconciled by a later request',
+    postgrestClient,
+  });
+  if (!reconciled) {
+    // Another writer moved the attempt between our read and this CAS; begin's own CAS decides.
+    log?.warn?.('brands-storage: stale-attempt reconcile matched no row (attempt already moved on)', {
+      brandId, attemptId: state.provisioningAttemptId,
+    });
+  }
+}
+
+/**
+ * THE entry point for minting an attempt: runs {@link guardAgainstConcurrentProvisioning} FIRST,
+ * then {@link beginProvisioningAttempt}. The order is load-bearing (idempotency-key + different
+ * name-match path): a retry that re-enters provisioning must be rejected by the guard (409)
+ * instead of minting a new attempt, which would reset the replacement budget.
+ *
+ * @returns {Promise<{staleCandidateWorkspaceId: string|null}>} resolves when the attempt was
+ *   minted. `staleCandidateWorkspaceId` is the previous attempt's leftover candidate (or null):
+ *   put it in the first hop's metadata and drain exactly that id with
+ *   {@link clearAbandonedProvisioningCandidate}. After a successful drain the caller owns
+ *   emptying that workspace (when {@link isCandidateSafeToCleanUp} confirms it is unbound),
+ *   because the superseded attempt's own late cleanup is refused while this attempt holds it.
+ * @throws {ErrorWithStatusCode} 409 `semrushProvisioningInProgress` while an attempt is live
+ *   (including losing the begin race); 404 when the brand is gone/not pending-or-active/not in
+ *   the organization.
+ */
+export async function startProvisioningAttempt({
+  organizationId, brandId, attemptId, postgrestClient, log, updatedBy,
+}) {
+  await guardAgainstConcurrentProvisioning(brandId, postgrestClient, log, organizationId);
+  const begun = await beginProvisioningAttempt({
+    organizationId, brandId, attemptId, postgrestClient, updatedBy,
+  });
+  if (begun) {
+    // After begin's CAS only THIS attempt can write the candidate (old-attempt persists are
+    // refused), so the column is frozen and this read is the exact stale id the first hop must
+    // drain. Carry it in job metadata: a redelivered first hop that re-read the column could
+    // mistake its sibling's freshly persisted candidate for stale and clear it.
+    const after = await getBrandProvisioningState(brandId, postgrestClient);
+    return { staleCandidateWorkspaceId: after?.provisioningCandidateWorkspaceId ?? null };
+  }
+  const state = await getBrandProvisioningState(brandId, postgrestClient);
+  if (!state || state.organizationId !== organizationId
+    || !['pending', 'active'].includes(state.status)) {
+    throw new ErrorWithStatusCode('Brand not found', 404);
+  }
+  throw provisioningInProgressError();
 }

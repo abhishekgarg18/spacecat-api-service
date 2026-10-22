@@ -1452,6 +1452,28 @@ linked Site per distinct market domain.)
 - **`status = 'pending'` is overloaded.** A deactivated brand and a never-finished onboarding both read `pending`; downstream consumers cannot distinguish "off by choice" from "incomplete" on status alone.
 - **IMS-user only.** activate/deactivate (and all `/serenity/*`) require an IMS user token; a non-IMS S2S consumer is refused (401). There is no backend/automation path to activate a Semrush brand today.
 
+## Async provisioning
+
+The sub-workspace for a brand is created by the `serenity-provision-workspace` worker rather than
+inline in the request. The request mints an attempt (`semrush_provisioning_status = 'pending'`) and
+enqueues hop 0; each hop does at most one create-or-adopt call and one status poll, and never sleeps
+in-Lambda.
+
+- **Hops and ladder.** A workspace that is not ready yet makes the hop enqueue a new job with a
+  delay of 5s, 10s, 20s, 40s, 80s (`computeProvisioningBackoffSeconds`), carrying the candidate
+  forward in the job metadata.
+- **Depth cap.** `MAX_PROVISION_REQUEUE_DEPTH = 5`. The hop at depth 5 that still sees "not ready"
+  fails the attempt instead of requeuing (`failed` plus a sanitized `semrush_provisioning_error`).
+- **Stand-downs.** Every write is an attempt-id compare-and-set; a worker that no longer owns the
+  attempt returns `{ provisioningStatus: 'superseded', reason }` and leaves the row alone.
+- **Staleness reclaim.** A `pending` attempt older than 10 minutes is presumed dead. There is no
+  scheduled sweep: the next provisioning request reconciles it to `failed` and starts a new attempt;
+  inside the window it gets `409 semrushProvisioningInProgress`.
+- **Recovery.** Back-date `semrush_provisioning_started_at` past the threshold after inspecting (not
+  clearing) `semrush_provisioning_candidate_workspace_id`. See the operator runbook
+  [llmo-8443-async-provisioning.md](runbooks/llmo-8443-async-provisioning.md), which also lists
+  every `superseded` reason and the `Mysticat/SerenityProvisioning` metrics.
+
 ## Prompt id semantics
 
 `SerenityPrompt.semrushPromptId` is the upstream prompt UUID. The name carries the `semrush` prefix because the value genuinely IS Semrush's identifier — pretending otherwise (calling it `id`) would be misleading. The id changes whenever the prompt is re-created upstream (which happens on every PATCH — see `handleUpdatePrompt`); clients should refetch after a PATCH and use the new id.

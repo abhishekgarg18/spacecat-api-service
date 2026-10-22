@@ -266,6 +266,13 @@ export const ERROR_CODES = Object.freeze({
   // still settle) so a client can tell "give it more time" apart from "this one is dead".
   SUBWORKSPACE_CREATION_FAILED: 'subworkspaceCreationFailed',
   SUBWORKSPACE_CREATION_TIMEOUT: 'subworkspaceCreationTimeout',
+  // Async sub-workspace provisioning (LLMO-7352/LLMO-8443), brands-storage state machine.
+  // IN_PROGRESS: a live attempt already owns the brand (409, retry later).
+  // PARENT_MISMATCH: the organization's parent workspace changed between create/adopt and
+  // promotion, so the candidate is no longer a child of the right parent (409, not retryable
+  // with the same candidate).
+  SEMRUSH_PROVISIONING_IN_PROGRESS: 'semrushProvisioningInProgress',
+  SEMRUSH_PARENT_MISMATCH: 'semrushParentMismatch',
   // Publish-after-populate: the dedicated async AIO publish endpoint rejected project/prompt
   // limits with its contractual 429. Permanent until allocation/configuration changes.
   PUBLISH_QUOTA_EXHAUSTED: 'publishQuotaExhausted',

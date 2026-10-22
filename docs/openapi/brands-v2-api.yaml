@@ -184,6 +184,18 @@ v2-brands-for-org:
       resolution apply, unchanged: an existing non-deleted brand with the requested name is
       the one resolved (no duplicate, no `409`), and a new brand otherwise takes the key's
       derived id. A key whose brand has since been deleted is ignored and never resurrects it.
+      If that attempt's provisioning is still in flight (`semrushProvisioningStatus: pending`)
+      the replay instead returns `202` with the brand's CURRENT in-flight provisioning `jobId`,
+      `jobType` and `jobStatus` (which can belong to a later operation such as an activate or a
+      user Retry, not necessarily the original create), so the client keeps polling that job; it
+      writes nothing, never starts a second attempt, never touches the replacement budget, and
+      the operator pause switch does not apply to it. If the job id is not persisted yet (a brief
+      window right after the first accept) it returns `503` with `Retry-After`
+      (`error: provisioning_job_not_ready`): retry the same key. That `503` lasts only while the
+      attempt is fresh; once the job-less attempt is stale (a crashed attempt) the retry is
+      processed as a normal create and reclaims it. A brand whose provisioning attempt already
+      finished (`ready`/`failed`) is returned as-is with `201`; the outcome is in its
+      `semrushProvisioning*` fields and a replay never starts another attempt.
       The derived id is only assigned on the Semrush create paths (a picked `semrushMarket` or
       the bare Semrush create); for an organization in flat mode the key finds nothing to
       replay and a retry relies on name resolution alone. A blank or whitespace-only header is
@@ -233,6 +245,29 @@ v2-brands-for-org:
           application/json:
             schema:
               $ref: './schemas.yaml#/V2BrandUpdateResponse'
+      '202':
+        description: |
+          Async provisioning accepted (LLMO-8443): a new brand with no market and no
+          existing workspace is persisted as `pending` WITHOUT a workspace id, a
+          provisioning attempt is started and the worker is enqueued. An `Idempotency-Key`
+          replay of a still-in-flight attempt returns the same 202 body (the existing job, with
+          the `Idempotent-Replayed: true` header). The body is the
+          brand response plus `jobId`, `jobType` and `jobStatus` (the job's state;
+          `status` remains the brand's). The 202 body says `jobStatus` because `status` is
+          already the brand's; the job poll endpoint reports the same value as `status`, which
+          is not drift. Poll the job for the outcome. Requires the
+          `x-promise-token` Semrush promise audience.
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: './schemas.yaml#/V2BrandUpdateResponse'
+                - type: object
+                  required: [jobId, jobType, jobStatus]
+                  properties:
+                    jobId: { type: string, format: uuid }
+                    jobType: { type: string, enum: [serenity-provision-workspace] }
+                    jobStatus: { type: string, enum: [IN_PROGRESS] }
       '400':
         $ref: './responses.yaml#/400'
       '403':
@@ -279,13 +314,31 @@ v2-brands-for-org:
             by the rejected request.
           - The existing brand changed during a by-name write
             (`code: brand_stale_write`). Reload the current brand before retrying.
-        headers:
-          X-Error:
+          - The by-name upsert would promote a `pending` brand whose async
+            provisioning attempt is still in flight (no workspace bound yet) to
+            `active` (`code: brand_provisioning_in_progress`). Retry once the
+            attempt completes.
+          - An on-request repair of a brand whose bound sub-workspace failed provisioning found
+            the pointer changed or the attempt superseded before it could be disconnected
+            (`code: semrushProvisioningRepairConflict`). Nothing was enqueued; retry shortly.
             $ref: './headers.yaml#/xError'
       '500':
         $ref: './responses.yaml#/500'
       '503':
-        description: PostgREST unavailable (DATA_SERVICE_PROVIDER=postgres required)
+        description: |
+          Either PostgREST is unavailable (DATA_SERVICE_PROVIDER=postgres required), or
+          async provisioning is paused by the operator (`SERENITY_ASYNC_PROVISIONING_PAUSED`;
+          `error: semrushProvisioningPaused`, with a `Retry-After` header). The paused
+          response is returned before any write. An `Idempotency-Key` replay whose
+          provisioning job id is not persisted yet also answers 503
+          (`error: provisioning_job_not_ready`, `Retry-After: 2`); retry the same key.
+        headers:
+          Retry-After:
+            description: Seconds to wait before retrying (paused and job-not-ready responses).
+            schema: { type: integer }
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProvisioningPaused' }
 
 v2-brand-for-org:
   parameters:

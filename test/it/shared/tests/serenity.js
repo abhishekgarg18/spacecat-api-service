@@ -423,6 +423,15 @@ export default function serenityTests(
       expect(JSON.stringify(res.body)).to.not.match(/promise/i);
     });
 
+    it('GET /serenity/jobs/:jobId serves the same status contract as the prompts-named path', async () => {
+      const res = await getHttpClient().admin.get(`${base}/jobs/${SERENITY_CLASSIFY_JOB_ID}`);
+      expect(res.status).to.equal(200);
+      expect(Object.keys(res.body).sort()).to.deep.equal(['error', 'jobId', 'jobType', 'result', 'status']);
+      expect(res.body.jobId).to.equal(SERENITY_CLASSIFY_JOB_ID);
+      const missing = await getHttpClient().admin.get(`${base}/jobs/eeee9999-9999-4999-a999-999999999999`);
+      expect(missing.status).to.equal(404);
+    });
+
     describe('Serenity API — bulk tag and impact route contracts', () => {
       const routeBase = `/v2/orgs/${ORG_1_ID}/brands/${BRAND_1_ID}/serenity`;
 

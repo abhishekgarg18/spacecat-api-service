@@ -35,6 +35,7 @@ import {
 
 import {
   ErrorWithStatusCode, getImsUserToken, resolveCallerImsUserId, resolveSemrushImsToken,
+  resolvePromisePair,
 } from '../support/utils.js';
 import { hostnameFromUrlString } from '../support/url-utils.js';
 import { createWriterPostgrestClient } from '../support/data-access.js';
@@ -78,6 +79,7 @@ import {
   upsertBrand,
   updateBrand,
   deleteBrand,
+  cancelProvisioningAttemptWithRetry,
   setBrandStatus,
   getBrandById,
   getBrandContext,
@@ -103,7 +105,10 @@ import {
   BRAND_CONTEXT_STATUSES,
   INVALID_BRAND_CONTEXT_STATUS_MESSAGE,
   withSerenityState,
+  getBrandProvisioningState,
+  isProvisioningAttemptStale,
 } from '../support/brands-storage.js';
+import { PROVISION_WORKSPACE_JOB_TYPE } from '../support/serenity/handlers/provision-workspace-job.js';
 import { createBrandSiteAmbiguityResponse } from '../support/brand-site-ambiguity.js';
 import {
   IDEMPOTENCY_KEY_MAX_LENGTH,
@@ -118,6 +123,14 @@ import {
 import { isFacsRebacResource } from '../routes/facs-capabilities.js';
 import { provisionBrandSubworkspace, provisionBrandSubworkspaceBare, emptyProvisionedWorkspace } from '../support/serenity/brand-provisioning.js';
 import { isAsyncPromptGenEnabled, maybeEnqueueMarketGeneration } from '../support/serenity/async-prompt-gen.js';
+import {
+  startAndEnqueueProvisioning, failedPointerOfRow, assertRepairPointerStillFailed,
+} from '../support/serenity/start-provisioning.js';
+import {
+  isProvisioningPaused,
+  provisioningPausedResponse,
+} from '../support/serenity/provisioning-sentinel.js';
+import { recordProvisioningRequestRefused } from '../support/serenity/provisioning-metrics.js';
 import { resolveCallerId } from '../support/serenity/handlers/prompts.js';
 import { computeWriteDeadline } from '../support/serenity/intent-classification.js';
 import { ensureMarketSite } from '../support/serenity/site-linkage.js';
@@ -137,7 +150,7 @@ import {
   enqueueAliasReconciliationPlan, isAliasReconciliationPlanEnabled,
   validateAliasReconciliationPlan, brandClassificationRevision,
 } from '../support/serenity/handlers/alias-reconciliation-plan-job.js';
-import { safeErrorLogFields } from '../support/serenity/async-job-runner.js';
+import { PROMISE_PAIR_SEMRUSH, safeErrorLogFields } from '../support/serenity/async-job-runner.js';
 import { resolveProjects } from '../support/serenity/resolve-projects.js';
 import {
   isSerenityActiveForBrand,
@@ -182,6 +195,7 @@ import {
 } from '../support/topics-storage.js';
 
 const HEADER_ERROR = 'x-error';
+const PROVISIONING_JOB_NOT_READY_RETRY_AFTER_SECONDS = 2;
 const BRAND_GUIDANCE_FIELDS = ['brandContext', 'mentionSentimentGuidance', 'businessGoals'];
 const PROMPT_RECONCILIATION_FLAG = 'PROMPT_GENERATION_RECONCILIATION_ENABLED';
 const PROMPT_RECONCILIATION_MAX_FRACTION = 'PROMPT_GENERATION_MAX_EXPIRE_FRACTION';
@@ -2653,14 +2667,15 @@ function BrandsController(ctx, log, env) {
       let idempotentBrandId = idempotencyKey === null
         ? null : deriveIdempotentBrandId(spaceCatId, idempotencyKey);
       let idempotentReplay = false;
+      // Set when the replayed brand's attempt is stale and never got a job: the request then
+      // runs the normal create path so startProvisioningAttempt reclaims it.
+      let reclaimStaleReplay = false;
       if (idempotentBrandId) {
         // Scoped to this org (and the derived id already embeds it), so a key can never
         // address another organization's brand.
         const replay = await getBrandById(spaceCatId, idempotentBrandId, postgrestClient);
         if (replay && ['active', 'pending'].includes(replay.status)) {
-          log.info('brands: idempotent create replay - re-applying the create to the existing brand', {
-            spaceCatId, brandId: replay.id,
-          });
+          log.info('brands: idempotent create replay', { spaceCatId, brandId: replay.id });
           if (replay.name !== brandData.name) {
             const message = 'Idempotency-Key was reused with a different brand request';
             return createResponse({
@@ -2668,12 +2683,70 @@ function BrandsController(ctx, log, env) {
               message,
             }, 409, { [HEADER_ERROR]: cleanupHeaderValue(message) });
           }
+          if (replay.semrushProvisioningStatus === 'pending') {
+            // The original accept's attempt is still in flight: hand back the brand's CURRENT
+            // in-flight provisioning job so the client's poller keeps working after a retry
+            // (which may belong to a later operation, e.g. an activate or a Retry). Read-only: a
+            // replay never starts an attempt, never touches the replacement budget, and (writing
+            // nothing) is not refused by the operator pause switch.
+            const state = await getBrandProvisioningState(replay.id, postgrestClient);
+            if (state?.provisioningStatus === 'pending') {
+              if (isProvisioningAttemptStale({
+                startedAt: state.provisioningStartedAt, updatedAt: state.updatedAt,
+              })) {
+                // A stale attempt (with or without a job id) will never settle on its own:
+                // answering 202/503 forever would make the documented recovery, retrying the
+                // same key, unreachable. Run the normal create path so startProvisioningAttempt
+                // reclaims it (CAS-protected).
+                log.info('brands: idempotent replay found a stale attempt; reclaiming', {
+                  spaceCatId, brandId: replay.id, hasJobId: hasText(state.provisioningJobId),
+                });
+                reclaimStaleReplay = true;
+              } else if (hasText(state.provisioningJobId)) {
+                const replayScopes = await readSerenityFlagScopes(spaceCatId, postgrestClient);
+                return createResponse({
+                  ...withSerenityState(replay, replayScopes),
+                  jobId: state.provisioningJobId,
+                  jobType: PROVISION_WORKSPACE_JOB_TYPE,
+                  jobStatus: 'IN_PROGRESS',
+                }, 202, { 'idempotent-replayed': 'true' });
+              } else {
+                // The first-hop job id is persisted best-effort just after the enqueue, so it
+                // can briefly be missing. A 202 without a job id leaves nothing to poll, so ask
+                // the client to retry the same key instead.
+                log.info('brands: idempotent replay has no job id yet; answering 503 retry', {
+                  spaceCatId, brandId: replay.id, attemptId: state.provisioningAttemptId,
+                });
+                recordProvisioningRequestRefused('replay-not-ready');
+                return createResponse(
+                  {
+                    error: 'provisioning_job_not_ready',
+                    message: 'Provisioning was accepted but its job is not available yet. Retry shortly.',
+                  },
+                  503,
+                  { 'Retry-After': String(PROVISIONING_JOB_NOT_READY_RETRY_AFTER_SECONDS) },
+                );
+              }
+            }
+          }
+          if (['ready', 'failed'].includes(replay.semrushProvisioningStatus)) {
+            // A provisioning attempt only starts after the create's own writes have landed, so a
+            // terminal outcome proves the brand is complete: nothing to repair, and starting
+            // another attempt is the job of an explicit Retry or activate, not of a replay. The
+            // outcome is in the DTO's semrushProvisioning* fields.
+            const replayScopes = await readSerenityFlagScopes(spaceCatId, postgrestClient);
+            return createResponse(
+              withSerenityState(replay, replayScopes),
+              201,
+              { 'idempotent-replayed': 'true' },
+            );
+          }
           // Not an early return: the first attempt inserts the brand row and THEN syncs its
           // child collections (no transaction), so a create that failed midway leaves a row
           // with missing children. The replay continues through the normal write path, which
           // resolves this brand by name, skips provisioning when it is already bound and
           // re-syncs the children, exactly like a key-less retry.
-          idempotentReplay = true;
+          idempotentReplay = !reclaimStaleReplay;
         } else if (replay) {
           // The key was spent on a brand that has since been deleted. Never resurrect it
           // (and never hand a tombstone's data back): drop the key's identity and let the
@@ -2710,6 +2783,8 @@ function BrandsController(ctx, log, env) {
       // (must happen AFTER the brand row exists — provisionBrandSubworkspace
       // runs before it does, see brand-provisioning.js's return doc).
       let provisionedInitialMarket = null;
+      // Set when the bare (no-market) create hands workspace creation to the worker.
+      let provisioningSentinel = null;
       // A pending (draft) brand defers ALL Semrush provisioning: no
       // sub-workspace, no project, and crucially no primary URL required. The
       // wizard's "Save as pending" path lands here so a user can stash a brand
@@ -2782,13 +2857,19 @@ function BrandsController(ctx, log, env) {
         postgrestClient,
         log,
       });
+      const deferProvisioning = resolveBrandUpsertStatus(existing, brandData.status) === 'pending';
+      // A bound but FAILED child is repaired (disconnect + one replacement) instead of being
+      // skipped as already provisioned. Only on the sub-workspace-only create path.
+      const repairWorkspaceId = isSemrushMode && !hasSemrushMarket && !deferProvisioning
+        && !isPreservedSlackDraft(existing, brandData.status)
+        ? failedPointerOfRow(existing) : null;
       // Match the writer's non-null binding class, including legacy blank pointers. On an
       // idempotent replay the lifecycle status is irrelevant: a bound sub-workspace means
       // provisioning already ran, so a brand stored `pending` for want of an anchor site must
       // not be provisioned a second time.
       const alreadyProvisioned = existing?.semrush_sub_workspace_id != null
-        && (existing.status === 'active' || idempotentReplay);
-      const deferProvisioning = resolveBrandUpsertStatus(existing, brandData.status) === 'pending';
+        && (existing.status === 'active' || idempotentReplay)
+        && repairWorkspaceId === null;
       let skipReason = null;
       if (alreadyProvisioned) {
         skipReason = 'already_provisioned';
@@ -2894,13 +2975,18 @@ function BrandsController(ctx, log, env) {
           // tab. The brand is anchored by its primary site (baseSiteId, persisted by
           // upsertBrand below) AND by its Semrush sub-workspace.
           provisionedBrandId = existing?.id || idempotentBrandId || randomUUID();
-          const bare = await provisionBrandSubworkspaceBare(context, {
+          // LLMO-8443: the sub-workspace is created and settled by the provisioning worker, not
+          // here. Validates inputs / the org workspace (400s stay pre-202) and returns the
+          // sentinel; the brand row is persisted below WITHOUT a pointer, then the attempt starts.
+          provisioningSentinel = await provisionBrandSubworkspaceBare(context, {
             spaceCatId,
             brandId: provisionedBrandId,
             brandName: brandData.name,
-          }, log);
-          provisionedWorkspaceId = bare.semrushSubWorkspaceId;
-          provisionedWorkspaceWasCreated = bare.createdByThisRequest === true;
+            onUnresolvedWorkspace: 'enqueue',
+          });
+          if (repairWorkspaceId) {
+            provisioningSentinel = { ...provisioningSentinel, repairWorkspaceId };
+          }
         }
       }
 
@@ -2930,9 +3016,63 @@ function BrandsController(ctx, log, env) {
       // report a brand that did get created as a 500.
       const serenityScopes = await readSerenityFlagScopes(spaceCatId, postgrestClient);
 
+      // Everything that can refuse a provisioning request does so here, before the first write:
+      // a refused request must leave no row, no field update and no attempt behind.
+      if (provisioningSentinel) {
+        if (resolvePromisePair(context) !== PROMISE_PAIR_SEMRUSH) {
+          log.info('brands: provisioning request refused, missing x-promise-audience: semrush', {
+            spaceCatId,
+          });
+          recordProvisioningRequestRefused('missing-audience-header');
+          throw new ErrorWithStatusCode(
+            'Semrush provisioning requires the x-promise-audience: semrush header',
+            400,
+          );
+        }
+        // The pending/active forced-status upsert below bypasses the requested-active O-2 guard,
+        // so a live attempt is refused here. A STALE attempt passes: startProvisioningAttempt
+        // reclaims it.
+        if (existing?.semrush_provisioning_status === 'pending') {
+          const inFlight = await getBrandProvisioningState(existing.id, postgrestClient);
+          if (inFlight?.provisioningStatus === 'pending' && !isProvisioningAttemptStale({
+            startedAt: inFlight.provisioningStartedAt, updatedAt: inFlight.updatedAt,
+          })) {
+            log.info('brands: provisioning request refused, a live attempt is in flight', {
+              spaceCatId, brandId: existing.id, attemptId: inFlight.provisioningAttemptId,
+            });
+            recordProvisioningRequestRefused('live-attempt');
+            const conflict = new ErrorWithStatusCode(
+              'A Semrush sub-workspace provisioning attempt is already in progress for this brand; please retry shortly.',
+              409,
+            );
+            conflict.code = ERROR_CODES.SEMRUSH_PROVISIONING_IN_PROGRESS;
+            throw conflict;
+          }
+        }
+        // A repair of a pointer that has moved is refused here, before the first write.
+        if (provisioningSentinel.repairWorkspaceId) {
+          await assertRepairPointerStillFailed(postgrestClient, {
+            organizationId: spaceCatId,
+            brandId: existing.id,
+            repairWorkspaceId: provisioningSentinel.repairWorkspaceId,
+            log,
+          });
+        }
+      }
+
+      // Operator pause: refuse before the pending row is written; never fall back to sync.
+      if (provisioningSentinel && isProvisioningPaused(context)) {
+        return provisioningPausedResponse(log, 'brand-create');
+      }
+
       const created = await upsertBrand({
         organizationId: spaceCatId,
-        brand: brandData,
+        // DEC-1: a row awaiting its workspace is written `pending` and promoted by the worker
+        // when it binds; it is never promoted to `active` without a pointer. An already-active
+        // brand with no pointer keeps its status (it cannot be demoted).
+        brand: provisioningSentinel && existing?.status !== 'active'
+          ? { ...brandData, status: 'pending' }
+          : brandData,
         postgrestClient,
         updatedBy,
         log,
@@ -2999,7 +3139,28 @@ function BrandsController(ctx, log, env) {
         await linkSiteToLiveRows(context.dataAccess, provisionedBrandId, linkedSiteId, log);
       }
 
+      const replayHeaders = idempotentReplay ? { 'idempotent-replayed': 'true' } : undefined;
       const createdBody = withSerenityState(created, serenityScopes);
+      if (provisioningSentinel) {
+        // 202 only on the path that actually starts an attempt: the controller, not the
+        // orchestration module, mints it.
+        const job = await startAndEnqueueProvisioning(context, {
+          organizationId: spaceCatId,
+          brandId: created.id,
+          parentWorkspaceId: provisioningSentinel.parentWorkspaceId,
+          sentinel: provisioningSentinel,
+          callerId: resolveCallerId(context),
+          updatedBy,
+          freshRow: !existing,
+        });
+        // `status` stays the brand's own; the job's state is reported as `jobStatus`.
+        return createResponse({
+          ...createdBody,
+          jobId: job.jobId,
+          jobType: job.jobType,
+          jobStatus: job.status,
+        }, 202, replayHeaders);
+      }
       return createResponse(
         {
           ...createdBody,
@@ -3007,7 +3168,7 @@ function BrandsController(ctx, log, env) {
           ...(brandPromptGeneration ? { promptGeneration: brandPromptGeneration } : {}),
         },
         201,
-        idempotentReplay ? { 'idempotent-replayed': 'true' } : undefined,
+        replayHeaders,
       );
     } catch (error) {
       if (error?.code === 'brand_status_demotion_not_allowed') {
@@ -3993,12 +4154,31 @@ function BrandsController(ctx, log, env) {
         return notFound(`Brand not found: ${brandId}`);
       }
 
+      // Cancel the in-flight async provisioning attempt on BOTH sides of the soft delete
+      // (R2-F3 / F11). The cancel is idempotent and CAS-guarded, so the double call is free:
+      //  - BEFORE: deleteBrand is several statements (name-collision loop), so cancelling first
+      //    shrinks the window in which a hop creates a workspace for a brand being removed. If
+      //    the delete then fails, the brand merely has a cancelled attempt (the user can Retry).
+      //  - AFTER: the guaranteed fence - it also catches an attempt minted (e.g. a Retry) between
+      //    the first cancel and the delete landing. Once the brand is `deleted`,
+      //    promote/rotate/begin/persist (`status IN pending/active`) already refuse a late hop;
+      //    the cancel just makes its worker stand down early.
+      // Both are best-effort with bounded retries and never fail the delete; a total failure
+      // logs the alertable SEMRUSH_PROVISIONING_CANCEL_FAILED token (F10). Deactivate differs:
+      // see cancelProvisioningAttempt.
+      const cancelArgs = {
+        organizationId: spaceCatId, brandId: brandUuid, postgrestClient, log,
+      };
+      await cancelProvisioningAttemptWithRetry(cancelArgs);
+
       // eslint-disable-next-line max-len
       const deleted = await deleteBrand(spaceCatId, brandUuid, postgrestClient, updatedBy);
 
       if (!deleted) {
         return notFound(`Brand not found: ${brandId}`);
       }
+
+      await cancelProvisioningAttemptWithRetry(cancelArgs);
       return noContent();
     } catch (error) {
       log.error(`Error deleting brand ${brandId} for organization ${spaceCatId}:`, error);
@@ -4456,6 +4636,17 @@ function BrandsController(ctx, log, env) {
       // Resolved before the write, so a failure reading the rollout flag cannot
       // report a transition that did persist as a 500.
       const serenityScopes = await readSerenityFlagScopes(spaceCatId, postgrestClient);
+
+      // A demotion keeps the brand `pending`, which is INSIDE the promote/rotate/begin
+      // brand-lifecycle predicate, so the cancel is the only fence against an in-flight async
+      // provisioning attempt promoting (re-binding a workspace and flipping the brand active)
+      // after the demote. It must therefore run BEFORE the status write (F3). Best-effort with
+      // bounded retries; a total failure logs SEMRUSH_PROVISIONING_CANCEL_FAILED.
+      if (status === 'pending') {
+        await cancelProvisioningAttemptWithRetry({
+          organizationId: spaceCatId, brandId: brandUuid, postgrestClient, log,
+        });
+      }
 
       const updated = await setBrandStatus({
         organizationId: spaceCatId,

@@ -775,6 +775,52 @@ v2-serenity-prompts-job-by-id:
         description: Organization, brand, or job not found, serenity is not active for the brand, or the job belongs to a different brand.
       '500': { $ref: './responses.yaml#/500' }
 
+v2-serenity-job-by-id:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat Organization ID (UUID)
+      schema:
+        type: string
+        format: uuid
+    - name: brandId
+      in: path
+      required: true
+      description: Brand ID (UUID-only on the /serenity/* surface)
+      schema:
+        type: string
+        format: uuid
+    - name: jobId
+      in: path
+      required: true
+      description: Async job id.
+      schema:
+        type: string
+        format: uuid
+  get:
+    tags: [serenity]
+    summary: Poll any Serenity async job (LLMO-7352/LLMO-7418)
+    description: |
+      Job-type-agnostic alias of `GET .../serenity/prompts/jobs/{jobId}` (same
+      handler and access checks). Use this path to poll jobs that are not prompt
+      jobs, such as async workspace provisioning. A job that does not belong to
+      the addressed brand 404s exactly like a missing job. The response is
+      secret-free: only `{ jobId, jobType, status, result, error }`.
+    operationId: getSerenityJobStatus
+    security:
+      - session_token: []
+    responses:
+      '200':
+        description: Job status (and result when COMPLETED / error when FAILED).
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityPromptsJobStatus' }
+      '400': { $ref: './responses.yaml#/400' }
+      '404':
+        description: Organization, brand, or job not found, serenity is not active for the brand, or the job belongs to a different brand.
+      '500': { $ref: './responses.yaml#/500' }
+
 # ─── Async Semrush-market prompt generation (jobs) ────────────────────────────
 
 v2-serenity-market-generation-job-by-id:
@@ -1811,6 +1857,17 @@ v2-serenity-activate:
         content:
           application/json:
             schema: { $ref: './schemas.yaml#/SerenityActivateResponse' }
+      '202':
+        description: >-
+          The brand has no Semrush sub-workspace yet (a pending approval, a bare
+          reactivation of an active brand, or `completeOnboarding`). A provisioning
+          attempt was started and enqueued; nothing was created or bound by this
+          request. Poll the job for the outcome. Requires the `x-promise-token`
+          Semrush promise audience; a brand that already has a workspace is activated
+          synchronously as before.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProvisioningAccepted' }
       '207':
         description: >-
           An already-active brand re-supplied markets but provisioning, Site linking,
@@ -1851,7 +1908,10 @@ v2-serenity-activate:
           These storage conflicts retain the brand's status and per-market outcomes.
           Also returned for
           misconfiguration: the brand's sub-workspace equals the organization parent
-          workspace (refused to avoid acting on the shared parent pool).
+          workspace (refused to avoid acting on the shared parent pool). Also returned
+          (`semrushProvisioningRepairConflict`) when an on-request repair of a failed
+          sub-workspace pointer lost its compare-and-set (the pointer changed or the attempt was
+          superseded); nothing was enqueued, retry shortly.
         content:
           application/json:
             schema:
@@ -1867,8 +1927,6 @@ v2-serenity-activate:
           `error`/`message` and the per-market outcomes so the caller can retry.
           Also returned when a readiness check observes a terminal sub-workspace
           creation status, or another upstream call returns a non-2xx response.
-          Fresh sub-workspace-only activation intentionally skips readiness
-          polling, so it does not detect terminal creation status in that request.
           Responses with an `error` field and no `markets` array use
           `SerenityErrorResponse`.
         content:
@@ -1877,6 +1935,19 @@ v2-serenity-activate:
               anyOf:
                 - { $ref: './schemas.yaml#/SerenityActivateResponse' }
                 - { $ref: './schemas.yaml#/SerenityErrorResponse' }
+      '503':
+        description: >-
+          Provisioning is paused by the operator (`SERENITY_ASYNC_PROVISIONING_PAUSED`) and
+          this request would have started an async provisioning attempt (error
+          `semrushProvisioningPaused`). Returned before any write; retry after the
+          `Retry-After` header. Never served by the synchronous path.
+        headers:
+          Retry-After:
+            description: Seconds to wait before retrying.
+            schema: { type: integer }
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityProvisioningPaused' }
       '504':
         description: >-
           The sub-workspace remained in a transient provisioning state until the

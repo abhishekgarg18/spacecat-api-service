@@ -28,6 +28,10 @@ import { BRAND_1_ID, ORG_1_ID } from '../shared/seed-ids.js';
 import {
   getBrandAliases, getBrandById, getBrandCompetitors, persistSemrushBrandBinding,
   getBrandCompetitorRecoveryState, updateBrand, upsertBrand,
+  cancelProvisioningAttempt, clearAbandonedProvisioningCandidate, getBrandProvisioningState,
+  persistProvisioningCandidate,
+  promoteProvisioningFailed, rotateProvisioningAttemptForReplacement,
+  startProvisioningAttempt, updateProvisioningJobId,
 } from '../../../src/support/brands-storage.js';
 import { createWriterPostgrestClient } from '../../../src/support/data-access.js';
 
@@ -488,7 +492,7 @@ describe('Brand configuration writer predicates', () => {
             await persistSemrushBrandBinding({
               getId: () => brand.id,
               setSemrushSubWorkspaceId: () => {},
-            }, `snapshot-${table}`, client());
+            }, `snapshot-${table}`, client(), ORG_1_ID);
             activated = true;
           }
         }
@@ -501,4 +505,162 @@ describe('Brand configuration writer predicates', () => {
       expect(saved.region).to.deep.equal(['US']);
     });
   }
+});
+
+// Needs Docker Postgres + the data-service image >= v5.161.0 (carries the
+// semrush_provisioning_* columns): real-database pins for the attempt-id CAS fences. The unit
+// suite (test/support/brands-storage-provisioning.test.js) evaluates the same predicates against
+// an in-memory fake; these confirm the PostgREST/Postgres semantics (.or(), .is(null), CHECKs).
+describe('Brand provisioning CAS fences', () => {
+  const baseUrl = `http://localhost:${process.env.IT_POSTGREST_PORT || '3300'}`;
+  const PostgrestClient = createDataAccess({ postgrestUrl: baseUrl })
+    .services.postgrestClient.constructor;
+  const client = () => new PostgrestClient(baseUrl, {
+    headers: { authorization: `Bearer ${POSTGREST_WRITER_JWT}` },
+    fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(10000) }),
+  });
+  let brandId;
+
+  beforeEach(async () => {
+    await resetPostgres();
+    const brand = await upsertBrand({
+      organizationId: ORG_1_ID,
+      brand: { name: `Provisioning CAS ${randomUUID()}`, status: 'pending' },
+      postgrestClient: client(),
+    });
+    brandId = brand.id;
+  });
+
+  it('start -> rotate -> stale writes fail -> promote with the new attempt id', async () => {
+    const a1 = randomUUID();
+    const a2 = randomUUID();
+    await startProvisioningAttempt({
+      organizationId: ORG_1_ID, brandId, attemptId: a1, postgrestClient: client(),
+    });
+    const second = await startProvisioningAttempt({
+      organizationId: ORG_1_ID, brandId, attemptId: randomUUID(), postgrestClient: client(),
+    }).catch((e) => e);
+    expect(second.code).to.equal('semrushProvisioningInProgress');
+    expect(await persistProvisioningCandidate({
+      organizationId: ORG_1_ID, brandId, attemptId: a1, candidateWorkspaceId: 'c1', postgrestClient: client(),
+    })).to.equal(true);
+    expect(await rotateProvisioningAttemptForReplacement({
+      organizationId: ORG_1_ID,
+      brandId,
+      oldAttemptId: a1,
+      newAttemptId: a2,
+      replacementConsumed: false,
+      postgrestClient: client(),
+    })).to.equal(true);
+    expect(await updateProvisioningJobId({
+      organizationId: ORG_1_ID,
+      brandId,
+      attemptId: a1,
+      jobId: randomUUID(),
+      postgrestClient: client(),
+    })).to.equal(false);
+    const state = await getBrandProvisioningState(brandId, client());
+    expect(state).to.include({ provisioningAttemptId: a2, provisioningStatus: 'pending' });
+    expect(state.provisioningCandidateWorkspaceId).to.equal(null);
+  });
+
+  it('cancel stops a later promotion and keeps the brand pending', async () => {
+    const a1 = randomUUID();
+    await startProvisioningAttempt({
+      organizationId: ORG_1_ID, brandId, attemptId: a1, postgrestClient: client(),
+    });
+    expect(await cancelProvisioningAttempt({
+      organizationId: ORG_1_ID, brandId, postgrestClient: client(),
+    })).to.equal(true);
+    expect(await promoteProvisioningFailed({
+      organizationId: ORG_1_ID, brandId, attemptId: a1, error: 'late', postgrestClient: client(),
+    })).to.equal(false);
+  });
+
+  // GAP 2 / AC8: begin leaves the previous attempt's candidate in place and hop 0 drains it. The
+  // in-memory fake only ANDs predicates, so only real PostgREST/Postgres can confirm that the
+  // `.or(is.null, eq.W)` persist and the value-scoped drain keep the double-delivery mutex.
+  describe('candidate mutex across begin / drain / persist', () => {
+    const ids = () => ({ organizationId: ORG_1_ID, brandId });
+    const candidateOf = async () => (
+      await getBrandProvisioningState(brandId, client())
+    ).provisioningCandidateWorkspaceId;
+    const persist = (attemptId, candidateWorkspaceId) => persistProvisioningCandidate({
+      ...ids(), attemptId, candidateWorkspaceId, postgrestClient: client(),
+    });
+    const drain = (attemptId, staleCandidateWorkspaceId) => clearAbandonedProvisioningCandidate({
+      ...ids(), attemptId, staleCandidateWorkspaceId, postgrestClient: client(),
+    });
+
+    it('begin keeps the stale candidate; persist refuses until it is drained', async () => {
+      const a1 = randomUUID();
+      const a2 = randomUUID();
+      await startProvisioningAttempt({ ...ids(), attemptId: a1, postgrestClient: client() });
+      expect(await persist(a1, 'stale')).to.equal(true);
+      expect(await promoteProvisioningFailed({
+        ...ids(), attemptId: a1, error: 'x', postgrestClient: client(),
+      })).to.equal(true);
+      await startProvisioningAttempt({ ...ids(), attemptId: a2, postgrestClient: client() });
+
+      expect(await candidateOf()).to.equal('stale');
+      expect(await persist(a2, 'fresh')).to.equal(false);
+      expect(await drain(a2, 'stale')).to.equal(true);
+      expect(await persist(a2, 'fresh')).to.equal(true);
+      expect(await candidateOf()).to.equal('fresh');
+    });
+
+    it('start reports the stale candidate; a late sibling drain of it never wipes the fresh candidate', async () => {
+      const a1 = randomUUID();
+      const a2 = randomUUID();
+      await startProvisioningAttempt({ ...ids(), attemptId: a1, postgrestClient: client() });
+      await persist(a1, 'stale');
+      await promoteProvisioningFailed({
+        ...ids(), attemptId: a1, error: 'x', postgrestClient: client(),
+      });
+      const { staleCandidateWorkspaceId } = await startProvisioningAttempt({
+        ...ids(), attemptId: a2, postgrestClient: client(),
+      });
+      expect(staleCandidateWorkspaceId).to.equal('stale');
+      expect(await drain(a2, staleCandidateWorkspaceId)).to.equal(true);
+      expect(await persist(a2, 'sibling')).to.equal(true);
+      expect(await drain(a2, staleCandidateWorkspaceId)).to.equal(false);
+      expect(await candidateOf()).to.equal('sibling');
+    });
+
+    it('a drain scoped to a different value, or a superseded attempt, wipes nothing', async () => {
+      const a1 = randomUUID();
+      await startProvisioningAttempt({ ...ids(), attemptId: a1, postgrestClient: client() });
+      expect(await persist(a1, 'sibling')).to.equal(true);
+      expect(await drain(a1, 'stale')).to.equal(false);
+      expect(await drain(randomUUID(), 'sibling')).to.equal(false);
+      expect(await candidateOf()).to.equal('sibling');
+    });
+
+    it('two concurrent drains of the same stale id: exactly one clears it', async () => {
+      const a1 = randomUUID();
+      await startProvisioningAttempt({ ...ids(), attemptId: a1, postgrestClient: client() });
+      await persist(a1, 'stale');
+      const results = await Promise.all(Array.from({ length: 6 }, () => drain(a1, 'stale')));
+      expect(results.filter(Boolean)).to.have.length(1);
+      expect(await candidateOf()).to.equal(null);
+    });
+
+    it('same attempt, NULL candidate, different ids raced: exactly one wins and it sticks', async () => {
+      const a1 = randomUUID();
+      await startProvisioningAttempt({ ...ids(), attemptId: a1, postgrestClient: client() });
+      const contenders = ['ws-a', 'ws-b', 'ws-c', 'ws-d'];
+      const results = await Promise.all(contenders.map((w) => persist(a1, w)));
+      expect(results.filter(Boolean)).to.have.length(1);
+      expect(await candidateOf()).to.equal(contenders[results.indexOf(true)]);
+    });
+
+    it('a redelivered hop re-persisting its OWN id is idempotent, a rival id is refused', async () => {
+      const a1 = randomUUID();
+      await startProvisioningAttempt({ ...ids(), attemptId: a1, postgrestClient: client() });
+      expect(await persist(a1, 'mine')).to.equal(true);
+      expect(await persist(a1, 'mine')).to.equal(true);
+      expect(await persist(a1, 'rival')).to.equal(false);
+      expect(await candidateOf()).to.equal('mine');
+    });
+  });
 });

@@ -130,7 +130,16 @@ function fakeContext({
     dataAccess: {
       Organization: { findById: sinon.stub().resolves({ getId: () => ORG }) },
       Brand: { findById: sinon.stub().resolves(brand) },
-      services: { postgrestClient: { from: () => ({}) } },
+      services: {
+        // No brand row: the on-request repair lookup reads a brand with no failed pointer.
+        postgrestClient: {
+          from: () => ({
+            select: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+            }),
+          }),
+        },
+      },
     },
     params: { spaceCatId: ORG, brandId, ...params },
     data,
@@ -197,7 +206,9 @@ describe('SerenityController', () => {
   ];
   let handlers;
   let decommissionStub;
+  let cancelProvisioningAttemptStub;
   let ensureSubworkspaceStub;
+  let startAndEnqueueProvisioningStub;
   let clearBrandWorkspaceCacheStub;
   let resolveWorkspaceIdStub;
   let resolveBrandWorkspaceStub;
@@ -340,6 +351,7 @@ describe('SerenityController', () => {
       // than a stand-in that could silently drift from it.
     },
     '../../src/support/brands-storage.js': {
+      cancelProvisioningAttemptWithRetry: callCurrent(() => cancelProvisioningAttemptStub),
       getBrandIdentity: callCurrent(() => getBrandIdentityStub),
       getBrandAliases: callCurrent(() => getBrandAliasesStub),
       getBrandUrlSources: callCurrent(() => getBrandUrlSourcesStub),
@@ -405,6 +417,9 @@ describe('SerenityController', () => {
     '../../src/support/serenity/handlers/classify-prompts-job.js': {
       CLASSIFY_PROMPTS_JOB_TYPE: 'serenity-classify-prompts',
     },
+    '../../src/support/serenity/start-provisioning.js': {
+      startAndEnqueueProvisioning: callCurrent(() => startAndEnqueueProvisioningStub),
+    },
     '../../src/support/serenity/handlers/bulk-tags-job.js': {
       BULK_TAGS_JOB_TYPE: 'serenity-bulk-tags',
       BULK_TAGS_PUBLIC_JOB_TYPE: 'bulkTags',
@@ -439,7 +454,11 @@ describe('SerenityController', () => {
     // arbitrary-depth tag authoring and GET /serenity/tags/search.
     isTagMultiDimensionActiveStub = sinon.stub().resolves(true);
     decommissionStub = sinon.stub().resolves();
+    cancelProvisioningAttemptStub = sinon.stub().resolves(true);
     ensureSubworkspaceStub = sinon.stub().resolves(SUBWS);
+    startAndEnqueueProvisioningStub = sinon.stub().resolves({
+      jobId: 'job-1', jobType: 'serenity-provision-workspace', status: 'IN_PROGRESS',
+    });
     clearBrandWorkspaceCacheStub = sinon.stub();
     createTransportStub = sinon.stub().returns({ name: 'transport' });
     getBrandIdentityStub = sinon.stub().resolves({
@@ -3767,13 +3786,7 @@ describe('SerenityController', () => {
         .to.equal(ctx.dataAccess.Brand);
     });
 
-    it('activate maps a terminal subworkspace creation failure to its stable 502 token', async () => {
-      // The message here is SYNTHETIC on purpose. This pins mapError's passthrough (status,
-      // `error` token, message) -- NOT workspace-lifecycle's wording, which this test never
-      // invokes because ensureSubworkspace is stubbed. It previously copied the real factory's
-      // text; LLMO-7352 changed that text and the assertion kept passing, quietly documenting a
-      // message the code no longer produces. The stable contract callers branch on is the status
-      // and the token, so the literal is now obviously a fixture.
+    it('activate turns a terminal bound-pointer failure into a repair enqueue, never a 502', async () => {
       const error = new ErrorWithStatusCode('synthetic upstream failure text', 502);
       error.code = ERROR_CODES.SUBWORKSPACE_CREATION_FAILED;
       ensureSubworkspaceStub.rejects(error);
@@ -3781,11 +3794,11 @@ describe('SerenityController', () => {
       const controller = SerenityController({ env: {} }, fakeLog(), {});
 
       const response = await controller.activate(fakeContext());
-      const body = await readBody(response);
 
-      expect(response.status).to.equal(502);
-      expect(body.error).to.equal(ERROR_CODES.SUBWORKSPACE_CREATION_FAILED);
-      expect(body.message).to.equal('synthetic upstream failure text');
+      expect(response.status).to.equal(202);
+      expect(startAndEnqueueProvisioningStub).to.have.been.calledOnce;
+      const [, params] = startAndEnqueueProvisioningStub.firstCall.args;
+      expect(params.sentinel).to.include({ needsProvisioning: true, repairWorkspaceId: 'subworkspace-ws-1' });
     });
 
     it('activate maps a workspace readiness timeout without exposing its workspace id', async () => {
@@ -3893,48 +3906,73 @@ describe('SerenityController', () => {
       });
     });
 
-    ['pending', 'active'].forEach((status) => {
-      it(`persists the binding atomically on the ${status === 'pending' ? 'ordinary approval' : 'market batch'} path`, async () => {
-        getBrandBaseSiteIdStub.resolves('site-uuid-1');
-        handlers.handleCreateMarketSubworkspace.resolves({
-          status: 201, body: { publishStatus: 'done' },
-        });
-        const brand = makeBrandModel({
-          getStatus: () => status,
-          getSemrushSubWorkspaceId: () => null,
-        });
-        const query = {
-          update: sinon.stub().returnsThis(),
-          eq: sinon.stub().returnsThis(),
-          select: sinon.stub().returnsThis(),
-          single: sinon.stub().resolves({
-            data: { semrush_sub_workspace_id: SUBWS }, error: null,
-          }),
-        };
-        const ctx = fakeContext({
-          brand,
-          data: status === 'pending' ? {} : {
-            brandDomain: 'x.com',
-            brandNames: ['X'],
-            markets: [{ market: 'us', languageCode: 'en' }],
-          },
-        });
-        ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query) };
-        ensureSubworkspaceStub.callsFake(async (...args) => {
-          await args[6].persistBinding(brand, SUBWS);
-          return SUBWS;
-        });
-
-        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
-
-        expect(response.status).to.equal(200);
-        expect(ensureSubworkspaceStub).to.have.been.calledOnce;
-        expect(query.update).to.have.been.calledOnceWithExactly({
-          semrush_sub_workspace_id: SUBWS,
-        });
-        expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
-        expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);
+    it('enqueues provisioning (202) instead of binding inline for a pending brand with no workspace (ordinary approval)', async () => {
+      getBrandBaseSiteIdStub.resolves('site-uuid-1');
+      const brand = makeBrandModel({
+        getStatus: () => 'pending',
+        getSemrushSubWorkspaceId: () => null,
       });
+      const ctx = fakeContext({ brand, data: {} });
+
+      const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+      expect(response.status).to.equal(202);
+      expect(await readBody(response)).to.deep.include({
+        jobId: 'job-1', jobType: 'serenity-provision-workspace',
+      });
+      // AC1/R10: nothing is created, bound or persisted by the request itself.
+      expect(ensureSubworkspaceStub).to.not.have.been.called;
+      expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
+      expect(brand.save).to.not.have.been.called;
+      expect(startAndEnqueueProvisioningStub).to.have.been.calledOnce;
+      const [, params] = startAndEnqueueProvisioningStub.firstCall.args;
+      expect(params).to.include({ organizationId: ORG, brandId: BRAND, updatedBy: 'serenity-activate' });
+      expect(params.sentinel).to.include({ needsProvisioning: true, chainedJobType: 'serenity-activate-brand-workspace' });
+      expect(params.sentinel.chainedPayload).to.deep.equal({ brandId: BRAND, wasPending: true });
+    });
+
+    it('persists the binding atomically on the market batch path (still synchronous)', async () => {
+      getBrandBaseSiteIdStub.resolves('site-uuid-1');
+      handlers.handleCreateMarketSubworkspace.resolves({
+        status: 201, body: { publishStatus: 'done' },
+      });
+      const brand = makeBrandModel({
+        getStatus: () => 'active',
+        getSemrushSubWorkspaceId: () => null,
+      });
+      const query = {
+        update: sinon.stub().returnsThis(),
+        eq: sinon.stub().returnsThis(),
+        or: sinon.stub().returnsThis(),
+        select: sinon.stub().returnsThis(),
+        maybeSingle: sinon.stub().resolves({
+          data: { semrush_sub_workspace_id: SUBWS }, error: null,
+        }),
+      };
+      const ctx = fakeContext({
+        brand,
+        data: {
+          brandDomain: 'x.com',
+          brandNames: ['X'],
+          markets: [{ market: 'us', languageCode: 'en' }],
+        },
+      });
+      ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query) };
+      ensureSubworkspaceStub.callsFake(async (...args) => {
+        await args[6].persistBinding(brand, SUBWS);
+        return SUBWS;
+      });
+
+      const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+      expect(response.status).to.equal(200);
+      expect(ensureSubworkspaceStub).to.have.been.calledOnce;
+      expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+      expect(query.update).to.have.been.calledOnceWithExactly({
+        semrush_sub_workspace_id: SUBWS,
+      });
+      expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
+      expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);
     });
 
     describe('Slack full onboarding', () => {
@@ -3959,39 +3997,52 @@ describe('SerenityController', () => {
         });
       });
 
-      it('provisions a pending Slack brand through workspace, projects, site links, and activation', async () => {
+      it('enqueues full Slack onboarding (202) with the activate-markets chain when the brand has no workspace', async () => {
         const brand = makeBrandModel({
           getSemrushSubWorkspaceId: () => null,
           setSemrushSubWorkspaceId: sinon.spy(),
         });
-        const query = {
-          update: sinon.stub().returnsThis(),
-          eq: sinon.stub().returnsThis(),
-          select: sinon.stub().returnsThis(),
-          single: sinon.stub().resolves({
-            data: { semrush_sub_workspace_id: SUBWS }, error: null,
-          }),
-        };
+        const ctx = fakeContext({ brand, data });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+        expect(response.status).to.equal(202);
+        // AC1/R10: no inline create/bind, no market work before the workspace is ready.
+        expect(ensureSubworkspaceStub).to.not.have.been.called;
+        expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
+        expect(handlers.handleCreateMarketSubworkspace).to.not.have.been.called;
+        expect(updateBrandStub).to.not.have.been.called;
+        const [, params] = startAndEnqueueProvisioningStub.firstCall.args;
+        expect(params.sentinel.chainedJobType).to.equal('serenity-activate-markets');
+        expect(params.sentinel.chainedPayload).to.deep.equal({
+          brandId: BRAND, orgId: ORG, requestBody: data,
+        });
+      });
+
+      it('keeps pre-202 validation as a 400 for completeOnboarding with no workspace (no attempt started)', async () => {
+        const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => null });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(fakeContext({
+          brand, data: { ...data, markets: [] },
+        }));
+        expect(response.status).to.equal(400);
+        expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+        expect(ensureSubworkspaceStub).to.not.have.been.called;
+      });
+
+      it('provisions a bound pending Slack brand through projects, site links, and activation', async () => {
+        const brand = makeBrandModel({
+          getSemrushSubWorkspaceId: () => SUBWS,
+          setSemrushSubWorkspaceId: sinon.spy(),
+        });
         const ctx = fakeContext({
           brand, data,
-        });
-        ctx.dataAccess.services.postgrestClient = { from: sinon.stub().returns(query) };
-        ensureSubworkspaceStub.callsFake(async (...args) => {
-          await args[6].persistBinding(brand, SUBWS);
-          return SUBWS;
         });
         const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
         const result = await readBody(response);
         expect(response.status).to.equal(200);
         expect(result.status).to.equal('active');
         expect(result.markets).to.have.length(2);
+        expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
         expect(ensureSubworkspaceStub).to.have.been.calledOnce;
-        expect(ensureSubworkspaceStub.firstCall.args[6].createReadiness).to.equal(undefined);
-        expect(query.update).to.have.been.calledOnceWithExactly({
-          semrush_sub_workspace_id: SUBWS,
-        });
-        expect(query.eq).to.have.been.calledWithExactly('id', BRAND);
-        expect(brand.setSemrushSubWorkspaceId).to.have.been.calledOnceWithExactly(SUBWS);
+        expect(ensureSubworkspaceStub.firstCall.args[6]).to.not.have.property('createReadiness');
         expect(handlers.handleCreateMarketSubworkspace).to.have.been.calledTwice;
         for (const call of handlers.handleCreateMarketSubworkspace.getCalls()) {
           expect(call.args[5]).to.equal(SUBWS);
@@ -4362,8 +4413,9 @@ describe('SerenityController', () => {
       expect(markets).to.deep.equal([]);
       // Sub-workspace ensured once; NO project, NO body-driven market path.
       expect(ensureSubworkspaceStub).to.have.been.calledOnce;
-      // Sub-workspace-only → skips the settle poll (LLMO-6569).
-      expect(ensureSubworkspaceStub.firstCall.args[6]).to.have.property('createReadiness', 'skip');
+      // Bound workspace: ensureSubworkspace only settles it, never creates or enqueues.
+      expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+      expect(ensureSubworkspaceStub.firstCall.args[6]).to.not.have.property('createReadiness');
       expect(handlers.handleCreateMarketSubworkspace).to.not.have.been.called;
       expect(updateBrandStub).to.not.have.been.called;
       expect(brand.setStatus).to.have.been.calledWith('active');
@@ -4401,8 +4453,182 @@ describe('SerenityController', () => {
       const { status } = await readBody(response);
       expect(status).to.equal('active');
       expect(ensureSubworkspaceStub).to.have.been.calledOnce;
-      // Bare reactivation is sub-workspace-only → skips the settle poll (LLMO-6569).
-      expect(ensureSubworkspaceStub.firstCall.args[6]).to.have.property('createReadiness', 'skip');
+      expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+      expect(ensureSubworkspaceStub.firstCall.args[6]).to.not.have.property('createReadiness');
+    });
+
+    it('activate of an already-active brand with no workspace enqueues provisioning (202, wasPending false)', async () => {
+      const brand = makeBrandModel({
+        getStatus: () => 'active',
+        getSemrushSubWorkspaceId: () => null,
+      });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.activate(fakeContext({ brand, data: { brandNames: ['X'] } }));
+      expect(response.status).to.equal(202);
+      expect(ensureSubworkspaceStub).to.not.have.been.called;
+      expect(brand.save).to.not.have.been.called;
+      const [, params] = startAndEnqueueProvisioningStub.firstCall.args;
+      expect(params.sentinel.chainedPayload).to.deep.equal({ brandId: BRAND, wasPending: false });
+    });
+
+    describe('on-request repair of a FAILED sub-workspace pointer (LLMO-8443 step D)', () => {
+      const failedRowClient = (row) => ({
+        from: () => ({
+          select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }),
+        }),
+      });
+      const failedRow = (overrides = {}) => ({
+        id: BRAND,
+        organization_id: ORG,
+        status: 'pending',
+        semrush_sub_workspace_id: 'ws-failed',
+        semrush_provisioning_status: 'failed',
+        ...overrides,
+      });
+      const arrange = (row, env = {}) => {
+        getBrandBaseSiteIdStub.resolves('site-uuid-1');
+        const brand = makeBrandModel({
+          getStatus: () => 'pending',
+          getSemrushSubWorkspaceId: () => 'ws-failed',
+        });
+        const ctx = fakeContext({ brand, data: {}, env });
+        ctx.dataAccess.services.postgrestClient = failedRowClient(row);
+        return { brand, ctx };
+      };
+
+      it('hands the exact failed pointer to the provisioning start and answers 202', async () => {
+        const { brand, ctx } = arrange(failedRow());
+
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+        expect(response.status).to.equal(202);
+        expect(startAndEnqueueProvisioningStub).to.have.been.calledOnce;
+        const [, params] = startAndEnqueueProvisioningStub.firstCall.args;
+        expect(params.sentinel).to.include({
+          needsProvisioning: true, repairWorkspaceId: 'ws-failed',
+        });
+        expect(ensureSubworkspaceStub).to.not.have.been.called;
+        expect(brand.save).to.not.have.been.called;
+      });
+
+      [
+        ['a ready pointer', { semrush_provisioning_status: 'ready' }],
+        ['a pending (live) pointer', { semrush_provisioning_status: 'pending' }],
+        ['a legacy pointer with no provisioning state', { semrush_provisioning_status: null }],
+        ['another organization\'s row', { organization_id: 'other-org' }],
+      ].forEach(([label, override]) => {
+        it(`never repairs ${label}`, async () => {
+          const { ctx } = arrange(failedRow(override));
+          ensureSubworkspaceStub.resolves('ws-failed');
+
+          const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+          expect(response.status).to.equal(200);
+          expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+        });
+      });
+
+      it('answers 503 before any write while paused', async () => {
+        const { brand, ctx } = arrange(failedRow(), { SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' });
+
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+        expect(response.status).to.equal(503);
+        expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+        expect(brand.save).to.not.have.been.called;
+        expect(updateBrandStub).to.not.have.been.called;
+      });
+    });
+
+    describe('SERENITY_ASYNC_PROVISIONING_PAUSED (LLMO-8443 pause switch)', () => {
+      const unbound = (extra = {}) => makeBrandModel({
+        getSemrushSubWorkspaceId: () => null,
+        ...extra,
+      });
+      const entryPoints = [
+        ['pending approval', () => ({ brand: unbound({ getStatus: () => 'pending' }), data: {} })],
+        ['bare reactivation', () => ({ brand: unbound({ getStatus: () => 'active' }), data: { brandNames: ['X'] } })],
+        ['completeOnboarding', () => ({
+          brand: unbound(),
+          data: {
+            completeOnboarding: true,
+            brandDomain: 'example.com',
+            primaryUrl: 'https://example.com/brand',
+            brandNames: ['Test Brand'],
+            markets: [{ market: 'US', languageCode: 'en' }],
+          },
+        })],
+      ];
+
+      beforeEach(() => {
+        getBrandIdentityStub.resolves({
+          id: BRAND, name: 'Test Brand', baseSiteId: 'site-uuid-1', createdBy: 'llmo-slack-onboarding',
+        });
+      });
+
+      entryPoints.forEach(([label, build]) => {
+        ['true', '1'].forEach((flag) => {
+          it(`${label}: answers 503 semrushProvisioningPaused with Retry-After and no side effect (${flag})`, async () => {
+            getBrandBaseSiteIdStub.resolves('site-uuid-1');
+            const { brand, data } = build();
+            const ctx = fakeContext({
+              brand, data, env: { SERENITY_ASYNC_PROVISIONING_PAUSED: flag },
+            });
+
+            const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+            expect(response.status).to.equal(503);
+            expect(response.headers.get('retry-after')).to.equal('300');
+            expect((await readBody(response)).error).to.equal('semrushProvisioningPaused');
+            expect(startAndEnqueueProvisioningStub).to.not.have.been.called;
+            expect(ensureSubworkspaceStub).to.not.have.been.called;
+            expect(brand.setSemrushSubWorkspaceId).to.not.have.been.called;
+            expect(brand.save).to.not.have.been.called;
+            expect(updateBrandStub).to.not.have.been.called;
+          });
+        });
+
+        it(`${label}: is unchanged (202) when the switch is off or falsy`, async () => {
+          getBrandBaseSiteIdStub.resolves('site-uuid-1');
+          const { brand, data } = build();
+          const ctx = fakeContext({ brand, data, env: { SERENITY_ASYNC_PROVISIONING_PAUSED: 'false' } });
+
+          const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+          expect(response.status).to.equal(202);
+          expect(startAndEnqueueProvisioningStub).to.have.been.calledOnce;
+        });
+      });
+
+      it('keeps request validation a 400 while paused', async () => {
+        const brand = unbound();
+        const ctx = fakeContext({
+          brand,
+          data: {
+            completeOnboarding: true, brandDomain: 'acme.com', markets: [], brandNames: ['Acme'],
+          },
+          env: { SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' },
+        });
+
+        getBrandIdentityStub.resolves({
+          id: BRAND, name: 'Test Brand', baseSiteId: 'site-uuid-1', createdBy: 'llmo-slack-onboarding',
+        });
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+        expect(response.status).to.equal(400);
+      });
+
+      it('does not block a brand that already has a workspace (sync settle path)', async () => {
+        getBrandBaseSiteIdStub.resolves('site-uuid-1');
+        const brand = makeBrandModel({ getStatus: () => 'active' });
+        const ctx = fakeContext({
+          brand, data: { brandNames: ['X'] }, env: { SERENITY_ASYNC_PROVISIONING_PAUSED: 'true' },
+        });
+
+        const response = await SerenityController({ env: {} }, fakeLog(), {}).activate(ctx);
+
+        expect(response.status).to.not.equal(503);
+      });
     });
 
     it('activate reads the brand aliases once and applies them to every market', async () => {
@@ -4986,6 +5212,18 @@ describe('SerenityController', () => {
       expect(status).to.equal('active');
       // Not flipped (no fullySucceeded) and not downgraded — the brand row is left as-is.
       expect(brand.setStatus).to.not.have.been.called;
+    });
+
+    it('F3: deactivate cancels the in-flight provisioning attempt BEFORE decommission and the status write', async () => {
+      const brand = makeBrandModel({ getSemrushSubWorkspaceId: () => 'subworkspace-ws-1' });
+      const controller = SerenityController({ env: {} }, fakeLog(), {});
+      const response = await controller.deactivate(fakeContext({ brand }));
+      expect(response.status).to.equal(200);
+      expect(cancelProvisioningAttemptStub).to.have.been.calledOnce;
+      expect(cancelProvisioningAttemptStub.firstCall.args[0]).to.include({ brandId: BRAND });
+      expect(cancelProvisioningAttemptStub).to.have.been.calledBefore(decommissionStub);
+      expect(cancelProvisioningAttemptStub).to.have.been.calledBefore(brand.setStatus);
+      expect(cancelProvisioningAttemptStub).to.have.been.calledBefore(brand.save);
     });
 
     it('deactivate decommissions the subworkspace, clears the pointer, and sets the brand pending', async () => {
@@ -6567,6 +6805,72 @@ describe('SerenityController', () => {
           ctxWithJob(makeAsyncJob(), { jobId: 'not-a-uuid' }),
         );
         expect(response.status).to.equal(400);
+      });
+
+      describe('provisioning jobs', () => {
+        const HOP1 = '11111111-2222-3333-4444-555555555551';
+        const HOP2 = '11111111-2222-3333-4444-555555555552';
+        const PROVISION = 'serenity-provision-workspace';
+
+        function ctxWithJobs(jobs) {
+          const ctx = fakeContext({ params: { jobId: JOB } });
+          ctx.dataAccess.AsyncJob = {
+            findById: sinon.stub().callsFake(async (id) => jobs[id] ?? null),
+          };
+          return ctx;
+        }
+
+        it('reports provisionWorkspace and follows requeue/chain hops to the terminal job', async () => {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const response = await controller.getPromptsJobStatus(ctxWithJobs({
+            [JOB]: makeAsyncJob({ jobType: PROVISION, result: { requeuedJobId: HOP1 } }),
+            [HOP1]: makeAsyncJob({
+              id: HOP1, jobType: PROVISION, result: { provisioningStatus: 'ready', chainedJobId: HOP2 },
+            }),
+            [HOP2]: makeAsyncJob({ id: HOP2, status: 'IN_PROGRESS' }),
+          }));
+          expect(await readBody(response)).to.deep.equal({
+            jobId: JOB, jobType: 'provisionWorkspace', status: 'IN_PROGRESS', result: null, error: null,
+          });
+        });
+
+        it('stops following at a hop owned by another brand', async () => {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const response = await controller.getPromptsJobStatus(ctxWithJobs({
+            [JOB]: makeAsyncJob({ jobType: PROVISION, result: { requeuedJobId: HOP1 } }),
+            [HOP1]: makeAsyncJob({
+              id: HOP1, brandId: 'some-other-brand', status: 'COMPLETED', result: { leaked: true },
+            }),
+          }));
+          const body = await readBody(response);
+          expect(body.status).to.equal('COMPLETED');
+          expect(body.result).to.deep.equal({ requeuedJobId: HOP1 });
+        });
+
+        it('stops at a dangling pointer and bounds a cyclic chain', async () => {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const dangling = await controller.getPromptsJobStatus(ctxWithJobs({
+            [JOB]: makeAsyncJob({ jobType: PROVISION, result: { chainedJobId: HOP1 } }),
+          }));
+          expect((await readBody(dangling)).result).to.deep.equal({ chainedJobId: HOP1 });
+
+          const cycle = await controller.getPromptsJobStatus(ctxWithJobs({
+            [JOB]: makeAsyncJob({ jobType: PROVISION, result: { requeuedJobId: JOB } }),
+          }));
+          expect((await readBody(cycle)).status).to.equal('COMPLETED');
+        });
+
+        it('does not follow a classifyPrompts requeue (first-hop contract preserved)', async () => {
+          const controller = SerenityController({ env: {} }, fakeLog(), {});
+          const first = { created: [], requeuedJobId: HOP1 };
+          const response = await controller.getPromptsJobStatus(ctxWithJobs({
+            [JOB]: makeAsyncJob({ result: first }),
+            [HOP1]: makeAsyncJob({ id: HOP1, result: { patched: [] } }),
+          }));
+          expect(await readBody(response)).to.deep.equal({
+            jobId: JOB, jobType: 'classifyPrompts', status: 'COMPLETED', result: first, error: null,
+          });
+        });
       });
     });
 
