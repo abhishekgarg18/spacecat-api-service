@@ -21502,6 +21502,9 @@ LeanOpportunityNarrativeReport:
   type: object
   additionalProperties: false
   required: [title, description, tags, guidance]
+  # Shared anchor: the three narrative reports AND LeanOpportunityWikipediaReport merge these
+  # properties. A slot added here enters every one of them; add it to each `required` list too
+  # (and to CONTRACT.md), or it ships optional by accident.
   properties: &leanNarrativeReportProperties
     title:
       type: [string, 'null']
@@ -24460,15 +24463,18 @@ LeanOpportunityWikipediaMetric:
 LeanOpportunityWikipediaReport:
   type: object
   additionalProperties: false
-  required: [article, comparison, recommendationSource, aiGenerated, title]
+  required: [article, comparison, recommendationSource, aiGenerated, title, description, tags, guidance]
   description: |
     Always-defined shape: when the stored full analysis is absent, article is null
-    and comparison is [] (explicit lean state, no availability flags).
+    and comparison is [] (explicit lean state, no availability flags). description, tags and
+    guidance are the opportunity's own record-carried narrative, with the same treatment as
+    the Generic Narrative report.
   properties:
+    <<: *leanNarrativeReportProperties
     title:
       type: [string, 'null']
       description: >-
-        The opportunity's stored title, as the narrative families already carry it. Consumers
+        Localized opportunity title, as the narrative families already carry it. Consumers
         render it; a placeholder for a missing one is their copy, not a value.
     article:
       oneOf:
@@ -24481,7 +24487,7 @@ LeanOpportunityWikipediaReport:
       items:
         type: object
         additionalProperties: false
-        required: [name, isBrand, citations, sections, words, images, categories]
+        required: [name, isBrand, citations, sections, words, images, categories, features, url]
         properties:
           name:
             type: [string, 'null']
@@ -24497,6 +24503,32 @@ LeanOpportunityWikipediaReport:
             type: [number, 'null']
           categories:
             type: [number, 'null']
+          features:
+            type: object
+            additionalProperties: false
+            required: [hasInfobox, hasToc, hasLeadImage, hasFeaturedArticle, hasGoodArticle]
+            description: >-
+              The article badges the comparison table shows for this row, as stored; null when
+              the row does not record the flag. The brand row's equal the same five flags of
+              its article.features.
+            properties:
+              hasInfobox:
+                type: [boolean, 'null']
+              hasToc:
+                type: [boolean, 'null']
+              hasLeadImage:
+                type: [boolean, 'null']
+              hasFeaturedArticle:
+                type: [boolean, 'null']
+              hasGoodArticle:
+                type: [boolean, 'null']
+          url:
+            type: [string, 'null']
+            format: uri
+            pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+            description: >-
+              This row's Wikipedia article link, http(s) only; null when absent or unsafe, and
+              then the row shows no link. The brand row's is the analysed article's wikipediaUrl.
     recommendationSource:
       type: string
       enum: [persisted, embedded]

@@ -200,6 +200,25 @@ already needs its own fallback for a stored-null title.
 Agentic Errors is the one family without it. It has no report and no consumer that reads a title,
 and inventing a container for data nobody reads is what the anti-bloat rule below forbids.
 
+Wikipedia also carries the rest of the opportunity's own narrative: `report.description`
+(localized), `report.tags` (stored string tags) and `report.guidance` (stored, never localized;
+null when absent or malformed). They have the Generic Narrative report's exact shape and parsing,
+because the Wikipedia page shows them the same way: the description in its overview, the tags as
+pills, and the guidance as its recommendation card and AI-generated badges (LLMO-8465). The other
+offsite narrative slots (`source`, `observations`, `rationale`, the guidance text in `data`) are
+deliberately absent: no stored `wikipedia-analysis` record carries them (all 4,025 production
+records checked on 2026-10-21), and the app never sets the AI rationale for these records. If a
+future `wikipedia-analysis` record does store one of them, the view keeps dropping it until this
+contract adds the slot.
+
+Each `report.comparison` row also carries the article badges the app's comparison table shows for
+it (`features`: `hasInfobox`, `hasToc`, `hasLeadImage`, `hasFeaturedArticle`, `hasGoodArticle`, each
+a stored boolean or null) and its article link (`url`, http(s) only, else null; a null `url` means
+the row shows no link, as in the app). The brand row's come from the analysed article itself, so
+they equal the same five flags of `article.features` and `article.wikipediaUrl`.
+Every active production record with competitors stores these flags and a link on each competitor
+(2,368 records checked on 2026-10-21).
+
 Info Gain's brand object renames the stored `brandName` to `report.brand.name`. The contract is
 greenfield and nothing is cut over, so there is no compatibility surface; it is recorded here
 because a consumer porting from the UI's field names will look for the old one.

@@ -84,6 +84,10 @@ function input(overrides = {}) {
       type: 'wikipedia-analysis',
       title: 'Wikipedia analysis',
       description: 'Overview.',
+      tags: ['isElmo', 7, 'wikipedia', null],
+      guidance: {
+        insight: 'Thin sourcing.', recommendation: 'Add citations.', rationale: 'Peers cite more.', type: 'CONTENT_UPDATE', score: 3,
+      },
       updatedAt: '2026-10-07T00:00:00Z',
       createdAt: '2026-10-01',
       data: { fullAnalysis: analysis(), i18n: 'PRIVATE' },
@@ -185,18 +189,63 @@ describe('lean Wikipedia view', () => {
         academicSources: 0,
       },
     });
+    const noFeatures = {
+      hasInfobox: null,
+      hasToc: null,
+      hasLeadImage: null,
+      hasFeaturedArticle: null,
+      hasGoodArticle: null,
+    };
     expect(result.report.comparison).to.deep.equal([
       {
-        name: 'Acme', isBrand: true, citations: 30, sections: 8, words: 4000, images: 5, categories: 6,
+        name: 'Acme',
+        isBrand: true,
+        citations: 30,
+        sections: 8,
+        words: 4000,
+        images: 5,
+        categories: 6,
+        features: {
+          hasInfobox: true,
+          hasToc: true,
+          hasLeadImage: true,
+          hasFeaturedArticle: false,
+          hasGoodArticle: false,
+        },
+        url: 'https://en.wikipedia.org/wiki/Acme',
       },
       {
-        name: 'Beta', isBrand: false, citations: 50, sections: 10, words: 6000, images: null, categories: null,
+        name: 'Beta',
+        isBrand: false,
+        citations: 50,
+        sections: 10,
+        words: 6000,
+        images: null,
+        categories: null,
+        features: noFeatures,
+        url: null,
       },
       {
-        name: 'Gamma', isBrand: false, citations: 20, sections: 6, words: 2000, images: null, categories: null,
+        name: 'Gamma',
+        isBrand: false,
+        citations: 20,
+        sections: 6,
+        words: 2000,
+        images: null,
+        categories: null,
+        features: noFeatures,
+        url: null,
       },
     ]);
     expect(result.report).to.include({ recommendationSource: 'persisted', aiGenerated: true });
+    expect(result.report).to.deep.include({
+      title: 'Wikipedia analysis',
+      description: 'Overview.',
+      tags: ['isElmo', 'wikipedia'],
+      guidance: {
+        insight: 'Thin sourcing.', recommendation: 'Add citations.', rationale: 'Peers cite more.', type: 'CONTENT_UPDATE',
+      },
+    });
     expect(result.rows.map((row) => [row.id, row.reportItemId, row.priority])).to.deep.equal([
       ['s-ref', 'REF_1', 'CRITICAL'], ['s-info', 'INFO_1', 'MEDIUM'],
     ]);
@@ -218,6 +267,50 @@ describe('lean Wikipedia view', () => {
     expect(result.rows[1]).to.include({ id: 's-info', status: 'SKIPPED' });
     expect(result.rows[1].buckets).to.deep.equal(['ignored']);
     expect(JSON.stringify(result)).not.to.include('PRIVATE');
+  });
+
+  it('carries each competitor\'s stored article badges and safe link in its comparison row', () => {
+    const fa = analysis();
+    fa.others[0] = {
+      ...fa.others[0],
+      hasInfobox: true,
+      hasToc: false,
+      hasLeadImage: 'yes',
+      hasFeaturedArticle: true,
+      hasGoodArticle: false,
+      hasNavbox: true,
+      url: 'https://en.wikipedia.org/wiki/Beta',
+    };
+    fa.others[1] = { ...fa.others[1], url: UNSAFE_URL };
+    const [, beta, gamma] = build(wrap(fa)).report.comparison;
+    // A non-boolean flag is unknown (null), and flags the table does not show are not carried.
+    expect(beta.features).to.deep.equal({
+      hasInfobox: true,
+      hasToc: false,
+      hasLeadImage: null,
+      hasFeaturedArticle: true,
+      hasGoodArticle: false,
+    });
+    expect(beta.url).to.equal('https://en.wikipedia.org/wiki/Beta');
+    expect(gamma.url).to.equal(null);
+
+    const unsafeBrand = analysis({ wikipediaUrl: UNSAFE_URL });
+    expect(build(wrap(unsafeBrand)).report.comparison[0].url).to.equal(null);
+  });
+
+  it('gives the brand row the same five flags and link as the projected article', () => {
+    const fa = analysis({
+      hasToc: 'yes', hasExternalLinks: true, hasSeeAlso: false, hasNavbox: 'yes',
+    });
+    const { article, comparison: [brand] } = build(wrap(fa)).report;
+    const five = ['hasInfobox', 'hasToc', 'hasLeadImage', 'hasFeaturedArticle', 'hasGoodArticle'];
+    expect(brand.features)
+      .to.deep.equal(Object.fromEntries(five.map((key) => [key, article.features[key]])));
+    expect(brand.url).to.equal(article.wikipediaUrl);
+    // A non-boolean stored badge is unknown in both places.
+    expect(article.features.hasToc).to.equal(null);
+    expect(brand.features.hasToc).to.equal(null);
+    expect(brand.features).to.not.equal(article.features);
   });
 
   it('preserves real zero versus null and never emits NaN or Infinity in metrics', () => {
@@ -307,6 +400,14 @@ describe('lean Wikipedia view', () => {
       expect(result.report.recommendationSource).to.equal('persisted');
       expect(result.rows).to.have.length(2);
       expect(result.summary.metrics.citations).to.deep.equal({ value: null, avg: null });
+      // The record's own narrative does not depend on the stored analysis.
+      expect(result.report).to.deep.include({
+        description: 'Overview.',
+        tags: ['isElmo', 'wikipedia'],
+        guidance: {
+          insight: 'Thin sourcing.', recommendation: 'Add citations.', rationale: 'Peers cite more.', type: 'CONTENT_UPDATE',
+        },
+      });
     });
   });
 
@@ -429,6 +530,29 @@ describe('lean Wikipedia view', () => {
     expect(result.opportunityStatus).to.equal('IGNORED');
   });
 
+  it('carries the record narrative with the Generic Narrative treatment of each field', () => {
+    const multi = input();
+    multi.opportunity.guidance = { recommendations: [{ insight: 'A.' }, { recommendation: 'B.' }] };
+    expect(build(multi).report.guidance).to.deep.equal({
+      recommendations: [{ insight: 'A.' }, { recommendation: 'B.' }],
+    });
+
+    const empty = input();
+    empty.opportunity.guidance = { recommendations: [] };
+    expect(build(empty).report.guidance).to.deep.equal({ recommendations: [] });
+
+    // An item with no string field makes the guidance malformed, as on the Generic page.
+    const malformed = input();
+    malformed.opportunity.guidance = { recommendations: [{ insight: 'A.' }, { insight: null }] };
+    expect(build(malformed).report.guidance).to.equal(null);
+
+    const absent = input();
+    delete absent.opportunity.description;
+    delete absent.opportunity.tags;
+    delete absent.opportunity.guidance;
+    expect(build(absent).report).to.deep.include({ description: null, tags: [], guidance: null });
+  });
+
   it('is deterministic on frozen input and isolates returned nested collections', () => {
     const request = input();
     const original = structuredClone(request);
@@ -436,16 +560,18 @@ describe('lean Wikipedia view', () => {
     expect(build(request)).to.deep.equal(result);
     result.report.comparison.push({ name: 'Changed' });
     result.report.article.sectionNames.push('Changed');
+    result.report.tags.push('Changed');
+    result.report.guidance.insight = 'Changed';
+    result.report.comparison[1].features.hasInfobox = 'Changed';
     result.rows[0].title = 'Changed';
     expect(request).to.deep.equal(original);
   });
 
-  it('validates the committed example when present and rejects private or renamed fields', () => {
+  it('validates the committed example and rejects private or renamed fields', () => {
     const example = examples['lean-opportunity-wikipedia'];
-    if (example) {
-      expect(validateRoot(example.value), JSON.stringify(validateRoot.errors)).to.equal(true);
-      expect(validate(example.value), JSON.stringify(validate.errors)).to.equal(true);
-    }
+    expect(example, 'the committed lean-opportunity-wikipedia example').to.be.an('object');
+    expect(validateRoot(example.value), JSON.stringify(validateRoot.errors)).to.equal(true);
+    expect(validate(example.value), JSON.stringify(validate.errors)).to.equal(true);
     const result = build();
     ['variant', 'facets', 'warnings', 'page'].forEach((field) => {
       expect(validate({ ...result, [field]: null })).to.equal(false);

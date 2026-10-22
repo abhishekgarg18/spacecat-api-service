@@ -10,6 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
+import { stringItems } from './utils.js';
+
 /* -------------------------------------------------------------------------------------------- */
 /* Opportunity index: the pure part.                                                            */
 /*                                                                                              */
@@ -87,19 +89,6 @@ export function validElmo(tags) {
   return [...(tags ?? [])].some((tag) => typeof tag === 'string' && tag.trim().toLowerCase() === 'iselmo');
 }
 
-/**
- * The tags a row carries: the record's stored tags in stored order, strings only. Not trimmed,
- * re-cased or de-duplicated: the consumer applies the matching it needs (the UI's social and
- * earned lists match case-insensitively and trimmed, `hasTag` in `utils/dataUtils.ts:122-126`
- * @b68134b55). An absent or non-array value is none.
- *
- * @param {unknown} tags The record's tags.
- * @returns {string[]} A new array.
- */
-function rowTags(tags) {
-  return Array.isArray(tags) ? tags.filter((tag) => typeof tag === 'string') : [];
-}
-
 function eligible(record) {
   return STATUS_SET.has(record.status)
     && !EXCLUDED_TYPE_SET.has(record.type)
@@ -132,7 +121,7 @@ export function selectIndexRows({ sites, recordsBySite, hasView }) {
         type: record.type,
         status: record.status,
         title: record.title,
-        tags: rowTags(record.tags),
+        tags: stringItems(record.tags),
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
         hasView: hasView(record.type),
@@ -403,7 +392,7 @@ export function orderCardFeed({ sites, recordsBySite }) {
         return;
       }
       seen.add(record.id);
-      feed.push({ ...record, tags: rowTags(record.tags), siteBaseURL: site.baseURL });
+      feed.push({ ...record, tags: stringItems(record.tags), siteBaseURL: site.baseURL });
     });
   });
   return feed;

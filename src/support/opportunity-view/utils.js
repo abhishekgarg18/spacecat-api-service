@@ -209,6 +209,56 @@ export function compareText(a, b) {
   return left < right ? -1 : 1;
 }
 
+/**
+ * The strings of an array, in order; anything else is none. Not trimmed, re-cased or
+ * de-duplicated: a consumer applies the matching it needs (the UI's social and earned lists match
+ * tags case-insensitively and trimmed, `hasTag` in project-elmo-ui `utils/dataUtils.ts`). Used for
+ * stored tags (the narrative, Wikipedia, Cited Platforms and index rows) and stored string lists.
+ */
+export function stringItems(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+}
+
+/**
+ * A plain object: not null, not an array. Used by the narrative, Wikipedia and Cited Platforms
+ * builders.
+ */
+export function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function storedRecommendation(value) {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const result = {};
+  ['insight', 'recommendation', 'rationale', 'type'].forEach((key) => {
+    if (typeof value[key] === 'string') {
+      result[key] = value[key];
+    }
+  });
+  return Object.keys(result).length ? result : null;
+}
+
+/**
+ * An opportunity's stored guidance, never localized: one recommendation, or `{ recommendations }`.
+ * Null when absent or malformed (a list item with no string field). The Generic Narrative and
+ * Wikipedia reports carry it with this one parsing.
+ */
+export function storedGuidance(value) {
+  if (!isRecord(value)) {
+    return null;
+  }
+  if ('recommendations' in value) {
+    if (!Array.isArray(value.recommendations)) {
+      return null;
+    }
+    const recommendations = value.recommendations.map(storedRecommendation);
+    return recommendations.every((item) => item !== null) ? { recommendations } : null;
+  }
+  return storedRecommendation(value);
+}
+
 /* -------------------------------------------------------------------------------------------- */
 /* Shared URL helpers. Used by the impure source adapters (sources.js) and the pure view         */
 /* builders alike; they mirror the project-elmo-ui observable behavior the read models match.    */

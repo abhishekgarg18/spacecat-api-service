@@ -12,7 +12,7 @@
 
 import {
   isoDate, recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl, compareText,
-  DEFAULT_SUGGESTION_STATUSES,
+  DEFAULT_SUGGESTION_STATUSES, storedGuidance, stringItems, isRecord,
 } from './utils.js';
 
 export const GENERIC_NARRATIVE_TYPES = Object.freeze([
@@ -21,7 +21,6 @@ export const GENERIC_NARRATIVE_TYPES = Object.freeze([
 
 const STATUSES = DEFAULT_SUGGESTION_STATUSES;
 const text = (value) => (typeof value === 'string' ? value : null);
-const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function firstText(data, keys) {
   return keys.map((key) => text(data[key])).find((value) => value !== null) ?? null;
@@ -37,33 +36,6 @@ function finite(value) {
 
 function articleUrl(values) {
   return values.find((value) => safeHttpUrl(value) !== null) ?? null;
-}
-
-function recommendation(value) {
-  if (!object(value)) {
-    return null;
-  }
-  const result = {};
-  ['insight', 'recommendation', 'rationale', 'type'].forEach((key) => {
-    if (typeof value[key] === 'string') {
-      result[key] = value[key];
-    }
-  });
-  return Object.keys(result).length ? result : null;
-}
-
-function guidance(value) {
-  if (!object(value)) {
-    return null;
-  }
-  if ('recommendations' in value) {
-    if (!Array.isArray(value.recommendations)) {
-      return null;
-    }
-    const recommendations = value.recommendations.map(recommendation);
-    return recommendations.every((item) => item !== null) ? { recommendations } : null;
-  }
-  return recommendation(value);
 }
 
 function variantOf(opportunity, tags, variantTitle) {
@@ -84,7 +56,7 @@ function reportOf(opportunity, data, tags, variant) {
     title: text(opportunity.title),
     description: text(opportunity.description),
     tags,
-    guidance: guidance(opportunity.guidance),
+    guidance: storedGuidance(opportunity.guidance),
   };
   if (variant === 'content-optimization') {
     return report;
@@ -123,11 +95,10 @@ function reportOf(opportunity, data, tags, variant) {
 export function buildGenericNarrativeView({
   opportunity, suggestions = [], variantTitle = opportunity.title,
 }) {
-  const data = object(opportunity.data) ? opportunity.data : {};
-  const tags = Array.isArray(opportunity.tags)
-    ? opportunity.tags.filter((tag) => typeof tag === 'string') : [];
+  const data = isRecord(opportunity.data) ? opportunity.data : {};
+  const tags = stringItems(opportunity.tags);
   const variant = variantOf(opportunity, tags, variantTitle);
-  const accepted = suggestions.filter((suggestion) => object(suggestion)
+  const accepted = suggestions.filter((suggestion) => isRecord(suggestion)
     && typeof suggestion.id === 'string' && suggestion.id.trim()
     && STATUSES.includes(suggestion.status)
     && (suggestion.opportunityId === undefined || suggestion.opportunityId === opportunity.id)

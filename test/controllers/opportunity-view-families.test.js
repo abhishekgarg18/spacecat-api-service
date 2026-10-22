@@ -1417,6 +1417,31 @@ describe('Opportunities Controller: lean view family dispatch', function () {
       expect(body.rows[0].suggestionId).to.equal(null);
       validateBody(family, body);
     });
+
+    it('localizes the report title and description but not the stored guidance or tags', async () => {
+      const family = arrangeFamily('wikipedia-analysis');
+      // A translated guidance and tags in the locale data must not reach the report.
+      record.data.i18n = {
+        fr_fr: {
+          title: 'Titre stocké',
+          description: 'Description stockée',
+          guidance: { recommendation: 'Recommandation traduite' },
+          tags: ['traduit'],
+        },
+      };
+      record.tags = ['isElmo', 'wikipedia'];
+      context.data = { locale: 'fr_fr' };
+      const response = await get();
+      expect(response.status).to.equal(200);
+      const body = await response.json();
+      expect(body.report).to.deep.include({
+        title: 'Titre stocké',
+        description: 'Description stockée',
+        tags: ['isElmo', 'wikipedia'],
+        guidance: { recommendation: 'Original' },
+      });
+      validateBody(family, body);
+    });
   });
 
   describe('shared query and identity validation (every family)', () => {

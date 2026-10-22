@@ -121,8 +121,43 @@ export default function opportunityViewFamilyTests(getHttpClient, seeders) {
       expect(res.body.summary.metrics.citations.avg).to.be.closeTo(87.1666, 0.001);
       expect(res.body.summary.metrics.words).to.deep.equal({ value: 302, avg: 2432.5 });
       expect(Object.keys(res.body.report).sort()).to.deep.equal([
-        'aiGenerated', 'article', 'comparison', 'recommendationSource', 'title',
+        'aiGenerated', 'article', 'comparison', 'description', 'guidance', 'recommendationSource',
+        'tags', 'title',
       ]);
+      expect(res.body.report.tags).to.deep.equal(['isElmo', 'wikipedia', 'earned']);
+      expect(res.body.report.description).to.equal(
+        "Enhance your company's Wikipedia page to improve visibility in Large Language Model (LLM) responses. A well-maintained Wikipedia presence increases the likelihood of being cited by AI systems like ChatGPT, Claude, and Perplexity.",
+      );
+      expect(res.body.report.guidance).to.deep.equal({
+        type: 'CONTENT_UPDATE',
+        insight: 'Wikipedia analysis identified 5 improvement opportunities for Examplebrand',
+        rationale: 'Based on comparison with retail competitors',
+        recommendation: 'Review and implement the suggested improvements to enhance Wikipedia presence and LLM citability',
+      });
+      // Every comparison row carries the table's badges and its own article link.
+      expect(res.body.report.comparison[0]).to.deep.include({
+        isBrand: true,
+        url: 'https://www.example.test/report/item-07',
+        features: {
+          hasInfobox: true,
+          hasToc: false,
+          hasLeadImage: true,
+          hasFeaturedArticle: false,
+          hasGoodArticle: false,
+        },
+      });
+      expect(res.body.report.comparison[1]).to.deep.include({
+        name: 'West Elm',
+        isBrand: false,
+        url: 'https://www.example.test/report/item-01',
+        features: {
+          hasInfobox: true,
+          hasToc: false,
+          hasLeadImage: true,
+          hasFeaturedArticle: false,
+          hasGoodArticle: false,
+        },
+      });
     });
 
     it('user: keeps each recommendation addressable by its own stored report item', async () => {

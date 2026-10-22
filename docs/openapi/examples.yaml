@@ -2884,6 +2884,13 @@ lean-opportunity-wikipedia:
           avg: 5
     report:
       title: Wikipedia article coverage for Acme
+      description: Improve the brand's Wikipedia article so AI assistants cite it more often.
+      tags: [isElmo, wikipedia, earned]
+      guidance:
+        insight: The article has fewer citations than its peers.
+        recommendation: Add independent, reliable citations.
+        rationale: Assistants weight well-sourced articles.
+        type: CONTENT_UPDATE
       article:
         company: Acme
         companyWebsite: https://acme.example
@@ -2924,6 +2931,13 @@ lean-opportunity-wikipedia:
           words: 4000
           images: 5
           categories: 6
+          features:
+            hasInfobox: true
+            hasToc: true
+            hasLeadImage: true
+            hasFeaturedArticle: false
+            hasGoodArticle: false
+          url: https://en.wikipedia.org/wiki/Acme
       recommendationSource: persisted
       aiGenerated: true
     rows:

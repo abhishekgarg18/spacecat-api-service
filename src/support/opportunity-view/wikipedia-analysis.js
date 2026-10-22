@@ -12,14 +12,16 @@
 
 import {
   isoDate, recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl, compareText,
-  suggestionBuckets,
+  suggestionBuckets, storedGuidance, stringItems, isRecord,
 } from './utils.js';
 
 const PRIORITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'];
-const ARTICLE_FEATURES = ['hasInfobox', 'hasToc', 'hasLeadImage', 'hasFeaturedArticle',
-  'hasGoodArticle', 'hasExternalLinks', 'hasSeeAlso', 'hasNavbox'];
+/** The article badges the comparison table shows per row (brand and competitors). */
+const COMPARISON_FEATURES = ['hasInfobox', 'hasToc', 'hasLeadImage', 'hasFeaturedArticle',
+  'hasGoodArticle'];
+/** The article's flags: the table badges first, so the brand row can read them from it. */
+const ARTICLE_FEATURES = [...COMPARISON_FEATURES, 'hasExternalLinks', 'hasSeeAlso', 'hasNavbox'];
 
-const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => (typeof value === 'string' ? value : null);
 const finite = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const integer = (value) => (Number.isInteger(value) ? value : null);
@@ -36,7 +38,7 @@ function warningSource(warning) {
   if (typeof warning === 'string') {
     return { type: 'general', text: warning };
   }
-  return object(warning) ? warning : {};
+  return isRecord(warning) ? warning : {};
 }
 
 function warningsOf(analysis) {
@@ -68,7 +70,7 @@ function metricsOf(analysis) {
     return Object.fromEntries(['citations', 'sections', 'words', 'images', 'categories']
       .map((key) => [key, { value: null, avg: null }]));
   }
-  const others = (Array.isArray(analysis.others) ? analysis.others : []).filter(object);
+  const others = (Array.isArray(analysis.others) ? analysis.others : []).filter(isRecord);
   return {
     citations: { value: finite(analysis.citationCount), avg: finite(analysis.avgCitations) },
     sections: { value: finite(analysis.sectionCount), avg: finite(analysis.avgSections) },
@@ -78,23 +80,48 @@ function metricsOf(analysis) {
   };
 }
 
-/** Brand row first, then competitors in source order; no dedup, absent measures stay null. */
-function comparisonOf(analysis, title) {
-  const others = (Array.isArray(analysis.others) ? analysis.others : []).filter(object);
-  return [{ ...analysis, name: analysis.company || title || null }, ...others]
-    .map((source, index) => ({
-      name: text(source.name),
-      isBrand: index === 0,
-      citations: finite(source.citationCount),
-      sections: finite(source.sectionCount),
-      words: finite(source.contentLengthWords),
-      images: finite(source.imageCount),
-      categories: finite(source.categoryCount),
-    }));
+/** The stored boolean flags `keys` names; any other value is unknown (null). */
+function flagsOf(source, keys) {
+  return Object.fromEntries(keys
+    .map((key) => [key, typeof source[key] === 'boolean' ? source[key] : null]));
+}
+
+function measuresOf(source) {
+  return {
+    citations: finite(source.citationCount),
+    sections: finite(source.sectionCount),
+    words: finite(source.contentLengthWords),
+    images: finite(source.imageCount),
+    categories: finite(source.categoryCount),
+  };
+}
+
+/**
+ * Brand row first, then competitors in source order; no dedup, absent measures stay null. Each row
+ * carries the article badges the comparison table shows and its own article link. The brand's come
+ * from the projected article, so they equal its matching flags and its `wikipediaUrl` by
+ * construction.
+ */
+function comparisonOf(analysis, article, title) {
+  const others = (Array.isArray(analysis.others) ? analysis.others : []).filter(isRecord);
+  const brand = {
+    name: text(analysis.company || title || null),
+    isBrand: true,
+    ...measuresOf(analysis),
+    features: Object.fromEntries(COMPARISON_FEATURES.map((key) => [key, article.features[key]])),
+    url: article.wikipediaUrl,
+  };
+  return [brand, ...others.map((other) => ({
+    name: text(other.name),
+    isBrand: false,
+    ...measuresOf(other),
+    features: flagsOf(other, COMPARISON_FEATURES),
+    url: safeHttpUrl(other.url),
+  }))];
 }
 
 function industryAnalysisOf(value) {
-  if (!object(value)) {
+  if (!isRecord(value)) {
     return null;
   }
   return {
@@ -104,12 +131,12 @@ function industryAnalysisOf(value) {
 }
 
 function referenceQualityOf(value) {
-  return object(value) ? Object.fromEntries(['tier1Authoritative', 'tier2Industry', 'tier3CompanyPr',
+  return isRecord(value) ? Object.fromEntries(['tier1Authoritative', 'tier2Industry', 'tier3CompanyPr',
     'tier4Other', 'academicSources'].map((key) => [key, finite(value[key])])) : null;
 }
 
 function infoboxOf(value) {
-  return object(value)
+  return isRecord(value)
     ? Object.fromEntries(Object.entries(value).map(([key, raw]) => [key, cleanCitations(raw)]))
     : {};
 }
@@ -121,10 +148,8 @@ function articleOf(analysis) {
     wikipediaUrl: safeHttpUrl(analysis.wikipediaUrl),
     lastEdited: isoDate(analysis.lastEdited),
     totalSubsections: integer(analysis.totalSubsections),
-    sectionNames: Array.isArray(analysis.sectionNames)
-      ? analysis.sectionNames.filter((name) => typeof name === 'string') : [],
-    features: Object.fromEntries(ARTICLE_FEATURES
-      .map((key) => [key, typeof analysis[key] === 'boolean' ? analysis[key] : null])),
+    sectionNames: stringItems(analysis.sectionNames),
+    features: flagsOf(analysis, ARTICLE_FEATURES),
     infobox: infoboxOf(analysis.infoboxFields),
     maintenanceWarnings: warningsOf(analysis),
     editCount30d: integer(analysis.editCount30days) ?? integer(analysis.editCount30Days),
@@ -144,7 +169,7 @@ function priorityRank(priority) {
  * has no suggestion: the app builds it as a new, current recommendation, and so does this.
  */
 function recommendationRow(id, suggestion, data) {
-  const record = object(data) ? data : {};
+  const record = isRecord(data) ? data : {};
   return {
     id,
     suggestionId: suggestion === null ? null : suggestion.id,
@@ -169,7 +194,7 @@ function rowsOf(suggestions, analysis) {
   const rows = embedded
     ? analysis.suggestions.map((item, index) => recommendationRow(`embedded-${index}`, null, item))
     : suggestions
-      .filter((suggestion) => object(suggestion) && text(suggestion.id))
+      .filter((suggestion) => isRecord(suggestion) && text(suggestion.id))
       .map((suggestion) => recommendationRow(suggestion.id, suggestion, suggestion.data));
   // Priority, then id: the id tiebreak makes the order total, because equal-priority rows would
   // otherwise keep the storage order of the feed, which is not stable across reads.
@@ -180,10 +205,11 @@ function rowsOf(suggestions, analysis) {
 
 /** Pure projection: the report is opportunity-authorized, the rows already authorized. */
 export function buildWikipediaView({ opportunity, suggestions = [] }) {
-  const raw = object(opportunity.data) ? opportunity.data.fullAnalysis : null;
-  const analysis = object(raw) ? raw : null;
-  const visible = Array.isArray(suggestions) ? suggestions.filter(object) : [];
+  const raw = isRecord(opportunity.data) ? opportunity.data.fullAnalysis : null;
+  const analysis = isRecord(raw) ? raw : null;
+  const visible = Array.isArray(suggestions) ? suggestions.filter(isRecord) : [];
   const { source, rows } = rowsOf(visible, analysis);
+  const article = analysis === null ? null : articleOf(analysis);
   return {
     type: 'wikipedia-analysis',
     opportunityId: opportunity.id,
@@ -193,8 +219,11 @@ export function buildWikipediaView({ opportunity, suggestions = [] }) {
     summary: { metrics: metricsOf(analysis) },
     report: {
       title: text(opportunity.title),
-      article: analysis === null ? null : articleOf(analysis),
-      comparison: analysis === null ? [] : comparisonOf(analysis, opportunity.title),
+      description: text(opportunity.description),
+      tags: stringItems(opportunity.tags),
+      guidance: storedGuidance(opportunity.guidance),
+      article,
+      comparison: analysis === null ? [] : comparisonOf(analysis, article, opportunity.title),
       recommendationSource: source,
       aiGenerated: rows.length > 0,
     },

@@ -12,6 +12,7 @@
 
 import {
   recordedAsOf, opportunityUpdatedAt, opportunityStatus, safeHttpUrl, suggestionBuckets,
+  stringItems, isRecord,
 } from './utils.js';
 
 export const CITED_PLATFORMS_TYPES = Object.freeze([
@@ -60,13 +61,11 @@ const HERO_LIMIT = 3;
 const PRESERVE_QUERY = ['youtube.com', 'youtu.be', 'vimeo.com', 'dailymotion.com', 'amazon.com',
   'ebay.com', 'etsy.com', 'google.com', 'bing.com', 'duckduckgo.com'];
 
-const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const record = (value) => (object(value) ? value : {});
-const records = (value) => (Array.isArray(value) ? value.filter(object) : []);
+const record = (value) => (isRecord(value) ? value : {});
+const records = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const text = (value) => (typeof value === 'string' ? value : null);
 const sentimentLabel = (value) => (SENTIMENT.includes(text(value)) ? value : null);
-const strings = (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []);
 
 function at(root, path) {
   return path.split('.').reduce(
@@ -123,12 +122,12 @@ function brandMetric(value) {
 }
 
 function mentionsOf(value) {
-  if (!object(value)) {
+  if (!isRecord(value)) {
     return null;
   }
   const result = { brand: brandMetric(value.brand) };
   ['associated', 'market'].forEach((category) => {
-    if (object(value[category])) {
+    if (isRecord(value[category])) {
       const total = record(value[category].total);
       result[category] = {
         brands: records(value[category].brands).map(brandMetric),
@@ -136,14 +135,14 @@ function mentionsOf(value) {
       };
     }
   });
-  if (object(value.total)) {
+  if (isRecord(value.total)) {
     result.total = { mentions: num(value.total.mentions) };
   }
   return result;
 }
 
 function sentimentOf(value) {
-  if (!object(value)) {
+  if (!isRecord(value)) {
     return null;
   }
   const distribution = record(value.distribution);
@@ -159,7 +158,7 @@ function sentimentOf(value) {
 }
 
 function parentOf(value) {
-  if (!object(value)) {
+  if (!isRecord(value)) {
     return null;
   }
   return {
@@ -247,13 +246,13 @@ function trackingOf(performance, present) {
 function reportOf(type, dashboard, sources, opportunity, hasDashboard) {
   const performance = record(record(dashboard.analytics).performance);
   const surfaces = SURFACES[type];
-  const present = surfaces.filter(([key]) => object(at(performance, `mentions.${key}`)));
+  const present = surfaces.filter(([key]) => isRecord(at(performance, `mentions.${key}`)));
   return {
     title: text(opportunity.title),
     description: text(opportunity.description),
-    tags: strings(opportunity.tags),
+    tags: stringItems(opportunity.tags),
     hasDashboard,
-    sentiment: surfaces.filter(([key]) => object(at(performance, `sentiment.${key}`)))
+    sentiment: surfaces.filter(([key]) => isRecord(at(performance, `sentiment.${key}`)))
       .map(([key, surface]) => ({ surface, ...sentimentOf(at(performance, `sentiment.${key}`)) })),
     marketLandscape: present.map(([key, surface]) => ({
       surface,
@@ -332,7 +331,7 @@ function v1Row(suggestion, sources) {
     rationale: text(data.rationale),
     persona: text(data.persona),
     expectedOutcome: text(data.expectedOutcome),
-    actionItems: strings(data.actionItems),
+    actionItems: stringItems(data.actionItems),
     buckets: suggestionBuckets(suggestion),
     bindings: bindings(data.bindings),
     evidence: resolveEvidence(data, sources),
@@ -427,7 +426,7 @@ function ordered(rows, priority, byRank) {
 export function buildCitedPlatformsView({ opportunity, suggestions = [] }) {
   const { type } = opportunity;
   const stored = record(opportunity.data).dashboard;
-  const dashboard = object(stored) ? stored : null;
+  const dashboard = isRecord(stored) ? stored : null;
   const performance = record(record(record(dashboard).analytics).performance);
   const sources = sourcesOf(performance, SURFACES[type]);
   const visible = records(suggestions)

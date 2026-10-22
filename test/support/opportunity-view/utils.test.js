@@ -26,9 +26,56 @@ import {
   logSafe,
   bareHost,
   suggestionBuckets,
+  storedGuidance,
+  stringItems,
+  isRecord,
 } from '../../../src/support/opportunity-view/utils.js';
 
 describe('lean view primitives', () => {
+  describe('shared narrative helpers', () => {
+    const one = {
+      insight: 'I', recommendation: 'R', rationale: 'Why', type: 'T',
+    };
+    [
+      ['a single recommendation', { ...one, score: 3, extra: null }, one],
+      ['a recommendation with one string field', { insight: 'I', score: 3 }, { insight: 'I' }],
+      ['a list', { recommendations: [one, { type: 'T' }] }, { recommendations: [one, { type: 'T' }] }],
+      ['an empty list', { recommendations: [] }, { recommendations: [] }],
+      ['a list with an item that has no string field', { recommendations: [one, { insight: 7 }] }, null],
+      ['a list with a non-object item', { recommendations: [one, 'text'] }, null],
+      ['a non-array list', { recommendations: 'R' }, null],
+      ['a single recommendation with no string field', { score: 3 }, null],
+      ['an array', [one], null],
+      ['a string', 'Add citations.', null],
+      ['null', null, null],
+      ['undefined', undefined, null],
+    ].forEach(([label, value, expected]) => {
+      it(`storedGuidance parses ${label}`, () => {
+        expect(storedGuidance(value)).to.deep.equal(expected);
+      });
+    });
+
+    it('storedGuidance returns new objects, never the stored ones', () => {
+      const stored = { recommendations: [{ ...one }] };
+      const result = storedGuidance(stored);
+      result.recommendations[0].insight = 'Changed';
+      expect(stored.recommendations[0].insight).to.equal('I');
+    });
+
+    it('stringItems keeps the strings of an array in order and nothing else', () => {
+      expect(stringItems(['a', 7, null, ' b ', '', { c: 1 }, ['d'], 'a'])).to.deep.equal(['a', ' b ', '', 'a']);
+      [undefined, null, 'a', 7, { 0: 'a' }].forEach((value) => {
+        expect(stringItems(value)).to.deep.equal([]);
+      });
+    });
+
+    it('isRecord accepts plain objects only', () => {
+      expect([{}, { a: 1 }, Object.create(null)].map(isRecord)).to.deep.equal([true, true, true]);
+      expect([null, undefined, [], 'a', 7, true].map(isRecord))
+        .to.deep.equal([false, false, false, false, false, false]);
+    });
+  });
+
   it('normalizes recorded dates and timezone offsets without inventing dates', () => {
     expect(isoDate('2024-02-29')).to.equal('2024-02-29T00:00:00.000Z');
     expect(isoDate('2026-01-02T02:00:00+02:00')).to.equal('2026-01-02T00:00:00.000Z');
