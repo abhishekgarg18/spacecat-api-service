@@ -30,6 +30,7 @@ import { addDaysToDate } from '../support/elements/week-utils.js';
 import {
   normalizeSentimentMetric, SENTIMENT_METRICS, CITATIONS_SORT_COLUMNS, performanceSortColumns,
   selectPromptRankingsPage, validatePromptRankingsPaging, derivePreviousPeriod,
+  parsePromptExecutionsQuery, PROMPT_EXECUTIONS_QUERY_KEYS,
 } from '../support/elements/definitions/index.js';
 import { GRANULARITIES, parseGranularity } from '../support/elements/granularity.js';
 import {
@@ -3445,6 +3446,30 @@ export default function ElementsController(context, log, env) {
     };
   }
 
+  const listPromptExecutions = async (ctx) => {
+    try {
+      const auth = await authorizeBrandSubWorkspace(ctx, log);
+      if (auth.error) {
+        return auth.error;
+      }
+      const query = parsePromptExecutionsQuery(
+        extractQuery(ctx, PROMPT_EXECUTIONS_QUERY_KEYS),
+      );
+      if (!ctx.dataAccess?.BrandSemrushProject) {
+        throw new ErrorWithStatusCode('Brand project catalog is unavailable', 503);
+      }
+      const projects = await resolveOwnedProjectIds(ctx, auth.brand, query);
+      if (projects.error) {
+        return projects.error;
+      }
+      const service = await buildService(ctx);
+      const result = await service.getPromptExecutions(auth.workspaceId, query);
+      return ok(result);
+    } catch (e) {
+      return mapError(e, log, reqCtxOf(ctx));
+    }
+  };
+
   /**
    * GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/total-responses
    * Brand Presence "Total Responses" line: raw AI responses collected per bucket, from
@@ -4584,6 +4609,7 @@ export default function ElementsController(context, log, env) {
   /* c8 ignore stop */
 
   return {
+    listPromptExecutions,
     listUrlInspectorFilterDimensions,
     listWeeks,
     checkAccess,

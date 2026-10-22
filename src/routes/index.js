@@ -273,6 +273,7 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata': analyticsController.getMetadata,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query': analyticsController.runQuery,
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': serenityController.listPrompts,
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/executions': elementsController.listPromptExecutions,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports': serenityController.reportPromptCsvImport,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': serenityController.createPrompts,
     'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/bulk-tags': serenityController.bulkTagPrompts,

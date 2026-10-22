@@ -531,6 +531,20 @@ brand has no binding, so the brand-presence reads and the workspace-access probe
 (`GET …/serenity/brand-presence/access`) would have answered for the organization
 instead of for an unmigrated brand.
 
+### Prompt execution details
+
+`GET /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/executions` returns one prompt
+and its execution rows with complete responses, citation/mention flags, canonical model codes,
+runs and sentiment. It requires `startDate`, `endDate`, exact `promptText` and one owned
+Semrush `projectId`; optional `model` selects one code, and omission includes all models.
+Same-day queries are allowed; the difference between dates cannot exceed 56 days.
+
+The route uses the active brand's dedicated sub-workspace and
+non-deleted project ownership. It never falls back to an unscoped query, truncates responses
+or deduplicates executions. See the
+[element reference](./semrush-element-id-reference/0977f004-479d-4c0d-acea-23394e2ff5c3.md)
+for payload/response mappings, a cURL example, limits and pending live verification.
+
 ## Migration-window flag (`LLMO/serenity_ui`)
 
 A second org-wide flag, `feature_flags` row keyed `(organization_id,

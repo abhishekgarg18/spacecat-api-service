@@ -38,7 +38,9 @@ const WORKSPACE = '22222222-3333-4444-5555-666666666666';
 // must carry one and the Site lookup below must resolve.
 const SITE = '33333333-4444-5555-6666-777777777777';
 
-function fakeContext({ params = {}, data = undefined, query = {} } = {}) {
+function fakeContext({
+  params = {}, data = undefined, query = {}, projectId = 'proj-1',
+} = {}) {
   // Build a request.url from `query` so handlers that read params via extractQuery
   // (the ElementsController endpoints) see them. Handlers that read ctx.query
   // directly are unaffected (both are populated).
@@ -84,7 +86,7 @@ function fakeContext({ params = {}, data = undefined, query = {} } = {}) {
       BrandSemrushProject: {
         allByBrandId: () => Promise.resolve([{
           getBrandId: () => BRAND,
-          getSemrushProjectId: () => 'proj-1',
+          getSemrushProjectId: () => projectId,
           getGeoTargetId: () => 2840,
           getLanguageCode: () => 'en',
         }]),
@@ -611,6 +613,31 @@ const FIXTURES = {
   // it wraps the Semrush Brands/Markets/Topics elements directly rather than
   // going through the serenity handlers/*.js stack. `usesElementsController`
   // routes it through a dedicated esmock load below instead of the shared one.
+  listSerenityPromptExecutions: {
+    expectedStatus: 200,
+    usesElementsController: true,
+    controllerMethod: 'listPromptExecutions',
+    serviceMethod: 'getPromptExecutions',
+    projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+    query: {
+      startDate: '2026-10-21',
+      endDate: '2026-10-21',
+      promptText: 'Example prompt',
+      projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+    },
+    handlerResult: {
+      prompt: 'Example prompt',
+      executions: [{
+        cited: 'Yes',
+        date: '2026-10-21T00:00:00Z',
+        mentioned: 'Yes',
+        model: 'gemini-2.5-flash',
+        response: '# Complete response',
+        runs: 1,
+        sentiment: 87.5,
+      }],
+    },
+  },
   listSerenityUrlInspectorFilterDimensions: {
     expectedStatus: 200,
     usesElementsController: true,
@@ -2063,6 +2090,7 @@ describe('OpenAPI contract — /serenity/* endpoints', function specSuite() {
           params: fx.params || {},
           data: fx.data,
           query: fx.query || {},
+          projectId: fx.projectId,
         });
         const response = await elementsController[fx.controllerMethod](ctx);
 

@@ -13,6 +13,7 @@
 import { hasText } from '@adobe-aem-sites/spacecat-shared-utils';
 import { ELEMENT_IDS } from './element-ids.js';
 import { ElementsTransportError } from './errors.js';
+import { PromptExecutionsDto } from '../../dto/prompt-executions.js';
 import AdminRateLimitError from './admin-rate-limit-error.js';
 import { ElementsResponseTooLargeError } from './response-too-large-error.js';
 import { ElementsTimeoutError } from './timeout-error.js';
@@ -36,6 +37,7 @@ import {
 } from '../serenity/prompt-tags.js';
 import {
   buildBrandsPayload,
+  buildPromptExecutionsPayload,
   transformBrandsToFilterDimensions,
   buildMarketsPayload,
   transformMarketsToFilterDimensions,
@@ -1840,6 +1842,16 @@ export function createElementsService(transport, log) {
         callOpts,
       );
       return transformKpiHeadlineResponse(raw, granularity ? { granularity } : {});
+    },
+
+    async getPromptExecutions(workspaceId, params) {
+      const raw = await transport.fetchElement(
+        workspaceId,
+        ELEMENT_IDS.PROMPT_EXECUTIONS,
+        buildPromptExecutionsPayload(params),
+        { timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 5 * 1024 * 1024 },
+      );
+      return PromptExecutionsDto.toJSON(raw, params);
     },
 
     /**

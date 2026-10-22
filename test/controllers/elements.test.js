@@ -320,6 +320,7 @@ describe('ElementsController', () => {
         brandVisibility: { value: 0, comparisonValue: null },
       }),
       getSourceVisibilityHeadline: sandbox.stub().resolves({ value: 0, comparisonValue: null }),
+      getPromptExecutions: sandbox.stub().resolves({ prompt: 'Example prompt', executions: [] }),
       getTotalResponses: sandbox.stub().resolves({
         granularity: 'day',
         trends: [{ period: '2026-09-04', date: '2026-09-04', value: 9639 }],
@@ -386,6 +387,165 @@ describe('ElementsController', () => {
         expect(getBrandIdentityStub).to.not.have.been.called;
         expect(createElementsServiceStub).to.not.have.been.called;
       });
+    });
+  });
+
+  describe('listPromptExecutions', () => {
+    const projectId = 'cb4f6443-e01f-4075-a586-85511f136e31';
+    const query = {
+      startDate: '2026-10-20',
+      endDate: '2026-10-21',
+      promptText: 'Example prompt',
+      projectId,
+    };
+
+    function executionContext(params = {}, overrides = {}) {
+      const search = new URLSearchParams({ ...query, ...params });
+      return fakeContext({
+        url: `https://api.example.com/v2/orgs/${ORG_ID}/brands/${BRAND_ID}/serenity/prompts/executions?${search}`,
+        withBrandSemrushProject: true,
+        brandSemrushProjects: brandSemrushProjectsFor([projectId]),
+        ...overrides,
+      });
+    }
+
+    async function invoke(ctx) {
+      return ElementsController(ctx, ctx.log, ENV).listPromptExecutions(ctx);
+    }
+
+    it('returns the response in the authorized brand sub-workspace without defaulting a model', async () => {
+      const ctx = executionContext();
+      const response = await invoke(ctx);
+      expect(response.status).to.equal(200);
+      expect(await readBody(response)).to.deep.equal({ prompt: query.promptText, executions: [] });
+      expect(serviceStub.getPromptExecutions).to.have.been.calledOnceWithExactly(
+        SUB_WORKSPACE_ID,
+        { ...query, model: undefined },
+      );
+      expect(ctx.dataAccess.BrandSemrushProject.allByBrandId)
+        .to.have.been.calledOnceWithExactly(BRAND_ID);
+      expect(getBrandIdentityStub).to.have.been.calledOnceWithExactly(
+        ORG_ID,
+        BRAND_ID,
+        ctx.dataAccess.services.postgrestClient,
+      );
+    });
+
+    it('forwards one dotted model code and works without a brand display name', async () => {
+      getBrandIdentityStub.resolves({ id: BRAND_ID });
+      const response = await invoke(executionContext({ model: 'gemini-2.5-flash' }));
+      expect(response.status).to.equal(200);
+      expect(serviceStub.getPromptExecutions).to.have.been.calledOnceWithExactly(
+        SUB_WORKSPACE_ID,
+        { ...query, model: 'gemini-2.5-flash' },
+      );
+    });
+
+    it('rejects a repeated scalar query parameter before constructing the upstream service', async () => {
+      const ctx = executionContext({ model: 'search-gpt' });
+      ctx.request.url += '&model=gemini-2.5-flash';
+      expect((await invoke(ctx)).status).to.equal(400);
+      expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    it('rejects invalid dates and unsupported query parameters before upstream work', async () => {
+      const responses = await Promise.all([
+        { startDate: '2026-08-25' },
+        { promptText: ' ' },
+        { platform: 'gemini' },
+      ].map((invalid) => invoke(executionContext(invalid))));
+      responses.forEach((response) => expect(response.status).to.equal(400));
+      expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    it('rejects another brand project before constructing the upstream service', async () => {
+      const ctx = executionContext({}, {
+        brandSemrushProjects: brandSemrushProjectsFor(['81aa4340-fc77-4a24-b7d9-48bc56f0ba52']),
+      });
+      expect((await invoke(ctx)).status).to.equal(403);
+      expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    it('does not authorize a soft-deleted project', async () => {
+      const ctx = executionContext({}, {
+        brandSemrushProjects: [makeBrandSemrushProject({
+          getSemrushProjectId: () => projectId,
+          getDeletedAt: () => '2026-10-21T00:00:00Z',
+        })],
+      });
+      expect((await invoke(ctx)).status).to.equal(403);
+      expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    it('fails closed when the project catalog is unavailable or its lookup fails', async () => {
+      const missing = executionContext({}, { withBrandSemrushProject: false });
+      expect((await invoke(missing)).status).to.equal(503);
+      const failed = executionContext();
+      failed.dataAccess.BrandSemrushProject.allByBrandId.rejects(new Error('database unavailable'));
+      expect((await invoke(failed)).status).to.equal(500);
+      expect(createElementsServiceStub).to.not.have.been.called;
+      expect(failed.log.error).to.have.been.called;
+    });
+
+    it('denies unauthorized organization access before brand and project lookups', async () => {
+      accessControlHasAccessStub.resolves(false);
+      const ctx = executionContext();
+      expect((await invoke(ctx)).status).to.equal(403);
+      expect(getBrandIdentityStub).to.not.have.been.called;
+      expect(ctx.dataAccess.BrandSemrushProject.allByBrandId).to.not.have.been.called;
+      expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    it('rejects an invalid or missing brand and an inactive Serenity brand', async () => {
+      expect((await invoke(executionContext({}, { params: { brandId: 'invalid' } }))).status)
+        .to.equal(400);
+      getBrandIdentityStub.resolves(null);
+      expect((await invoke(executionContext())).status).to.equal(404);
+      getBrandIdentityStub.resolves({ id: BRAND_ID });
+      isSerenityActiveForBrandStub.resolves(false);
+      expect((await invoke(executionContext())).status).to.equal(404);
+      expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    it('refuses flat workspaces and a sub-workspace equal to the organization parent', async () => {
+      resolveBrandWorkspaceStub.resolves({ mode: 'flat', workspaceId: WORKSPACE_ID });
+      expect((await invoke(executionContext())).status).to.equal(404);
+      resolveBrandWorkspaceStub.resolves({
+        mode: 'subworkspace', workspaceId: WORKSPACE_ID, parentWorkspaceId: WORKSPACE_ID,
+      });
+      expect((await invoke(executionContext())).status).to.equal(409);
+      expect(createElementsServiceStub).to.not.have.been.called;
+    });
+
+    it('uses exchanged promise tokens for interactive callers and rejects a missing token', async () => {
+      const ctx = executionContext({}, { promiseToken: 'promise-token' });
+      expect((await invoke(ctx)).status).to.equal(200);
+      expect(createElementsTransportStub).to.have.been.calledOnceWithExactly(sinon.match({
+        env: ENV, imsToken: 'exchanged-ims-token', isS2SConsumer: false,
+      }));
+      const unauthenticated = executionContext({}, { bearer: null });
+      expect((await invoke(unauthenticated)).status).to.equal(401);
+      expect(serviceStub.getPromptExecutions).to.have.been.calledOnce;
+    });
+
+    it('lets authorized S2S callers use server-side credentials without IMS token exchange', async () => {
+      const ctx = executionContext({}, { isS2SConsumer: true, authType: 'jwt' });
+      expect((await invoke(ctx)).status).to.equal(200);
+      expect(createElementsTransportStub).to.have.been.calledOnceWithExactly(sinon.match({
+        env: ENV, imsToken: undefined, isS2SConsumer: true,
+      }));
+      expect(exchangePromiseTokenStub).to.not.have.been.called;
+    });
+
+    it('maps upstream failures to a sanitized 502 and logs the error', async () => {
+      serviceStub.getPromptExecutions.rejects(new MockElementsTransportError(502, 'invalid execution row', { response: 'private answer' }));
+      const ctx = executionContext();
+      const response = await invoke(ctx);
+      expect(response.status).to.equal(502);
+      expect(await readBody(response)).to.deep.equal({
+        error: 'elementsUpstreamError', message: 'Upstream request failed',
+      });
+      expect(ctx.log.error).to.have.been.called;
     });
   });
 

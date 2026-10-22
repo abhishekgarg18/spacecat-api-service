@@ -37,6 +37,86 @@ x-tag-filter-mode-parameter: &tagFilterModeParameter
     Required when tagPath is supplied. This token selects the Elements path
     filter engine and is intentionally distinct from native prompt-id faceting.
 
+v2-serenity-prompt-executions:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: SpaceCat organization UUID.
+      schema: { type: string, format: uuid }
+    - name: brandId
+      in: path
+      required: true
+      description: Brand UUID owned by the organization.
+      schema: { type: string, format: uuid }
+  get:
+    tags: [serenity]
+    operationId: listSerenityPromptExecutions
+    summary: List executions and complete responses for one prompt
+    description: |
+      Fetches element 0977f004-479d-4c0d-acea-23394e2ff5c3 in the brand's
+      server-resolved Semrush sub-workspace, scoped to one owned,
+      non-deleted market project. Requires llmo/can_view (brand:read for S2S).
+      Interactive callers send an IMS-exchangeable x-promise-token.
+      Dates are inclusive UTC calendar dates. Equal dates are allowed; endDate minus
+      startDate must be between zero and 56 days, inclusive (up to 57 calendar dates).
+      Omitted model means all models; a supplied value is one canonical model code,
+      not a display name, comma-separated list, or the all sentinel.
+      No response text truncation or execution deduplication is performed.
+      Model codes are extracted from each row's date_model_cbf selector, never inferred
+      from its display label. Unknown or repeated query parameters are rejected.
+      Malformed or out-of-scope upstream rows fail the request rather than being dropped.
+      A valid empty upstream data array returns the selected prompt and executions: [].
+      This endpoint does not add pagination to the upstream element.
+    security:
+      - session_token: []
+    parameters:
+      - name: startDate
+        in: query
+        required: true
+        schema: { type: string, format: date }
+        description: Inclusive start date in YYYY-MM-DD format.
+      - name: endDate
+        in: query
+        required: true
+        schema: { type: string, format: date }
+        description: Inclusive end date, not before startDate and at most 56 days later.
+      - name: promptText
+        in: query
+        required: true
+        schema: { type: string, minLength: 1 }
+        description: Exact, non-blank prompt text; URL-encode without changing its content.
+      - name: projectId
+        in: query
+        required: true
+        schema: { type: string, format: uuid }
+        description: Semrush project UUIDv4 owned by this brand, not a SpaceCat project ID.
+      - name: model
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$'
+          not: { const: all }
+        description: One canonical model code, such as search-gpt or gemini-2.5-flash. Omit for all models.
+    responses:
+      '200':
+        description: Executions with complete response text and canonical model codes.
+        content:
+          application/json:
+            schema: { $ref: './schemas.yaml#/SerenityPromptExecutions' }
+            examples:
+              executions: { $ref: './examples.yaml#/SerenityPromptExecutions' }
+      '400': { description: 'Missing, duplicate, unknown or invalid query parameter, or date difference exceeds 56 days.' }
+      '401': { description: Missing or invalid authentication or promise token. }
+      '403': { description: 'Access denied, including a project not owned by the brand.' }
+      '404': { description: 'Organization, brand, active Serenity sub-workspace or upstream element not found.' }
+      '409': { description: Brand sub-workspace is misconfigured as the organization parent. }
+      '429': { $ref: './responses.yaml#/semrush-admin-rate-limited' }
+      '502': { description: 'Upstream request failed, exceeded the response size limit, or returned malformed or out-of-scope data.' }
+      '503': { description: Required project catalog or upstream credentials unavailable. }
+      '500': { $ref: './responses.yaml#/500' }
+
 v2-serenity-prompts-import-reports:
   parameters:
     - name: spaceCatId

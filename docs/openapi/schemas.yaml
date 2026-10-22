@@ -1,3 +1,33 @@
+SerenityPromptExecutions:
+  type: object
+  additionalProperties: false
+  required: [prompt, executions]
+  properties:
+    prompt: { type: string }
+    executions:
+      type: array
+      items: { $ref: '#/SerenityPromptExecution' }
+
+SerenityPromptExecution:
+  type: object
+  additionalProperties: false
+  required: [cited, date, mentioned, model, response, runs, sentiment]
+  properties:
+    cited: { type: string, enum: ['Yes', 'No'] }
+    date: { type: string, format: date-time }
+    mentioned: { type: string, enum: ['Yes', 'No'] }
+    model:
+      type: string
+      description: Canonical code extracted from the execution's model selector.
+      pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$'
+    response:
+      type: string
+      description: Complete upstream response, including Markdown, without truncation.
+    runs: { type: integer, minimum: 0 }
+    sentiment:
+      type: [number, 'null']
+      description: Upstream numeric sentiment; null when explicitly unavailable.
+
 ExperimentInsights:
   type: object
   description: |

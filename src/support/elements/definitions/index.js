@@ -25,6 +25,11 @@ export {
 } from './topics.js';
 export { buildWeeksPayload, transformWeeksResponse } from './weeks.js';
 export {
+  buildPromptExecutionsPayload,
+  parsePromptExecutionsQuery,
+  PROMPT_EXECUTIONS_QUERY_KEYS,
+} from './prompt-executions.js';
+export {
   buildPromptsPayload,
   transformPromptsResponse,
   INTENT_ENRICH_CONCURRENCY,

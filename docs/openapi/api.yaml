@@ -210,6 +210,8 @@ paths:
     $ref: './prompts-v2-api.yaml#/v2-prompts-by-brand-bulk-delete'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts:
     $ref: './serenity-api.yaml#/v2-serenity-prompts'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/executions:
+    $ref: './serenity-api.yaml#/v2-serenity-prompt-executions'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/import-reports:
     $ref: './serenity-api.yaml#/v2-serenity-prompts-import-reports'
   /v2/orgs/{spaceCatId}/brands/{brandId}/serenity/prompts/finalize:

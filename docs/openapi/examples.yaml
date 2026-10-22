@@ -1,3 +1,15 @@
+SerenityPromptExecutions:
+  value:
+    prompt: What makes Lovesac modular furniture a blend of luxury and practicality?
+    executions:
+      - cited: 'Yes'
+        date: '2026-10-21T00:00:00Z'
+        mentioned: 'Yes'
+        model: search-gpt
+        response: '# Lovesac: Where luxury meets practicality'
+        runs: 1
+        sentiment: 87.5
+
 SemrushAdminRateLimited:
   summary: Admin-key Semrush throttling or a warm Lambda's local cooldown
   value:

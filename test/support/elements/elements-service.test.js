@@ -1365,6 +1365,95 @@ describe('createElementsService', () => {
     });
   });
 
+  describe('getPromptExecutions', () => {
+    let sandbox;
+    let params;
+    let fetchElement;
+    let executionsService;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      fetchElement = sandbox.stub();
+      executionsService = createElementsService({ fetchElement }, {});
+      params = {
+        startDate: '2026-10-20',
+        endDate: '2026-10-21',
+        promptText: 'Best modular furniture?',
+        projectId: 'cb4f6443-e01f-4075-a586-85511f136e31',
+      };
+    });
+
+    afterEach(() => sandbox.restore());
+
+    it('fetches the configured element once with exact unwrapped payload and bounded call options', async () => {
+      fetchElement.resolves({ blocks: { data: [] } });
+      expect(await executionsService.getPromptExecutions('ws-1', params))
+        .to.deep.equal({ prompt: params.promptText, executions: [] });
+      expect(fetchElement).to.have.been.calledOnceWithExactly(
+        'ws-1',
+        '0977f004-479d-4c0d-acea-23394e2ff5c3',
+        {
+          filters: {
+            typed_simple: {
+              start_date: { type: 'date', val: params.startDate },
+              end_date: { type: 'date', val: params.endDate },
+              keyword: { type: 'string', val: params.promptText },
+            },
+            advanced: {
+              op: 'and',
+              filters: [{ op: 'eq', val: params.projectId, col: 'CBF_project' }],
+            },
+          },
+        },
+        { timeoutMs: 20_000, maxRetries: 0, maxResponseBytes: 5 * 1024 * 1024 },
+      );
+    });
+
+    it('passes a dotted model filter and normalizes the real upstream row', async () => {
+      params.model = 'gemini-2.5-flash';
+      fetchElement.resolves({
+        blocks: {
+          data: [{
+            prompt: params.promptText,
+            date: '2026-10-21T00:00:00Z',
+            date_model_cbf: 'model-column:eq:gemini-2.5-flash',
+            model: 'Gemini',
+            response: '# Full response',
+            cited: 'Yes',
+            mentioned: 'Yes',
+            runs: 1,
+            sentiment: 87.5,
+          }],
+        },
+      });
+      const result = await executionsService.getPromptExecutions('ws-1', params);
+      expect(result).to.deep.equal({
+        prompt: params.promptText,
+        executions: [{
+          date: '2026-10-21T00:00:00Z',
+          model: params.model,
+          response: '# Full response',
+          cited: 'Yes',
+          mentioned: 'Yes',
+          runs: 1,
+          sentiment: 87.5,
+        }],
+      });
+      expect(fetchElement.firstCall.args[2].filters.advanced.filters)
+        .to.deep.include({ op: 'eq', val: params.model, col: 'CBF_model' });
+    });
+
+    it('propagates transport failures and rejects malformed successful upstream bodies', async () => {
+      const failure = new Error('upstream unavailable');
+      fetchElement.rejects(failure);
+      await expect(executionsService.getPromptExecutions('ws-1', params))
+        .to.be.rejectedWith(failure);
+      fetchElement.resolves({});
+      await expect(executionsService.getPromptExecutions('ws-1', params))
+        .to.be.rejectedWith('blocks.data must be an array');
+    });
+  });
+
   describe('getTotalResponses', () => {
     it('fetches the Total Responses element scoped by projects and returns raw daily counts', async () => {
       transport.fetchElement.resolves({ blocks: { lines: [{ x: '2026-09-04T00:00:00Z', y: 9639 }] } });
