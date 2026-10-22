@@ -104,6 +104,7 @@ function isStaticRoute(routePattern) {
  * @param {Object} elementsController - Elements API controller (Semrush Elements wrappers).
  * @param {Object} proxyController - URL proxy controller for client-side previews.
  * @param {Object} marketDiscoveryController - Market Discovery data source controller.
+ * @param {Object} brandSemanticIndexController - Brand semantic index search controller.
  * @param {Object} taskManagementController - Task-management (Jira ticket creation) controller.
  * @param {Object} onboardingController - Semrush onboarding notification controller.
  * @param {Object} redirectsController - ASO dispatcher redirect-overlay controller.
@@ -190,6 +191,7 @@ export default function getRouteHandlers(
   abvOnboardingController,
   seoController,
   customViewsController,
+  brandSemanticIndexController,
 ) {
   const staticRoutes = {};
   const dynamicRoutes = {};
@@ -309,6 +311,8 @@ export default function getRouteHandlers(
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': marketDiscoveryController.getProjectEvents,
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': marketDiscoveryController.getMentions,
+    // eslint-disable-next-line max-len
+    'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search': brandSemanticIndexController.search,
     // Serenity: Semrush Elements APIs Wrappers wiki https://wiki.corp.adobe.com/spaces/AEMSites/pages/3928196548/Project+Serenity+LLMO+x+Semrush+API+for+Brand+Presence+Data
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/brand-presence/url-inspector/filter-dimensions': elementsController.listUrlInspectorFilterDimensions,

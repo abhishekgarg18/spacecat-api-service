@@ -130,6 +130,7 @@ import ElementsController from './controllers/elements.js';
 import SeoController from './controllers/seo.js';
 import ProxyController from './controllers/proxy.js';
 import MarketDiscoveryController from './controllers/market-discovery.js';
+import BrandSemanticIndexController from './controllers/brand-semantic-index.js';
 import OnboardingController from './controllers/onboarding.js';
 import GitHubWebhookHmacHandler from './support/github-webhook-hmac-handler.js';
 import { slackSignatureWrapper } from './support/slack/signature-wrapper.js';
@@ -322,6 +323,7 @@ async function run(request, context) {
     const seoController = SeoController(context, log, context.env);
     const proxyController = ProxyController();
     const marketDiscoveryController = MarketDiscoveryController(context, log, context.env);
+    const brandSemanticIndexController = BrandSemanticIndexController(context, log);
     const taskManagementController = TaskManagementController(context);
     const onboardingController = OnboardingController(context, log, context.env);
     const promptSuggestionSchedulesController = PromptSuggestionSchedulesController(context);
@@ -405,6 +407,7 @@ async function run(request, context) {
       abvOnboardingController,
       seoController,
       customViewsController,
+      brandSemanticIndexController,
     );
 
     const routeMatch = matchPath(method, suffix, routeHandlers);

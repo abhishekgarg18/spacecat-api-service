@@ -94,6 +94,10 @@ tags:
     description: |
       Market Discovery — brand-scoped reads of a brand's mention corpus
       (mentions, daily metrics, anomalies, AI summary and insights).
+  - name: brand-semantic-index
+    description: |
+      Brand semantic index — semantic search of a brand's indexed Brand Presence topics
+      and Brand Claims clusters.
   - name: serenity-seo
     description: |
       Serenity SEO — read-only organic-search performance (rankings, landing pages, traffic
@@ -815,6 +819,8 @@ paths:
     $ref: './market-discovery-api.yaml#/market-discovery-ai-summary'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/ai-insights:
     $ref: './market-discovery-api.yaml#/market-discovery-ai-insights'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/semantic-index/search:
+    $ref: './brand-semantic-index-api.yaml#/brand-semantic-index-search'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/filter-dimensions:
     $ref: './llmo-api.yaml#/brand-presence-filter-dimensions'
   /org/{spaceCatId}/brands/{brandId}/brand-presence/prompt-execution-status:

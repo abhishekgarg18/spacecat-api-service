@@ -1,0 +1,88 @@
+# Brand semantic index — POST /v2/orgs/{spaceCatId}/brands/{brandId}/semantic-index/search.
+#
+# Semantic search of a brand's indexed Brand Presence topics and Brand Claims
+# clusters (the index is written by the `brand-semantic-index` audit).
+
+brand-semantic-index-search:
+  parameters:
+    - name: spaceCatId
+      in: path
+      required: true
+      description: Organization (SpaceCat) ID
+      schema:
+        type: string
+        format: uuid
+        example: 'a1b2c3d4-5678-90ab-cdef-1234567890ab'
+    - name: brandId
+      in: path
+      required: true
+      description: >-
+        Brand ID. Resolved within `spaceCatId`, so a brand belonging to another
+        organization returns 404.
+      schema:
+        type: string
+        format: uuid
+        example: 'b2c3d4e5-6789-01ab-cdef-1234567890ab'
+  post:
+    tags:
+      - brand-semantic-index
+    summary: Search a brand's semantic index
+    description: >-
+      Matches free-text queries (for example market events) against the brand's
+      indexed Brand Presence topics and Brand Claims clusters by cosine
+      similarity. This is a POST used for reading: all parameters travel in the
+      JSON body.
+
+
+      Each usable query returns, per requested target, its top `k` index
+      entries scoring at least `minScore`, best first. Queries are referred to
+      by their position in `queries` (`queryIndex`); a query with no match in
+      any target, or that is not a usable string, is listed in
+      `unmatchedQueryIndexes` instead of `results`. `index` reports, per requested
+      target, whether the brand has any indexed entries; a target with none
+      returns no matches rather than an error, and when no requested target is
+      indexed nothing is embedded.
+
+
+      Returns `404` when the brand does not belong to the organization or is
+      not active, and `503` when this deployment has no Postgres-backed index
+      or no embedding deployment, or when embedding the queries fails, times
+      out, or returns a malformed response.
+    operationId: searchBrandSemanticIndex
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: './schemas.yaml#/BrandSemanticSearchRequest'
+          examples:
+            brand-semantic-search-request:
+              $ref: './examples.yaml#/brand-semantic-search-request'
+    responses:
+      '200':
+        description: Per-query matches grouped by target, unmatched query positions and index status.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/BrandSemanticSearchResponse'
+            examples:
+              brand-semantic-search-response:
+                $ref: './examples.yaml#/brand-semantic-search-response'
+      '400':
+        $ref: './responses.yaml#/400'
+      '401':
+        $ref: './responses.yaml#/401'
+      '403':
+        description: >-
+          Caller lacks `llmo/can_view` on the brand, has no access to the
+          organization, or is an S2S consumer without `brand:read`.
+      '404':
+        description: >-
+          The organization or brand does not exist, the brand belongs to another
+          organization, or the brand is not active.
+      '500':
+        $ref: './responses.yaml#/500'
+      '503':
+        $ref: './responses.yaml#/503'
+    security:
+      - session_token: []

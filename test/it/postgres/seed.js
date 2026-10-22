@@ -20,6 +20,7 @@ import {
   ABV_CONSUMER_CLIENT_ID,
   ABV_CONSUMER_TECHNICAL_ACCOUNT_ID,
   ABV_CONSUMER_IMS_ORG_ID,
+  ACTIVATE_PENDING_BRAND_ID,
   BRAND_CLAIMS_EMPTY_BRAND_ID,
   BRAND_CLAIMS_EMPTY_WORKSPACE_ID,
   BRAND_CLAIMS_SECOND_BRAND_ID,
@@ -74,6 +75,10 @@ import {
 import { opportunitySemanticEmbedding } from './seed-data/opportunity-semantic-embedding.js';
 import { semanticQueryEmbedding } from './seed-data/semantic-query-embedding.js';
 import { suggestionSemanticEmbedding } from './seed-data/suggestion-semantic-embedding.js';
+import {
+  brandSemanticEmbedding,
+  brandSemanticQueryEmbedding,
+} from './seed-data/brand-semantic-embedding.js';
 import { suggestions } from './seed-data/suggestions.js';
 import { suggestionUrls } from './seed-data/suggestion-urls.js';
 import { fixes, fixEntitySuggestions } from './seed-data/fixes.js';
@@ -379,6 +384,21 @@ export async function seedBrandMarketsFixture() {
   // brand_to_semrush_projects does not grant INSERT to postgrest_anon, so seed
   // with the writer JWT (same as feature_flags above).
   await insertRows('brand_to_semrush_projects', brandSemrushProjects, { asWriter: true });
+}
+
+/**
+ * Optional per-suite fixture: BRAND_1's semantic index rows (repeated for a brand of another
+ * org, to prove the search stays in its brand) and the cached vectors of the queries
+ * the brand-semantic-index IT sends. NOT part of the baseline seed, so only that suite depends on
+ * the `brand_semantic_embedding` table; cleared by the next resetPostgres (organizations CASCADE,
+ * `DELETE FROM semantic_query_embedding`).
+ */
+export async function seedBrandSemanticIndexFixture() {
+  await insertRows('semantic_query_embedding', brandSemanticQueryEmbedding);
+  await insertRows('brand_semantic_embedding', [
+    ...brandSemanticEmbedding(BRAND_1_ID),
+    ...brandSemanticEmbedding(ACTIVATE_PENDING_BRAND_ID),
+  ]);
 }
 
 // BRAND_1 starts without a Brand24 project; only the Market Discovery suite opts in.

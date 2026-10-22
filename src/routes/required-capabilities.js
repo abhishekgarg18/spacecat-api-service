@@ -371,6 +371,9 @@ const routeRequiredCapabilities = {
   // ABV analytics query API (v1: fixture data).
   'GET /v2/orgs/:spaceCatId/brands/:brandId/analytics/metadata': 'brand:read',
   'POST /v2/orgs/:spaceCatId/brands/:brandId/analytics/query': 'brand:read',
+  // Brand semantic index search: POST-for-read; org access, brand-in-org and active status are
+  // checked in the controller.
+  'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search': 'brand:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/jobs/:jobId': 'organization:read',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/serenity/jobs/:jobId': 'organization:read',

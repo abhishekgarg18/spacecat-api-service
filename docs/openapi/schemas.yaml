@@ -26008,3 +26008,140 @@ SeoOperationResponse:
     errors:
       type: array
       items: { $ref: '#/SeoLegError' }
+BrandSemanticSearchRequest:
+  type: object
+  additionalProperties: false
+  required:
+    - queries
+    - targets
+  properties:
+    queries:
+      type: array
+      minItems: 1
+      maxItems: 50
+      description: >
+        Free-text queries (for example market event descriptions), up to 50. Each is
+        normalized (whitespace collapsed, trimmed, lowercased) and embedded; entries longer than
+        2048 characters are truncated first. A non-string or empty entry does not fail the
+        request: its position is listed in `unmatchedQueryIndexes`.
+      items:
+        type: string
+    targets:
+      type: array
+      minItems: 1
+      description: >
+        What to search: `topic` (Brand Presence topics) and/or `claim` (Brand Claims
+        clusters). Required; any other value is a 400. Duplicates are ignored.
+      items:
+        type: string
+        enum:
+          - topic
+          - claim
+    k:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 10
+      description: Max matches returned per query and per target, best first.
+    minScore:
+      type: number
+      minimum: 0
+      maximum: 1
+      description: >
+        Cosine-similarity floor; matches scoring below it are dropped. When omitted, the
+        deployment-configured floor applies (0.5 by default).
+BrandSemanticMatch:
+  type: object
+  required:
+    - id
+    - source
+    - sourceId
+    - metadata
+    - score
+  properties:
+    id:
+      type: string
+      format: uuid
+      description: Index entry id.
+    source:
+      type: string
+      description: Where the entry was read from (`semrush`, `postgres` or `s3`).
+    sourceId:
+      type: [string, 'null']
+      description: >
+        Identifier of the entry in its source when it has one (Postgres topic id, claim cluster id,
+        valid for `metadata.week`); `null` when the source has none (Semrush topics). For
+        debugging only.
+    metadata:
+      type: object
+      additionalProperties: true
+      required:
+        - displayText
+      description: >
+        Entry details. `displayText` (always the first key) is the text to show; the other
+        fields depend on the source, e.g. `markets`, `models`, `promptCount` for topics and
+        `markets`, `week`, `numClaims`, `totalCitations` for claims.
+      properties:
+        displayText:
+          type: string
+    score:
+      type: number
+      description: Cosine similarity between the query and the entry (higher is closer).
+BrandSemanticIndexStatus:
+  type: object
+  required:
+    - indexed
+    - count
+    - lastUpdatedAt
+  properties:
+    indexed:
+      type: boolean
+      description: Whether the brand has any indexed entries of this target.
+    count:
+      type: integer
+      description: Number of indexed entries of this target.
+    lastUpdatedAt:
+      type: [string, 'null']
+      format: date-time
+      description: >
+        When an entry of this target last changed; `null` when there are none. A refresh that
+        changed nothing does not move it.
+BrandSemanticSearchResponse:
+  type: object
+  required:
+    - results
+    - unmatchedQueryIndexes
+    - index
+  properties:
+    results:
+      type: array
+      description: >
+        One entry per query with at least one match, in query order. Each carries only the
+        requested targets (`topics` for `topic`, `claims` for `claim`); a requested target with
+        no match for that query is an empty array.
+      items:
+        type: object
+        required:
+          - queryIndex
+        properties:
+          queryIndex:
+            type: integer
+            description: 0-based position of the query in `queries`.
+          topics:
+            type: array
+            items:
+              $ref: '#/BrandSemanticMatch'
+          claims:
+            type: array
+            items:
+              $ref: '#/BrandSemanticMatch'
+    unmatchedQueryIndexes:
+      type: array
+      description: Positions of the queries with no match in any target, or that were not usable.
+      items:
+        type: integer
+    index:
+      type: object
+      description: Index status per requested target (`topic`, `claim`).
+      additionalProperties:
+        $ref: '#/BrandSemanticIndexStatus'

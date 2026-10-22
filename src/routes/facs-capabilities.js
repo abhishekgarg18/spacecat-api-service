@@ -952,6 +952,8 @@ const routeFacsCapabilities = {
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': 'llmo/can_view',
+      // Brand semantic index search: POST-for-read over the brand's indexed topics and claims.
+      'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search': 'llmo/can_view',
       // Org-level Serenity catalog reads (no brandId).
       'GET /v2/orgs/:spaceCatId/serenity/models': 'llmo/can_view',
       'GET /v2/orgs/:spaceCatId/serenity/languages': 'llmo/can_view',

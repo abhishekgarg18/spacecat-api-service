@@ -3232,6 +3232,60 @@ opportunity-index-counts-unavailable:
     warnings:
       - suggestions-count-unavailable
 
+brand-semantic-search-request:
+  description: Match two market events against the brand's topics and claims, 5 per target
+  value:
+    queries:
+      - 'Brand opens its first flagship store in Berlin'
+      - 'Quarterly earnings beat analyst expectations'
+    targets:
+      - topic
+      - claim
+    k: 5
+    minScore: 0.45
+
+brand-semantic-search-response:
+  value:
+    results:
+      - queryIndex: 0
+        topics:
+          - id: '0192f1a4-5b6c-7d8e-9f0a-1b2c3d4e5f60'
+            source: semrush
+            sourceId: null
+            metadata:
+              displayText: 'Retail store locations'
+              markets:
+                - region: DE
+                  languageCode: en
+                  projectId: '123456'
+              models:
+                - search-gpt
+              promptCount: 14
+            score: 0.62
+        claims:
+          - id: '0192f1a4-5b6c-7d8e-9f0a-1b2c3d4e5f61'
+            source: s3
+            sourceId: 'cluster-17'
+            metadata:
+              displayText: 'The brand is expanding its physical retail presence in Europe'
+              markets:
+                - region: DE
+              week: '2026-W41'
+              numClaims: 6
+              totalCitations: 21
+            score: 0.58
+    unmatchedQueryIndexes:
+      - 1
+    index:
+      topic:
+        indexed: true
+        count: 2140
+        lastUpdatedAt: '2026-10-12T06:00:00.000Z'
+      claim:
+        indexed: true
+        count: 312
+        lastUpdatedAt: '2026-10-13T06:00:00.000Z'
+
 opportunity-index-cards-brand:
   summary: 'Card mode for one brand: the cards of the Opportunities page, in page order'
   value:

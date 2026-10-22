@@ -313,6 +313,39 @@ describe('routeFacsCapabilities', () => {
     });
   });
 
+  // ASO's only ReBAC resource is the site, so an ASO entry would check this brand route
+  // org-wide and serve any brand to an org-wide `aso/can_view` holder.
+  describe('brand semantic index search route', () => {
+    const SEARCH = 'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search';
+    const { LLMO, ASO, ACO } = routeFacsCapabilities.PRODUCTS_ROUTES;
+    const ORG = '019ee4aa-0000-7000-8000-000000000a01';
+    const BRAND = '019ee4aa-0000-7000-8000-000000000b01';
+    const request = { pathInfo: { method: 'POST', suffix: `/v2/orgs/${ORG}/brands/${BRAND}/semantic-index/search` } };
+
+    it('is gated for LLMO only, with llmo/can_view', () => {
+      expect(LLMO[SEARCH]).to.equal('llmo/can_view');
+      expect(ASO[SEARCH]).to.equal(undefined);
+      expect(ACO?.[SEARCH]).to.equal(undefined);
+      expect(routeFacsCapabilities.INTERNAL_ROUTES).to.not.include(SEARCH);
+    });
+
+    it('is unmatched under ASO, so an ASO request is denied by default', () => {
+      expect(findMatchedRouteKey(request, ASO)).to.not.equal(SEARCH);
+      expect(findMatchedRouteKey(request, LLMO)).to.equal(SEARCH);
+    });
+
+    it('checks llmo/can_view on the brand', () => {
+      expect(resolveFacsResource({
+        productCode: 'LLMO',
+        routePattern: SEARCH,
+        params: extractRouteParams(request, LLMO),
+        aliasLookupsPerProduct: buildAliasLookupsPerProduct(
+          routeFacsCapabilities.PRODUCTS_FACS_RESOURCE_PARAM_ALIASES,
+        ),
+      })).to.deep.equal({ resourceType: 'brand', resourceId: BRAND, source: 'param' });
+    });
+  });
+
   describe('FACS_ONBOARDED_PRODUCTS', () => {
     it('requires llmo/can_configure to report prompt CSV import outcomes', () => {
       const route = 'POST /v2/orgs/:spaceCatId/brands/:brandId/serenity/prompts/import-reports';
