@@ -1,3 +1,16 @@
+## [1.877.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.877.1...v1.877.2) (2026-10-22)
+
+
+### Bug Fixes
+
+* **deps:** bump shared-utils to 1.128.2 for LLMO-8610 ([#254](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/254)) ([c158432](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/c15843299862da323f90549610d4a0aac878b222))
+* enforce create-only state mapping POST and PATCH preconditions ([#253](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/253)) ([8e8e20e](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/8e8e20e42226b9158549701fdbe5f3a97576da51))
+
+
+### Reverts
+
+* **deps:** restore shared-utils 1.128.1 ([#255](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/255)) ([12f1ecf](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/12f1ecf4a19c58e38d071881d6550684b7007338))
+
 ## [1.877.1](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.877.0...v1.877.1) (2026-10-21)
 
 
