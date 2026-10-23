@@ -1,3 +1,10 @@
+# [1.883.0](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.882.2...v1.883.0) (2026-10-23)
+
+
+### Features
+
+* add brand-wide Brand Claims response feed ([#264](https://github.com/Adobe-AEM-Sites/spacecat-api-service/issues/264)) ([f5f0fa2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/commit/f5f0fa214c5d4fd964f828f1a97e9a8279ab37d0))
+
 ## [1.882.2](https://github.com/Adobe-AEM-Sites/spacecat-api-service/compare/v1.882.1...v1.882.2) (2026-10-22)
 
 
