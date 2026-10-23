@@ -313,6 +313,12 @@ export default function getRouteHandlers(
     // eslint-disable-next-line max-len
     'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions': marketDiscoveryController.getMentions,
     // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains': marketDiscoveryController.getDomains,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources': marketDiscoveryController.getSources,
+    // eslint-disable-next-line max-len
+    'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/top-domains': marketDiscoveryController.getTopDomains,
+    // eslint-disable-next-line max-len
     'POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search': brandSemanticIndexController.search,
     // Serenity: Semrush Elements APIs Wrappers wiki https://wiki.corp.adobe.com/spaces/AEMSites/pages/3928196548/Project+Serenity+LLMO+x+Semrush+API+for+Brand+Presence+Data
     // eslint-disable-next-line max-len

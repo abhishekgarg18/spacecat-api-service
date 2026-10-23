@@ -17,7 +17,7 @@
  * end, and shouldn't need to change if the vendor ever does.
  */
 
-import { filterUsableMentions } from './mentions-filter.js';
+import { usableMentionHost, usableMentionUrl } from './mention-links.js';
 
 const SENTIMENT_BY_CODE = {
   1: 'positive',
@@ -37,23 +37,20 @@ function stripHtmlTags(value) {
 }
 
 /**
- * Maps a raw Brand24 mention to the Market Discovery `Mention` shape.
- *
- * Callers must run `filterUsableMentions` first — `url`/`host` below are read with no
- * null-guard, which is only safe because that filter has already dropped every mention whose
- * `source`/`host` wouldn't survive it. `normalizeMarketDiscoveryData` is the one caller and does
- * this; if the two ever run independently, this contract breaks silently.
+ * Maps a raw Brand24 mention to the Market Discovery `Mention` shape. Every mention is kept, with
+ * all of its data, so counts match the vendor's; `url`/`host` are null when the vendor's value
+ * isn't usable (see `mention-links.js`, which also turns an X post id into its link).
  */
 function normalizeMention(raw) {
   return {
     date: raw.date ?? null,
     time: raw.time ?? null,
-    title: stripHtmlTags(raw.title),
-    content: stripHtmlTags(raw.content),
-    // Always linkable: `filterUsableMentions` has already dropped any mention whose `source`
-    // isn't a resolvable http(s) URL (e.g. X/Twitter's own "Tweet-ID: <id>" value).
-    url: raw.source,
-    host: raw.host,
+    // The vendor sends "" for a post without a title (every X post); published as null, like any
+    // other value it did not provide.
+    title: stripHtmlTags(raw.title) || null,
+    content: stripHtmlTags(raw.content) || null,
+    url: usableMentionUrl(raw),
+    host: usableMentionHost(raw),
     category: raw.category ?? null,
     tags: raw.tags ?? [],
     sentiment: SENTIMENT_BY_CODE[raw.sentiment ?? 0] ?? 'neutral',
@@ -77,6 +74,25 @@ function normalizeDailyMetricDay(raw) {
       shares: raw.shares_count ?? null,
     },
   };
+}
+
+/** Maps a raw Brand24 domains row to the Market Discovery `TopDomain` shape. */
+function normalizeTopDomain(raw) {
+  return {
+    domain: raw.domain ?? null,
+    sourcesCount: raw.mentions_count ?? null,
+  };
+}
+
+/** Sums one domain's daily metrics into its sentiment counts. */
+function normalizeDomainMetrics(days) {
+  const sentiment = { positive: 0, neutral: 0, negative: 0 };
+  for (const day of days) {
+    sentiment.positive += day?.positive_mentions ?? 0;
+    sentiment.neutral += day?.neutral_mentions ?? 0;
+    sentiment.negative += day?.negative_mentions ?? 0;
+  }
+  return { sentiment };
 }
 
 /** Maps a raw Brand24 project-events (anomaly) row to the Market Discovery `Event` shape. */
@@ -103,7 +119,9 @@ function normalizeEvent(raw) {
 const COLLECTION_FIELD_BY_ENDPOINT = {
   mentions: 'results',
   'daily-metrics': 'days',
+  'domain-metrics': 'days',
   'project-events': 'anomalies',
+  'top-domains': 'domains',
 };
 
 /**
@@ -137,16 +155,15 @@ export function validateMarketDiscoveryShape(endpointKey, data) {
  * Maps a raw Brand24 response body to the Market Discovery shape for the given `endpointKey`.
  * Every key in the registry has a mapping; an unrecognised one passes through unchanged rather
  * than throwing, so a newly registered endpoint is visible before its mapping is written.
- *
- * Mentions are filtered before they are mapped — `filterUsableMentions` reads Brand24's own
- * `source`/`host` fields, and owning both steps here means every consumer of the response agrees
- * on which mentions exist.
  */
 export function normalizeMarketDiscoveryData(endpointKey, data) {
   switch (endpointKey) {
     case 'mentions':
       return {
-        mentions: filterUsableMentions(data?.results).map(normalizeMention),
+        // A row that isn't an object can't be mapped at all; skipped rather than failing the page.
+        mentions: (Array.isArray(data?.results) ? data.results : [])
+          .filter((raw) => raw !== null && typeof raw === 'object')
+          .map(normalizeMention),
         // Guarded together: `has_more_mentions` without a `cursor` would make a paginator
         // re-request the first page forever.
         hasMore: Boolean(data?.has_more_mentions && data?.cursor),
@@ -154,12 +171,19 @@ export function normalizeMarketDiscoveryData(endpointKey, data) {
       };
     case 'daily-metrics':
       return (data?.days ?? []).map(normalizeDailyMetricDay);
+    case 'domain-metrics':
+      return normalizeDomainMetrics(data?.days ?? []);
     case 'project-events': {
       const events = (data?.anomalies ?? []).map(normalizeEvent);
       // Falls back to the mapped count, not a bare 0: the vendor omits `total` on some payload
       // shapes, and hardcoding 0 there would make the envelope internally inconsistent whenever
       // `anomalies` is non-empty (a `total` of 0 alongside real events).
       return { events, total: data?.total ?? events.length };
+    }
+    case 'top-domains': {
+      const domains = (data?.domains ?? []).map(normalizeTopDomain);
+      // Never fewer distinct domains than were returned, should the vendor omit the total.
+      return { domains, totalDomains: data?.total_domains ?? domains.length };
     }
     // `|| null` throughout, not `??`: the schema says these are null when the provider produced
     // nothing, and the vendor represents "nothing" as an empty string.

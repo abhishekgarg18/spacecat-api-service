@@ -25,7 +25,7 @@
 
 import http from 'node:http';
 
-/** Raw vendor mentions payload. The third entry is deliberately unusable. */
+/** Raw vendor mentions payload. The third entry has no usable link, but is still a mention. */
 export const MOCK_MENTIONS = {
   results: [
     {
@@ -50,8 +50,8 @@ export const MOCK_MENTIONS = {
       tags: [],
       sentiment: 0,
     },
-    // Unusable: X/Twitter returns an internal id where a URL belongs, so this one must be
-    // dropped before the response is mapped.
+    // X/Twitter returns an internal post id where a URL belongs; it is published as the post's
+    // link.
     {
       date: '2026-01-12',
       time: '11:00:00',
@@ -104,6 +104,15 @@ export const MOCK_PROJECT_EVENTS = {
 
 export const MOCK_AI_SUMMARY = { summary: 'Coverage was largely positive.' };
 
+export const MOCK_TOP_DOMAINS = {
+  domains: [
+    {
+      domain: 'example-review.com', mentions_count: 51, reach: 77000, visits: 76000000, influence_score: 10,
+    },
+  ],
+  total_domains: 3,
+};
+
 export const MOCK_AI_INSIGHTS = {
   headline: 'Positive review coverage led the period',
   trends: 'Volume grew 36% week over week.',
@@ -117,6 +126,8 @@ const BODY_BY_TAIL = {
   project_events: MOCK_PROJECT_EVENTS,
   'ai-summary': MOCK_AI_SUMMARY,
   'ai-insights': MOCK_AI_INSIGHTS,
+  // `/domains/`: the trailing slash leaves `domains` as the last path segment.
+  domains: MOCK_TOP_DOMAINS,
 };
 
 /**
@@ -128,7 +139,7 @@ const BODY_BY_TAIL = {
  *   test rather than only the ones that inspect the recorded request.
  * @param {string|number} [expected.projectId]
  * @param {string} [expected.apiKey]
- * @returns {Promise<object>} Control surface: `requests` (recorded calls), `reset()`,
+ * @returns {Promise<object>} Control surface: `baseUrl`, `requests` (recorded calls), `reset()`,
  *   `failWith(status, body)` to make the next responses fail, and `stop()`.
  */
 export async function startBrand24Mock(port, { projectId, apiKey } = {}) {
@@ -174,6 +185,18 @@ export async function startBrand24Mock(port, { projectId, apiKey } = {}) {
       send(404, { status: 'error', message: `unexpected path ${url.pathname}` });
       return;
     }
+    if (tail === 'mentions' && url.searchParams.has('domains')) {
+      send(200, {
+        status: 'success',
+        data: {
+          ...body,
+          results: body.results.filter((row) => row.host === url.searchParams.get('domains')),
+          has_more_mentions: false,
+          cursor: '',
+        },
+      });
+      return;
+    }
     send(200, { status: 'success', data: body });
   });
 
@@ -187,6 +210,7 @@ export async function startBrand24Mock(port, { projectId, apiKey } = {}) {
   });
 
   return {
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
     get requests() {
       return state.requests;
     },

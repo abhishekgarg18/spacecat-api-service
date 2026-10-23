@@ -203,6 +203,9 @@ export const INTERNAL_ROUTES = [
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/daily-metrics',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/project-events',
   'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/mentions',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/domains',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/sources',
+  'GET /v2/orgs/:spaceCatId/brands/:brandId/market-discovery/top-domains',
   // Insights orchestration - admin-only via hasAdminAccess(); not for S2S consumers
   'POST /ephemeral-run/batch',
   'GET /ephemeral-run/batch/:batchId/status',

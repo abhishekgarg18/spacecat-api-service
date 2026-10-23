@@ -16,6 +16,7 @@ import esmock from 'esmock';
 
 import MarketDiscoveryController from '../../src/controllers/market-discovery.js';
 import AccessControlUtil from '../../src/support/access-control-util.js';
+import { clearTopDomainSourcesCache } from '../../src/support/market-discovery/top-domain-sources.js';
 
 const ORG_ID = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const BRAND_ID = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
@@ -84,6 +85,8 @@ describe('Market Discovery Controller', () => {
     };
 
     baseCtx = { attributes: { authInfo: { isAdmin: () => true } }, dataAccess };
+    // The ranking, domains and sources are cached per range across requests.
+    clearTopDomainSourcesCache();
     reqCtx = { dataAccess };
     controller = MarketDiscoveryController(baseCtx, log, ENV);
   });
@@ -199,7 +202,7 @@ describe('Market Discovery Controller', () => {
     });
   });
 
-  describe('upstream call and response mapping (shared by all five actions)', () => {
+  describe('upstream call and response mapping (shared by all six actions)', () => {
     it('returns 500 when Brand24 credentials are not configured', async () => {
       // The brand is mapped, so this gets past project resolution and fails on the credentials.
       const unconfigured = MarketDiscoveryController(baseCtx, log, {});
@@ -247,6 +250,243 @@ describe('Market Discovery Controller', () => {
       const body = await response.json();
       expect(body.hasMore).to.equal(false);
       expect(body.cursor).to.equal('');
+    });
+
+    describe('domains and sources', () => {
+      const QUERY = '?startDate=2026-01-01&endDate=2026-01-31';
+      const mention = (host, index) => ({
+        date: '2026-01-14', time: '10:00:00', title: `${host} ${index}`, content: 'c', source: `https://${host}/${index}`, host, category: 'news', tags: [], sentiment: 0,
+      });
+
+      /**
+       * The vendor's ranking (`a.com` 3 sources, `b.com` 2), its per-category rankings, each
+       * domain's metrics, and each domain's mentions in one chunk.
+       */
+      function stubVendor(onCall = () => {}) {
+        fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url, init) => {
+          onCall(url, init);
+          const { pathname, searchParams } = new URL(url);
+          const domain = searchParams.get('domains');
+          let data;
+          if (pathname.endsWith('/domains/')) {
+            const category = searchParams.get('category');
+            data = {
+              domains: category === 'news' || !category
+                ? [{ domain: 'a.com', mentions_count: 3 }, { domain: 'b.com', mentions_count: 2 }]
+                : [],
+              total_domains: 9,
+            };
+          } else if (pathname.endsWith('/daily-metrics')) {
+            data = { days: [{ positive_mentions: domain === 'a.com' ? 3 : 0, neutral_mentions: domain === 'a.com' ? 0 : 2 }] };
+          } else {
+            const count = domain === 'a.com' ? 3 : 2;
+            data = {
+              results: Array.from({ length: count }, (_, index) => mention(domain, index)),
+              has_more_mentions: false,
+            };
+          }
+          return Promise.resolve(jsonResponse({ status: 'success', data }));
+        });
+      }
+
+      it('serves the top domains with their category and sentiment, searched, sorted and paged', async () => {
+        stubVendor();
+
+        const response = await controller.getDomains(requestFor('domains', QUERY));
+        expect(response.status).to.equal(200);
+        expect(await response.json()).to.deep.equal({
+          domains: [
+            {
+              domain: 'a.com', sourcesCount: 3, category: 'news', sentiment: { positive: 3, neutral: 0, negative: 0 },
+            },
+            {
+              domain: 'b.com', sourcesCount: 2, category: 'news', sentiment: { positive: 0, neutral: 2, negative: 0 },
+            },
+          ],
+          total: 2,
+          totalDomains: 9,
+          totalSources: 5,
+          page: 1,
+          limit: 10,
+        });
+        const { callCount } = fetchStub;
+
+        const domainsOf = async (query) => (await (await controller.getDomains(requestFor('domains', `${QUERY}${query}`))).json())
+          .domains.map((row) => row.domain);
+        expect(await domainsOf('&sort=domain&order=desc')).to.deep.equal(['b.com', 'a.com']);
+        expect(await domainsOf('&search=B.C')).to.deep.equal(['b.com']);
+        expect(await domainsOf('&page=2&limit=1')).to.deep.equal(['b.com']);
+        // Served from the cached domains.
+        expect(fetchStub.callCount).to.equal(callCount);
+      });
+
+      it('pages the top domains\' sources in ranking order, or one domain\'s', async () => {
+        stubVendor();
+        const sourcesOf = async (query) => (await controller.getSources(requestFor('sources', `${QUERY}${query}`))).json();
+
+        const page = await sourcesOf('&page=2&limit=2');
+        expect(page.sources.map((source) => source.title)).to.deep.equal(['a.com 2', 'b.com 0']);
+        expect(page).to.deep.include({
+          total: 5, totalSources: 5, page: 2, limit: 2,
+        });
+        const domain = await sourcesOf('&domain=b.com');
+        expect(domain.sources.map((source) => source.title)).to.deep.equal(['b.com 0', 'b.com 1']);
+        expect(domain).to.deep.include({ total: 2, totalSources: 5 });
+        expect(await sourcesOf('&domain=other.com')).to.deep.include({ sources: [], total: 0 });
+        expect((await sourcesOf('&page=9')).sources).to.deep.equal([]);
+
+        // The ranking and each domain's chunk are read once.
+        expect(fetchStub).to.have.been.calledThrice;
+      });
+
+      it('sorts the sources by sentiment from each domain\'s sentiment counts', async () => {
+        stubVendor();
+        const sourcesOf = async (query) => (await controller.getSources(requestFor('sources', `${QUERY}${query}`))).json();
+
+        // a.com is all positive, b.com all neutral: descending lists b.com's neutral ones first.
+        const bySentiment = await sourcesOf('&sort=sentiment&order=desc&limit=3');
+        expect(bySentiment.sources.map((source) => source.title)).to.deep.equal(['b.com 0', 'b.com 1', 'a.com 0']);
+        expect(bySentiment).to.deep.include({ total: 5, totalSources: 5 });
+        const mentionFilters = fetchStub.getCalls()
+          .map((call) => new URL(call.args[0]))
+          .filter((url) => url.pathname.endsWith('/mentions') && url.searchParams.has('sentiment'))
+          .map((url) => `${url.searchParams.get('domains')}:${url.searchParams.get('sentiment')}`);
+        expect(mentionFilters).to.deep.equal(['b.com:neutral', 'a.com:positive']);
+      });
+
+      it('returns a failure reading the domains for a sentiment sort', async () => {
+        stubUpstream({ status: 'error', message: 'rate limit exceeded' }, 429);
+        expect((await controller.getSources(requestFor('sources', '?sort=sentiment'))).status).to.equal(503);
+      });
+
+      it('includes cold sentiment aggregates in the sources request deadline', async () => {
+        const clock = sandbox.useFakeTimers({ now: 1000, toFake: ['Date'] });
+        const timeout = sandbox.spy(AbortSignal, 'timeout');
+        let advanced = false;
+        stubVendor((url) => {
+          if (!advanced && new URL(url).pathname.endsWith('/daily-metrics')) {
+            clock.tick(11_500);
+            advanced = true;
+          }
+        });
+
+        const response = await controller.getSources(requestFor('sources', `${QUERY}&sort=sentiment`));
+
+        expect(response.status).to.equal(200);
+        expect(timeout.lastCall.args[0]).to.equal(500);
+        expect(fetchStub.lastCall.args[0]).to.include('/mentions');
+      });
+
+      it('returns 503 when cold domains exhaust the shared request budget', async () => {
+        const clock = sandbox.useFakeTimers({ now: 1000, toFake: ['Date'] });
+        let advanced = false;
+        stubVendor((url) => {
+          if (!advanced && new URL(url).pathname.endsWith('/daily-metrics')) {
+            clock.tick(12_000);
+            advanced = true;
+          }
+        });
+
+        const response = await controller.getDomains(requestFor('domains', QUERY));
+
+        expect(response.status).to.equal(503);
+        expect((await response.json()).message).to.match(/budget|too long/i);
+      });
+
+      it('rejects an invalid page, limit, sort or order without calling upstream', async () => {
+        fetchStub = sandbox.stub(globalThis, 'fetch');
+        for (const query of ['?limit=0', '?limit=501', '?limit=abc', '?page=0', '?page=abc', '?sort=reach', '?order=up']) {
+          // eslint-disable-next-line no-await-in-loop
+          const response = await controller.getDomains(requestFor('domains', query));
+          expect(response.status, query).to.equal(400);
+        }
+        // Sources only sort by sentiment: whole domains keep their ranking order.
+        for (const query of ['?sort=category', '?sort=domain']) {
+          // eslint-disable-next-line no-await-in-loop
+          const sourcesResponse = await controller.getSources(requestFor('sources', query));
+          expect(sourcesResponse.status, query).to.equal(400);
+        }
+        expect(fetchStub).to.not.have.been.called;
+      });
+
+      it('maps a vendor failure to its status', async () => {
+        stubUpstream({ status: 'error', message: 'rate limit exceeded' }, 429);
+        expect((await controller.getDomains(requestFor('domains'))).status).to.equal(503);
+        expect((await controller.getSources(requestFor('sources'))).status).to.equal(503);
+      });
+
+      it('maps vendor rejections of service-built queries to a generic 502', async () => {
+        stubUpstream({ status: 'error', message: 'private vendor query detail' }, 400);
+
+        for (const [endpoint, handler] of [
+          ['domains', controller.getDomains],
+          ['sources', controller.getSources],
+          ['top-domains', controller.getTopDomains],
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          const response = await handler(requestFor(endpoint, QUERY));
+          expect(response.status, endpoint).to.equal(502);
+          // eslint-disable-next-line no-await-in-loop
+          expect((await response.json()).message).to.not.include('private vendor query detail');
+        }
+        expect(log.warn).to.have.been.calledWithMatch(/private vendor query detail/);
+      });
+
+      it('maps a failure reading the sources to its status', async () => {
+        stubVendor();
+        await controller.getSources(requestFor('sources', `${QUERY}&limit=1`));
+        fetchStub.callsFake(() => Promise.resolve(jsonResponse({ status: 'error' }, 500)));
+        const response = await controller.getSources(requestFor('sources', `${QUERY}&domain=b.com`));
+        expect(response.status).to.equal(502);
+        expect(log.info).to.have.been.calledWithMatch(/endpoint=sources.*status=502/);
+      });
+
+      it('returns 500 with Market Discovery context when serving throws', async () => {
+        reqCtx.dataAccess.Organization.findById.rejects(new Error('postgrest exploded'));
+        const response = await controller.getDomains(requestFor('domains'));
+        expect(response.status).to.equal(500);
+        expect(log.error).to.have.been.calledWithMatch(/endpoint=domains.*postgrest exploded/);
+      });
+
+      it('returns the brand resolution response unchanged', async () => {
+        mockHasAccess.resolves(false);
+        const response = await controller.getDomains(requestFor('domains'));
+        expect(response.status).to.equal(403);
+      });
+    });
+
+    it('serves the vendor ranking in one call, cached with the domains\' and sources\'', async () => {
+      stubUpstream({
+        status: 'success',
+        message: {
+          domains: [{
+            domain: 'a.com', mentions_count: 10, reach: 0, visits: 0, influence_score: 1,
+          }],
+          total_domains: 120,
+        },
+      });
+
+      const query = '?startDate=2026-01-01&endDate=2026-01-31&category=news';
+      const response = await controller.getTopDomains(requestFor('top-domains', query));
+      expect(await response.json()).to.deep.equal({
+        domains: [{ domain: 'a.com', sourcesCount: 10 }], totalDomains: 120,
+      });
+      const upstream = new URL(fetchStub.firstCall.args[0]);
+      expect(upstream.pathname).to.equal(`/api-data/v1/project/${PROJECT_ID}/domains/`);
+      // Per-category rankings are internal: a caller's `category` is never forwarded.
+      expect(upstream.searchParams.has('category')).to.equal(false);
+
+      await controller.getSources(requestFor('sources', `${query}&page=9`));
+      expect(fetchStub).to.have.been.calledOnce;
+    });
+
+    it('rejects a domains range wider than 31 days without calling upstream', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      const response = await controller.getDomains(
+        requestFor('domains', '?startDate=2026-01-01&endDate=2026-02-15'),
+      );
+      expect(response.status).to.equal(400);
+      expect(fetchStub).to.not.have.been.called;
     });
 
     it('returns 400 when Brand24 reports a non-success status', async () => {

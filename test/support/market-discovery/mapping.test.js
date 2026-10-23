@@ -93,18 +93,33 @@ describe('Market Discovery mapping', () => {
       expect(mention.content).to.equal('It is comfortable and modular.');
     });
 
-    it('drops mentions with no usable link or host before mapping', () => {
+    it('keeps every mention and its data, nulling only a link or host that is not usable', () => {
       const result = normalizeMarketDiscoveryData('mentions', {
         results: [
           rawMention(),
-          // X/Twitter returns an internal id where a URL belongs.
-          rawMention({ source: 'Tweet-ID: 123', host: 'twitter.com' }),
+          // X/Twitter returns an internal id where a URL belongs, and an empty title.
+          rawMention({
+            source: 'Tweet-ID: 123', host: 'twitter.com', title: '', content: '',
+          }),
           rawMention({ host: 'not a host' }),
+          // A row that isn't an object has nothing to map.
+          null,
         ],
       });
 
-      expect(result.mentions).to.have.lengthOf(1);
-      expect(result.mentions[0].url).to.equal('https://example.com/a');
+      expect(result.mentions).to.have.lengthOf(3);
+      expect(result.mentions[1]).to.deep.equal({
+        date: '2026-01-14',
+        time: '09:12:44',
+        title: null,
+        content: null,
+        url: 'https://x.com/i/web/status/123',
+        host: 'twitter.com',
+        category: 'news',
+        tags: ['review'],
+        sentiment: 'positive',
+      });
+      expect(result.mentions[2]).to.deep.include({ url: 'https://example.com/a', host: null });
     });
 
     it('defaults tags to an empty array', () => {
@@ -115,9 +130,8 @@ describe('Market Discovery mapping', () => {
     });
 
     it('emits every published field even when the vendor omits it, so the shape is stable', () => {
-      // `url`/`host` are guaranteed by the filter, so the sparsest possible row still carries them.
       const [mention] = normalizeMarketDiscoveryData('mentions', {
-        results: [{ source: 'https://example.com/a', host: 'example.com' }],
+        results: [{}],
       }).mentions;
 
       expect(Object.keys(mention).sort()).to.deep.equal([
@@ -125,6 +139,8 @@ describe('Market Discovery mapping', () => {
       ]);
       expect(mention.date).to.equal(null);
       expect(mention.time).to.equal(null);
+      expect(mention.url).to.equal(null);
+      expect(mention.host).to.equal(null);
       expect(mention.category).to.equal(null);
     });
 
@@ -247,6 +263,41 @@ describe('Market Discovery mapping', () => {
     it('maps an absent payload to an empty set', () => {
       expect(normalizeMarketDiscoveryData('project-events', undefined))
         .to.deep.equal({ events: [], total: 0 });
+    });
+  });
+
+  describe('top-domains', () => {
+    it('maps the ranking and the distinct-domain total, dropping vendor-only fields', () => {
+      expect(normalizeMarketDiscoveryData('top-domains', {
+        project_id: 7,
+        domains: [{
+          domain: 'reddit.com', mentions_count: 18, reach: 270000, visits: 4600000000, influence_score: 10,
+        }],
+        total_domains: 42,
+      })).to.deep.equal({ domains: [{ domain: 'reddit.com', sourcesCount: 18 }], totalDomains: 42 });
+    });
+
+    it('never reports fewer domains than it returns, and maps an absent payload to none', () => {
+      expect(normalizeMarketDiscoveryData('top-domains', { domains: [{}] }))
+        .to.deep.equal({ domains: [{ domain: null, sourcesCount: null }], totalDomains: 1 });
+      expect(normalizeMarketDiscoveryData('top-domains', undefined))
+        .to.deep.equal({ domains: [], totalDomains: 0 });
+    });
+  });
+
+  describe('domain-metrics', () => {
+    it('sums the days into sentiment counts, a missing count or day as none', () => {
+      expect(normalizeMarketDiscoveryData('domain-metrics', {
+        days: [
+          { positive_mentions: 2, neutral_mentions: 5, negative_mentions: 1 },
+          { positive_mentions: 1 },
+          null,
+        ],
+      })).to.deep.equal({ sentiment: { positive: 3, neutral: 5, negative: 1 } });
+      expect(normalizeMarketDiscoveryData('domain-metrics', undefined))
+        .to.deep.equal({ sentiment: { positive: 0, neutral: 0, negative: 0 } });
+      expect(validateMarketDiscoveryShape('domain-metrics', { days: 'nope' }))
+        .to.equal('domain-metrics payload has a non-array "days"');
     });
   });
 

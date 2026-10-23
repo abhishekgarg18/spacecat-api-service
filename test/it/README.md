@@ -88,7 +88,7 @@ test/it/
 | Site Top Pages | `site-top-pages.js` | GET /top-pages, /by-source, /by-source/:geo | ~7 |
 | User Activities | `user-activities.js` | GET/POST /user-activities | ~6 |
 | Preflight | `preflight.js` | POST/GET /preflight/jobs | ~10 |
-| Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,daily-metrics,project-events,ai-summary,ai-insights} | ~20 |
+| Market Discovery | `market-discovery.js` | GET /v2/orgs/:id/brands/:id/market-discovery/{mentions,domains,sources,top-domains,daily-metrics,project-events,ai-summary,ai-insights} | ~20 |
 | Product feedback (Send feedback) | `product-feedback.js` | POST /v2/orgs/:spaceCatId/brands/:brandId/product-feedback (MinIO record + screenshot, brand scoping) | ~10 |
 | Custom Views | `custom-views.js` | All eight `/v2/orgs/:spaceCatId/custom-views` routes: opaque JSON in MinIO, ownership, full PUT visibility changes, shared reads, personal favorites, revisions, atomic batches, replay and RO-admin flag gating | 6 |
 | Analytics | `analytics.js` | Existing brand-scoped analytics metadata/query routes, independent of Custom Views storage | 1 |

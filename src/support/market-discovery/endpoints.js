@@ -16,8 +16,9 @@
  * range. Read through `getBrand24Endpoint` by `client.js`, the only module that talks to Brand24.
  *
  * Covers exactly what Market Discovery serves: ai-summary, ai-insights, daily-metrics,
- * project-events, mentions. Every entry is project-scoped and read-only — the project id comes
- * from configuration (`project-resolver.js`), so no account-level or discovery call is needed.
+ * domain-metrics, project-events, mentions, top-domains. Every entry is project-scoped and
+ * read-only — the project id comes from configuration (`project-resolver.js`), so no
+ * account-level or discovery call is needed.
  */
 
 const DATE_QUERY = ['date_from', 'date_to'];
@@ -46,11 +47,12 @@ function projectEndpoint(key, tail, {
  */
 const BRAND24_ENDPOINTS = {
   // `sentiment`/`category` filter server-side (comma-separated, e.g. sentiment=positive,neutral
-  // / category=facebook,instagram,tiktok) rather than only within an already-fetched page.
-  // Paginated via `cursor`, so the range cap is a year rather than the 31 days the aggregate
-  // endpoints use — but it is capped, because this is the largest payload on the surface.
+  // / category=facebook,instagram,tiktok) rather than only within an already-fetched page;
+  // `domains` takes a single domain. Paginated via `cursor`, so the range cap is a year rather
+  // than the 31 days the aggregate endpoints use — but it is capped, because this is the largest
+  // payload on the surface.
   mentions: projectEndpoint('mentions', 'mentions', {
-    extraQuery: ['limit', 'cursor', 'sentiment', 'category'],
+    extraQuery: ['limit', 'cursor', 'sentiment', 'category', 'domains'],
     maxRangeDays: 366,
     maxLimit: 500,
   }),
@@ -73,6 +75,21 @@ const BRAND24_ENDPOINTS = {
     maxLimit: undefined,
     rangeParamNames: ['from', 'to'],
   },
+  // Internal only, never a route: one domain's daily metrics, which give a ranked domain its exact
+  // sentiment in one call (`top-domain-sources.js`). Same path and range params as
+  // `daily-metrics`.
+  'domain-metrics': {
+    key: 'domain-metrics',
+    pathTemplate: '/api-data/v1/project/{project_id}/daily-metrics',
+    allowedQuery: ['domains'],
+    maxRangeDays: 31,
+    maxLimit: undefined,
+    rangeParamNames: ['from', 'to'],
+  },
+  // The vendor's own ranking: at most 50 domains by mention count, plus `total_domains`;
+  // `category` ranks one category's domains (the values are `RANKING_CATEGORIES` in
+  // `top-domain-sources.js`). The trailing slash is part of the vendor's documented path.
+  'top-domains': projectEndpoint('top-domains', 'domains/', { extraQuery: ['category'], maxRangeDays: 31 }),
   'project-events': {
     ...projectEndpoint('project-events', 'project_events', {
       extraQuery: ['sort_order', 'limit'],

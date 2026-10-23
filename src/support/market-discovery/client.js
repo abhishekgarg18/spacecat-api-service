@@ -21,13 +21,19 @@
  */
 
 import { getBrand24Endpoint, buildBrand24Path } from './endpoints.js';
+import { normalizeMarketDiscoveryData, validateMarketDiscoveryShape } from './mapping.js';
 import { validateDateRange, validateLimit, validateEnum } from './validation.js';
 
-// A Market Discovery read is one upstream call, so this is the whole request's upstream budget.
+// Per-call ceiling, also capped by the remaining request budget for multi-call reads.
 // Kept well under the ~15s Fastly first-byte timeout (the same ceiling
 // `WRITE_SOFT_BUDGET_MS` in `support/serenity/intent-classification.js` sizes against) so a slow
 // vendor surfaces as our 502 rather than an edge timeout with no body.
 export const UPSTREAM_TIMEOUT_MS = 8_000;
+
+export function requestBudgetExceeded(log) {
+  log?.warn('[market-discovery] request time budget exhausted');
+  return { ok: false, status: 503, message: 'Market Discovery request took too long. Try again.' };
+}
 
 /**
  * Maps an upstream HTTP status onto the status this service should return.
@@ -63,11 +69,13 @@ function statusForUpstream(httpStatus) {
  *   elsewhere). Takes precedence over any range key in `query`.
  * @param {object} args.env - Request env, for `BRAND24_API_KEY`/`BRAND24_BASE_URL`.
  * @param {{error: Function, warn: Function}} [args.log]
+ * @param {number} [args.deadline] - Absolute request deadline in milliseconds since epoch.
+ * @param {boolean} [args.internalQuery] - Vendor query is service-built, not caller-controlled.
  * @returns {Promise<{ok: true, data: unknown} | {ok: false, status: number, message: string}>}
  *   On success, the upstream `data` (or `message`) from a `status: "success"` envelope.
  */
 export async function callBrand24Endpoint({
-  endpointKey, pathValues = {}, query = {}, range, env, log,
+  endpointKey, pathValues = {}, query = {}, range, env, log, deadline, internalQuery = false,
 }) {
   const endpointDef = getBrand24Endpoint(endpointKey);
   if (!endpointDef) {
@@ -122,14 +130,23 @@ export async function callBrand24Endpoint({
   }
 
   const upstreamUrl = `${baseUrl}${buildBrand24Path(endpointDef, pathValues)}?${upstreamQuery.toString()}`;
+  const remainingMs = deadline === undefined ? Infinity : deadline - Date.now();
+  if (remainingMs <= 0) {
+    return requestBudgetExceeded(log);
+  }
+  const signal = AbortSignal.timeout(Math.min(UPSTREAM_TIMEOUT_MS, remainingMs));
+  const budgetLimited = remainingMs <= UPSTREAM_TIMEOUT_MS;
 
   let upstreamResponse;
   try {
     upstreamResponse = await fetch(upstreamUrl, {
       headers: { 'X-Api-Key': apiKey, Accept: 'application/json' },
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      signal,
     });
   } catch (error) {
+    if (budgetLimited && signal.aborted) {
+      return requestBudgetExceeded(log);
+    }
     log?.error(`[market-discovery] request failed for endpoint=${endpointKey} project=${pathValues.project_id}`, error);
     return { ok: false, status: 502, message: 'The Market Discovery data provider is unavailable' };
   }
@@ -138,6 +155,9 @@ export async function callBrand24Endpoint({
   try {
     upstreamBody = await upstreamResponse.json();
   } catch (error) {
+    if (budgetLimited && signal.aborted) {
+      return requestBudgetExceeded(log);
+    }
     log?.error(`[market-discovery] malformed response for endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status}`, error);
     return { ok: false, status: 502, message: 'The Market Discovery data provider returned an unusable response' };
   }
@@ -155,7 +175,8 @@ export async function callBrand24Endpoint({
   const upstreamMessage = typeof upstreamBody?.message === 'string'
     ? upstreamBody.message
     : 'The Market Discovery data provider rejected the request';
-  const status = statusForUpstream(upstreamResponse.status);
+  const upstreamStatus = statusForUpstream(upstreamResponse.status);
+  const status = internalQuery && upstreamStatus === 400 ? 502 : upstreamStatus;
   // A 400 here on a well-formed request usually means the stored project id is stale or
   // mistyped — log it so that is diagnosable without reproducing the request.
   log?.warn(`[market-discovery] endpoint=${endpointKey} project=${pathValues.project_id} upstreamStatus=${upstreamResponse.status} status=${status} message=${upstreamMessage}`);
@@ -165,4 +186,40 @@ export async function callBrand24Endpoint({
   return status === 400
     ? { ok: false, status, message: upstreamMessage }
     : { ok: false, status, message: 'The Market Discovery data provider rejected the request' };
+}
+
+/**
+ * `callBrand24Endpoint` for a project, with the payload mapped to the Market Discovery shape. A
+ * success envelope can still carry an unmappable payload; it is checked before mapping, so it
+ * surfaces as the 502 the contract documents for an unusable provider response instead of
+ * throwing mid-map as a generic 500.
+ *
+ * @returns {Promise<{ok: true, data: unknown} | {ok: false, status: number, message: string}>}
+ */
+export async function callMarketDiscoveryEndpoint({
+  endpointKey, projectId, query, range, env, log, deadline, internalQuery,
+}) {
+  const result = await callBrand24Endpoint({
+    endpointKey,
+    pathValues: { project_id: projectId },
+    query,
+    range,
+    env,
+    log,
+    deadline,
+    internalQuery,
+  });
+  if (!result.ok) {
+    return result;
+  }
+  const shapeError = validateMarketDiscoveryShape(endpointKey, result.data);
+  if (shapeError) {
+    log?.error(`[market-discovery] endpoint=${endpointKey} project=${projectId} ${shapeError}`);
+    return {
+      ok: false,
+      status: 502,
+      message: 'The Market Discovery data provider returned an unusable response',
+    };
+  }
+  return { ok: true, data: normalizeMarketDiscoveryData(endpointKey, result.data) };
 }

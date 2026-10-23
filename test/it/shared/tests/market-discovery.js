@@ -50,13 +50,13 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
         expect(res.headers.get('cache-control')).to.match(/^private, max-age=\d+$/);
       });
 
-      it('returns the mapped camelCase shape, dropping mentions with no usable link', async () => {
+      it('returns the mapped camelCase shape, with an X post id turned into its link', async () => {
         const res = await getHttpClient().admin.get(`${base}/mentions?${range}&limit=50`);
 
         expect(res.status).to.equal(200);
-        // The vendor returned three mentions; the one whose `source` is a bare tweet id is not
-        // presentable as a source and must not reach the client.
-        expect(res.body.mentions).to.have.lengthOf(2);
+        // The vendor returned three mentions; the one whose `source` is an X post id gets the
+        // post's link.
+        expect(res.body.mentions).to.have.lengthOf(3);
         expect(res.body).to.deep.equal({
           mentions: [
             {
@@ -81,6 +81,17 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
               category: 'forum',
               tags: [],
               sentiment: 'neutral',
+            },
+            {
+              date: '2026-01-12',
+              time: '11:00:00',
+              title: 'Tweet',
+              content: 'no link here',
+              url: 'https://x.com/i/web/status/1234567890',
+              host: 'twitter.com',
+              category: 'twitter',
+              tags: [],
+              sentiment: 'negative',
             },
           ],
           hasMore: true,
@@ -141,6 +152,65 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
           from: '2026-01-01',
           to: '2026-01-31',
         });
+      });
+    });
+
+    describe('domains', () => {
+      it('completes the vendor ranking with each domain\'s category and sentiment', async () => {
+        const res = await getHttpClient().admin.get(`${base}/domains?${range}&limit=2`);
+
+        expect(res.status).to.equal(200);
+        // The mock serves the same ranking for every category, so the first one wins.
+        expect(res.body).to.deep.equal({
+          domains: [{
+            domain: 'example-review.com', sourcesCount: 51, category: 'news', sentiment: { positive: 25, neutral: 14, negative: 3 },
+          }],
+          total: 1,
+          totalDomains: 3,
+          totalSources: 51,
+          page: 1,
+          limit: 2,
+        });
+        const metrics = getBrand24Mock().requests.filter((request) => request.path.endsWith('/daily-metrics'));
+        expect(metrics.map((request) => request.query)).to.deep.equal([{
+          from: '2026-01-01', to: '2026-01-31', domains: 'example-review.com',
+        }]);
+      });
+    });
+
+    describe('sources', () => {
+      it('pages the top domains\' sources, read filtered to each domain', async () => {
+        const res = await getHttpClient().admin.get(`${base}/sources?${range}&limit=2`);
+        expect(res.status).to.equal(200);
+        expect(res.body.sources.map((source) => source.host)).to.deep.equal(['example-review.com']);
+        expect(res.body).to.deep.include({
+          total: 51, totalSources: 51, page: 1, limit: 2,
+        });
+        const mentions = getBrand24Mock().requests.filter((request) => request.path.endsWith('/mentions'));
+        expect(mentions.map((request) => request.query)).to.deep.equal([{
+          date_from: '2026-01-01', date_to: '2026-01-31', limit: '500', domains: 'example-review.com',
+        }]);
+      });
+
+      it('keeps an explicit domain filter scoped to that domain', async () => {
+        const res = await getHttpClient().admin.get(
+          `${base}/sources?${range}&domain=example-review.com`,
+        );
+
+        expect(res.status).to.equal(200);
+        expect(res.body.sources).to.have.lengthOf(1);
+        expect(res.body.sources.every((source) => source.host === 'example-review.com')).to.equal(true);
+      });
+    });
+
+    describe('top-domains', () => {
+      it('serves the vendor ranking', async () => {
+        // A shorter range than the tests above, so the ranking is not already cached.
+        const res = await getHttpClient().admin.get(`${base}/top-domains?startDate=2026-01-01&endDate=2026-01-15`);
+        expect(res.status).to.equal(200);
+        expect(res.body).to.deep.equal({ domains: [{ domain: 'example-review.com', sourcesCount: 51 }], totalDomains: 3 });
+        expect(getBrand24Mock().requests).to.have.lengthOf(1);
+        expect(getBrand24Mock().lastRequest().path).to.equal(`/api-data/v1/project/${IT_BRAND24_PROJECT_ID}/domains/`);
       });
     });
 
@@ -345,6 +415,20 @@ export default function marketDiscoveryTests(getHttpClient, resetData, getBrand2
         const res = await getHttpClient().admin.get(`${base}/mentions?${range}`);
         expect(res.status).to.equal(400);
         expect(JSON.stringify(res.body)).to.include('invalid date range');
+      });
+
+      it('maps rejections of service-built queries to a generic 502', async () => {
+        getBrand24Mock().failWith(400, { status: 'error', message: 'private vendor detail' });
+
+        for (const endpoint of ['domains', 'sources', 'top-domains']) {
+          // A distinct uncached range must reach the failing vendor instead of a cached success.
+          // eslint-disable-next-line no-await-in-loop
+          const res = await getHttpClient().admin.get(
+            `${base}/${endpoint}?startDate=2026-02-01&endDate=2026-02-02`,
+          );
+          expect(res.status, endpoint).to.equal(502);
+          expect(JSON.stringify(res.body)).to.not.include('private vendor detail');
+        }
       });
     });
   });

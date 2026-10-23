@@ -348,7 +348,115 @@ describe('Brand24 client', () => {
     });
   });
 
+  describe('service-built queries', () => {
+    it('maps HTTP and success-status vendor rejections to generic 502 responses', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+      for (const httpStatus of [200, 400]) {
+        fetchStub.callsFake(async () => jsonResponse({
+          status: 'error', message: 'private vendor detail',
+        }, httpStatus));
+
+        // eslint-disable-next-line no-await-in-loop
+        const result = await callBrand24Endpoint({
+          endpointKey: 'mentions',
+          pathValues: { project_id: 7 },
+          internalQuery: true,
+          env: ENV,
+          log,
+        });
+
+        expect(result).to.deep.include({ ok: false, status: 502 });
+        expect(result.message).to.not.include('private vendor detail');
+      }
+      expect(fetchStub).to.have.been.calledTwice;
+      expect(log.warn).to.have.been.calledWithMatch(/private vendor detail/);
+    });
+
+    it('keeps local parameter validation as 400 without calling the vendor', async () => {
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+
+      const result = await callBrand24Endpoint({
+        endpointKey: 'mentions',
+        query: { limit: '0' },
+        internalQuery: true,
+        env: ENV,
+        log,
+      });
+
+      expect(result).to.deep.include({ ok: false, status: 400 });
+      expect(fetchStub).to.not.have.been.called;
+    });
+  });
+
   describe('upstream timeout', () => {
+    it('caps the vendor timeout at the remaining request budget', async () => {
+      sandbox.useFakeTimers({ now: 1000, toFake: ['Date'] });
+      const timeout = sandbox.spy(AbortSignal, 'timeout');
+      stubFetch({ status: 'success', data: {} });
+
+      await callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log, deadline: 1100,
+      });
+
+      expect(timeout).to.have.been.calledOnceWithExactly(100);
+    });
+
+    it('returns 503 without fetching once the request deadline is reached', async () => {
+      sandbox.useFakeTimers({ now: 1000, toFake: ['Date'] });
+      fetchStub = sandbox.stub(globalThis, 'fetch');
+
+      const result = await callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log, deadline: 1000,
+      });
+
+      expect(result).to.deep.include({ ok: false, status: 503 });
+      expect(fetchStub).to.not.have.been.called;
+      expect(log.warn).to.have.been.calledWithMatch(/budget/);
+    });
+
+    it('aborts a vendor fetch at the request deadline and returns 503', async () => {
+      const clock = sandbox.useFakeTimers({ now: 1000 });
+      sandbox.stub(AbortSignal, 'timeout').callsFake((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException('Deadline reached', 'TimeoutError')), ms);
+        return controller.signal;
+      });
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake((url, { signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+
+      const pending = callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log, deadline: 1100,
+      });
+      await clock.tickAsync(100);
+
+      expect(await pending).to.deep.include({ ok: false, status: 503 });
+      expect(fetchStub.firstCall.args[1].signal.aborted).to.equal(true);
+      expect(clock.now).to.equal(1100);
+    });
+
+    it('applies the request deadline while consuming the vendor response body', async () => {
+      const clock = sandbox.useFakeTimers({ now: 1000 });
+      sandbox.stub(AbortSignal, 'timeout').callsFake((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException('Deadline reached', 'TimeoutError')), ms);
+        return controller.signal;
+      });
+      fetchStub = sandbox.stub(globalThis, 'fetch').callsFake(async (url, { signal }) => new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        },
+      })));
+
+      const pending = callBrand24Endpoint({
+        endpointKey: 'mentions', pathValues: { project_id: 7 }, env: ENV, log, deadline: 1100,
+      });
+      await clock.tickAsync(100);
+
+      expect(await pending).to.deep.include({ ok: false, status: 503 });
+      expect(fetchStub.firstCall.args[1].signal.aborted).to.equal(true);
+    });
+
     it('passes an abort signal so a hung vendor cannot outlive the edge timeout', async () => {
       stubFetch({ status: 'success', data: {} });
       await callBrand24Endpoint({

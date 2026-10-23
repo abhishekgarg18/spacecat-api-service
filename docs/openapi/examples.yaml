@@ -2008,6 +2008,59 @@ market-discovery-daily-metrics:
         comments: 73
         shares: 29
 
+market-discovery-domains:
+  summary: The first page of a brand's domains
+  value:
+    domains:
+      - domain: example-review.com
+        sourcesCount: 51
+        category: news
+        sentiment:
+          positive: 30
+          neutral: 15
+          negative: 6
+      - domain: forum.example.net
+        sourcesCount: 18
+        category: blogs
+        sentiment:
+          positive: 4
+          neutral: 12
+          negative: 2
+    total: 50
+    totalDomains: 412
+    totalSources: 315
+    page: 1
+    limit: 2
+
+market-discovery-sources:
+  summary: The first page of a brand's sources
+  value:
+    sources:
+      - date: '2026-01-14'
+        time: '09:12:44'
+        title: Hands-on with the new lineup
+        content: The new lineup is comfortable and easy to reconfigure.
+        url: https://example-review.com/hands-on
+        host: example-review.com
+        category: news
+        tags:
+          - review
+        sentiment: positive
+    total: 315
+    totalSources: 315
+    page: 1
+    limit: 1
+
+market-discovery-top-domains:
+  summary: The top two domains
+  value:
+    domains:
+      - domain: example-review.com
+        sourcesCount: 51
+      - domain: forum.example.net
+        sourcesCount: 18
+    totalDomains: 42
+
 market-discovery-project-events:
   summary: One detected anomaly
   value:

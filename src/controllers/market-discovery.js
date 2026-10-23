@@ -31,15 +31,17 @@
  *   - the per-endpoint `date_from`/`date_to` vs `from`/`to` split is translated from
  *     `startDate`/`endDate` by the client (see `rangeParamNames` in
  *     `support/market-discovery/endpoints.js`);
- *   - unusable mentions are dropped on the way through (see
- *     `support/market-discovery/mentions-filter.js`);
+ *   - unusable mention links and hosts are published as null, never dropped, so counts match
+ *     the vendor's (see `support/market-discovery/mention-links.js`);
  *   - events not about the brand (name collisions, unrelated entities) are dropped by an LLM
  *     pass when Azure OpenAI is configured — best-effort, never fails the read (see
  *     `support/market-discovery/events-relevance-filter.js`).
  *
- * The five actions are thin wrappers over `fetchEndpoint`, each fixing the Brand24 endpoint key
- * the registry in `support/market-discovery/endpoints.js` dispatches on. Wired in src/index.js +
- * src/routes/index.js.
+ * Every action but `getTopDomains`, `getDomains` and `getSources` is a thin wrapper over
+ * `fetchEndpoint`, each fixing the Brand24 endpoint key the registry in
+ * `support/market-discovery/endpoints.js` dispatches on; those three serve the range's top
+ * domains and their sources, cached (`support/market-discovery/top-domain-sources.js`).
+ * Wired in src/index.js + src/routes/index.js.
  */
 
 import {
@@ -51,21 +53,27 @@ import { hasText, isNonEmptyObject, isValidUUID } from '@adobe-aem-sites/spaceca
 import AccessControlUtil from '../support/access-control-util.js';
 import { cachedOk } from '../support/cached-response.js';
 import { requirePostgrest } from '../support/postgrest-availability.js';
-import { callBrand24Endpoint } from '../support/market-discovery/client.js';
+import { callMarketDiscoveryEndpoint, requestBudgetExceeded } from '../support/market-discovery/client.js';
 import { lookupBrand24Project } from '../support/market-discovery/project-resolver.js';
 import { getBrandIdentity } from '../support/brands-storage.js';
 import { getBrand24Endpoint } from '../support/market-discovery/endpoints.js';
-import { validateLimit } from '../support/market-discovery/validation.js';
-import { createEventsRelevanceFilter } from '../support/market-discovery/events-relevance-filter.js';
+import { validateDateRange, validateEnum, validateLimit } from '../support/market-discovery/validation.js';
 import {
-  normalizeMarketDiscoveryData,
-  validateMarketDiscoveryShape,
-} from '../support/market-discovery/mapping.js';
+  DOMAIN_SORTS, SOURCE_SORTS, loadDomainRows, loadRanking, queryDomainRows, readSources,
+  sourceSegments, SOURCES_BUDGET_MS,
+} from '../support/market-discovery/top-domain-sources.js';
+import { createEventsRelevanceFilter } from '../support/market-discovery/events-relevance-filter.js';
 
 // Mention data refreshes on a daily cadence upstream, so a short private cache spares the vendor
 // (and its shared rate limit) a full set of calls on every dashboard repaint. `private` means the
 // user's own browser only, never a shared cache — the same helper the Brand Presence reads use.
 const CACHE_CONTROL = 'private, max-age=300';
+
+// `domains` and `sources` read the aggregate endpoints, so they use their 31-day cap. The default
+// page size matches the smallest page size the UI tables offer.
+const RANGE_MAX_DAYS = 31;
+const RANGE_PAGE_DEFAULT_LIMIT = 10;
+const RANGE_PAGE_MAX_LIMIT = 500;
 
 // `x-error` is a header, so vendor-influenced text must be cleaned before it reaches one: a CR/LF
 // in the value makes the helper throw and turns a 400 into an opaque 500. Same guard as
@@ -236,7 +244,7 @@ function MarketDiscoveryController(context, log, env) {
   };
 
   /**
-   * Shared by the five actions below — they differ only in `endpointKey`, plus three optional
+   * Shared by the actions below — they differ only in `endpointKey`, plus three optional
    * hooks:
    * - `prepareQuery(query)` may rewrite the caller's query before it goes upstream, or reject it
    *   with `{ error }` (a 400);
@@ -263,9 +271,9 @@ function MarketDiscoveryController(context, log, env) {
         return badRequest(safeError(prepared.error));
       }
       const prefetched = prefetch?.(reqContext, brandUuid);
-      const result = await callBrand24Endpoint({
+      const result = await callMarketDiscoveryEndpoint({
         endpointKey,
-        pathValues: { project_id: projectId },
+        projectId,
         // The client forwards only this endpoint's own `allowedQuery` keys, so passing the whole
         // query string here cannot smuggle an unexpected param upstream.
         query: prepared.query,
@@ -284,21 +292,8 @@ function MarketDiscoveryController(context, log, env) {
         log.info(`[market-discovery] endpoint=${endpointKey} brand=${brandUuid} project=${projectId} status=${result.status}`);
         return toErrorResponse(result);
       }
-      // A success envelope can still carry an unmappable payload. Checked before mapping so that
-      // surfaces as the 502 the contract documents for an unusable provider response, instead of
-      // throwing mid-map and arriving as a generic 500.
-      const shapeError = validateMarketDiscoveryShape(endpointKey, result.data);
-      if (shapeError) {
-        log.error(`[market-discovery] endpoint=${endpointKey} brand=${brandUuid} project=${projectId} ${shapeError}`);
-        return toErrorResponse({
-          status: 502,
-          message: 'The Market Discovery data provider returned an unusable response',
-        });
-      }
-
-      const body = normalizeMarketDiscoveryData(endpointKey, result.data);
       return cachedOk(
-        transform ? await transform(body, { prefetched, query: callerQuery }) : body,
+        transform ? await transform(result.data, { prefetched, query: callerQuery }) : result.data,
         { 'Cache-Control': CACHE_CONTROL },
       );
     } catch (error) {
@@ -319,12 +314,129 @@ function MarketDiscoveryController(context, log, env) {
   });
   const getMentions = (reqContext) => fetchEndpoint('mentions', reqContext);
 
+  /**
+   * Shared by `getTopDomains`, `getDomains` and `getSources`: validates the range, then returns
+   * what `build(scope, query)` reads through the cache in
+   * `support/market-discovery/top-domain-sources.js`; an `{ ok: false }` result maps to its status.
+   */
+  const serveRange = async (endpointKey, reqContext, build) => {
+    const deadline = Date.now() + SOURCES_BUDGET_MS;
+    try {
+      const { projectId, brandUuid, response } = await resolveBrandProject(reqContext);
+      if (response) {
+        return response;
+      }
+      const params = new URL(reqContext.request.url).searchParams;
+      const range = { from: params.get('startDate') || null, to: params.get('endDate') || null };
+      const rangeError = validateDateRange(range.from, range.to, RANGE_MAX_DAYS);
+      if (rangeError) {
+        return badRequest(safeError(rangeError));
+      }
+      const { ok, ...body } = await build({
+        projectId, range, env, log, deadline,
+      }, Object.fromEntries(params));
+      if (Date.now() >= deadline) {
+        return toErrorResponse(requestBudgetExceeded(log));
+      }
+      if (!ok) {
+        log.info(`[market-discovery] endpoint=${endpointKey} brand=${brandUuid} project=${projectId} status=${body.status}`);
+        return toErrorResponse(body);
+      }
+      return cachedOk(body, { 'Cache-Control': CACHE_CONTROL });
+    } catch (error) {
+      log.error(`[market-discovery] endpoint=${endpointKey} failed: ${error.message}`, error);
+      return internalServerError('Failed to read Market Discovery data');
+    }
+  };
+
+  /**
+   * `serveRange` for the page `toPage(scope, query, { offset, limit })` builds, with its paging
+   * and sort validated.
+   */
+  const serveRangePage = (endpointKey, reqContext, sorts, toPage) => serveRange(
+    endpointKey,
+    reqContext,
+    async (scope, query) => {
+      const pageError = hasText(query.page) && !/^[1-9]\d*$/.test(query.page)
+        ? 'page must be a positive integer.'
+        : null;
+      const error = validateLimit(query.limit, RANGE_PAGE_MAX_LIMIT)
+        || pageError
+        || validateEnum(query.sort, sorts, 'sort')
+        || validateEnum(query.order, ['asc', 'desc'], 'order');
+      if (error) {
+        return { ok: false, status: 400, message: error };
+      }
+      const page = hasText(query.page) ? Number(query.page) : 1;
+      const limit = query.limit ? Number(query.limit) : RANGE_PAGE_DEFAULT_LIMIT;
+      const result = await toPage(scope, query, { offset: (page - 1) * limit, limit });
+      return result.ok ? { ...result, page, limit } : result;
+    },
+  );
+
+  /** The range's ranking: the vendor's top domains (at most 50) and how many it has in all. */
+  const getTopDomains = (reqContext) => serveRange('top-domains', reqContext, loadRanking);
+
+  const sumSources = (rows) => rows.reduce((sum, row) => sum + row.sourcesCount, 0);
+
+  /**
+   * The range's top domains (the vendor's top 50) with their sources count, category and
+   * sentiment. `total` counts the rows matching `search`, `totalDomains` every domain of the
+   * range and `totalSources` the top domains' sources.
+   */
+  const getDomains = (reqContext) => serveRangePage('domains', reqContext, DOMAIN_SORTS, async (scope, query, { offset, limit }) => {
+    const result = await loadDomainRows(scope);
+    if (!result.ok) {
+      return result;
+    }
+    const rows = queryDomainRows(result.domains, {
+      search: query.search, sort: query.sort || undefined, order: query.order || undefined,
+    });
+    return {
+      ok: true,
+      domains: rows.slice(offset, offset + limit),
+      total: rows.length,
+      totalDomains: result.totalDomains,
+      totalSources: sumSources(result.domains),
+    };
+  });
+
+  /**
+   * The sources of the range's top domains, or of one of them (`domain`): in ranking order, or
+   * sorted by sentiment. `total` counts the matching sources and `totalSources` every top
+   * domain's.
+   */
+  const getSources = (reqContext) => serveRangePage('sources', reqContext, SOURCE_SORTS, async (scope, query, { offset, limit }) => {
+    const sort = query.sort || undefined;
+    // Only the sentiment sort needs each domain's sentiment counts; the others order the ranking.
+    const result = sort === 'sentiment' ? await loadDomainRows(scope) : await loadRanking(scope);
+    if (!result.ok) {
+      return result;
+    }
+    const rows = query.domain
+      ? result.domains.filter((row) => row.domain === query.domain)
+      : result.domains;
+    const segments = sourceSegments(rows, { sort, order: query.order || undefined });
+    const total = sumSources(segments);
+    const page = offset < total
+      ? await readSources(scope, { segments, offset, limit })
+      : { ok: true, sources: [] };
+    return page.ok
+      ? {
+        ok: true, sources: page.sources, total, totalSources: sumSources(result.domains),
+      }
+      : page;
+  });
+
   return {
     getAiSummary,
     getAiInsights,
     getDailyMetrics,
     getProjectEvents,
     getMentions,
+    getDomains,
+    getSources,
+    getTopDomains,
   };
 }
 

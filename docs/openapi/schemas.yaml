@@ -21163,9 +21163,9 @@ MarketDiscoveryMention:
   type: object
   description: |
     A single mention of the brand. Every field is always present, null when the
-    provider omitted it. `url` and `host` are additionally never null — a
-    mention without a usable link or resolvable host is omitted from the
-    response entirely.
+    provider omitted it. Every mention the provider returns is included, so
+    counts match the provider's; `url` and `host` are null when its value is
+    not a usable link or host.
   readOnly: true
   required:
     - date
@@ -21195,6 +21195,7 @@ MarketDiscoveryMention:
         - 'null'
       description: >-
         Title of the mentioning page or post, with provider markup stripped.
+        Null when the provider has none, e.g. for X posts.
     content:
       type:
         - string
@@ -21204,12 +21205,19 @@ MarketDiscoveryMention:
         third-party text from an arbitrary page or post, so escape it on
         render.
     url:
-      type: string
+      type:
+        - string
+        - 'null'
       format: uri
-      description: Link to the mention. Always an `http(s)` URL.
+      description: >-
+        Link to the mention, always an `http(s)` URL. For an X post, built from
+        the post id the provider sends in place of a link. Null when the
+        provider has no usable link.
     host:
-      type: string
-      description: Host the mention was found on.
+      type:
+        - string
+        - 'null'
+      description: Host the mention was found on. Null when it is not resolvable.
     category:
       type:
         - string
@@ -21250,6 +21258,146 @@ MarketDiscoveryMentions:
         Cursor for the next page, or an empty string when there are none.
         Always present, never null. `hasMore` is only true when a cursor was
         issued, so the two can be trusted together.
+
+MarketDiscoveryDomain:
+  type: object
+  description: One of the provider's top domains of the window.
+  readOnly: true
+  required:
+    - domain
+    - sourcesCount
+    - category
+    - sentiment
+  properties:
+    domain:
+      type: string
+      description: Host of the mentions.
+    sourcesCount:
+      type: integer
+      minimum: 0
+      description: Mentions from this domain in the window.
+    category:
+      type:
+        - string
+        - 'null'
+      description: >-
+        The source category with the most of the domain's mentions, or null
+        when the provider ranks the domain under none.
+    sentiment:
+      type: object
+      required:
+        - positive
+        - neutral
+        - negative
+      properties:
+        positive:
+          type: integer
+          minimum: 0
+        neutral:
+          type: integer
+          minimum: 0
+        negative:
+          type: integer
+          minimum: 0
+
+MarketDiscoveryDomains:
+  type: object
+  description: One page of the brand's top domains in the requested window.
+  readOnly: true
+  required:
+    - domains
+    - total
+    - totalDomains
+    - totalSources
+    - page
+    - limit
+  properties:
+    domains:
+      type: array
+      items:
+        $ref: '#/MarketDiscoveryDomain'
+    total:
+      type: integer
+      minimum: 0
+      description: Top domains matching `search`; what the pages cover.
+    totalDomains:
+      type: integer
+      minimum: 0
+      description: Distinct domains in the whole window, not only the top ones.
+    totalSources:
+      type: integer
+      minimum: 0
+      description: Mentions from the top domains, ignoring `search`; the sources endpoint's `totalSources`.
+    page:
+      type: integer
+      minimum: 1
+      description: Current page number (1-based).
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 500
+      description: Page size (domains per page).
+
+MarketDiscoverySources:
+  type: object
+  description: One page of the sources from the brand's top domains in the requested window.
+  readOnly: true
+  required:
+    - sources
+    - total
+    - totalSources
+    - page
+    - limit
+  properties:
+    sources:
+      type: array
+      items:
+        $ref: '#/MarketDiscoveryMention'
+    total:
+      type: integer
+      minimum: 0
+      description: Sources matching `domain`; what the pages cover.
+    totalSources:
+      type: integer
+      minimum: 0
+      description: Sources from every top domain, ignoring `domain`.
+    page:
+      type: integer
+      minimum: 1
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 500
+
+MarketDiscoveryTopDomains:
+  type: object
+  description: The provider's ranking of the domains with the most mentions in the window.
+  readOnly: true
+  required:
+    - domains
+    - totalDomains
+  properties:
+    domains:
+      type: array
+      maxItems: 50
+      description: Ranked by `sourcesCount`, most first.
+      items:
+        type: object
+        required:
+          - domain
+          - sourcesCount
+        properties:
+          domain:
+            type: string
+            description: Normalized domain name, e.g. `reddit.com`.
+          sourcesCount:
+            type: integer
+            minimum: 0
+            description: Mentions from this domain in the window.
+    totalDomains:
+      type: integer
+      minimum: 0
+      description: Distinct domains in the window, as counted by the provider.
 
 MarketDiscoveryDailyMetricDay:
   type: object

@@ -72,11 +72,13 @@ x-md-error-responses: &errorResponses
   '502':
     description: >-
       The Market Discovery data provider was unreachable, rejected this
-      service's credentials, or returned an unusable response.
+      service's credentials or a service-generated query, or returned an
+      unusable response. Rejections of service-generated queries do not expose
+      the provider's error message.
   '503':
     description: >-
       The provider rate-limited this service, or Postgres is not configured for
-      this environment.
+      this environment, or a multi-call read exhausted its request time budget.
 
 # ── path definitions ─────────────────────────────────────────────────────
 
@@ -132,14 +134,12 @@ market-discovery-mentions:
       **366 days**.
 
 
-      Mentions that cannot be presented as a source are omitted: one whose link
-      is missing or is not an `http(s)` URL (some networks return an internal
-      post id in its place), and one with no resolvable host. So
-      `mentions[].url` and `mentions[].host` are always populated, and the
-      number of mentions returned can be smaller than the requested `limit`.
-      Because filtering happens after the provider paginates, a page can come
-      back empty with `hasMore: true`; paginate on `hasMore` and `cursor` rather
-      than on an empty array.
+      Every mention the provider returns is included, so a full page holds
+      `limit` mentions and counts match the provider's. A mention whose link is
+      missing or is not an `http(s)` URL (some networks return an internal post
+      id in its place) has a null `url`, and one with no resolvable host has a
+      null `host`; every other field is kept. Paginate on `hasMore` and
+      `cursor`.
     operationId: getMarketDiscoveryMentions
     responses:
       '200':
@@ -151,6 +151,203 @@ market-discovery-mentions:
             examples:
               mentions:
                 $ref: './examples.yaml#/market-discovery-mentions'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-domains:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+    - name: page
+      in: query
+      required: false
+      description: Page number, 1-based. A page past the last one returns no domains.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    - name: limit
+      in: query
+      required: false
+      description: >-
+        Domains per page. Values outside the permitted range, or non-integer
+        values, are rejected with a 400.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 10
+    - name: sort
+      in: query
+      required: false
+      description: >-
+        Sort key. `sources` sorts by sources count (most first by default),
+        `domain` and `category` alphabetically.
+      schema:
+        type: string
+        enum: [sources, domain, category]
+        default: sources
+    - name: order
+      in: query
+      required: false
+      description: Sort direction. Defaults to `desc` for `sources`, `asc` otherwise.
+      schema:
+        type: string
+        enum: [asc, desc]
+    - name: search
+      in: query
+      required: false
+      description: Only domains whose name contains this text, case-insensitively.
+      schema:
+        type: string
+  get:
+    tags:
+      - market-discovery
+    summary: List the top domains that mentioned a brand
+    description: >-
+      Returns one page of the provider's top 50 domains of the window by
+      sources count, each with its sources count, category and sentiment
+      breakdown, plus `totalDomains`, the number of domains in the whole
+      window. The window is capped at **31 days**.
+
+
+      The first request for a window makes several provider calls and can take
+      a few seconds; the domains are then reused for a few minutes, so further
+      pages, sorts and searches are fast. Ranking and aggregate calls share a
+      12-second request budget; exhausting it returns `503`. Successful category
+      rankings and per-domain metrics are cached separately for five minutes,
+      allowing a retry on the same warm service instance to reuse completed
+      calls even when the full aggregate did not finish.
+    operationId: getMarketDiscoveryDomains
+    responses:
+      '200':
+        description: One page of the brand's domains.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryDomains'
+            examples:
+              domains:
+                $ref: './examples.yaml#/market-discovery-domains'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-sources:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+    - name: page
+      in: query
+      required: false
+      description: Page number, 1-based. A page past the last one returns no sources.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    - name: limit
+      in: query
+      required: false
+      description: >-
+        Sources per page. Values outside the permitted range, or non-integer
+        values, are rejected with a 400.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 10
+    - name: domain
+      in: query
+      required: false
+      description: >-
+        Only the sources from this domain, one of the domains endpoint's
+        domains. Any other domain returns no sources.
+      schema:
+        type: string
+    - name: sort
+      in: query
+      required: false
+      description: >-
+        Sort key. `sentiment` lists every positive source, then neutral, then
+        negative (reversed for `desc`), domain by domain. Without one, the
+        domains keep their ranking order. Each domain's sources keep the
+        provider's order.
+      schema:
+        type: string
+        enum: [sentiment]
+    - name: order
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [asc, desc]
+        default: asc
+  get:
+    tags:
+      - market-discovery
+    summary: List the sources from a brand's top domains
+    description: >-
+      Returns one page of the sources from the domains endpoint's domains, or
+      of one of them, in ranking order or sorted by sentiment. The
+      window is capped at **31 days**. The first `sentiment`-sorted request
+      for a window waits for the domains endpoint's data.
+
+
+      A page reads only the provider pages it covers, which are then reused
+      for a few minutes. Moving page by page stays fast; a page far ahead of
+      the last one read can exceed the request's time budget and returns
+      `503`. Ranking, aggregate and source calls share the same 12-second
+      request budget, including calls already in flight. Source reads run at
+      most five provider calls concurrently. Retrying can reuse cached chunks
+      and cursors, as well as completed category rankings and per-domain metrics
+      from an unfinished sentiment aggregate, when it reaches the same warm
+      service instance.
+    operationId: getMarketDiscoverySources
+    responses:
+      '200':
+        description: One page of the brand's sources.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoverySources'
+            examples:
+              sources:
+                $ref: './examples.yaml#/market-discovery-sources'
+      <<: *errorResponses
+    security:
+      - session_token: []
+
+market-discovery-top-domains:
+  parameters:
+    - *spaceCatIdParam
+    - *brandIdParam
+    - *startDateParam
+    - *endDateParam
+  get:
+    tags:
+      - market-discovery
+    summary: List the domains with the most mentions of a brand
+    description: >-
+      Returns the provider's own ranking of the domains with the most mentions
+      in the window, in one fast call, plus `totalDomains`. The provider ranks
+      at most 50 domains; the domains endpoint adds their category and
+      sentiment. The window is capped at **31 days**.
+    operationId: getMarketDiscoveryTopDomains
+    responses:
+      '200':
+        description: The top domains.
+        content:
+          application/json:
+            schema:
+              $ref: './schemas.yaml#/MarketDiscoveryTopDomains'
+            examples:
+              topDomains:
+                $ref: './examples.yaml#/market-discovery-top-domains'
       <<: *errorResponses
     security:
       - session_token: []

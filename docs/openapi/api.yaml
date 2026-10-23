@@ -814,6 +814,12 @@ paths:
     $ref: './opportunity-view-api.yaml#/org-opportunity-index'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/mentions:
     $ref: './market-discovery-api.yaml#/market-discovery-mentions'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/domains:
+    $ref: './market-discovery-api.yaml#/market-discovery-domains'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/sources:
+    $ref: './market-discovery-api.yaml#/market-discovery-sources'
+  /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/top-domains:
+    $ref: './market-discovery-api.yaml#/market-discovery-top-domains'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/daily-metrics:
     $ref: './market-discovery-api.yaml#/market-discovery-daily-metrics'
   /v2/orgs/{spaceCatId}/brands/{brandId}/market-discovery/project-events:
