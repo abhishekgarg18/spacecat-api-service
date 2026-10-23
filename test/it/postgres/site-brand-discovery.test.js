@@ -26,7 +26,6 @@ import {
 describe('Primary-site brand discovery (LLMO-8295 / LLMO-8308)', () => {
   const siblingId = 'af830800-0000-4000-8000-000000000001';
   const endpoint = `/v2/orgs/${ORG_1_ID}/sites/${SITE_1_ID}`;
-  let indexDefinition;
   let fixtureCreated;
   let internalOrgs;
   let ldStub;
@@ -45,17 +44,13 @@ describe('Primary-site brand discovery (LLMO-8295 / LLMO-8308)', () => {
       '{{index .Config.Labels "com.docker.compose.project"}}',
     ], { encoding: 'utf8', timeout: 10_000 }).trim();
     expect(project).to.equal(process.env.COMPOSE_PROJECT_NAME || 'spacecat-api-service-it');
-    indexDefinition = query("SELECT pg_get_indexdef('public.brands_base_site_unique'::regclass)");
-    expect(indexDefinition).to.include('CREATE UNIQUE INDEX brands_base_site_unique');
   });
 
   beforeEach(async () => {
     fixtureCreated = false;
     internalOrgs = process.env.FACS_EXCEPTION_INTERNAL_ORGS;
     await resetPostgres();
-    // Shared ownership is represented only inside the harness's disposable database.
     query(`BEGIN;
-      DROP INDEX public.brands_base_site_unique;
       INSERT INTO brands
         (id, organization_id, name, site_id, status, semrush_sub_workspace_id,
          origin, regions, updated_by)
@@ -73,7 +68,7 @@ describe('Primary-site brand discovery (LLMO-8295 / LLMO-8308)', () => {
     ldStub?.restore();
     ldStub = undefined;
     if (fixtureCreated) {
-      query(`BEGIN; DELETE FROM brands WHERE id = '${siblingId}'; ${indexDefinition}; COMMIT;`);
+      query(`DELETE FROM brands WHERE id = '${siblingId}'`);
       fixtureCreated = false;
     }
   });

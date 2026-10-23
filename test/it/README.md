@@ -184,11 +184,10 @@ siteTests(() => ctx.httpClient, resetPostgres);
 
 ### Shared-primary-site fixture recovery
 
-`postgres/elements-shared-site.test.js` is PostgreSQL-only because it temporarily
-removes `brands_base_site_unique` inside the ownership-checked disposable database.
-Each test restores the exact captured index definition; the suite retries failed
-cleanup and verifies restoration. It does not alter production schema or enable
-sharing.
+`postgres/elements-shared-site.test.js` is PostgreSQL-only because it inserts a
+second primary owner for a site directly inside the ownership-checked disposable
+database, and deletes it after each test. It does not alter production schema or
+enable sharing.
 
 Run this suite exclusively: the harness uses fixed container names, and other
 integration suites reset the same database. After an interrupted run, first stop

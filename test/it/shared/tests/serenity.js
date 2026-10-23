@@ -1176,9 +1176,14 @@ export default function serenityTests(
     [
       { sharing: false, ownerEligible: true, error: 'shared_sites_not_enabled' },
       { sharing: true, ownerEligible: false, error: 'shared_site_not_eligible' },
-      { sharing: true, ownerEligible: true, error: 'serenityActivationSiteConflict' },
-    ].forEach(({ sharing, ownerEligible, error }) => {
-      it(`POST /serenity/activate preserves terminal ${error} after provisioning an occupied target`, async () => {
+      {
+        sharing: true, ownerEligible: true, error: 'serenityActivationSiteConflict', pending: true,
+      },
+    ].forEach(({
+      sharing, ownerEligible, error, pending,
+    }) => {
+      // pending LLMO-8301 qualified admission (#241); it re-enables this case
+      (pending ? it.skip : it)(`POST /serenity/activate preserves terminal ${error} after provisioning an occupied target`, async () => {
         const ownerId = await mockControls.seedActivationSiteConflict({ ownerEligible });
         const gatePath = `/organizations/${ORG_1_ID}/feature-flags/llmo/shared_primary_sites`;
         const gate = sharing

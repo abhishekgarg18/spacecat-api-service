@@ -52,21 +52,16 @@ async function vendorState() {
 
 describe('Shared primary-site URL safety (LLMO-8295)', () => {
   const siblingId = 'af829500-0000-4000-8000-000000000001';
-  let indexDefinition;
   let fixtureCreated;
 
   before(() => {
     assertOwnedDatabase();
-    indexDefinition = query("SELECT pg_get_indexdef('public.brands_base_site_unique'::regclass)");
-    expect(indexDefinition).to.include('CREATE UNIQUE INDEX brands_base_site_unique');
   });
 
   beforeEach(async () => {
     fixtureCreated = false;
     await resetPostgres();
-    // Represent post-8301 ownership only inside the disposable, ownership-checked IT database.
     query(`BEGIN;
-      DROP INDEX public.brands_base_site_unique;
       INSERT INTO brands
         (id, organization_id, name, site_id, status, semrush_sub_workspace_id,
          origin, regions, updated_by)
@@ -79,7 +74,7 @@ describe('Shared primary-site URL safety (LLMO-8295)', () => {
 
   afterEach(() => {
     if (fixtureCreated) {
-      query(`BEGIN; DELETE FROM brands WHERE id = '${siblingId}'; ${indexDefinition}; COMMIT;`);
+      query(`DELETE FROM brands WHERE id = '${siblingId}'`);
       fixtureCreated = false;
     }
   });
@@ -203,19 +198,15 @@ describe('Shared primary-site URL safety (LLMO-8295)', () => {
 
 describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
   const targetOwnerId = 'af829500-0000-4000-8000-000000000004';
-  let indexDefinition;
-  let indexDropped;
   let enqueueSandbox;
 
   before(() => {
     assertOwnedDatabase();
-    indexDefinition = query("SELECT pg_get_indexdef('public.brands_base_site_unique'::regclass)");
   });
 
   beforeEach(async () => {
     enqueueSandbox = sinon.createSandbox();
     stubProvisioningEnqueue(enqueueSandbox);
-    indexDropped = false;
     await resetPostgres();
     await resetSemrushMocks();
     for (const flag of ['serenity', 'shared_primary_sites']) {
@@ -233,11 +224,6 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
     enqueueSandbox.restore();
     clearSerenityFlagCache();
     query(`DELETE FROM brands WHERE id = '${targetOwnerId}'`);
-    if (indexDropped) {
-      query(indexDefinition);
-    }
-    expect(query("SELECT pg_get_indexdef('public.brands_base_site_unique'::regclass)"))
-      .to.equal(indexDefinition);
   });
 
   [true, false].forEach((withMarket) => {
@@ -259,15 +245,11 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
     });
 
     it(`rejects an occupied active unprovisioned anchor before ${withMarket ? 'market' : 'bare'} vendor work`, async () => {
-      query(`BEGIN;
-        DROP INDEX public.brands_base_site_unique;
-        INSERT INTO brands
+      query(`INSERT INTO brands
           (id, organization_id, name, site_id, status, semrush_sub_workspace_id,
            origin, regions, updated_by)
           VALUES ('${targetOwnerId}', '${ORG_1_ID}', 'Active Anchored Unprovisioned',
-            '${SITE_1_ID}', 'active', NULL, 'human', ARRAY['us'], 'it');
-        COMMIT`);
-      indexDropped = true;
+            '${SITE_1_ID}', 'active', NULL, 'human', ARRAY['us'], 'it')`);
       const before = await vendorState();
       const response = await ctx.httpClient.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
         name: 'Active Anchored Unprovisioned',
@@ -355,16 +337,12 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
           query(`UPDATE brands SET status = 'pending', created_by = 'llmo-slack-onboarding',
             semrush_sub_workspace_id = NULL WHERE id = '${BRAND_1_ID}'`);
           if (shared) {
-            query(`BEGIN;
-              DROP INDEX public.brands_base_site_unique;
-              INSERT INTO brands
+            query(`INSERT INTO brands
                 (id, organization_id, name, site_id, status, semrush_sub_workspace_id,
                  origin, regions, updated_by)
               VALUES ('${targetOwnerId}', '${ORG_1_ID}', 'Slack Enrichment Sibling',
                 '${SITE_1_ID}', 'active', 'af829500-0000-4000-8000-000000000005',
-                'human', ARRAY['us'], 'it');
-              COMMIT`);
-            indexDropped = true;
+                'human', ARRAY['us'], 'it')`);
           }
           const bindingSql = `SELECT id, site_id, status, semrush_sub_workspace_id, created_by
             FROM brands WHERE id = '${BRAND_1_ID}'`;
@@ -572,15 +550,11 @@ describe('Occupied primary-site pre-vendor admission (LLMO-8295)', () => {
   });
 
   it('keeps the demotion 409 without provisioning an occupied active anchor', async () => {
-    query(`BEGIN;
-      DROP INDEX public.brands_base_site_unique;
-      INSERT INTO brands
+    query(`INSERT INTO brands
         (id, organization_id, name, site_id, status, semrush_sub_workspace_id,
          origin, regions, updated_by)
       VALUES ('${targetOwnerId}', '${ORG_1_ID}', 'Active Anchored Unprovisioned',
-        '${SITE_1_ID}', 'active', NULL, 'human', ARRAY['us'], 'it');
-      COMMIT`);
-    indexDropped = true;
+        '${SITE_1_ID}', 'active', NULL, 'human', ARRAY['us'], 'it')`);
     const before = await vendorState();
     const response = await ctx.httpClient.admin.post(`/v2/orgs/${ORG_1_ID}/brands`, {
       name: 'Active Anchored Unprovisioned', status: 'pending',

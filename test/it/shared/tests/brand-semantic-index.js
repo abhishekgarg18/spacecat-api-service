@@ -29,8 +29,7 @@ import {
  * @param {() => Promise<void>} resetData - Re-seeds the baseline plus the brand index fixture
  */
 export default function brandSemanticIndexTests(getHttpClient, resetData) {
-  // RE-ENABLE (drop `.skip`) once docker-compose.yml pins data-service >= v5.172.0.
-  describe.skip('POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search', () => {
+  describe('POST /v2/orgs/:spaceCatId/brands/:brandId/semantic-index/search', () => {
     const path = (orgId = ORG_1_ID, brandId = BRAND_1_ID) => `/v2/orgs/${orgId}/brands/${brandId}/semantic-index/search`;
 
     before(() => resetData());

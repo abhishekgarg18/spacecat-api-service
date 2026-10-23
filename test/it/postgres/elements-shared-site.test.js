@@ -23,10 +23,9 @@ import {
   SERENITY_MOCK_PROJECT_ID, SERENITY_MOCK_WORKSPACE_ID,
 } from '../shared/seed-ids.js';
 
-// PostgreSQL-only: the fixture temporarily removes and restores its uniqueness index.
+// PostgreSQL-only: the fixture inserts a second primary owner directly into the IT database.
 // Interrupted-run recovery is documented in test/it/README.md.
 describe('Elements shared primary-site membership (LLMO-8295)', () => {
-  let indexDefinition;
   let fixtureCreated;
   let originalFetch;
   let elementCalls;
@@ -58,10 +57,7 @@ describe('Elements shared primary-site membership (LLMO-8295)', () => {
 
   const restoreFixture = () => {
     if (fixtureCreated) {
-      query(`BEGIN;
-        DELETE FROM brands WHERE id = '${SHARED_PRIMARY_SIBLING_BRAND_ID}';
-        ${indexDefinition};
-        COMMIT;`);
+      query(`DELETE FROM brands WHERE id = '${SHARED_PRIMARY_SIBLING_BRAND_ID}'`);
       fixtureCreated = false;
     }
   };
@@ -85,17 +81,13 @@ describe('Elements shared primary-site membership (LLMO-8295)', () => {
       '{{index .Config.Labels "com.docker.compose.project"}}',
     ], { encoding: 'utf8', timeout: 10_000 }).trim();
     expect(project).to.equal(process.env.COMPOSE_PROJECT_NAME || 'spacecat-api-service-it');
-    indexDefinition = query("SELECT pg_get_indexdef('public.brands_base_site_unique'::regclass)");
-    expect(indexDefinition).to.include('CREATE UNIQUE INDEX brands_base_site_unique');
   });
 
   beforeEach(async () => {
     restoreFixture();
     await resetPostgres();
     await seedSentimentAnalysisProjectFixture();
-    // Represent post-8301 ownership only inside the disposable, ownership-checked IT database.
     query(`BEGIN;
-      DROP INDEX public.brands_base_site_unique;
       INSERT INTO brands
         (id, organization_id, name, site_id, status, semrush_sub_workspace_id,
          origin, regions, updated_by)
@@ -157,25 +149,6 @@ describe('Elements shared primary-site membership (LLMO-8295)', () => {
   after(() => {
     globalThis.fetch = originalFetch;
     restoreFixture();
-    if (indexDefinition) {
-      expect(query("SELECT pg_get_indexdef('public.brands_base_site_unique'::regclass)"))
-        .to.equal(indexDefinition);
-    }
-  });
-
-  it('keeps a failed restoration retryable without hiding its error', () => {
-    query('CREATE UNIQUE INDEX brands_base_site_unique ON brands (id)');
-    expect(restoreFixture).to.throw('already exists');
-    expect(fixtureCreated).to.equal(true);
-    expect(query(`SELECT count(*) FROM brands WHERE id = '${SHARED_PRIMARY_SIBLING_BRAND_ID}'`))
-      .to.equal('1');
-    query('DROP INDEX public.brands_base_site_unique');
-    restoreFixture();
-    expect(fixtureCreated).to.equal(false);
-    expect(query(`SELECT count(*) FROM brand_to_semrush_projects
-      WHERE brand_id = '${SHARED_PRIMARY_SIBLING_BRAND_ID}'`)).to.equal('0');
-    expect(query("SELECT pg_get_indexdef('public.brands_base_site_unique'::regclass)"))
-      .to.equal(indexDefinition);
   });
 
   [
